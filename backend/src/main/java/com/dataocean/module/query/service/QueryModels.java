@@ -24,8 +24,10 @@ import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -52,6 +54,20 @@ class QueryModels {
 
     /** 可选重排使用与摘要相同的短机器调用预算。 */
     private static final String RERANK_PATH = "/rerank";
+
+    /**
+     * 所有新轮次都会冻结这三个节点，按实际流程依次核验。
+     */
+    private static final List<RequiredNode> REQUIRED_NODES = List.of(
+            new RequiredNode("intent", "问题理解", ErrorCode.QUERY_INTENT_UNAVAILABLE),
+            new RequiredNode("sql-generate", "SQL 生成", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE),
+            new RequiredNode("sql-semantic-check", "SQL 意图语义核对", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE));
+
+    /**
+     * 只有存在有效输出限制时才需要独立的结果含义复核。
+     */
+    private static final RequiredNode OUTPUT_MEANING =
+            new RequiredNode("output-meaning", "输出含义识别", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE);
 
     /** 保持现有受认证地址、短超时和不跟随重定向。 */
     private final ObjectProvider<RestClient> worker;
@@ -114,45 +130,89 @@ class QueryModels {
     }
 
     /**
-     * 接收新问数前核对节点已分配、启用且符合当前部署的外发准入。
+     * 提交和来源列表共用的受控阻断原因。
+     *
+     * @param code 已公开的问数业务码
+     * @param reason 可向当前提问者展示的固定原因
      */
-    void requireIntentReady(long source) {
+    record SubmissionBlock(ErrorCode code, String reason) {}
+
+    /**
+     * 一次配置核验保留共用及受输出限制来源各自的结果。
+     *
+     * @param common 所有新轮次的阻断原因，可为空
+     * @param restricted 需要输出复核时的额外阻断原因，可为空
+     */
+    record Readiness(SubmissionBlock common, SubmissionBlock restricted) {
+
+        /**
+         * 共用节点不可用时优先反馈，输出限制只影响对应来源。
+         */
+        SubmissionBlock block(boolean hasOutputRules) {
+            return common != null ? common : hasOutputRules ? restricted : null;
+        }
+    }
+
+    /**
+     * 提交新轮次前检查部署范围及该来源实际需要的模型配置。
+     */
+    void requireReady(long source, boolean hasOutputRules) {
         if (!sourceAdmitted(source)) {
-            // 来源未获准时直接反馈该来源的状态，不读取模型绑定。
+            // 未获准的来源仍可回看历史，不读取模型配置。
             throw new BizIllegalException(ErrorCode.QUERY_SOURCE_NOT_ADMITTED, "当前数据源未开通智能问数");
         }
-        requireIntentConfiguration();
-    }
-
-    /**
-     * 来源列表复用提交前的配置核验，同一次列表读取只检查一次。
-     */
-    boolean intentConfigurationReady() {
-        try {
-            // 读取当前配置，无需对模型发起请求。
-            requireIntentConfiguration();
-            return true;
-        } catch (BizIllegalException unavailable) {
-            // 仍可回看授权历史，提交资格在列表中单独反馈。
-            return false;
+        var block = readiness(hasOutputRules).block(hasOutputRules);
+        if (block != null) {
+            // 只返回固定原因，配置中的地址和凭据不进入接口。
+            throw new BizIllegalException(block.code(), block.reason());
         }
     }
 
     /**
-     * 核对当前内部客户端及问题理解节点配置。
+     * 同一次配置检查复用已经核验的模型修订，不读取凭据或发起模型请求。
      */
-    private void requireIntentConfiguration() {
-        try {
-            // 已准入来源仍需启用内部问数服务。
-            if (worker.getIfAvailable() == null) {
-                throw QueryFailure.modelUnavailable();
+    Readiness readiness(boolean checkOutput) {
+        if (worker.getIfAvailable() == null) {
+            // 问数内部服务未配置时，保留现有服务不可用业务码。
+            return new Readiness(new SubmissionBlock(ErrorCode.QUERY_INTENT_UNAVAILABLE, "问数服务暂不可用"), null);
+        }
+        var verified = new HashSet<Long>();
+        for (var node : REQUIRED_NODES) {
+            // 所有新轮次共用的首个阻断原因适用于当前来源列表。
+            var block = checkNode(node, verified);
+            if (block != null) {
+                // 核对失败后无需再检查仅受输出限制的分支。
+                return new Readiness(block, null);
             }
-            models.verifyActive(models.requireBinding("intent"));
-        } catch (QueryFailure | BizIllegalException unavailable) {
-            // 配置不完整时在提交处告知，避免产生无法运行的队列项。
-            throw new BizIllegalException(ErrorCode.QUERY_INTENT_UNAVAILABLE, "问数服务暂不可用", unavailable);
+        }
+        return new Readiness(null, checkOutput ? checkNode(OUTPUT_MEANING, verified) : null);
+    }
+
+    /**
+     * 核对节点是否有可用模型修订，源端异常只映射到该节点的固定名称。
+     */
+    private SubmissionBlock checkNode(RequiredNode node, Set<Long> verified) {
+        try {
+            long revision = models.requireBinding(node.code());
+            if (verified.add(revision)) {
+                // 同一个模型分配到多个节点时，当前修订和目的地只核验一次。
+                models.verifyActive(revision);
+            }
+            return null;
+        } catch (BizIllegalException unavailable) {
+            // 每个节点只展示预定义标题及业务码。
+            return new SubmissionBlock(node.blockCode(), "问数服务暂不可用，" + node.title() + "节点暂无可用模型。");
         }
     }
+
+    /**
+     * 接收新轮次所需的具体模型分配。
+     *
+     * @param code 节点配置中的固定编号
+     * @param title 提问者可见的节点名称
+     * @param blockCode 节点不可用时的问数业务码
+     */
+    private record RequiredNode(String code, String title, ErrorCode blockCode) {}
 
     /**
      * 查询和结果说明均须在部署允许的数据源范围内。
@@ -478,27 +538,29 @@ class QueryModels {
             return send(id, step, lookup, path, input, type);
         } catch (RestClientResponseException rejected) {
             int status = rejected.getStatusCode().value();
-            var body = rejected.getResponseBodyAsString();
             if (!lookup && (status >= 500 || status == 425 || status == 409)) {
                 // 外发接口报错仍可能已经保存回执，使用原输入回查一次。
                 return call(id, step, true, path, receipt, type);
             }
-            if (status >= 500 || status == 425 || body.contains("QUERY_CHECKPOINT_UNAVAILABLE")
-                    || body.contains("QUERY_STEP_OUTCOME_UNKNOWN")) {
-                // 执行仍在进行或回执存储暂不可用时，由下一次领取继续回查。
+            if (status >= 500 || status == 425) {
+                // 服务暂不可用或原节点仍在运行，保留原轮次继续核实。
                 throw new QueryFailure("RECOVERY_PENDING");
             }
-            if (status == 410 && body.contains("QUERY_STEP_UNRECOVERABLE")) {
+            String detail = responseDetail(rejected);
+            if ("QUERY_CHECKPOINT_UNAVAILABLE".equals(detail) || "QUERY_STEP_OUTCOME_UNKNOWN".equals(detail)) {
+                // 已登记的旧版暂缺回执同样进入恢复等待。
+                throw new QueryFailure("RECOVERY_PENDING");
+            }
+            if (status == 410 && "QUERY_STEP_UNRECOVERABLE".equals(detail)) {
                 // 执行端已确认没有活动节点，也没有可用的检查点。
                 throw QueryFailure.step(phase(path), "QUERY_STEP_UNRECOVERABLE");
             }
             log.info("问数内部节点失败，request={}，step={}，http={}", id, step, status);
-            if (status == 409 && body.contains("QUERY_STEP_CONFLICT")) {
+            if (status == 409 && "QUERY_STEP_CONFLICT".equals(detail)) {
                 // Redis 已核实原输入或固定修订与本次回读不一致。
                 throw QueryFailure.step(phase(path), "QUERY_STEP_INPUT_CHANGED");
             }
-            throw QueryFailure.step(
-                    phase(path), body.contains("\"TIMEOUT\"") ? "QUERY_STEP_TIMEOUT" : "QUERY_STEP_FAILED");
+            throw QueryFailure.step(phase(path), status == 424 ? receiptDiagnostic(detail) : "QUERY_STEP_FAILED");
         } catch (RestClientException unavailable) {
             // 断连和无效回包都不能证明原节点已结束。
             if (lookup) {
@@ -508,6 +570,39 @@ class QueryModels {
             return call(id, step, true, path, receipt, type);
         }
     }
+
+    /**
+     * 从内部响应读取固定约定的错误字段，无法转换时采用通用失败类别。
+     */
+    private String responseDetail(RestClientResponseException rejected) {
+        try {
+            var error = rejected.getResponseBodyAs(StepError.class);
+            return error == null ? "" : Objects.toString(error.detail(), "");
+        } catch (RestClientException | IllegalStateException invalidResponse) {
+            // 非约定响应不参与诊断映射，正文不进入日志。
+            return "";
+        }
+    }
+
+    /**
+     * 只放行已落盘的已知模型失败类别，异常文本不作为诊断码使用。
+     */
+    private String receiptDiagnostic(String detail) {
+        return switch (detail) {
+            case "TIMEOUT" -> "QUERY_STEP_TIMEOUT";
+            case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
+            case "MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN",
+                    "MODEL_RECORD_UNAVAILABLE", "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
+            default -> "QUERY_STEP_FAILED";
+        };
+    }
+
+    /**
+     * Python 内部接口统一使用的受控错误字段。
+     *
+     * @param detail 服务端的固定错误类别
+     */
+    private record StepError(String detail) {}
 
     /**
      * 将原节点地址映射为失败阶段，恢复时可以回读已走过的阶段。

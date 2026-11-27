@@ -68,7 +68,7 @@ public class QueryService {
      */
     private final QueryRunAccess runAccess;
     /**
-     * 新问数接收前核对问题理解节点的可用配置。
+     * 新问数接收前核对实际所需模型节点的配置。
      */
     private final QueryModels models;
     /** 交付后独立跟踪解释修订。 */
@@ -101,30 +101,33 @@ public class QueryService {
         permissions.require("query.view");
         long user = UserContext.getUser();
         var sources = access.current(user).stream()
-                .map(AccessScopeVO::getSource)
-                .filter(row -> "ENABLED"
-                        .equals(catalog.source(Ids.parse(row.getId()), false).lifecycle()))
+                .filter(scope -> "ENABLED"
+                        .equals(catalog.source(Ids.parse(scope.getSource().getId()), false).lifecycle()))
                 .toList();
         boolean mayAsk = permissions.has("query.ask");
-        boolean intentReady = mayAsk
-                && sources.stream().anyMatch(row -> models.sourceAdmitted(Ids.parse(row.getId())))
-                && models.intentConfigurationReady();
+        var admitted = sources.stream()
+                .filter(scope -> mayAsk && models.sourceAdmitted(Ids.parse(scope.getSource().getId())))
+                .toList();
+        var readiness = admitted.isEmpty()
+                ? null
+                : models.readiness(admitted.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
 
         return sources.stream()
-                .map(row -> {
-                    // 问数能力随所选来源判断，可见历史仍按原访问资格保留。
-                    int blockedCode = 0;
+                .map(scope -> {
+                    // 只向当前可提问且已准入的来源展示模型配置阻断原因。
+                    var row = scope.getSource();
                     if (!mayAsk) {
-                        // 缺少提问功能时只提供本人历史浏览资格。
-                        blockedCode = ErrorCode.PERMISSION_DENIED.getCode();
-                    } else if (!models.sourceAdmitted(Ids.parse(row.getId()))) {
-                        // 未开通模型调用的来源仍可回看历史。
-                        blockedCode = ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode();
-                    } else if (!intentReady) {
-                        // 已准入来源单独反馈问题理解服务状态。
-                        blockedCode = ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode();
+                        // 缺少提问功能时仍允许回看授权历史。
+                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.PERMISSION_DENIED.getCode(), null);
                     }
-                    return new QueryWorkbenchSourceVO(row.getId(), row.getName(), blockedCode);
+                    if (!models.sourceAdmitted(Ids.parse(row.getId()))) {
+                        // 来源准入先于模型检查。
+                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode(), null);
+                    }
+                    var block = readiness.block(!scope.getRules().isEmpty());
+                    return new QueryWorkbenchSourceVO(
+                            row.getId(), row.getName(), block == null ? 0 : block.code().getCode(),
+                            block == null ? null : block.reason());
                 })
                 .toList();
     }
@@ -286,7 +289,7 @@ public class QueryService {
             guard.shared();
             users.lock(actor.userId());
             actors.require(actor.userId(), actor.authenticationVersion(), "query.view", "query.ask");
-            access.requireSource(actor.userId(), source);
+            var scope = access.requireSource(actor.userId(), source);
             var replay = requests.byCommand(actor.userId(), command);
             if (replay != null) {
                 // 重放只返回原收据，不把最新会话指针作为隐式新参数。
@@ -331,7 +334,7 @@ public class QueryService {
                 parentId = parent == null ? conversation.latestRequestId() : parent.id();
             }
             // 在新轮次写入任何状态前确认配置，重放已有命令仍取原收据。
-            models.requireIntentReady(source);
+            models.requireReady(source, !scope.getRules().isEmpty());
             if (id.equals(conversationId)) {
                 conversations.insert(id, actor.userId(), source, question, id);
             } else {
@@ -458,6 +461,12 @@ public class QueryService {
                     case "QUERY_STEP_UNCONFIRMED" -> "无法核实此步骤的执行结果，也没有可用的恢复记录。";
                     case "QUERY_STEP_UNRECOVERABLE" -> "原步骤已结束，未取得可恢复的结果。";
                     case "QUERY_STEP_INPUT_CHANGED" -> "此步骤的原输入与回读请求不一致。";
+                    case "MODEL_CONFIGURATION_UNAVAILABLE" -> "此步骤的模型节点当前不可用，请联系管理员。";
+                    case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
+                    case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
+                    case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
+                    case "MODEL_RESULT_UNKNOWN" -> "模型服务的返回结果未能确认。";
+                    case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";
                     case "QUERY_STEP_FAILED" -> "此步骤的服务未返回可用结果。";
                     case "QUERY_LEASE_EXPIRED" -> "执行中断，无法恢复。";
                     default -> "此步骤出错，无法继续。";
