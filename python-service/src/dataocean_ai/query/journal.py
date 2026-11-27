@@ -24,6 +24,26 @@ from dataocean_ai.adapters.chat import ModelFailure
 
 logger = logging.getLogger(__name__)
 
+# 失败回执可能来自旧检查点，只允许已知诊断进入服务间响应。
+_RECEIPT_DIAGNOSTICS = frozenset(
+    {
+        "TIMEOUT",
+        "MODEL_AUTH",
+        "MODEL_RATE_LIMIT",
+        "MODEL_FORMAT",
+        "MODEL_INVALID_RESPONSE",
+        "MODEL_RESULT_UNKNOWN",
+        "MODEL_RECORD_UNAVAILABLE",
+        "MODEL_CONFIGURATION_UNAVAILABLE",
+    }
+)
+
+
+class QueryStepError(HTTPException):
+    """
+    供已认证的问数路由返回固定回执诊断，支持 Java 核实原轮。
+    """
+
 
 class Saved(TypedDict):
     """结果或失败分类关联同一份授权输入摘要。"""
@@ -92,9 +112,13 @@ def stable(value: Any) -> Any:
 def receipt(saved: Saved, digest: str) -> Any:
     """恢复只读取同一输入的回执，外发未知不能模拟成功。"""
     if digest != saved["digest"]:
-        raise HTTPException(status_code=409, detail="QUERY_STEP_CONFLICT")
-    if saved["error"]:
-        raise HTTPException(status_code=424, detail=saved["error"])
+        # 只披露指纹不一致的结果。
+        raise QueryStepError(status_code=409, detail="QUERY_STEP_CONFLICT")
+    error = saved["error"]
+    if error:
+        # 回执详情进入内部协议前收口到固定分类。
+        detail = error if error in _RECEIPT_DIAGNOSTICS else "QUERY_STEP_FAILED"
+        raise QueryStepError(status_code=424, detail=detail)
     return saved["value"]
 
 
@@ -113,7 +137,8 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
     lookup = request.headers.get("x-query-lookup") == "true"
     url = os.getenv("AI_CHECKPOINT_URL")
     if not url:
-        raise HTTPException(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
+        # 缺少检查点时由 Java 保留原轮等待。
+        raise QueryStepError(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
     digest = hashlib.sha256(
         json.dumps(stable(jsonable_encoder(payload)), sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
@@ -146,7 +171,10 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 redis.call('SET', KEYS[2], '1', 'EX', 90)
                 return 1
                 """,
-                2, claim, active, digest,
+                2,
+                claim,
+                active,
+                digest,
             )
             if not issued:
                 # 原调用尚未登记时固定本次回读身份，迟到的首发不能再取执行资格。
@@ -154,18 +182,19 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 fingerprint, running = await client.mget(claim, active)
                 if fingerprint is None:
                     # 核对中记录再次不可用，由原轮次稍后重试。
-                    raise HTTPException(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
+                    raise QueryStepError(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
                 if fingerprint.decode() != digest:
-                    raise HTTPException(status_code=409, detail="QUERY_STEP_CONFLICT")
+                    # 原登记与回读必须匹配。
+                    raise QueryStepError(status_code=409, detail="QUERY_STEP_CONFLICT")
                 if running is not None:
                     # 尽快交还 Java 工作线程，原节点独立提交回执。
-                    raise HTTPException(status_code=425, detail="QUERY_STEP_RUNNING")
+                    raise QueryStepError(status_code=425, detail="QUERY_STEP_RUNNING")
                 snapshot = await graph.aget_state(options)
                 saved = snapshot.values.get("receipts", {}).get(step)
                 if saved is not None:
                     # 活动身份消失后再次读回，覆盖核对期间提交的回执。
                     return receipt(saved, digest)
-                raise HTTPException(status_code=410, detail="QUERY_STEP_UNRECOVERABLE")
+                raise QueryStepError(status_code=410, detail="QUERY_STEP_UNRECOVERABLE")
 
             try:
                 response = await invoke_step(invoke, digest)
@@ -187,4 +216,4 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 await client.delete(active)
     except (RedisError, RedisSearchError, OSError, TimeoutError):
         # 存储不可用时不在内存中代替已有的持久检查点。
-        raise HTTPException(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE") from None
+        raise QueryStepError(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE") from None

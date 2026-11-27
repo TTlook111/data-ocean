@@ -34,24 +34,32 @@ from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.adapters.reranking import rerank
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.index import Verified
-from dataocean_ai.query.journal import journal
+from dataocean_ai.query.journal import QueryStepError, journal
 
 logger = logging.getLogger(__name__)
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
 
 class QueryRoute(APIRoute):
-    """内部校验拒绝只返回错误分类，避免回显任何模型凭据。"""
+    """
+    内部问数路由只返回固定诊断，避免回显模型凭据和输入。
+    """
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         """包装同一个参数和身份边界的处理器。"""
         original = super().get_route_handler()
 
         async def handle(request: Request) -> Response:
-            """输入异常不携带提交原文。"""
+            """
+            保留节点回执和校验各自约定的错误字段。
+            """
             try:
                 return await original(request)
+            except QueryStepError as error:
+                # Java 依赖该字段区分继续回读、不可恢复与模型失败。
+                return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
             except RequestValidationError:
+                # 参数校验不回显请求内容。
                 return JSONResponse(status_code=422, content={"code": "QUERY_INPUT_INVALID"})
 
         return handle
