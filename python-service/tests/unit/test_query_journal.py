@@ -6,8 +6,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Request
+from fastapi.testclient import TestClient
 
 from dataocean_ai.adapters.chat import ModelFailure
+from dataocean_ai.api.app import create_app
+from dataocean_ai.query import api as query_api
 from dataocean_ai.query import journal
 
 
@@ -53,6 +56,57 @@ def test_bad_identity_and_offline_checkpoint_fail_before_dispatch(monkeypatch):
     with pytest.raises(HTTPException) as error:
         asyncio.run(journal.journal(envelope(request_id, "plan"), {}, no_dispatch))
     assert error.value.detail == "QUERY_CHECKPOINT_UNAVAILABLE"
+
+
+@pytest.mark.parametrize(
+    ("digest", "error", "status", "detail"),
+    [
+        (None, None, 503, "QUERY_CHECKPOINT_UNAVAILABLE"),
+        ("different", None, 409, "QUERY_STEP_CONFLICT"),
+        ("same", "MODEL_RESULT_UNKNOWN", 424, "MODEL_RESULT_UNKNOWN"),
+        ("same", "provider-private-text", 424, "QUERY_STEP_FAILED"),
+    ],
+)
+def test_query_http_preserves_only_known_diagnostics(monkeypatch, digest, error, status, detail):
+    """
+    已认证的正式路由保留 Java 需要的失败分类，拒绝输出提供方原文。
+    """
+    monkeypatch.delenv("AI_CHECKPOINT_URL", raising=False)
+    monkeypatch.setenv("AI_JAVA_PUBLIC_KEY", "unused-test-key.pem")
+    app = create_app()
+    client = TestClient(app)
+    path = "/internal/v1/query/rerank"
+    headers = {"X-Query-Id": str(uuid4()), "X-Query-Step": "rerank", "X-Query-Lookup": "true"}
+    payload = {
+        "model": {
+            "revisionId": "11",
+            "protocol": "JSON_RERANK",
+            "endpoint": "https://example.invalid/rerank",
+            "modelName": "test-model",
+        },
+        "query": "合成问题",
+        "documents": ["候选一", "候选二"],
+    }
+    assert client.post(path, headers=headers, json=payload).status_code == 401
+
+    def authorized_service():
+        """
+        只绕过签名生成，保留真实路由校验与异常转发。
+        """
+
+    async def read_saved(_request, _payload, _invoke):
+        """
+        让正式回执边界处理已保存的结果，不产生外发。
+        """
+        return journal.receipt({"digest": digest, "value": None, "error": error}, "same")
+
+    app.dependency_overrides[query_api.verify_java] = authorized_service
+    if digest is not None:
+        # 无检查点实例的场景由真实入口直接生成 503。
+        monkeypatch.setattr(query_api, "journal", read_saved)
+    response = client.post(path, headers=headers, json=payload)
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
 
 
 def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
@@ -240,7 +294,8 @@ def test_lookup_resumes_after_redis_is_reachable_again(monkeypatch: pytest.Monke
             # 此时没有可核实的结束证据。
             await journal.journal(envelope(request_id, "plan", True), payload, invoke)
         assert (unavailable.value.status_code, unavailable.value.detail) == (
-            503, "QUERY_CHECKPOINT_UNAVAILABLE"
+            503,
+            "QUERY_CHECKPOINT_UNAVAILABLE",
         )
         monkeypatch.setenv("AI_CHECKPOINT_URL", url)
         restored = await journal.journal(envelope(request_id, "plan", True), payload, invoke)
