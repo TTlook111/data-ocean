@@ -24,6 +24,7 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -226,22 +227,24 @@ class QueryModelsTest {
      * 首次提问检验模型准入，缺少可选节点时使用已设计的回退决定。
      */
     @Test
-    void checksRequiredIntentAndOptionalNodesBeforeDispatch() {
+    void checksRequiredAndOptionalNodesBeforeDispatch() {
         var models = client((request, bytes, execution) -> {
             // 准入或读取分配时只访问模型配置，不能外发业务问题。
             throw new AssertionError("前置检查不得发起模型调用");
         });
         when(registry.requireBinding("intent")).thenReturn(31L);
-        models.requireIntentReady(10L);
+        when(registry.requireBinding("sql-generate")).thenReturn(31L);
+        when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
+        models.requireReady(10L, false);
         verify(registry).verifyActive(31L);
-        assertThatThrownBy(() -> models.requireIntentReady(12L))
+        assertThatThrownBy(() -> models.requireReady(12L, false))
                 .isInstanceOfSatisfying(BizIllegalException.class, error -> {
                     // 来源未准入和模型未配置使用不同的业务码。
                     assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
                 });
         verify(registry).requireBinding("intent");
         when(registry.requireBinding("intent")).thenThrow(BizIllegalException.state("未配置"));
-        assertThatThrownBy(() -> models.requireIntentReady(10L))
+        assertThatThrownBy(() -> models.requireReady(10L, false))
                 .isInstanceOfSatisfying(BizIllegalException.class, error -> {
                     // 已准入来源才提示检查问题理解配置。
                     assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
@@ -252,6 +255,89 @@ class QueryModelsTest {
         assertThat(models.repairRevision()).isZero();
         assertThat(models.historySummaryRevision()).isZero();
         assertThat(models.rerankRevision()).isZero();
+    }
+
+    /**
+     * 生成节点缺少分配时，新问题提前得到可理解的阻断原因。
+     */
+    @Test
+    void blocksWhenSqlGenerationIsUnavailable() {
+        when(registry.requireBinding("intent")).thenReturn(31L);
+        when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
+        var models = client((request, bytes, execution) -> {
+            // 提交资格只核对当前配置。
+            throw new AssertionError("资格核验不得外发模型");
+        });
+
+        assertThatThrownBy(() -> models.requireReady(10L, false))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("SQL 生成");
+    }
+
+    /**
+     * 只有存在输出规则的来源需要提前检查结果含义复核。
+     */
+    @Test
+    void checksOutputMeaningOnlyForRestrictedQueries() {
+        when(registry.requireBinding("intent")).thenReturn(30L);
+        when(registry.requireBinding("sql-generate")).thenReturn(30L);
+        when(registry.requireBinding("sql-semantic-check")).thenReturn(30L);
+        when(registry.requireBinding("output-meaning")).thenThrow(BizIllegalException.state("未配置"));
+        var models = client((request, bytes, execution) -> {
+            // 配置检查无需外发问题。
+            throw new AssertionError("配置检查不可调用模型");
+        });
+
+        models.requireReady(10L, false);
+        verify(registry, never()).requireBinding("output-meaning");
+        assertThatThrownBy(() -> models.requireReady(10L, true))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 受规则约束的来源收到专用业务码。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+                    assertThat(error.getMessage()).contains("输出含义识别");
+                });
+        when(registry.requireBinding("sql-semantic-check")).thenThrow(BizIllegalException.state("已停用"));
+        assertThatThrownBy(() -> models.requireReady(10L, false)).hasMessageContaining("SQL 意图语义核对");
+    }
+
+    /**
+     * 已落盘的限流回执按原节点和受控原因结算。
+     */
+    @Test
+    void preservesRateLimitFromModelReceipt() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        var models = client((request, bytes, execution) ->
+                response(HttpStatus.FAILED_DEPENDENCY, "{\"detail\":\"MODEL_RATE_LIMIT\"}"));
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOfSatisfying(QueryFailure.class, error -> {
+                    // 诊断应保留限流类别和原规划阶段。
+                    assertThat(error.diagnostic()).isEqualTo("MODEL_RATE_LIMIT");
+                    assertThat(error.phase()).isEqualTo("GENERATING");
+                });
+    }
+
+    /**
+     * 内部失败回执只接受精确已知的原因，原始文本或异常结构保持通用失败。
+     */
+    @Test
+    void keepsOnlyRecognizedFailureReasons() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        var bodies = Map.of(
+                "{\"detail\":\"MODEL_AUTH\"}", "MODEL_AUTH",
+                "{\"detail\":\"MODEL_INVALID_RESPONSE\"}", "MODEL_FORMAT",
+                "{\"detail\":\"MODEL_RESULT_UNKNOWN\"}", "MODEL_RESULT_UNKNOWN",
+                "{\"detail\":\"MODEL_RECORD_UNAVAILABLE\"}", "MODEL_RECORD_UNAVAILABLE",
+                "{\"detail\":\"TIMEOUT\"}", "QUERY_STEP_TIMEOUT",
+                "{\"detail\":\"provider MODEL_AUTH https://private.invalid\"}", "QUERY_STEP_FAILED",
+                "{\"detail\":{\"message\":\"MODEL_RATE_LIMIT\"}}", "QUERY_STEP_FAILED");
+        for (var entry : bodies.entrySet()) {
+            // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
+            var models = client((request, bytes, execution) ->
+                    response(HttpStatus.FAILED_DEPENDENCY, entry.getKey()));
+            assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                    .isInstanceOfSatisfying(QueryFailure.class,
+                            error -> assertThat(error.diagnostic()).isEqualTo(entry.getValue()));
+        }
     }
 
     /**

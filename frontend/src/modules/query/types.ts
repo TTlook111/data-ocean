@@ -14,6 +14,10 @@ export type Source = {
    * 零表示允许提交，其他值为后端的阻断业务码。接口升级期间可能缺省。
    */
   askBlockedCode?: number;
+  /**
+   * 已准入来源新问题缺少可用模型时，显示服务端的固定阻断提示。
+   */
+  askBlockedReason?: string | null;
 };
 
 /**

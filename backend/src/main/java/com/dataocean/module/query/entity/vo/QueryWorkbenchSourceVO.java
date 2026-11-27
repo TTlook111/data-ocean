@@ -24,4 +24,9 @@ public class QueryWorkbenchSourceVO {
      * 允许提交时为零，否则使用已定义的问数阻断业务码。
      */
     private int askBlockedCode;
+
+    /**
+     * 已准入来源当前的固定模型配置阻断提示，其他来源可省略。
+     */
+    private String askBlockedReason;
 }

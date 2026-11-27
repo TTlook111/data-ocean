@@ -47,6 +47,10 @@ public enum ErrorCode {
      * 问数所需的问题理解模型或内部服务配置不可用。
      */
     QUERY_INTENT_UNAVAILABLE(409405, 409),
+    /**
+     * 问数所需的其他必备模型节点当前不可用。
+     */
+    QUERY_REQUIRED_NODE_UNAVAILABLE(409406, 409),
     RATE_LIMITED(429001, 429),
     CAPACITY_EXCEEDED(429002, 429),
     DEPENDENCY_UNAVAILABLE(503001, 503),

@@ -28,14 +28,26 @@ import styles from './query.module.css';
 const HISTORY_BATCH = 5;
 
 /**
- * 提交阶段区分数据源准入与问题理解服务配置。
+ * 提问前区分数据源准入与必需模型配置。
  */
 const QUERY_SOURCE_NOT_ADMITTED = 409404;
 
 /**
- * 已获准的来源仍可能缺少可用的问题理解服务。
+ * 原有问题理解节点或内部问数客户端不可用。
  */
 const QUERY_INTENT_UNAVAILABLE = 409405;
+
+/**
+ * 该来源需要的其他模型节点缺少可用配置。
+ */
+const QUERY_REQUIRED_NODE_UNAVAILABLE = 409406;
+
+/**
+ * 模型配置阻断只针对新问题，原轮补充仍使用已固定的运行资格。
+ */
+function isModelConfigurationBlock(code?: number) {
+  return code === QUERY_INTENT_UNAVAILABLE || code === QUERY_REQUIRED_NODE_UNAVAILABLE;
+}
 
 /** SSE 的同轮次已核验答复，其他状态继续用快照定位。 */
 type QueryUpdate = Pick<Snapshot, 'id' | 'runVersion' | 'state'> & {
@@ -157,18 +169,6 @@ export function QueryWorkbench({
   const canAskSource = mayAsk && sourceAvailable && !selectedSource?.askBlockedCode;
   const context = `${source}/${id}`;
   const blockedCode = mayAsk ? selectedSource?.askBlockedCode : undefined;
-  // 已知不能提交时提前说明原因，提交回包仍可处理期间变化和其他错误。
-  const sourceMessage =
-    blockedCode === QUERY_SOURCE_NOT_ADMITTED
-      ? { text: '当前数据源未开通智能问数', code: blockedCode }
-      : blockedCode === QUERY_INTENT_UNAVAILABLE
-        ? { text: '问数服务暂不可用', code: blockedCode }
-        : undefined;
-  const visibleMessage = message?.context === context ? message : sourceMessage;
-  const sourceNotAdmitted = visibleMessage?.code === QUERY_SOURCE_NOT_ADMITTED;
-  const intentUnavailable = visibleMessage?.code === QUERY_INTENT_UNAVAILABLE;
-  const canSwitchSource =
-    sourceNotAdmitted && sourceAvailable && askSources.some((item) => item.id !== source);
   // 只有服务端明确提供提交资格时才标记分组，历史入口仍使用同一个选择器。
   const sourceOptions = sources.every((item) => item.askBlockedCode !== undefined)
     ? [
@@ -228,6 +228,23 @@ export function QueryWorkbench({
   const streamEligible = sourceAvailable && !detail.isError;
   const streamRevision = row?.explanation?.revision ?? 1;
   const waiting = row?.state === 'WAITING';
+  // 模型重新分配只改变提交新问题的资格，澄清仍按原轮的账号、来源和固定模型校验。
+  const canSubmit =
+    canAskSource ||
+    (waiting && mayAsk && sourceAvailable && isModelConfigurationBlock(blockedCode));
+  const sourceMessage =
+    blockedCode === QUERY_SOURCE_NOT_ADMITTED
+      ? { text: '当前数据源未开通智能问数', code: blockedCode }
+      : isModelConfigurationBlock(blockedCode) && !waiting && !isActive
+        ? { text: selectedSource?.askBlockedReason || '问数服务暂不可用', code: blockedCode }
+        : undefined;
+  const visibleMessage = message?.context === context ? message : sourceMessage;
+  const sourceNotAdmitted = visibleMessage?.code === QUERY_SOURCE_NOT_ADMITTED;
+  const modelConfigurationBlocked = isModelConfigurationBlock(visibleMessage?.code);
+  const canSwitchSource =
+    (sourceNotAdmitted || visibleMessage?.code === QUERY_REQUIRED_NODE_UNAVAILABLE) &&
+    sourceAvailable &&
+    askSources.some((item) => item.id !== source);
 
   useLayoutEffect(() => {
     if (!id) anchoredTurn.current = '';
@@ -328,7 +345,8 @@ export function QueryWorkbench({
    */
   async function send(forceNew = false) {
     const question = forceNew ? row?.question : draft.trim();
-    if (!question || !canAskSource || !contextReady || sending || isActive) return;
+    if (!question || !(forceNew ? canAskSource : canSubmit) || !contextReady || sending || isActive)
+      return;
     const body =
       waiting && !forceNew
         ? { answer: question }
@@ -785,13 +803,13 @@ export function QueryWorkbench({
             <Alert
               id={messageId}
               className={styles.composerNotice}
-              type={sourceNotAdmitted || intentUnavailable ? 'warning' : 'error'}
+              type={sourceNotAdmitted || modelConfigurationBlocked ? 'warning' : 'error'}
               showIcon
               title={visibleMessage.text}
               description={
                 sourceNotAdmitted
                   ? '如需使用此数据源，请联系管理员开通。'
-                  : intentUnavailable
+                  : modelConfigurationBlocked
                     ? '请联系管理员检查问数服务与模型配置。'
                     : undefined
               }
@@ -832,13 +850,13 @@ export function QueryWorkbench({
                 variant="borderless"
                 autoSize={{ minRows: 1, maxRows: 5 }}
                 placeholder={
-                  sourceAvailable && !canAskSource
+                  sourceAvailable && !canSubmit
                     ? '当前来源仅可回看历史'
                     : waiting
                       ? '在这里补充条件…'
                       : '输入你想查的问题…'
                 }
-                disabled={!canAskSource || !contextReady || sending || isActive}
+                disabled={!canSubmit || !contextReady || sending || isActive}
                 onChange={(event) => setInput({ context, text: event.target.value })}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -868,7 +886,7 @@ export function QueryWorkbench({
                   aria-label="发送问题"
                   title="发送问题"
                   loading={sending}
-                  disabled={!canAskSource || !contextReady || !draft.trim()}
+                  disabled={!canSubmit || !contextReady || !draft.trim()}
                 />
               )}
             </div>

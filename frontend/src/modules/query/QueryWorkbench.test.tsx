@@ -183,6 +183,59 @@ it('仅回看来源保留历史并提前关闭提问入口', async () => {
 });
 
 /**
+ * 配置阻断使用来源自己的安全原因，暂不可提问时仍能回看原轮。
+ */
+it('显示实际必需模型阻断原因并保留授权历史', async () => {
+  const reason = '问数服务暂不可用，SQL 生成节点暂无可用模型。';
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') {
+      // 已准入来源缺少必需模型，仍出现在历史来源分组。
+      return [{ id: '1', name: '库存', askBlockedCode: 409406, askBlockedReason: reason }];
+    }
+    if (path === '/query/requests/answer') return ended('answer');
+    return [];
+  });
+  mount('/query?source=1&request=answer');
+  expect(await screen.findByText(reason)).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+  expect(vi.mocked(api)).toHaveBeenCalledWith('/query/requests/answer');
+});
+
+/**
+ * 已接收的等候轮次继续使用原节点快照，不受新问题配置提示阻断。
+ */
+it('新问题模型配置变化后仍能提交原轮澄清', async () => {
+  const reason = '问数服务暂不可用，SQL 生成节点暂无可用模型。';
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === '/query/sources') {
+      // 当前配置不再允许新问题，历史上已领取的轮次仍然等用户补充。
+      return [{ id: '1', name: '库存', askBlockedCode: 409406, askBlockedReason: reason }];
+    }
+    if (path === '/query/requests/answer') {
+      // 同一轮需要补充一个未确定条件。
+      return { ...ended('answer'), state: 'WAITING', clarification: '哪一个车间？' };
+    }
+    if (path === '/query/requests/answer/clarifications' && options?.method === 'POST') {
+      return { id: 'answer' };
+    }
+    return [];
+  });
+  mount('/query?source=1&request=answer');
+  const input = await screen.findByRole('textbox', { name: '补充条件' });
+  expect(input).toBeEnabled();
+  expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: '一号车间' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+  await waitFor(() =>
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      '/query/requests/answer/clarifications',
+      expect.objectContaining({ method: 'POST', body: { answer: '一号车间' } }),
+    ),
+  );
+});
+
+/**
  * 首次优先选择可问数来源，刷新资格时保留已选上下文。
  */
 it('首次选择可问数来源并在资格变化时保留草稿', async () => {

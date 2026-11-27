@@ -247,7 +247,10 @@ class QueryServiceTest {
                 .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
         when(permissions.has("query.ask")).thenReturn(true);
         when(models.sourceAdmitted(SOURCE)).thenReturn(true);
-        when(models.intentConfigurationReady()).thenReturn(true, false);
+                when(models.readiness(false)).thenReturn(
+                new QueryModels.Readiness(null, null),
+                new QueryModels.Readiness(new QueryModels.SubmissionBlock(
+                        ErrorCode.QUERY_INTENT_UNAVAILABLE, "问题理解节点暂无可用模型"), null));
 
         var sources = service.sources();
         assertThat(sources).extracting(item -> item.getId()).containsExactly("72", "73");
@@ -263,6 +266,54 @@ class QueryServiceTest {
         assertThat(service.sources())
                 .extracting(item -> item.getAskBlockedCode())
                 .containsOnly(ErrorCode.PERMISSION_DENIED.getCode());
+    }
+
+    /**
+     * 同一工作台里只有带规则的来源被缺少输出模型阻断。
+     */
+    @Test
+    void reportsOutputMeaningBlockOnlyOnRestrictedSources() {
+        var rules = List.of(new OutputRuleVO("1", "采购限制", "不得返回采购成本", 1, null));
+        var ordinary = new AccessScopeVO(new AccessSourceOptionVO("72", "物流"), List.of(), List.of());
+        var restricted = new AccessScopeVO(new AccessSourceOptionVO("73", "库存"), rules, List.of());
+        when(access.current(USER)).thenReturn(List.of(ordinary, restricted));
+        when(catalog.source(SOURCE, false)).thenReturn(source);
+        when(catalog.source(73L, false))
+                .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
+        when(permissions.has("query.ask")).thenReturn(true);
+        when(models.sourceAdmitted(SOURCE)).thenReturn(true);
+        when(models.sourceAdmitted(73L)).thenReturn(true);
+        var block = new QueryModels.SubmissionBlock(
+                ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "输出含义识别节点暂无可用模型");
+        when(models.readiness(true)).thenReturn(new QueryModels.Readiness(null, block));
+
+        var sources = service.sources();
+        assertThat(sources).extracting(item -> item.getAskBlockedCode())
+                .containsExactly(0, ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+        assertThat(sources.get(1).getAskBlockedReason()).contains("输出含义识别");
+        verify(models).readiness(true);
+
+        // 提交入口使用当前授权实际包含的规则，复用与来源列表一致的场景判断。
+        when(access.requireSource(USER, SOURCE)).thenReturn(restricted);
+        doThrow(new BizIllegalException(block.code(), block.reason())).when(models).requireReady(SOURCE, true);
+        assertThatThrownBy(() -> service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command))
+                .hasMessageContaining("输出含义识别");
+        verify(requests, never()).insert(any());
+    }
+
+    /**
+     * 问数详情显示有效失败类别，旧的通用失败码仍可回看。
+     */
+    @Test
+    void displaysSafeModelFailureDetails() {
+        when(row.state()).thenReturn("TECHNICAL_FAILURE");
+        when(row.failurePhase()).thenReturn("GENERATING");
+        when(row.failureCode()).thenReturn("MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED");
+
+        assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "调用限额");
+        assertThat(service.read(id).getFailureDetail()).contains("检查模型配置");
+        assertThat(service.read(id).getFailureDetail()).contains("格式不符合要求");
+        assertThat(service.read(id).getFailureDetail()).contains("未返回可用结果");
     }
 
     /**
@@ -421,11 +472,17 @@ class QueryServiceTest {
      * 必备模型不可用时拒绝入队，原命令的回执仍可以读取。
      */
     @Test
-    void checksIntentConfigurationOnlyForNewCommands() {
+    void checksRequiredModelsOnlyForNewCommands() {
         var input = new AskQueryDTO("72", "物流状态", null, null, null);
-        doThrow(BizIllegalException.state("问题理解模型暂不可用")).when(models).requireIntentReady(SOURCE);
+        doThrow(new BizIllegalException(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "SQL 生成节点暂无可用模型"))
+                .when(models).requireReady(SOURCE, false);
 
-        assertThatThrownBy(() -> service.ask(input, command)).hasMessage("问题理解模型暂不可用");
+        assertThatThrownBy(() -> service.ask(input, command))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 原命令未接收时返回具体配置原因。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+                    assertThat(error.getMessage()).contains("SQL 生成");
+                });
         verify(requests, never()).insert(any());
         verify(conversations, never()).insert(anyString(), anyLong(), anyLong(), anyString(), anyString());
 
