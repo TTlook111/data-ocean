@@ -16,14 +16,19 @@ public interface KnowledgeVersionService {
     MutationVO pause(long source, long id, String command, KnowledgeVersionPauseDTO input);
 
     /**
-     * 新问数及历史上下文只选择当前生效绑定。
+     * 新问数选择向量模型仍可调用的当前生效绑定。
      * 反馈回看会捕获旧绑定等业务拒绝并裁剪结果，拒绝仍向调用方抛出，不将外层事务标记为回滚。
      */
     Binding requireForQuery(long sourceId, long id);
 
     /**
+     * 历史问数口径只复用仍生效的知识及依赖，原模型的启停只影响新的向量调用。
+     */
+    Binding requireCurrentEvidenceForQuery(long sourceId, long id);
+
+    /**
      * 复核已冻结或已执行的确切绑定，兼容普通切版后仍有效的原知识组合。
-     * 调用方须先以本轮权威快照或真实执行记录证明绑定归属。
+     * 调用方须先以本轮权威快照或真实执行记录证明绑定归属。新向量调用另行核验模型启停。
      */
     Binding requirePinnedForQuery(long sourceId, long id);
 

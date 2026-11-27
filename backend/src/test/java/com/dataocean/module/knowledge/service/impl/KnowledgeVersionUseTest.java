@@ -67,7 +67,7 @@ class KnowledgeVersionUseTest {
     private final KnowledgeDocumentDependencyMapper dependencies = mock(KnowledgeDocumentDependencyMapper.class);
 
     /**
-     * 验证固定版本采用的模型仍启用。
+     * 验证新向量调用使用的模型仍启用。
      */
     private final ModelRegistry models = mock(ModelRegistry.class);
 
@@ -128,10 +128,11 @@ class KnowledgeVersionUseTest {
     void preservesTheFrozenBindingsAcrossACompatiblePublication() {
         assertThatThrownBy(() -> versions.requireForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
         assertThat(versions.requirePinnedForQuery(1L, 20L).id()).isEqualTo(20L);
-        verify(models).verifyActive(120L);
-        verify(models).verifyActive(130L);
+        verify(models, never()).verifyActive(120L);
+        verify(models, never()).verifyActive(130L);
         verify(models, never()).verifyActive(131L);
         assertThat(versions.requireForQuery(1L, 21L).id()).isEqualTo(21L);
+        verify(models).verifyActive(121L);
     }
 
     /**
@@ -156,19 +157,34 @@ class KnowledgeVersionUseTest {
     }
 
     /**
-     * 即使产物仍保留，撤权后不读取旧绑定，模型停用后不发起后续查询。
+     * 原轮次使用冻结的回执时，停用向量模型不影响已核实的知识绑定。
      */
     @Test
-    void keepsRevocationAndModelAvailabilityEffectiveForRetainedBindings() {
-        when(access.requireSource(7L, 1L))
-                .thenThrow(BizIllegalException.denied())
-                .thenReturn(null);
-        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
-        verify(mapper, never()).get(1L, 20L);
+    void retainsQueryEvidenceAfterEmbeddingIsDisabled() {
+        doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(120L);
         doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(130L);
-        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L))
+        doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(121L);
+
+        assertThat(versions.requirePinnedForQuery(1L, 20L).id()).isEqualTo(20L);
+        assertThat(versions.requireCurrentEvidenceForQuery(1L, 21L).id()).isEqualTo(21L);
+        assertThatThrownBy(() -> versions.requireCurrentEvidenceForQuery(1L, 20L))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> versions.requireForQuery(1L, 21L))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("模型已停用");
+    }
+
+    /**
+     * 即使产物仍保留，撤权后也不读取原轮次的固定绑定。
+     */
+    @Test
+    void keepsRevocationEffectiveForRetainedBindings() {
+        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
+        verify(mapper, never()).get(1L, 20L);
+        assertThatThrownBy(() -> versions.requireCurrentEvidenceForQuery(1L, 21L))
+                .isInstanceOf(BizIllegalException.class);
+        verify(mapper, never()).get(1L, 21L);
     }
 
     /**

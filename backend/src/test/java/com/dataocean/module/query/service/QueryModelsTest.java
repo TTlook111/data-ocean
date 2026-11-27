@@ -312,6 +312,25 @@ class QueryModelsTest {
     }
 
     /**
+     * 即使已冻结向量入口，没有回执的原轮次首次召回也须检查当前模型启停。
+     */
+    @Test
+    void disabledEmbeddingBlocksTheFirstCallFromAFrozenRun() {
+        var embedding = new RevisionReference("41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample");
+        var index = new Index<>("6", "7", "8", "digest", "fixture", List.of(), embedding);
+        when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
+        when(registry.invocation(41L, 10)).thenThrow(BizIllegalException.state("模型已停用"));
+        var models = client((request, bytes, execution) -> {
+            // 向量模型停用后，首次召回不能向 Python 发起调用。
+            throw new AssertionError("停用模型的首次调用未被阻断");
+        });
+
+        assertThatThrownBy(() -> models.retrieve(run, "库存", List.of(index), 10))
+                .isInstanceOfSatisfying(QueryFailure.class, failure ->
+                        assertThat(failure.diagnostic()).isEqualTo("MODEL_CONFIGURATION_UNAVAILABLE"));
+    }
+
+    /**
      * 停用后只读已登记的规划、复核和向量召回；暂时不可达能恢复同一回执。
      */
     @Test

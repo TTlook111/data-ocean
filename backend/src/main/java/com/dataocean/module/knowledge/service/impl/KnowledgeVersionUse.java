@@ -25,6 +25,7 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -134,13 +135,27 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
     }
 
     /**
-     * 新问数及重新引用对话上下文时，只核对当前生效的绑定。
+     * 新问数只选择当前生效且仍能发起向量调用的绑定。
      */
     @Override
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED, noRollbackFor = BizIllegalException.class)
     public Binding requireForQuery(long sourceId, long id) {
         requireQueryAccess(sourceId);
         return requireQueryableBinding(sourceId, id);
+    }
+
+    /**
+     * 重新核对历史对话使用的当前证据，并沿用该版本实际生效的依赖。
+     */
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED, noRollbackFor = BizIllegalException.class)
+    public Binding requireCurrentEvidenceForQuery(long sourceId, long id) {
+        requireQueryAccess(sourceId);
+        var source = catalog.source(sourceId, false);
+        var binding = usableCurrent(sourceId, id);
+        requireOwnBasis(source, binding);
+        requireDependencies(binding, dependency -> requireOwnBasis(source, dependency));
+        return binding;
     }
 
     /**
@@ -191,12 +206,20 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
      */
     Binding requireQueryableBinding(long sourceId, long id) {
         var source = catalog.source(sourceId, false);
+        var binding = usableCurrent(sourceId, id);
+        requireBasis(source, binding);
+        return binding;
+    }
+
+    /**
+     * 普通问数和历史证据只使用当前生效且没有暂停的版本。
+     */
+    private Binding usableCurrent(long sourceId, long id) {
         var binding = current(sourceId, id);
         if (isPaused(binding.scopeId())) {
-            // 普通问数没有隔离恢复验证资格。
+            // 暂停时原快照仍保留，当前问数不得使用。
             throw BizIllegalException.state("受影响的正式知识已暂停使用");
         }
-        requireBasis(source, binding);
         return binding;
     }
 
@@ -265,25 +288,40 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
      */
     @Override
     public void requireBasis(Source source, Binding binding) {
-        requireOwnBasis(source, binding);
+        requireEmbeddingBasis(source, binding);
         requireDependencies(source, binding);
     }
 
     /**
-     * 从问数和恢复验证共用的绑定核对保护所需文档。
+     * 检查需要执行向量检索或恢复验证的正式依赖。
      */
     public void requireDependencies(Source source, Binding binding) {
+        requireDependencies(binding, dependency -> requireEmbeddingBasis(source, dependency));
+    }
+
+    /**
+     * 当前依赖共用同组生效版本和暂停检查，具体校验由实际用途决定。
+     */
+    private void requireDependencies(Binding binding, Consumer<Binding> verifyBasis) {
         links.verifyPinned(binding, dependency -> {
-            // 只有同组实际在用且当前可使用的依赖才能进入运行。
+            // 暂停的必要引用不能用于继续问数或验证。
             if (isPaused(dependency.scopeId())) {
                 throw BizIllegalException.state("必要引用的正式知识已暂停");
             }
-            requireOwnBasis(source, dependency);
+            verifyBasis.accept(dependency);
         });
     }
 
     /**
-     * 复核这一固定版本的模型和治理事实。
+     * 新向量检索及恢复验证需要当前模型仍能外发。
+     */
+    private void requireEmbeddingBasis(Source source, Binding binding) {
+        requireOwnBasis(source, binding);
+        models.verifyActive(binding.embeddingRevisionId());
+    }
+
+    /**
+     * 回读和继续处理已有证据仍要复核当前来源、治理和回退状态。
      */
     private void requireOwnBasis(Source source, Binding binding) {
         if (batches.rollbackPending(binding.scopeId())) {
@@ -291,7 +329,6 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
             throw BizIllegalException.state("当前来源不可用或治理范围尚未核实");
         }
         requireSourceBasis(source);
-        models.verifyActive(binding.embeddingRevisionId());
         requireGovernanceBasis(source, binding);
     }
 
