@@ -1,6 +1,5 @@
 package com.dataocean.module.query.service;
 
-import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
@@ -317,14 +316,14 @@ public final class QueryProtocol {
     public record Fragment(int ordinal, String digest) {}
 
     /** 发布候选和向量模型身份必须与命中代次一致。 */
-    public record Index(
+    public record Index<M>(
             String binding,
             String candidate,
             String revision,
             String fingerprint,
             String collection,
             List<Fragment> fragments,
-            ModelInvocation embedding) {}
+            M embedding) {}
 
     /** 索引只回已核验的编号及摘要。 */
     public record Hit(String binding, int ordinal, String digest) {}

@@ -15,6 +15,7 @@ public interface QueryRequestMapper {
     /**
      * 权威请求记录，正文和安全检查只在对应任务内部消费。
      *
+     * @param sourceSession 派发前已核对的源实例和原会话身份，旧轮次可能没有登记
      * @param failureGapKey 已核实知识缺口的受控指纹，供可靠入队复用开放事项
      */
     record Request(
@@ -54,9 +55,14 @@ public interface QueryRequestMapper {
             String failureRuleSignature,
             String failureGapKey,
             String failureEventId,
-            String recheckOriginId) {}
+            String recheckOriginId,
+            String sourceSession) {}
 
-    /** 写回执行许可时固定的已校验输入。 */
+    /**
+     * 写回执行许可时固定的已校验输入。
+     *
+     * @param sourceSession 源实例与会话的核实标识，与执行编号同一条语句登记
+     */
     record Permit(
             String id,
             int run,
@@ -65,7 +71,8 @@ public interface QueryRequestMapper {
             String signature,
             String reasoning,
             byte[] fingerprint,
-            String usageRefs) {}
+            String usageRefs,
+            String sourceSession) {}
 
     /** 轮次与其初次请求的关系。 */
     record Input(
@@ -247,7 +254,7 @@ public interface QueryRequestMapper {
             """
             UPDATE qry_request SET state='EXECUTING',execution_state='RUNNING',execution_id=#{execution},
                 binding_id=#{binding},rule_signature=#{signature},reasoning=#{reasoning},
-                execution_fingerprint=#{fingerprint},usage_refs=#{usageRefs},
+                execution_fingerprint=#{fingerprint},usage_refs=#{usageRefs},source_session=#{sourceSession},
             updated_at=UTC_TIMESTAMP(3),executed_at=UTC_TIMESTAMP(3)
             WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
               AND state='CHECKING' AND execution_id IS NULL AND cancel_requested=FALSE
@@ -255,16 +262,15 @@ public interface QueryRequestMapper {
     int permit(Permit input);
 
     /**
-     * 完整捕获原执行的结果，旧代次和不同执行编号不能写回。
+     * 只接受原执行的第一份完整结果，交付仍受当前代次限制。
      */
     @Update(
             """
             UPDATE qry_request SET state='FINALIZING',execution_state='SUCCEEDED',result=#{data},
                 updated_at=UTC_TIMESTAMP(3)
-            WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
-              AND state='EXECUTING' AND execution_id=#{execution}
+            WHERE id=#{id} AND execution_id=#{execution} AND state='EXECUTING' AND result IS NULL
             """)
-    int capture(String id, int run, String execution, String data);
+    int capture(String id, String execution, String data);
 
     /**
      * 回读同一轮次真正登记的源执行及已捕获结果。
@@ -283,6 +289,32 @@ public interface QueryRequestMapper {
               AND lease_until>UTC_TIMESTAMP(3)
             """)
     int verifyExecution(String id, int run, String execution);
+
+    /**
+     * 暂不可回读原模型节点时释放工作者，数据库时钟控制下一次领取。
+     */
+    @Update(
+            """
+            UPDATE qry_request SET lease_until=UTC_TIMESTAMP(3)+INTERVAL 3 SECOND
+            WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
+              AND state IN ('RETRIEVING','GENERATING','CHECKING')
+            """)
+    int deferReceipt(String id, int run);
+
+    /**
+     * 源会话确已消失且仍未捕获结果，原子结算并释放等价执行占位。
+     */
+    @Update(
+            """
+            UPDATE qry_request SET failure_phase=IF(cancel_requested,NULL,state),
+                failure_code=IF(cancel_requested,NULL,'SOURCE_RESULT_NOT_RECOVERED'),
+                failure_rule_signature=IF(cancel_requested,NULL,rule_signature),
+                state=IF(cancel_requested,'USER_CANCELLED','TECHNICAL_FAILURE'),
+                execution_state='ENDED',lease_until=NULL,updated_at=UTC_TIMESTAMP(3)
+            WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
+              AND execution_id=#{execution} AND state='EXECUTING' AND result IS NULL
+            """)
+    int finishMissing(String id, int run, String execution);
 
     /**
      * 原子保存重新授权后的交付时间和状态，说明额度仅用于说明。
@@ -319,22 +351,33 @@ public interface QueryRequestMapper {
             """)
     int cancel(String id);
 
+    /**
+     * 普通业务判断使用当前台账阶段。
+     */
+    default int stop(String id, int run, String state, String execution, String diagnostic, String signature, String gapKey) {
+        return stopAtPhase(id, run, state, execution, diagnostic, signature, gapKey, null);
+    }
+
     /** 精确记录请求终态和 SQL 的独立结果。 */
     @Update(
             """
             UPDATE qry_request SET
-            failure_phase=CASE WHEN NOT cancel_requested AND #{diagnostic} IS NOT NULL THEN state ELSE NULL END,
+            failure_phase=CASE WHEN NOT cancel_requested AND #{diagnostic} IS NOT NULL
+                THEN COALESCE(#{phase},state) ELSE NULL END,
             failure_code=CASE WHEN NOT cancel_requested THEN #{diagnostic} ELSE NULL END,
             failure_rule_signature=CASE WHEN NOT cancel_requested AND #{diagnostic} IS NOT NULL
                 THEN COALESCE(rule_signature,#{signature}) ELSE NULL END,
             failure_gap_key=CASE WHEN NOT cancel_requested AND #{state}='KNOWLEDGE_INSUFFICIENT'
                 THEN #{gapKey} ELSE NULL END,
+            result=IF(cancel_requested OR #{state} IN ('USER_CANCELLED','PERMISSION_DENIED'),NULL,result),
             state=CASE WHEN cancel_requested THEN 'USER_CANCELLED' ELSE #{state} END,
-            execution_state=#{execution},result=NULL,lease_until=NULL,updated_at=UTC_TIMESTAMP(3)
+            execution_state=IF(execution_state='SUCCEEDED',execution_state,#{execution}),
+            lease_until=NULL,updated_at=UTC_TIMESTAMP(3)
             WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
               AND state IN ('RETRIEVING','GENERATING','CHECKING','EXECUTING','FINALIZING')
             """)
-    int stop(String id, int run, String state, String execution, String diagnostic, String signature, String gapKey);
+    int stopAtPhase(String id, int run, String state, String execution, String diagnostic,
+            String signature, String gapKey, String phase);
 
     /**
      * 回收过期澄清及无法接管的旧格式轮次，当前代次由工作者核实。

@@ -18,14 +18,17 @@ public interface QueryAiStepMapper {
     int issue(String id, int run, String step);
 
     /**
-     * 在原节点登记后的核实窗口内允许继续读取回执。
+     * 当前有效代次只能回读平台已登记的步骤，包括尚未收到 Python 首发回包的步骤。
      */
     @Select(
             """
-            SELECT EXISTS(SELECT 1 FROM qry_ai_step WHERE request_id=#{id} AND step=#{step}
-              AND created_at>UTC_TIMESTAMP(3)-INTERVAL 65 SECOND)
+            SELECT EXISTS(
+                SELECT 1 FROM qry_request r JOIN qry_ai_step s ON s.request_id=r.id
+                WHERE r.id=#{id} AND r.run_version=#{run} AND s.step=#{step}
+                  AND r.lease_until>UTC_TIMESTAMP(3) AND r.cancel_requested=FALSE
+            )
             """)
-    boolean canVerify(String id, String step);
+    boolean canLookup(String id, int run, String step);
 
     /** 解释执行许可只对应已领取的一次有限解释修订。 */
     @Insert(
@@ -35,4 +38,17 @@ public interface QueryAiStepMapper {
               AND status='GENERATING' AND lease_until>UTC_TIMESTAMP(3)
             """)
     int issueExplanation(String id, int revision, String step);
+
+    /**
+     * 解释修订仍被有效领取且步骤已登记时，才允许核实原回执。
+     */
+    @Select(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM qry_explanation e JOIN qry_ai_step s ON s.request_id=e.request_id
+                WHERE e.request_id=#{id} AND e.revision=#{revision} AND s.step=#{step}
+                  AND e.status='GENERATING' AND e.lease_until>UTC_TIMESTAMP(3)
+            )
+            """)
+    boolean canLookupExplanation(String id, int revision, String step);
 }

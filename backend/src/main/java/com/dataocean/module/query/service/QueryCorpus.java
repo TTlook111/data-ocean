@@ -19,6 +19,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.model.service.ModelRegistry;
+import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO.ConfirmedMetricRules;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO.Metric;
@@ -70,7 +71,7 @@ public class QueryCorpus {
     private final GovernanceCatalog catalog;
     /** 现行治理定义与确切修订。 */
     private final GovernanceKnowledgeService governance;
-    /** 已启用的固定 Embedding 配置。 */
+    /** 固定向量模型修订的回读标识。 */
     private final ModelRegistry models;
     /** 已持久化的治理证据。 */
     private final JsonCodec json;
@@ -95,8 +96,8 @@ public class QueryCorpus {
     }
 
     /** 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。 */
-    public List<Index> indexes(long source, List<Long> frozen, int remaining) {
-        var allowed = new ArrayList<Index>();
+    public List<Index<RevisionReference>> indexes(long source, List<Long> frozen) {
+        var allowed = new ArrayList<Index<RevisionReference>>();
         for (var id : frozen) {
             var binding = versions.requirePinnedForQuery(source, id);
             var candidate = candidates.selectById(binding.candidateId());
@@ -105,7 +106,7 @@ public class QueryCorpus {
                 // 正式索引必须保留确切候选身份。
                 throw QueryFailure.technical();
             }
-            allowed.add(new Index(
+            allowed.add(new Index<>(
                     Ids.text(binding.id()),
                     Ids.text(binding.candidateId()),
                     Ids.text(binding.documentRevisionId()),
@@ -114,7 +115,7 @@ public class QueryCorpus {
                     chunks.stream()
                             .map(chunk -> new Fragment(chunk.ordinal(), chunk.digest()))
                             .toList(),
-                    models.invocation(binding.embeddingRevisionId(), Math.min(16, remaining))));
+                    models.revisionReference(binding.embeddingRevisionId())));
         }
         return allowed;
     }

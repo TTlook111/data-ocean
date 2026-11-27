@@ -507,6 +507,27 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
         asyncio.run(api.explain_result(job))
 
 
+def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup():
+    """
+    向量召回和规划回读的指纹保留实际输入与修订，同时省去秘密和超时。
+    """
+    planning = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "能耗"}
+    recall = {"question": "能耗", "indexes": [index()], "remainingSeconds": 10}
+
+    for job, payload, location in (
+        (api.ModelJob, planning, planning["model"]),
+        (api.Retrieval, recall, recall["indexes"][0]["embedding"]),
+    ):
+        # 先按旧请求完整的模型配置计算指纹，再移除运行字段回读原输入。
+        original = stable(jsonable_encoder(job.model_validate(payload)))
+        location.pop("apiKey")
+        location.pop("timeoutSeconds")
+        restored = stable(jsonable_encoder(job.model_validate(payload)))
+        assert restored == original
+        location["revisionId"] = "99"
+        assert stable(jsonable_encoder(job.model_validate(payload))) != original
+
+
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
     """不同索引使用自己的模型修订和向量，不能跨代次互换。"""
     embed = AsyncMock(side_effect=[[[0.11]], [[0.22]]])

@@ -452,8 +452,12 @@ public class QueryService {
                 switch (Objects.toString(row.failureCode(), "")) {
                     case "SOURCE_CONNECTION_UNAVAILABLE" -> "连接数据源时出错，查询未发出。";
                     case "SOURCE_EXECUTION_UNCERTAIN" -> "无法确认原查询的执行结果。";
+                    case "SOURCE_RESULT_NOT_RECOVERED" -> "原查询已结束，结果未取回。";
+                    case "QUERY_RESULT_EXPIRED" -> "原查询结果已超过保留期限。";
                     case "QUERY_STEP_TIMEOUT" -> "此步骤的服务调用超时，未取得可用结果。";
                     case "QUERY_STEP_UNCONFIRMED" -> "无法核实此步骤的执行结果，也没有可用的恢复记录。";
+                    case "QUERY_STEP_UNRECOVERABLE" -> "原步骤已结束，未取得可恢复的结果。";
+                    case "QUERY_STEP_INPUT_CHANGED" -> "此步骤的原输入与回读请求不一致。";
                     case "QUERY_STEP_FAILED" -> "此步骤的服务未返回可用结果。";
                     case "QUERY_LEASE_EXPIRED" -> "执行中断，无法恢复。";
                     default -> "此步骤出错，无法继续。";

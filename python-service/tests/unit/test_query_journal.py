@@ -75,7 +75,12 @@ def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
         """首次失败落盘后再次读取，调用次数必须保持不变。"""
         with pytest.raises(HTTPException) as missing:
             await journal.journal(envelope(request_id, "semantic", True), {}, failure)
-        assert missing.value.detail == "QUERY_STEP_OUTCOME_UNKNOWN"
+        assert missing.value.status_code == 410
+        assert missing.value.detail == "QUERY_STEP_UNRECOVERABLE"
+        with pytest.raises(HTTPException) as late:
+            # 未发起即被核实的同一阶段也不能接受迟到的首发。
+            await journal.journal(envelope(request_id, "semantic"), {}, failure)
+        assert late.value.detail == "QUERY_STEP_UNRECOVERABLE"
         for lookup in (False, True):
             # 第二次只回放已经确认的失败类型。
             with pytest.raises(HTTPException) as failed:
@@ -201,3 +206,45 @@ def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPa
         )
 
     asyncio.run(run())
+
+
+def test_lookup_resumes_after_redis_is_reachable_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    回执已保存在实际 Redis，连接故障和恢复均沿用同一请求与节点。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        # 集成场景需要可用的隔离命名空间及 Redis 检查点模块。
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", "dataocean:query-review-test")
+    request_id = str(uuid4())
+    calls = 0
+
+    async def invoke() -> str:
+        """
+        只允许原始节点执行一次。
+        """
+        nonlocal calls
+        calls += 1
+        return "original"
+
+    async def run() -> None:
+        """
+        在同一轮注入连接失败，恢复后必须读到已经保存的成功回执。
+        """
+        monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+        payload = {"model": {"revisionId": "42"}, "question": "库存"}
+        assert await journal.journal(envelope(request_id, "plan"), payload, invoke) == "original"
+        monkeypatch.setenv("AI_CHECKPOINT_URL", "redis://127.0.0.1:1")
+        with pytest.raises(HTTPException) as unavailable:
+            # 此时没有可核实的结束证据。
+            await journal.journal(envelope(request_id, "plan", True), payload, invoke)
+        assert (unavailable.value.status_code, unavailable.value.detail) == (
+            503, "QUERY_CHECKPOINT_UNAVAILABLE"
+        )
+        monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+        restored = await journal.journal(envelope(request_id, "plan", True), payload, invoke)
+        assert restored == "original"
+
+    asyncio.run(run())
+    assert calls == 1

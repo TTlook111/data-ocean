@@ -147,14 +147,14 @@ class QueryCorpusTest {
         var candidate = new KnowledgeReleaseCandidatePO();
         candidate.setFingerprint("frozen-fingerprint");
         when(candidates.selectById(60L)).thenReturn(candidate);
-        var index = corpus.indexes(SOURCE, List.of(BINDING), 20).get(0);
+        var index = corpus.indexes(SOURCE, List.of(BINDING)).get(0);
         assertThat(index.collection()).isEqualTo("fixture-index");
         assertThat(index.fingerprint()).isEqualTo("frozen-fingerprint");
         assertThat(index.fragments()).extracting(item -> item.digest()).containsExactly("b", "a");
-        verify(models).invocation(33L, 16);
+        verify(models).revisionReference(33L);
 
         when(candidates.selectById(60L)).thenReturn(null);
-        assertThatThrownBy(() -> corpus.indexes(SOURCE, List.of(BINDING), 20))
+        assertThatThrownBy(() -> corpus.indexes(SOURCE, List.of(BINDING)))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
 

@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from redisvl.exceptions import RedisSearchError
 
 from dataocean_ai.adapters.chat import ModelFailure
 
@@ -130,7 +131,6 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 ttl={"default_ttl": 1440, "refresh_on_read": False},
             ) as saver,
         ):
-            await saver.asetup()
             graph = build(saver)
             snapshot = await graph.aget_state(options)
             saved = snapshot.values.get("receipts", {}).get(step)
@@ -138,26 +138,35 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 logger.info("问数恢复已确认节点，request=%s，step=%s", query_id, step)
                 return receipt(saved, digest)
 
-            if lookup or not await client.set(claim, digest, nx=True, ex=86400):
-                # 外发记录或旧进程可能仍在结束，只等已登记回执。
-                for _ in range(12):
-                    fingerprint = await client.get(claim)
-                    if fingerprint is None:
-                        break
-                    if fingerprint.decode() != digest:
-                        raise HTTPException(status_code=409, detail="QUERY_STEP_CONFLICT")
-                    await asyncio.sleep(0.35)
-                    snapshot = await graph.aget_state(options)
-                    saved = snapshot.values.get("receipts", {}).get(step)
-                    if saved is not None:
-                        return receipt(saved, digest)
-                if await client.exists(active):
-                    # 活动标记尚在时，继续等待同一节点提交回执。
+            # 原调用的指纹和活动身份同时登记，回读不会误判正在启动的节点。
+            issued = not lookup and await client.eval(
+                """
+                if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+                redis.call('SET', KEYS[1], ARGV[1], 'EX', 86400)
+                redis.call('SET', KEYS[2], '1', 'EX', 90)
+                return 1
+                """,
+                2, claim, active, digest,
+            )
+            if not issued:
+                # 原调用尚未登记时固定本次回读身份，迟到的首发不能再取执行资格。
+                await client.set(claim, digest, nx=True, ex=86400)
+                fingerprint, running = await client.mget(claim, active)
+                if fingerprint is None:
+                    # 核对中记录再次不可用，由原轮次稍后重试。
+                    raise HTTPException(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
+                if fingerprint.decode() != digest:
+                    raise HTTPException(status_code=409, detail="QUERY_STEP_CONFLICT")
+                if running is not None:
+                    # 尽快交还 Java 工作线程，原节点独立提交回执。
                     raise HTTPException(status_code=425, detail="QUERY_STEP_RUNNING")
-                raise HTTPException(status_code=409, detail="QUERY_STEP_OUTCOME_UNKNOWN")
+                snapshot = await graph.aget_state(options)
+                saved = snapshot.values.get("receipts", {}).get(step)
+                if saved is not None:
+                    # 活动身份消失后再次读回，覆盖核对期间提交的回执。
+                    return receipt(saved, digest)
+                raise HTTPException(status_code=410, detail="QUERY_STEP_UNRECOVERABLE")
 
-            # 已登记动作独立执行，短期活动标记用于区分断连和真实失联。
-            await client.set(active, "1", ex=60)
             try:
                 response = await invoke_step(invoke, digest)
                 # 多个解释修订可能前后交叉返回。读取最新线程状态和写入在同一短锁内。
@@ -176,6 +185,6 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
             finally:
                 # 回执先落盘，完成或退出后清除活动事实。
                 await client.delete(active)
-    except (RedisError, OSError, TimeoutError):
+    except (RedisError, RedisSearchError, OSError, TimeoutError):
         # 存储不可用时不在内存中代替已有的持久检查点。
         raise HTTPException(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE") from None
