@@ -62,6 +62,31 @@ router = APIRouter(
 )
 
 
+class RevisionReference(BaseModel):
+    """
+    回读使用原调用指纹所需的固定模型配置，无需模型凭据。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原轮次使用的不可变模型修订。
+    revision_id: Identity = Field(alias="revisionId")
+    # 子类按节点限定可用协议。
+    protocol: str
+    # 原调用地址仅用于匹配指纹。
+    endpoint: str
+    # 原调用的服务端模型名称。
+    model_name: str = Field(alias="modelName")
+
+
+class EmbeddingRevisionReference(RevisionReference):
+    """
+    向量召回按原索引配置核验对应的模型修订。
+    """
+
+    # 向量召回只接受已实现的 Embedding 协议。
+    protocol: Literal["OPENAI_EMBEDDINGS"]
+
+
 class Index(BaseModel):
     """只接受 Java 已核验的正式索引身份和固定片段列表。"""
 
@@ -72,7 +97,7 @@ class Index(BaseModel):
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     collection: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{1,95}$")
     fragments: list[Verified] = Field(min_length=1, max_length=12)
-    embedding: ModelConfiguration = Field(repr=False)
+    embedding: ModelConfiguration | EmbeddingRevisionReference = Field(repr=False)
 
 
 class Retrieval(BaseModel):
@@ -153,7 +178,12 @@ async def recall(job: Retrieval) -> list[Hit]:
     try:
         with tracing_context(enabled=False):
             async with asyncio.timeout(min(19, job.remainingSeconds)):
-                models = {index.embedding.revision_id: index.embedding for index in job.indexes}
+                models = {}
+                for index in job.indexes:
+                    # 只有初次调用可以使用模型配置发起向量化。
+                    if not isinstance(index.embedding, ModelConfiguration):
+                        raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
+                    models[index.embedding.revision_id] = index.embedding
                 embedding_tasks = [
                     asyncio.create_task(embed(model, [job.question])) for model in models.values()
                 ]
@@ -236,21 +266,16 @@ class Check(BaseModel):
     decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
 
 
-class ContextRevisionReference(BaseModel):
-    """原调用指纹所需的不可变配置字段，回读时无需模型凭据。"""
+class ContextRevisionReference(RevisionReference):
+    """
+    问数上下文、规划及复核节点按固定生成模型修订回查。
+    """
 
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    # 原轮次已冻结的模型修订。
-    revision_id: Identity = Field(alias="revisionId")
-    # 仅接受问数上下文节点支持的生成协议。
+    # 仅接受问数生成模型支持的协议。
     protocol: Literal["OPENAI_CHAT_COMPLETIONS", "ANTHROPIC_MESSAGES"]
-    # 原调用基址仅用于匹配指纹。
-    endpoint: str
-    # 原调用的服务端模型名称。
-    model_name: str = Field(alias="modelName")
 
 
-class RerankRevisionReference(ContextRevisionReference):
+class RerankRevisionReference(RevisionReference):
     """
     重排回执核对原修订，不需要凭据。
     """
@@ -729,7 +754,8 @@ class ModelJob(BaseModel):
     """外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。"""
 
     model_config = ConfigDict(hide_input_in_errors=True)
-    model: ChatConfiguration = Field(repr=False)
+    # 回读与首发使用相同的模型身份，只有首发提供凭据。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
     question: str = Field(min_length=1, max_length=1210, repr=False)
     evidence: list[dict] = Field(default_factory=list, max_length=8, repr=False)
     rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
@@ -894,6 +920,9 @@ async def model(
 
 async def decide(step: str, job: ModelJob) -> Plan | Check:
     """节点独立调用对应固定配置，并仅输出结构化结果。"""
+    if not isinstance(job.model, ChatConfiguration):
+        # 回读标识无法发起规划或复核外发。
+        raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
     planning = step in {"plan", "repair-parameter"}
     schema = Plan if planning else Check
     system = PLAN_PROMPT if planning else CHECK_PROMPTS[step]

@@ -2,7 +2,11 @@ package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,12 +18,14 @@ import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.service.QueryModels.Run;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
+import com.dataocean.module.query.service.QueryProtocol.Index;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
@@ -29,7 +35,6 @@ import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
 /**
  * 通过真实 RestClient 协议核对数据源准入、节点身份、恢复手势和错误分类。
@@ -71,6 +76,9 @@ class QueryModelsTest {
         when(registry.requireBinding("sql-generate")).thenReturn(9L);
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         when(steps.issueExplanation("query-a", 2, "explanation-2")).thenReturn(1);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "repair-parameter-clarified")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
         models.requireScope(10);
         models.requireExplanationScope(10);
         assertThatThrownBy(() -> models.requireScope(12))
@@ -100,6 +108,43 @@ class QueryModelsTest {
     }
 
     /**
+     * 旧代次失去租约时不能对尚未登记的步骤回读，新代次仍可正常首发。
+     */
+    @Test
+    void expiredGenerationCannotReserveAnUnissuedStepInRedis() {
+        var owner = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 4, "retrieve")).thenReturn(1);
+        var calls = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // Redis 回读可能占位，因此只允许拿到登记资格的代次发出请求。
+            calls.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            return response(HttpStatus.OK, "[]");
+        });
+
+        assertThatThrownBy(() -> models.retrieve(run, "净能耗", List.of(), 10))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        assertThat(models.retrieve(owner, "净能耗", List.of(), 10)).isEmpty();
+        assertThat(calls).containsExactly("false");
+    }
+
+    /**
+     * 解释修订失去租约时也不能新建 Redis 回读身份。
+     */
+    @Test
+    void expiredExplanationDoesNotReserveAReceipt() {
+        var models = client((request, bytes, execution) -> {
+            // 失去资格的解释不能访问 Python。
+            throw new AssertionError("无权回读解释修订");
+        });
+
+        assertThatThrownBy(() -> models.explain("query-a", 2, 31L, 8, "末轮范围", List.of("妥投量为 4 件。")))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        verify(registry, never()).invocation(anyLong(), anyInt());
+    }
+
+    /**
      * 问题理解以独立的阶段和模型修订派发，恢复时读取原回执。
      */
     @Test
@@ -112,6 +157,7 @@ class QueryModelsTest {
                 .thenReturn(
                         new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample"));
         when(steps.issue("query-a", 3, "intent")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "intent")).thenReturn(true);
         var seen = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
             assertThat(request.getURI().getPath()).endsWith("/intent");
@@ -148,6 +194,8 @@ class QueryModelsTest {
         when(registry.revisionReference(31L))
                 .thenReturn(new RevisionReference("31", "COHERE_RERANK", "https://provider.invalid", "sample"));
         when(steps.issue("query-a", 3, "rag-rerank")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "rag-rerank")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "supplement-scope")).thenReturn(true);
         var seen = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
             // 验证真实内部请求使用独立的步骤标识和正确的回读标志。
@@ -224,7 +272,6 @@ class QueryModelsTest {
         assertThat(models.retrieve(run, "妥投量", List.of(), 9)).isEmpty();
         assertThat(calls).containsExactly("false", "true");
 
-        when(steps.canVerify("query-a", "retrieve")).thenReturn(true);
         var interrupted = client((request, bytes, execution) -> {
             throw new ResourceAccessException("offline");
         });
@@ -232,6 +279,7 @@ class QueryModelsTest {
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(0);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
         assertThatThrownBy(() -> interrupted.retrieve(run, "妥投量", List.of(), 9))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
@@ -242,8 +290,8 @@ class QueryModelsTest {
      */
     @Test
     void resumesWithLateReceiptWithoutResendingModelWork() {
+        when(steps.canLookup("query-a", 4, "retrieve")).thenReturn(true);
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
-        when(steps.canVerify("query-a", "retrieve")).thenReturn(true);
         var calls = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
             // 同一个节点的首次回查发现仍在运行，接管后取得迟到回执。
@@ -263,10 +311,68 @@ class QueryModelsTest {
         assertThat(calls).containsExactly("false", "true", "true");
     }
 
+    /**
+     * 停用后只读已登记的规划、复核和向量召回；暂时不可达能恢复同一回执。
+     */
+    @Test
+    void disabledModelsStillReadRegisteredReceiptsAfterConnectionFailure() {
+        when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
+        var chat = new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample");
+        var embedding = new RevisionReference("41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample");
+        when(registry.revisionReference(31L)).thenReturn(chat);
+        when(registry.invocation(eq(31L), anyInt())).thenThrow(new IllegalStateException("模型已停用"));
+        when(registry.invocation(eq(41L), anyInt())).thenThrow(new IllegalStateException("模型已停用"));
+        var index = new Index<>("6", "7", "8", "digest", "fixture", List.of(), embedding);
+        var offline = new AtomicBoolean(true);
+        var models = client((request, bytes, execution) -> {
+            // 恢复不能读取凭据、授权新外发或改变实际业务输入。
+            assertThat(request.getHeaders().getFirst("X-Query-Lookup")).isEqualTo("true");
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).doesNotContain("apiKey", "timeoutSeconds");
+            if (offline.get()) {
+                // 持久回执当前不可达，轮次应保留为待核实。
+                return response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_UNAVAILABLE\"}");
+            }
+            return switch (request.getHeaders().getFirst("X-Query-Step")) {
+                case "plan" -> response(HttpStatus.OK, "{\"decision\":\"READY\"}");
+                case "semantic" -> response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
+                default -> response(HttpStatus.OK, "[]");
+            };
+        });
+
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        offline.set(false);
+        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision()).isEqualTo("READY");
+        assertThat(models.check(run, "semantic", 31, 10, "库存", List.of(), List.of(), null, memory))
+                .isEqualTo("ALLOW");
+        assertThat(models.retrieve(run, "库存", List.of(index), 10)).isEmpty();
+        verify(registry, never()).invocation(anyLong(), anyInt());
+    }
+
+    /**
+     * 只有执行端确认无恢复结果才关闭轮次，并携带真正失败的阶段。
+     */
+    @Test
+    void endsAtOriginalPhaseOnlyAfterConfirmedUnrecoverableReceipt() {
+        when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
+        var models = client((request, bytes, execution) ->
+                response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> {
+                    // 台账使用原规划阶段而不是接管前推进到的阶段。
+                    assertThat(failure.phase()).isEqualTo("GENERATING");
+                    assertThat(failure.diagnostic()).isEqualTo("QUERY_STEP_UNRECOVERABLE");
+                });
+    }
+
     /** 摘要节点的澄清回读保持同一阶段，并只携带固定修订标识。 */
     @Test
     void summaryUsesItsOwnStepAndOmitsCredentialsOnLookup() {
         when(steps.issue("query-a", 3, "history-summary")).thenReturn(1).thenReturn(0);
+        when(steps.canLookup("query-a", 3, "history-summary")).thenReturn(true);
         when(registry.revisionReference(31L))
                 .thenReturn(
                         new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample"));
@@ -324,10 +430,6 @@ class QueryModelsTest {
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
         List<ClientHttpRequestInterceptor> failures = List.of(
                 (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}"),
-                (request, bytes, execution) -> response(HttpStatus.OK, ""),
-                (request, bytes, execution) -> {
-                    throw new RestClientException("invalid transport");
-                },
                 (request, bytes, execution) -> {
                     if ("false".equals(request.getHeaders().getFirst("X-Query-Lookup"))) {
                         throw new ResourceAccessException("lost reply");

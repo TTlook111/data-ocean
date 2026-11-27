@@ -15,6 +15,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -31,6 +32,7 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
@@ -83,6 +85,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -96,6 +99,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -343,7 +347,7 @@ class QueryServiceTest {
         when(requests.permit(any())).thenReturn(1);
         doAnswer(call -> {
                     // 许可后先核对仍有效的运行，再模拟查询返回之前撤权。
-                    call.<Runnable>getArgument(3).run();
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
                     worker.observe();
                     verify(jdbc, never()).cancel(call.getArgument(1));
                     when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
@@ -356,7 +360,7 @@ class QueryServiceTest {
         worker.work();
 
         verify(jdbc).cancel(anyString());
-        verify(requests, never()).capture(eq(id), anyInt(), anyString(), anyString());
+        verify(requests, never()).capture(eq(id), anyString(), anyString());
         worker.observe();
         verify(jdbc).cancel(anyString());
     }
@@ -530,7 +534,7 @@ class QueryServiceTest {
 
         verify(requests)
                 .stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature, null);
-        verify(requests, never()).capture(anyString(), anyInt(), anyString(), anyString());
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
         verify(explanations, never()).initial(any());
     }
@@ -548,7 +552,7 @@ class QueryServiceTest {
         delivered(captured);
         when(captured.state()).thenReturn("FINALIZING");
         when(requests.permit(any())).thenReturn(1);
-        when(requests.capture(eq(id), eq(2), anyString(), anyString())).thenAnswer(call -> {
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 模拟 JDBC 返回后写入的实际快照和可交付状态。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -1103,13 +1107,13 @@ class QueryServiceTest {
         when(requests.permit(any())).thenReturn(1);
         doAnswer(call -> {
                     // 通过实际执行许可回调后返回合成行。
-                    call.<Runnable>getArgument(3).run();
-                    call.<Consumer<QueryDataVO>>getArgument(4).accept(data);
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
                     return null;
                 })
                 .when(jdbc)
                 .execute(eq(source), anyString(), any(), any(), any());
-        when(requests.capture(eq(id), eq(2), anyString(), anyString())).thenAnswer(call -> {
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 用已捕获状态完成工作者的交付路径。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -1904,13 +1908,13 @@ class QueryServiceTest {
         when(requests.permit(any())).thenReturn(1);
         doAnswer(call -> {
                     // 走真实许可回调，返回合成业务行。
-                    call.<Runnable>getArgument(3).run();
-                    call.<Consumer<QueryDataVO>>getArgument(4).accept(data);
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
                     return null;
                 })
                 .when(jdbc)
                 .execute(eq(source), anyString(), any(), any(), any());
-        when(requests.capture(eq(id), eq(2), anyString(), anyString())).thenAnswer(call -> {
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 按已捕获状态校验最终交付。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -2196,15 +2200,19 @@ class QueryServiceTest {
     void keepsRecoveryAndSourceFailureBoundaries(String mode) throws SQLException {
         ready();
         switch (mode) {
-            case "sql" -> {
-                when(row.executionId()).thenReturn("known");
-                doThrow(new SQLException("lost")).when(jdbc).execute(any(), anyString(), any(), any(), any());
-            }
+            case "sql" -> doAnswer(call -> {
+                        // 真正派发后丢失 JDBC 响应，台账已经保留执行编号。
+                        when(row.state()).thenReturn("EXECUTING");
+                        when(row.executionId()).thenReturn("known");
+                        throw new SQLException("lost");
+                    })
+                    .when(jdbc)
+                    .execute(any(), anyString(), any(), any(), any());
             case "runtime" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
                     .thenThrow(new IllegalStateException("internal"));
             case "pending" -> when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                     .thenThrow(new QueryFailure("RECOVERY_PENDING"));
-            case "input" -> when(corpus.indexes(eq(SOURCE), anyList(), anyInt()))
+            case "input" -> when(corpus.indexes(eq(SOURCE), anyList()))
                     .thenReturn(List.of());
             case "cancel" -> when(row.cancelRequested()).thenReturn(true);
             case "moved" -> when(row.runInput())
@@ -2230,6 +2238,10 @@ class QueryServiceTest {
                 // 数据源失联后保留原执行，仅安排核实。
                 verify(requests).verifyExecution(id, 2, "known");
             }
+            if ("pending".equals(mode)) {
+                // 故障恢复使用原轮次退避，不占着当前工作线程。
+                verify(requests).deferReceipt(id, 2);
+            }
             verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any(), any());
         } else {
             String expected =
@@ -2252,22 +2264,70 @@ class QueryServiceTest {
     }
 
     /**
-     * 接管已派发的原执行后只按编号核实，确认无回执时保留未知。
+     * 捕获异常且台账无法回读时保留结果，恢复后先读后台记录再补写原执行。
+     */
+    @Test
+    void readsTheLedgerBeforeRetryingAnUnconfirmedCapture() throws SQLException {
+        ready();
+        var executing = record("EXECUTING");
+        var captured = record("FINALIZING");
+        delivered(captured);
+        when(captured.state()).thenReturn("FINALIZING");
+        when(requests.permit(any())).thenReturn(1);
+        when(requests.capture(eq(id), anyString(), anyString()))
+                .thenThrow(new TransientDataAccessResourceException("未写入"))
+                .thenAnswer(call -> {
+                    // 补写后可以由当前代次交付。
+                    when(requests.get(id)).thenReturn(captured);
+                    return 1;
+                });
+        when(requests.byExecution(eq(id), anyString()))
+                .thenThrow(new TransientDataAccessResourceException("读库暂不可用"))
+                .thenReturn(executing);
+        when(requests.deliver(id, 2)).thenReturn(1);
+        doAnswer(call -> {
+                    // 源端数据只读一次，第二次调用模拟恢复后的同一份内存结果。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    var save = call.<Predicate<QueryDataVO>>getArgument(4);
+                    assertThat(save.test(data)).isFalse();
+                    assertThat(save.test(data)).isTrue();
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+
+        worker.work();
+
+        var order = inOrder(requests);
+        var execution = ArgumentCaptor.forClass(String.class);
+        order.verify(requests).capture(eq(id), execution.capture(), anyString());
+        order.verify(requests, times(2)).byExecution(id, execution.getValue());
+        order.verify(requests).capture(eq(id), eq(execution.getValue()), anyString());
+        order.verify(requests).deliver(id, 2);
+    }
+
+    /**
+     * 接管时按原会话核实，探针失败或未获得源端结束证据都保留防重。
      */
     @Test
     void takesOverOriginalSqlWithoutDispatchingAgain() throws SQLException {
         ready();
+        var session = new Session("fixture", 9, null, "do-query-fixture");
         when(row.state()).thenReturn("EXECUTING");
         when(row.executionId()).thenReturn("known");
         when(row.executionState()).thenReturn("UNKNOWN");
+        when(row.sourceSession()).thenReturn(json.write(session));
+        when(row.reasoning()).thenReturn(json.write(new Reasoning(null, null, List.of(), List.of(), null, 4L)));
         when(requests.byExecution(id, "known")).thenReturn(row);
-        when(jdbc.isInFlight("known")).thenReturn(true, false);
+        when(jdbc.isStopped(SOURCE, 4L, session)).thenThrow(new SQLException("observer unavailable")).thenReturn(true);
 
         worker.work();
         verify(requests).verifyExecution(id, 2, "known");
-        worker.work();
+        verify(requests, never()).finishMissing(id, 2, "known");
 
-        verify(requests).stop(id, 2, "TECHNICAL_FAILURE", "UNKNOWN", "SOURCE_EXECUTION_UNCERTAIN", null, null);
+        worker.work();
+        verify(requests).finishMissing(id, 2, "known");
+        verify(requests, times(3)).byExecution(id, "known");
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
@@ -2311,7 +2371,7 @@ class QueryServiceTest {
         when(context.capture(eq(row), anyString()))
                 .thenReturn(new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()));
         when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
-        when(corpus.indexes(eq(SOURCE), anyList(), anyInt())).thenReturn(List.of(mock(Index.class)));
+        when(corpus.indexes(eq(SOURCE), anyList())).thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(any(), eq(31L), anyInt(), anyString(), any()))
@@ -2337,8 +2397,8 @@ class QueryServiceTest {
                 "SELECT route", List.of(), data.getColumns(), List.of(label), "", "", false, null, usage, Set.of());
         when(jdbc.compile(eq(basis), any())).thenReturn(compiled);
         doAnswer(call -> {
-                    call.<Runnable>getArgument(3).run();
-                    call.<Consumer<QueryDataVO>>getArgument(4).accept(data);
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
                     return null;
                 })
                 .when(jdbc)

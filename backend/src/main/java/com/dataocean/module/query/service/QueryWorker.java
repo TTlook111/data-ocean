@@ -5,6 +5,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
@@ -33,10 +34,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
@@ -165,6 +169,20 @@ class QueryWorker {
      */
     @Scheduled(fixedDelay = 600, scheduler = "queryScheduler")
     void work() {
+        try {
+            // 来源原结果尚在本机时优先补写，然后再领取轮次。
+            jdbc.retryCaptures();
+            processNext();
+        } catch (DataAccessException | TransactionException unavailable) {
+            // 平台库读写结论未知，由原记录和下一次领取继续核实。
+            log.warn("问数台账暂不可确认，异常类={}", unavailable.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 单轮处理绑定本次调度代次，异常不能改写已确认的执行事实。
+     */
+    private void processNext() {
         var row = tx.execute(status -> {
             // 领取与读取权威代次在同一事务内完成。
             var next = requests.next();
@@ -200,15 +218,33 @@ class QueryWorker {
                 // 澄清已推入同一轮的等待状态，本次处理无需继续执行。
                 return;
             }
-            execute(row, signature, prepared, rules);
-            if ("FINALIZING".equals(requests.get(row.id()).state())) {
-                // 仅交付已通过结果检查并落盘的原执行。
-                finish(row);
+            boolean sourceFailed = false;
+            try {
+                // 即使源端关闭报错，也可能已经完整捕获结果。
+                execute(row, signature, prepared, rules);
+            } catch (SQLException unavailable) {
+                // 转由平台台账区分连接未建立、已派发未知和已捕获。
+                sourceFailed = true;
+            }
+            var latest = requests.get(row.id());
+            if (sourceFailed && latest.executionId() == null) {
+                // 源端建立或会话验证失败，业务 SQL 未派发。
+                stop(row, "TECHNICAL_FAILURE", execution, "SOURCE_CONNECTION_UNAVAILABLE", signature, null);
+            } else if ("FINALIZING".equals(latest.state()) && latest.runVersion() == row.runVersion()) {
+                // 原工作者仍有交付资格时复核并交付，其他代次可以从同一结果继续。
+                finish(latest);
+            } else if ("EXECUTING".equals(latest.state())) {
+                // JDBC 已返回但平台尚未确认捕获，交还工作线程。
+                deferExecution(latest, row.runVersion());
             }
         } catch (QueryFailure failure) {
             // HTTP 进程中断后放弃本机租约，新代次只核对已登记节点。
-            if (!"RECOVERY_PENDING".equals(failure.state())) {
-                // 结果待核实时仅交还租约，明确结论才进入终态。
+            if ("RECOVERY_PENDING".equals(failure.state())) {
+                // 停止续租并退避，同一节点下一次依然只读原回执。
+                leases.remove(row.id(), row.runVersion());
+                requests.deferReceipt(row.id(), row.runVersion());
+            } else {
+                // 已确立的步骤结论才进入终态。
                 String gapKey = failure.gap() == null || evidenceSignature == null
                         ? null
                         : HexFormat.of()
@@ -216,7 +252,7 @@ class QueryWorker {
                                         "feedback.query.verifiedGap",
                                         Ids.text(row.sourceId()),
                                         List.of(row.userId(), evidenceSignature, failure.gap())));
-                stop(row, failure.state(), execution, failure.diagnostic(), evidenceSignature, gapKey);
+                stop(row, failure.state(), execution, failure.diagnostic(), evidenceSignature, gapKey, failure.phase());
             }
         } catch (BizIllegalException denied) {
             // 保留原来的撤权、知识不足与技术失败区分。
@@ -229,21 +265,20 @@ class QueryWorker {
                     null,
                     evidenceSignature,
                     null);
-        } catch (SQLException unavailable) {
-            // 区分连接未建立和已派发响应丢失，后者交给原执行核实。
-            var latest = requests.get(row.id());
-            if (latest.executionId() == null) {
-                stop(row, "TECHNICAL_FAILURE", execution, "SOURCE_CONNECTION_UNAVAILABLE", evidenceSignature, null);
-            } else if ("FINALIZING".equals(latest.state())) {
-                // 关闭 JDBC 资源失败时仍可从已持久化的结果交付。
-                finish(row);
-            } else {
-                requests.verifyExecution(row.id(), row.runVersion(), latest.executionId());
-            }
+        } catch (DataAccessException | TransactionException unavailable) {
+            // 交由调度边界释放租约，结果以原编号下次再读。
+            throw unavailable;
         } catch (RuntimeException failure) {
             // 操作原话、SQL 参数、凭据及提供方响应都不进入日志。
             log.warn("问数轮次中止，requestId={}，异常类={}", row.id(), failure.getClass().getSimpleName());
-            stop(row, "TECHNICAL_FAILURE", execution, null, evidenceSignature, null);
+            var latest = requests.get(row.id());
+            if (latest.executionId() == null) {
+                // 本轮尚未取得源端许可时可以按程序失败结束。
+                stop(row, "TECHNICAL_FAILURE", execution, null, evidenceSignature, null);
+            } else if ("EXECUTING".equals(latest.state())) {
+                // 程序异常不能覆盖已派发事实，继续核实原执行。
+                deferExecution(latest, row.runVersion());
+            }
         } finally {
             leases.remove(row.id(), row.runVersion());
             running.remove(row.id());
@@ -572,7 +607,7 @@ class QueryWorker {
             // 只为可信原发起者取得当前仍有权使用的索引。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            return corpus.indexes(row.sourceId(), frozen.bindings(), RETRIEVAL_TIMEOUT_SECONDS);
+            return corpus.indexes(row.sourceId(), frozen.bindings());
         });
         if (indexes.isEmpty()) {
             // 正式知识范围为空时按知识不足结束。
@@ -741,12 +776,13 @@ class QueryWorker {
         var executionFingerprint = fingerprints.command(
                 "query.execute", Ids.text(row.sourceId()), List.of(compiled.sql(), compiled.parameters()));
         String executionId = UUID.randomUUID().toString();
+        var captureAttempted = new AtomicBoolean();
         running.put(row.id(), new Running(row, binding, signature, executionId));
         jdbc.execute(
                 basis.source(),
                 executionId,
                 compiled,
-                () -> tx.executeWithoutResult(status -> {
+                session -> tx.executeWithoutResult(status -> {
                     // 先锁定原用户，登记执行许可后才向源端发送。
                     guard.shared();
                     users.lock(row.userId());
@@ -764,7 +800,8 @@ class QueryWorker {
                                     signature,
                                     json.write(prepared.reasoning()),
                                     executionFingerprint,
-                                    json.write(prepared.usage())))
+                                    json.write(prepared.usage()),
+                                    json.write(session)))
                             != 1) {
                         throw new QueryFailure("USER_CANCELLED");
                     }
@@ -777,35 +814,104 @@ class QueryWorker {
                     } catch (BizIllegalException denied) {
                         // 源端已成功返回，轮次因输出限制结束。
                         stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);
-                        return;
+                        return true;
                     }
-                    if (requests.capture(row.id(), row.runVersion(), executionId, json.write(data)) != 1) {
-                        // 只有原执行的当前代次可以写入业务结果。
-                        throw QueryFailure.technical();
-                    }
+                    return capture(row.id(), executionId, json.write(data), captureAttempted.getAndSet(true));
                 });
     }
 
     /**
-     * 只读核实已派发的原 SQL，连接丢失后的 JDBC 结果只可能来自已捕获记录。
+     * 写入回包不明时先读原台账，已捕获则继续，尚未捕获则用同一编号补写。
+     */
+    private boolean capture(String id, String execution, String data, boolean retry) {
+        if (!retry) {
+            // 首次捕获直接提交；回包不明或未修改记录时先回读再写。
+            try {
+                if (requests.capture(id, execution, data) == 1) {
+                    // 持久化原执行的第一份完整结果。
+                    return true;
+                }
+            } catch (DataAccessException | TransactionException unavailable) {
+                // 写入异常既可能是未提交，也可能是提交后丢失回包。
+            }
+        }
+        try {
+            var original = requests.byExecution(id, execution);
+            if (original == null || !"EXECUTING".equals(original.state()) || original.result() != null) {
+                // 已持久化或该执行已由权威台账结算，不再重复写入。
+                return true;
+            }
+            return requests.capture(id, execution, data) == 1;
+        } catch (DataAccessException | TransactionException unavailable) {
+            // 原数据仍由执行进程持有，等待台账可读后再次确认。
+            return false;
+        }
+    }
+
+    /**
+     * 接管前先读取平台台账，再从独立连接核实原源会话。
      */
     private void verifyExecution(Request row) {
         var original = requests.byExecution(row.id(), row.executionId());
         if (original == null || original.runVersion() != row.runVersion()) {
-            // 只有本次领取的原执行允许继续。
+            // 只有本次领取的原执行允许继续核实。
             return;
         }
-        runAccess.checked(original);
         if ("FINALIZING".equals(original.state())) {
-            // 结果在接管前已写入，重走授权核验并交付。
+            // 已捕获之后仍由交付路径核对当前授权和取消。
             finish(original);
-        } else if (jdbc.isInFlight(original.executionId()) || !"UNKNOWN".equals(original.executionState())) {
-            // 原句柄仍在或这是接管后的首次核实，保留原执行等待下一次回读。
-            requests.verifyExecution(original.id(), original.runVersion(), original.executionId());
-        } else {
-            // 已无可恢复的 JDBC 结果，保留原执行号及未知事实。
-            stop(original, "TECHNICAL_FAILURE", "UNKNOWN", "SOURCE_EXECUTION_UNCERTAIN", null, null);
+            return;
         }
+        if (!"EXECUTING".equals(original.state())) {
+            // 其他代次已完成结算。
+            return;
+        }
+        if (!sourceStopped(original)) {
+            // 原会话仍在或无法可靠观察时，停止请求仍留在本轮等待。
+            deferExecution(original, original.runVersion());
+            return;
+        }
+
+        var latest = requests.byExecution(row.id(), row.executionId());
+        if (latest == null || latest.runVersion() != row.runVersion()) {
+            // 台账由新代次继续核实。
+            return;
+        }
+        if ("FINALIZING".equals(latest.state())) {
+            // 会话关闭前的迟到结果仍可交付。
+            finish(latest);
+        } else {
+            // 结算与可能在途的捕获相互排斥，保持原执行编号。
+            requests.finishMissing(latest.id(), latest.runVersion(), latest.executionId());
+        }
+    }
+
+    /**
+     * 只有原实例和会话已被独立证据确认为结束时才允许收尾。
+     */
+    private boolean sourceStopped(Request row) {
+        if (row.sourceSession() == null || jdbc.isInFlight(row.executionId())) {
+            // 旧轮次缺少原会话身份，本机读取或回写仍在进行时也继续等待。
+            return false;
+        }
+        try {
+            var settings = json.read(row.reasoning(), Reasoning.class);
+            var session = json.read(row.sourceSession(), Session.class);
+            return jdbc.isStopped(row.sourceId(), settings.configuration(), session);
+        } catch (SQLException | RuntimeException unavailable) {
+            // 原实例变化或探针失败时证据不足，保留防重。
+            log.debug("原查询源会话暂不可核实，requestId={}，异常类={}",
+                    row.id(), unavailable.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * 退避等待结果或原会话，执行许可保持一次性。
+     */
+    private void deferExecution(Request row, int run) {
+        leases.remove(row.id(), run);
+        requests.verifyExecution(row.id(), run, row.executionId());
     }
 
     /**
@@ -1441,8 +1547,8 @@ class QueryWorker {
             // 逐条核验在途查询的实时权限。
             try {
                 // 任何不再允许的执行交给 JDBC 取消。
-                runAccess.verifyBinding(run.row(), run.binding(), run.signature(), null);
-            } catch (RuntimeException cannotContinue) {
+                runAccess.verifyRunning(run.row(), run.binding(), run.signature());
+            } catch (BizIllegalException | QueryFailure cannotContinue) {
                 // 未能继续核验时对该轮尝试停止源查询。
                 jdbc.cancel(run.executionId());
             }
@@ -1614,6 +1720,10 @@ class QueryWorker {
                 // 禁止用旧租约交付其他代次或尚未捕获的结果。
                 throw QueryFailure.technical();
             }
+            if (captured.result() == null) {
+                // 超过结果保留期的已捕获轮次不能继续交付。
+                throw QueryFailure.technical("QUERY_RESULT_EXPIRED");
+            }
             var settings = json.read(captured.reasoning(), Reasoning.class);
             var rules = runAccess.verifyBinding(
                     row, captured.bindingId(), captured.ruleSignature(), settings.configuration());
@@ -1644,6 +1754,14 @@ class QueryWorker {
      * 只在确实已登记执行时保留运行、实际成功或未知记录。
      */
     private void stop(Request row, String state, String execution, String reason, String signature, String gapKey) {
+        stop(row, state, execution, reason, signature, gapKey, null);
+    }
+
+    /**
+     * 已确认的节点失败使用实际失败阶段，取消仍以权威请求为准。
+     */
+    private void stop(
+            Request row, String state, String execution, String reason, String signature, String gapKey, String phase) {
         var latest = requests.get(row.id());
         String actual = latest.executionId() == null
                 ? "NOT_SUBMITTED"
@@ -1656,7 +1774,13 @@ class QueryWorker {
                     case "TECHNICAL_FAILURE" -> reason == null ? "QUERY_RUNTIME_FAILURE" : reason;
                     default -> null;
                 };
-        requests.stop(row.id(), row.runVersion(), state, actual, diagnostic, signature, gapKey);
+        if (phase == null) {
+            // 源执行及普通业务判断使用所在的台账阶段。
+            requests.stop(row.id(), row.runVersion(), state, actual, diagnostic, signature, gapKey);
+        } else {
+            // 原模型节点可能处于当前轮次已经走过的阶段。
+            requests.stopAtPhase(row.id(), row.runVersion(), state, actual, diagnostic, signature, gapKey, phase);
+        }
     }
 
     /**

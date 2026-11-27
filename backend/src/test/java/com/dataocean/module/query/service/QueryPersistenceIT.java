@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
+import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
@@ -45,9 +46,9 @@ class QueryPersistenceIT {
         });
     }
 
-    /** 崩溃接管后，旧代次的心跳、执行许可和结果均不能落盘。 */
+    /** 接管后拒绝旧心跳和新派发，只接受原执行编号的首份完整结果。 */
     @Test
-    void rejectsWritesFromPreviousLease() {
+    void rejectsOldPermitsAndCapturesOnlyTheOriginalExecution() {
         withSession(session -> {
             var requests = session.getMapper(QueryRequestMapper.class);
             var id = seed(session, "CHECKING", "NOT_SUBMITTED", null, 0, 1, -1, null);
@@ -56,13 +57,43 @@ class QueryPersistenceIT {
 
             assertThat(requests.claim(id, 1)).isOne();
             assertThat(requests.renew(id, 1)).isZero();
-            assertThat(requests.permit(new Permit(id, 1, execution, 1, "rules", "{}", fingerprint, null)))
+            assertThat(requests.permit(new Permit(id, 1, execution, 1, "rules", "{}", fingerprint, null, "{}")))
                     .isZero();
-            assertThat(requests.permit(new Permit(id, 2, execution, 1, "rules", "{}", fingerprint, null)))
+            assertThat(requests.permit(new Permit(id, 2, execution, 1, "rules", "{}", fingerprint, null, "{}")))
                     .isOne();
-            assertThat(requests.capture(id, 1, execution, "{}")).isZero();
-            assertThat(requests.capture(id, 2, execution, "{}")).isOne();
+            assertThat(requests.capture(id, UUID.randomUUID().toString(), "{}")).isZero();
+            assertThat(requests.capture(id, execution, "{}")).isOne();
+            assertThat(requests.capture(id, execution, "{\"different\":true}")).isZero();
             assertThat(requests.get(id).executionId()).isEqualTo(execution);
+            assertThat(requests.get(id).sourceSession()).isEqualTo("{}");
+        });
+    }
+
+    /**
+     * 实际台账同时核对租约、代次、步骤和取消状态，保护新工作者的首次调用。
+     */
+    @Test
+    void readsOnlyRegisteredStepsForCurrentLease() {
+        withSession(session -> {
+            var requests = session.getMapper(QueryRequestMapper.class);
+            var steps = session.getMapper(QueryAiStepMapper.class);
+            var id = seed(session, "RETRIEVING", "NOT_SUBMITTED", null, 0, 1, -1, null);
+
+            // 旧代次租约已过期，无法登记或回读。
+            assertThat(steps.issue(id, 1, "retrieve")).isZero();
+            assertThat(steps.canLookup(id, 1, "retrieve")).isFalse();
+
+            // 新代次领取后，在真实登记之前也无法回读，登记后才取得资格。
+            assertThat(requests.claim(id, 1)).isOne();
+            assertThat(steps.canLookup(id, 2, "retrieve")).isFalse();
+            assertThat(steps.issue(id, 2, "retrieve")).isOne();
+            assertThat(steps.canLookup(id, 2, "retrieve")).isTrue();
+            assertThat(steps.canLookup(id, 1, "retrieve")).isFalse();
+
+            // 取消后既不能回读，也不能登记后续节点。
+            assertThat(requests.cancel(id)).isOne();
+            assertThat(steps.canLookup(id, 2, "retrieve")).isFalse();
+            assertThat(steps.issue(id, 2, "plan")).isZero();
         });
     }
 
@@ -173,6 +204,7 @@ class QueryPersistenceIT {
         config.setMapUnderscoreToCamelCase(true);
         config.setArgNameBasedConstructorAutoMapping(true);
         config.addMapper(QueryRequestMapper.class);
+        config.addMapper(QueryAiStepMapper.class);
         config.addMapper(FeedbackQueryIssueMapper.class);
         try (var session = new MybatisSqlSessionFactoryBuilder().build(config).openSession(false)) {
             // 真实表只接受未提交的测试记录，其他工作进程不可见。

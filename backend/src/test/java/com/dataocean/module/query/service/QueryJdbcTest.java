@@ -22,6 +22,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -41,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,7 +60,7 @@ class QueryJdbcTest {
     private final Connection connection = mock(Connection.class);
     private final PreparedStatement statement = mock(PreparedStatement.class);
     private final ResultSet rows = mock(ResultSet.class);
-    private final Runnable permit = mock(Runnable.class);
+    private final Consumer<Session> permit = mock();
     private QueryJdbc query;
 
     /**
@@ -95,7 +97,11 @@ class QueryJdbcTest {
         when(rows.getString(1)).thenReturn("1");
         doThrow(new SQLException("already idle")).when(statement).cancel();
         var captured = new AtomicReference<QueryDataVO>();
-        query.execute(source, "x", plan(false), () -> query.cancel("x"), captured::set);
+        query.execute(source, "x", plan(false), session -> query.cancel("x"), data -> {
+            // 本次测试完整收下原结果。
+            captured.set(data);
+            return true;
+        });
         var data = captured.get();
         assertThat(data.getRows()).hasSize(2000);
         assertThat(data.isTruncated()).isTrue();
@@ -117,10 +123,38 @@ class QueryJdbcTest {
         doThrow(new SQLException("close disconnected")).when(statement).close();
         var captured = new AtomicReference<QueryDataVO>();
 
-        assertThatThrownBy(() -> query.execute(source, "x", plan(false), permit, captured::set))
+        assertThatThrownBy(() -> query.execute(source, "x", plan(false), permit, data -> {
+            // 本次测试完整收下原结果。
+            captured.set(data);
+            return true;
+        }))
                 .isInstanceOf(SQLException.class);
         assertThat(captured.get().getRows()).containsExactly(List.of("4"));
         assertThat(query.isInFlight("x")).isFalse();
+        verify(statement).executeQuery();
+    }
+
+    /**
+     * 台账暂不可用时保留原读结果和来源会话，补写完成后只关闭一次连接。
+     */
+    @Test
+    void keepsOriginalSessionUntilPendingResultIsWritten() throws SQLException {
+        when(rows.next()).thenReturn(true, false);
+        when(rows.getString(1)).thenReturn("4");
+        var attempts = new AtomicInteger();
+        query.execute(source, "x", plan(false), permit, data -> {
+            // 第二次只补写已完整读取的同一结果。
+            assertThat(data.getRows()).containsExactly(List.of("4"));
+            return attempts.incrementAndGet() == 2;
+        });
+
+        assertThat(query.isInFlight("x")).isTrue();
+        verify(connection, never()).close();
+
+        query.retryCaptures();
+        assertThat(query.isInFlight("x")).isFalse();
+        assertThat(attempts).hasValue(2);
+        verify(connection).close();
         verify(statement).executeQuery();
     }
 
@@ -131,11 +165,12 @@ class QueryJdbcTest {
     void failedReadOnlyProbeStopsBeforeExecution() throws SQLException {
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(false);
         assertThatThrownBy(() -> query.execute(source, "x", plan(false), permit, captured -> {
-                    /* 故障路径无可捕获的结果。 */
+                    // 故障路径无可捕获的结果。
+                    return true;
                 }))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("PERMISSION_DENIED");
-        verify(permit, never()).run();
+        verify(permit, never()).accept(any());
         verify(statement, never()).executeQuery();
     }
 
@@ -147,7 +182,8 @@ class QueryJdbcTest {
         when(rows.next()).thenReturn(true, false);
         when(rows.getString(1)).thenReturn("x".repeat(201));
         assertThatThrownBy(() -> query.execute(source, "x", plan(false), permit, captured -> {
-                    /* 故障路径无可捕获的结果。 */
+                    // 故障路径无可捕获的结果。
+                    return true;
                 }))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RESOURCE_EXCEEDED");
@@ -157,7 +193,8 @@ class QueryJdbcTest {
         when(rows.getBoolean(3)).thenReturn(true);
         when(rows.getBoolean(4)).thenReturn(true);
         assertThatThrownBy(() -> query.execute(source, "x", plan(true), permit, captured -> {
-                    /* 故障路径无可捕获的结果。 */
+                    // 故障路径无可捕获的结果。
+                    return true;
                 }))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
@@ -187,14 +224,19 @@ class QueryJdbcTest {
         if (delivers) {
             // 零值保留为空范围的真实计数，非空范围采用确认通过的实际单位。
             var captured = new AtomicReference<QueryDataVO>();
-            query.execute(source, "x", plan(true), permit, captured::set);
+            query.execute(source, "x", plan(true), permit, data -> {
+            // 本次测试完整收下原结果。
+            captured.set(data);
+            return true;
+        });
             var data = captured.get();
             assertThat(data.getRows()).containsExactly(List.of(value));
             assertThat(data.getUnit()).isEqualTo(unit == null ? "" : unit);
         } else {
             // 混用、空白及参与行缺少单位都不能交付金额。
             assertThatThrownBy(() -> query.execute(source, "x", plan(true), permit, captured -> {
-                        /* 故障路径无可捕获的结果。 */
+                        // 故障路径无可捕获的结果。
+                    return true;
                     }))
                     .isInstanceOf(QueryFailure.class)
                     .hasMessage("KNOWLEDGE_INSUFFICIENT");

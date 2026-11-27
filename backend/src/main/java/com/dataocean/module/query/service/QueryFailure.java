@@ -17,6 +17,11 @@ final class QueryFailure extends RuntimeException {
     private final String diagnostic;
 
     /**
+     * 回读节点所属的实际阶段，可能早于当前请求已达到的进度。
+     */
+    private final String phase;
+
+    /**
      * 仅供当前获准候选的语义复核使用，不写入用户终态或诊断日志。
      */
     private final JoinAssessment joinAssessment;
@@ -42,18 +47,19 @@ final class QueryFailure extends RuntimeException {
 
     /** 区分公开终态与内部可修复分类。 */
     private QueryFailure(String state, boolean parameterMismatch, String diagnostic) {
-        this(state, parameterMismatch, diagnostic, null, null);
+        this(state, parameterMismatch, diagnostic, null, null, null);
     }
 
     /**
      * 内部取证与公开错误状态分开，保留原有候选回退行为。
      */
     private QueryFailure(
-            String state, boolean parameterMismatch, String diagnostic, JoinAssessment joinAssessment, Gap gap) {
+            String state, boolean parameterMismatch, String diagnostic, JoinAssessment joinAssessment, Gap gap, String phase) {
         super(state);
         this.state = state;
         this.parameterMismatch = parameterMismatch;
         this.diagnostic = diagnostic;
+        this.phase = phase;
         this.joinAssessment = joinAssessment;
         this.gap = gap;
     }
@@ -88,6 +94,20 @@ final class QueryFailure extends RuntimeException {
     }
 
     /**
+     * 节点确定失败时，通过实际阶段定位恢复前的调用。
+     */
+    static QueryFailure step(String phase, String diagnostic) {
+        return new QueryFailure("TECHNICAL_FAILURE", false, diagnostic, null, null, phase);
+    }
+
+    /**
+     * 获取由模型节点确定的阶段，普通业务判断使用台账当前状态。
+     */
+    String phase() {
+        return phase;
+    }
+
+    /**
      * 关联不适用或无法确定时继续尝试其他候选，同时保留排除依据。
      */
     static QueryFailure join(JoinAssessment assessment) {
@@ -102,7 +122,7 @@ final class QueryFailure extends RuntimeException {
         var diagnostic = "RELATION_APPLICABILITY_UNVERIFIABLE".equals(assessment.reason()) ? assessment.reason() : null;
         var gap =
                 missingRuleRevision == null ? null : new Gap("RELATION_APPLICABILITY", missingRuleRevision, List.of());
-        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, diagnostic, assessment, gap);
+        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, diagnostic, assessment, gap, null);
     }
 
     /** 当前筛选值无法按可信目录类型绑定。 */
@@ -119,7 +139,7 @@ final class QueryFailure extends RuntimeException {
      * 保存已核实的缺口身份，公开状态仍沿用知识不足。
      */
     static QueryFailure knowledge(Gap gap) {
-        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, null, null, gap);
+        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, null, null, gap, null);
     }
 
     /** 没有任何可用发布绑定，能够确定该次缺口的影响边界。 */
