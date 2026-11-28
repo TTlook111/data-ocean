@@ -316,7 +316,7 @@ class QueryModels {
             return call(run.id(), step, true, path, reference, type);
         }
         var input = new QueryContextInputDTO<>(invocation(revision, seconds, path), question, memory);
-        return call(run.id(), step, false, path, input, reference, type);
+        return callFirst(run, step, path, input, reference, type);
     }
 
     /**
@@ -341,7 +341,7 @@ class QueryModels {
                         index.collection(), index.fragments(), configurations.get(index.embedding())))
                 .toList();
         var input = Map.of("question", question, "indexes", invocationIndexes, "remainingSeconds", seconds);
-        return List.of(call(run.id(), step, false, "/retrieve", input, receipt, Hit[].class));
+        return List.of(callFirst(run, step, "/retrieve", input, receipt, Hit[].class));
     }
 
     /** 每个召回阶段只发一次真实排序请求，凭据不进入回执查询。 */
@@ -354,7 +354,7 @@ class QueryModels {
             return call(run.id(), step, true, RERANK_PATH, receipt, RerankOrder.class);
         }
         var input = new QueryRerankInputDTO<>(invocation(revision, Math.min(9, seconds), RERANK_PATH), query, texts);
-        return call(run.id(), step, false, RERANK_PATH, input, receipt, RerankOrder.class);
+        return callFirst(run, step, RERANK_PATH, input, receipt, RerankOrder.class);
     }
 
     /** 生成受控运算与业务条件。 */
@@ -523,7 +523,7 @@ class QueryModels {
         var input = new QueryModelInputDTO<>(
                 invocation(revision, Math.min(28, seconds), "/model/" + kind),
                 question, evidence, ruleText, plan, memory, terms, selection);
-        return call(run.id(), step, false, "/model/" + kind, input, reference, type);
+        return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 
     /**
@@ -553,6 +553,23 @@ class QueryModels {
         return true;
     }
 
+    /**
+     * 下游明确未申请派发时撤回当前登记，由原轮次退避后重新核权并申请。
+     */
+    private <T> T callFirst(Run run, String step, String path, Object input, Object receipt, Class<T> type) {
+        try {
+            // 首发仍保留独立的无凭据回读参数。
+            return call(run.id(), step, false, path, input, receipt, type);
+        } catch (QueryFailure failure) {
+            if (!"QUERY_CHECKPOINT_NOT_STARTED".equals(failure.state())) {
+                // 结果不明、已有回执和终态错误维持现有处理。
+                throw failure;
+            }
+            steps.releaseUnstarted(run.id(), run.version(), step);
+            throw new QueryFailure("RECOVERY_PENDING");
+        }
+    }
+
     /** 机器间 HTTP 断连后仅核对已有回执，避免未知窗口重复外发。 */
     private <T> T call(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
         return call(id, step, lookup, path, input, input, type);
@@ -567,6 +584,10 @@ class QueryModels {
             return send(id, step, lookup, path, input, type);
         } catch (RestClientResponseException rejected) {
             int status = rejected.getStatusCode().value();
+            if (!lookup && status == 503 && "QUERY_CHECKPOINT_NOT_STARTED".equals(responseDetail(rejected))) {
+                // 已认证的首发响应确认未触及派发登记，不能用回读制造结束结论。
+                throw new QueryFailure("QUERY_CHECKPOINT_NOT_STARTED");
+            }
             if (!lookup && (status >= 500 || status == 425 || status == 409)) {
                 // 外发接口报错仍可能已经保存回执，使用原输入回查一次。
                 return call(id, step, true, path, receipt, type);

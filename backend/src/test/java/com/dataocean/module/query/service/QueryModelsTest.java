@@ -141,6 +141,50 @@ class QueryModelsTest {
     }
 
     /**
+     * 首发明确未开始时归还登记，接管后的同一轮可用原节点重新申请。
+     */
+    @Test
+    void defersConfirmedUnstartedStepUntilItCanBeDispatchedAgain() {
+        var resumed = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        when(steps.issue("query-a", 4, "intent")).thenReturn(1);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // Python 在发出登记命令之前拒绝，后续代次仍使用同一节点。
+            lookups.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            assertThat(request.getHeaders().getFirst("X-Query-Step")).isEqualTo("intent");
+            return lookups.size() == 1
+                    ? response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_NOT_STARTED\"}")
+                    : response(HttpStatus.OK, "{\"retrievalQuery\":\"库存\"}");
+        });
+        assertThatThrownBy(() -> models.understand(run, 31, 12, "库存", memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        verify(steps).releaseUnstarted("query-a", 3, "intent");
+        assertThat(models.understand(resumed, 31, 12, "库存", memory).retrievalQuery()).isEqualTo("库存");
+        assertThat(lookups).containsExactly("false", "false");
+    }
+
+    /**
+     * 普通依赖错误仍核对原回执，派发状态不明时不回收登记。
+     */
+    @Test
+    void doesNotReleaseDispatchWhenCheckpointOutcomeIsUnknown() {
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // 模拟原调用已尝试登记但其结果不明，两次服务响应均不可确认。
+            lookups.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_UNAVAILABLE\"}");
+        });
+        assertThatThrownBy(() -> models.understand(run, 31, 12, "库存", memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        assertThat(lookups).containsExactly("false", "true");
+        verify(steps, never()).releaseUnstarted("query-a", 3, "intent");
+    }
+
+    /**
      * 旧代次失去租约时不能对尚未登记的步骤回读，新代次仍可正常首发。
      */
     @Test

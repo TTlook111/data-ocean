@@ -2,11 +2,13 @@
 
 import asyncio
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError, ResponseError
 
 from dataocean_ai.adapters.chat import ModelFailure
 from dataocean_ai.api.app import create_app
@@ -45,7 +47,7 @@ def test_bad_identity_and_offline_checkpoint_fail_before_dispatch(monkeypatch):
         (envelope("bad", "plan"), 400, "QUERY_REQUEST_REQUIRED"),
         (envelope(request_id.upper(), "plan"), 400, "QUERY_REQUEST_REQUIRED"),
         (envelope(request_id, "invalid step"), 400, "QUERY_STEP_REQUIRED"),
-        (envelope(request_id, "plan"), 503, "QUERY_CHECKPOINT_UNAVAILABLE"),
+        (envelope(request_id, "plan"), 503, "QUERY_CHECKPOINT_NOT_STARTED"),
     ]:
         # 错误响应使用封闭类别，不返回原始模型输入。
         with pytest.raises(HTTPException) as error:
@@ -55,7 +57,154 @@ def test_bad_identity_and_offline_checkpoint_fail_before_dispatch(monkeypatch):
     monkeypatch.setattr(journal.Redis, "from_url", offline)
     with pytest.raises(HTTPException) as error:
         asyncio.run(journal.journal(envelope(request_id, "plan"), {}, no_dispatch))
-    assert error.value.detail == "QUERY_CHECKPOINT_UNAVAILABLE"
+    assert error.value.detail == "QUERY_CHECKPOINT_NOT_STARTED"
+
+
+@pytest.mark.parametrize(
+    ("reason", "retries"),
+    [
+        ("Index already exists", True),
+        ("SEARCH_INDEX_EXISTS Index already exists", True),
+        ("Unknown Index name", False),
+    ],
+)
+def test_setup_retries_only_existing_index_races(monkeypatch, reason, retries):
+    """
+    两个索引可先后被其他冷请求建好，其余初始化异常保留原分类。
+    """
+    attempts = 0
+
+    async def setup(_saver):
+        """
+        模拟两个索引的存在检查与实际创建之间发生竞争。
+        """
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            # RedisVL 暴露底层 Redis 命令错误为异常原因。
+            raise journal.RedisSearchError("测试初始化失败") from ResponseError(reason)
+
+    monkeypatch.setattr(journal.AsyncRedisSaver, "asetup", setup)
+    saver = object.__new__(journal.QueryRedisSaver)
+    if retries:
+        # 两次冲突后最后一次完整初始化能够成功。
+        asyncio.run(saver.asetup())
+        assert attempts == 3
+    else:
+        # 模块、权限或索引结构等异常不能当作竞争吞掉。
+        with pytest.raises(journal.RedisSearchError):
+            asyncio.run(saver.asetup())
+        assert attempts == 1
+
+
+def test_registration_reply_loss_is_not_confirmed_unstarted(monkeypatch):
+    """
+    派发登记一旦尝试，即使回包断连也不能向 Java 保证本次尚未开始。
+    """
+    monkeypatch.setenv("AI_CHECKPOINT_URL", "redis://127.0.0.1:1")
+
+    class Boundary:
+        """
+        允许建立检查点与读取空回执，仅在申请派发的命令上断开。
+        """
+
+        async def __aenter__(self):
+            """
+            返回测试中的 Redis 或检查点句柄。
+            """
+            return self
+
+        async def __aexit__(self, *_error):
+            """
+            关闭合成句柄。
+            """
+
+        async def aget_state(self, _options):
+            """
+            表示还没有可回读的已完成结果。
+            """
+            return SimpleNamespace(values={})
+
+        async def eval(self, *_args):
+            """
+            派发命令可能已提交，调用端无法确认返回。
+            """
+            raise ConnectionError()
+
+    async def no_dispatch():
+        """
+        未取得许可时不进入模型调用。
+        """
+        pytest.fail("登记命令结果未知时不得外发")
+
+    boundary = Boundary()
+    # 只替换连接、初始化及图读取边界，保留正式回执分流逻辑。
+    monkeypatch.setattr(journal.Redis, "from_url", lambda *_args, **_kwargs: boundary)
+    monkeypatch.setattr(journal.QueryRedisSaver, "from_conn_string", lambda **_kwargs: boundary)
+    monkeypatch.setattr(journal, "build", lambda _saver: boundary)
+    with pytest.raises(HTTPException) as failed:
+        # 普通 503 保持既有回读语义，避免下一代重发原节点。
+        asyncio.run(journal.journal(envelope(str(uuid4()), "plan"), {}, no_dispatch))
+    assert (failed.value.status_code, failed.value.detail) == (503, "QUERY_CHECKPOINT_UNAVAILABLE")
+
+
+def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypatch):
+    """
+    八个独立轮次从空命名空间并发登记，每一轮都能写入和回读自己的结果。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        # 冷启动依赖真实搜索索引，不能用内存替代。
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    namespace = "dataocean:query-review-test:cold:" + uuid4().hex
+    monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", namespace)
+    ids = [str(uuid4()) for _ in range(8)]
+    calls = []
+
+    async def run():
+        """
+        精确核对两个测试索引的初始空状态及八轮并发。
+        """
+        names = {namespace + ":checkpoint", namespace + ":write"}
+        async with journal.Redis.from_url(url, decode_responses=True) as client:
+            # 只认本轮唯一命名空间的索引。
+            assert not names.intersection(await client.execute_command("FT._LIST"))
+
+            async def ask(index, lookup=False):
+                """
+                各轮结果绑定各自输入，回读不能再次发出。
+                """
+
+                async def invoke():
+                    """
+                    记录每个轮次唯一一次模型动作。
+                    """
+                    calls.append(index)
+                    return index
+
+                return await journal.journal(
+                    envelope(ids[index], "intent", lookup), {"i": index}, invoke
+                )
+
+            try:
+                # 八个请求同时触达依赖的索引检查与创建。
+                assert await asyncio.gather(
+                    *(ask(i) for i in range(8)), return_exceptions=True
+                ) == list(range(8))
+                assert await asyncio.gather(
+                    *(ask(i, True) for i in range(8)), return_exceptions=True
+                ) == list(range(8))
+                assert sorted(calls) == list(range(8))
+            finally:
+                # 仅清理本次测试创建的索引和业务键。
+                for name in names.intersection(await client.execute_command("FT._LIST")):
+                    await client.execute_command("FT.DROPINDEX", name)
+                keys = [key async for key in client.scan_iter(match=namespace + ":*")]
+                if keys:
+                    await client.unlink(*keys)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
