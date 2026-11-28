@@ -1,5 +1,6 @@
 package com.dataocean.module.query.mapper;
 
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Select;
 
@@ -16,6 +17,17 @@ public interface QueryAiStepMapper {
               AND lease_until>UTC_TIMESTAMP(3) AND cancel_requested=FALSE
             """)
     int issue(String id, int run, String step);
+
+    /**
+     * Python 明确拒绝领取时，只撤回仍由当前代次持有的未使用派发登记。
+     */
+    @Delete(
+            """
+            DELETE s FROM qry_ai_step s JOIN qry_request r ON r.id=s.request_id
+            WHERE s.request_id=#{id} AND s.step=#{step} AND r.run_version=#{run}
+              AND r.lease_until>UTC_TIMESTAMP(3) AND r.cancel_requested=FALSE
+            """)
+    int releaseUnstarted(String id, int run, String step);
 
     /**
      * 当前有效代次只能回读平台已登记的步骤，包括尚未收到 Python 首发回包的步骤。

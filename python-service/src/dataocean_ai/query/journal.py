@@ -17,7 +17,7 @@ from langgraph.checkpoint.redis.aio import AsyncRedisSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 from redisvl.exceptions import RedisSearchError
 
 from dataocean_ai.adapters.chat import ModelFailure
@@ -44,6 +44,32 @@ class QueryStepError(HTTPException):
     """
     供已认证的问数路由返回固定回执诊断，支持 Java 核实原轮。
     """
+
+
+class QueryRedisSaver(AsyncRedisSaver):
+    """
+    RedisVL 在检查索引存在后才创建索引，多个冷请求可同时经过检查。
+    """
+
+    async def asetup(self) -> None:
+        """
+        已有索引由 LangGraph 验证和使用，冷初始化时容纳两个索引各自的重名竞争。
+        """
+        for attempt in range(3):
+            # 使用已安装 LangGraph 的完整初始化，包括连接及键注册器。
+            try:
+                await super().asetup()
+                return
+            except RedisSearchError as error:
+                cause = error.__cause__
+                if (
+                    attempt == 2
+                    or not isinstance(cause, ResponseError)
+                    or str(cause)
+                    not in {"Index already exists", "SEARCH_INDEX_EXISTS Index already exists"}
+                ):
+                    # 除了 Redis 确认的同名索引之外，其余错误交给原恢复边界。
+                    raise
 
 
 class Saved(TypedDict):
@@ -136,10 +162,11 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,35}", step):
         raise HTTPException(status_code=400, detail="QUERY_STEP_REQUIRED")
     lookup = request.headers.get("x-query-lookup") == "true"
+    can_confirm_unstarted = not lookup
     url = os.getenv("AI_CHECKPOINT_URL")
     if not url:
-        # 缺少检查点时由 Java 保留原轮等待。
-        raise QueryStepError(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE")
+        # 首次派发尚未尝试登记，回读仍只报告存储不可用。
+        raise checkpoint_unavailable(can_confirm_unstarted)
     digest = hashlib.sha256(
         json.dumps(stable(jsonable_encoder(payload)), sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
@@ -150,7 +177,7 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
     try:
         async with (
             Redis.from_url(url, socket_timeout=3, socket_connect_timeout=2) as client,
-            AsyncRedisSaver.from_conn_string(
+            QueryRedisSaver.from_conn_string(
                 redis_client=client,
                 checkpoint_prefix=prefix + ":checkpoint",
                 checkpoint_write_prefix=prefix + ":write",
@@ -161,10 +188,14 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
             snapshot = await graph.aget_state(options)
             saved = snapshot.values.get("receipts", {}).get(step)
             if saved is not None:
+                # 已经看见原回执，退出时的连接错误也不能认定为尚未外发。
+                can_confirm_unstarted = False
                 logger.info("问数恢复已确认节点，request=%s，step=%s", query_id, step)
                 return receipt(saved, digest)
 
             # 原调用的指纹和活动身份同时登记，回读不会误判正在启动的节点。
+            # 在发出登记命令前收紧失败分类，命令的回包可能丢失。
+            can_confirm_unstarted = False
             issued = not lookup and await client.eval(
                 """
                 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
@@ -217,4 +248,14 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 await client.delete(active)
     except (RedisError, RedisSearchError, OSError, TimeoutError):
         # 存储不可用时不在内存中代替已有的持久检查点。
-        raise QueryStepError(status_code=503, detail="QUERY_CHECKPOINT_UNAVAILABLE") from None
+        raise checkpoint_unavailable(can_confirm_unstarted) from None
+
+
+def checkpoint_unavailable(can_confirm_unstarted: bool) -> QueryStepError:
+    """
+    只有在首次登记命令发出前已明确失败，才允许 Java 稍后重新申请派发。
+    """
+    detail = (
+        "QUERY_CHECKPOINT_NOT_STARTED" if can_confirm_unstarted else "QUERY_CHECKPOINT_UNAVAILABLE"
+    )
+    return QueryStepError(status_code=503, detail=detail)
