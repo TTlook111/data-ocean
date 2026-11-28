@@ -602,6 +602,10 @@ class QueryServiceTest {
     @Test
     void workRegistersOneExecutionBeforeCaptureAndDelivery() throws SQLException {
         ready();
+        // 第一个候选已被其他消费者锁住，继续争取下一个候选。
+        var locked = UUID.randomUUID().toString();
+        when(requests.candidates()).thenReturn(List.of(locked, id));
+        when(requests.next(locked)).thenReturn(null);
         // 即使旧数据已耗完累计时限，当前节点仍应完成原查询。
         when(row.remainingMillis()).thenReturn(0);
         when(row.processingStartedAt()).thenReturn(time.minusMinutes(3));
@@ -621,6 +625,7 @@ class QueryServiceTest {
             return 1;
         });
         worker.work();
+        verify(requests, never()).claim(eq(locked), anyInt());
         verify(requests)
                 .permit(argThat(permit ->
                         BINDING == permit.binding() && permit.reasoning().contains("SELECT route")));
@@ -2421,7 +2426,8 @@ class QueryServiceTest {
      */
     private void ready() throws SQLException {
         when(context.adjacentDay(anyString())).thenReturn(null);
-        when(requests.next()).thenReturn(row);
+        when(requests.candidates()).thenReturn(List.of(id));
+        when(requests.next(id)).thenReturn(row);
         when(requests.claim(id, 2)).thenReturn(1);
         when(requests.freeze(eq(id), eq(2), anyString())).thenReturn(1);
         when(requests.stage(eq(id), eq(2), anyString())).thenReturn(1);

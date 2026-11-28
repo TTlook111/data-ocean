@@ -25,6 +25,7 @@ import java.util.function.Predicate;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
@@ -149,8 +150,9 @@ class QueryJdbc {
     }
 
     /**
-     * 后续调度只补写内存里已有的结果，完成后交还来源连接。
+     * 独立调度补写内存里已有的结果，完成后交还来源连接。
      */
+    @Scheduled(fixedDelay = 600, scheduler = "queryScheduler")
     void retryCaptures() {
         pending.forEach((execution, capture) -> {
             if (capture.persist().getAsBoolean() && pending.remove(execution, capture)) {

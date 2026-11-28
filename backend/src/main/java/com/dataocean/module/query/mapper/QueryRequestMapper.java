@@ -13,6 +13,15 @@ import org.apache.ibatis.annotations.Update;
 public interface QueryRequestMapper {
 
     /**
+     * 首次排队或租约过期的轮次，候选读取与加锁复核共用同一条件。
+     */
+    String CLAIMABLE =
+            """
+            (state='QUEUED' OR (state IN ('RETRIEVING','GENERATING','CHECKING','EXECUTING','FINALIZING')
+                AND run_version>0 AND lease_until<=UTC_TIMESTAMP(3)))
+            """;
+
+    /**
      * 权威请求记录，正文和安全检查只在对应任务内部消费。
      *
      * @param sourceSession 派发前已核对的源实例和原会话身份，旧轮次可能没有登记
@@ -155,16 +164,18 @@ public interface QueryRequestMapper {
     void insert(Input input);
 
     /**
-     * 领取可恢复的旧代次，已派发状态仅用于核实原 SQL。
+     * 只读选取按优先级排列的少量候选，避免锁住队列二级索引的扫描范围。
      */
-    @Select(
-            """
-            SELECT * FROM qry_request
-            WHERE state='QUEUED' OR (state IN ('RETRIEVING','GENERATING','CHECKING','EXECUTING','FINALIZING')
-                AND run_version>0 AND lease_until<=UTC_TIMESTAMP(3))
-            ORDER BY (state='FINALIZING') DESC,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-            """)
-    Request next();
+    @Select("SELECT id FROM qry_request WHERE " + CLAIMABLE
+            + " ORDER BY (state='FINALIZING') DESC,created_at,id LIMIT 8")
+    List<String> candidates();
+
+    /**
+     * 按主键加锁并重新验证当前状态，已经被其他消费者锁住的轮次可直接跳过。
+     */
+    @Select("SELECT * FROM qry_request FORCE INDEX (PRIMARY) WHERE id=#{id} AND " + CLAIMABLE
+            + " FOR UPDATE SKIP LOCKED")
+    Request next(String id);
 
     /**
      * 为本次处理或核实领取有代次的租约。

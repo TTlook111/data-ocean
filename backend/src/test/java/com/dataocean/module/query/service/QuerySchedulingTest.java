@@ -1,0 +1,73 @@
+package com.dataocean.module.query.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.DefaultApplicationArguments;
+
+/**
+ * 验证实际线程调度能同时处理有限数量的轮次，并保留后台任务容量。
+ */
+class QuerySchedulingTest {
+
+    /**
+     * 阻塞所有消费线程，确认各自都能开始，补写和解读仍有线程可用。
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 4})
+    void consumesOnlyConfiguredRowsAndReservesMaintenanceThreads(int concurrency) throws Exception {
+        var scheduling = new QueryScheduling(concurrency);
+        var scheduler = scheduling.queryScheduler();
+        var worker = mock(QueryWorker.class);
+        var processing = new CountDownLatch(concurrency);
+        var maintenance = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+                    // 模拟已经领取轮次，等待真实模型或 JDBC 返回。
+                    processing.countDown();
+                    awaitRelease(release);
+                    return null;
+                })
+                .when(worker)
+                .work();
+        Runnable background = () -> {
+            // 两个保留线程都必须在轮次完成之前获得执行机会。
+            maintenance.countDown();
+            awaitRelease(release);
+        };
+        scheduler.initialize();
+        try {
+            // 走正式应用启动调用，验证固定延迟任务可以真正重叠。
+            scheduling.queryConsumers(scheduler, worker).run(new DefaultApplicationArguments());
+            assertThat(processing.await(5, TimeUnit.SECONDS)).isTrue();
+            scheduler.execute(background);
+            scheduler.execute(background);
+            assertThat(maintenance.await(5, TimeUnit.SECONDS)).isTrue();
+            verify(worker, times(concurrency)).work();
+        } finally {
+            // 先释放模拟调用，再销毁调度器，避免单测遗留线程。
+            release.countDown();
+            scheduler.destroy();
+        }
+    }
+
+    /**
+     * 保留并发任务直到主测试核对容量，并容纳调度器销毁时的中断。
+     */
+    private void awaitRelease(CountDownLatch release) {
+        try {
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException interrupted) {
+            // 调度器正在停止，结束测试任务。
+            Thread.currentThread().interrupt();
+        }
+    }
+}
