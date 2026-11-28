@@ -79,6 +79,12 @@ class ModelFailure(Exception):
     """跨 LangChain 和两个 SDK 的稳定诊断状态。"""
 
 
+class StructuredOutputError(ModelFailure):
+    """
+    提供方已经完成返回，但无法解析为本节点要求的业务结构。
+    """
+
+
 class _ControlledAnthropic(ChatAnthropic):
     """使当前锁定的 Anthropic 集成使用受控 HTTP 连接。"""
 
@@ -183,10 +189,21 @@ async def generate[Answer: BaseModel](
         runner = model.with_structured_output(schema, method=method, include_raw=True)
         result = await runner.ainvoke([SystemMessage(system), HumanMessage(prompt)])
     answer = result["parsed"]
+    raw = result["raw"]
     if not isinstance(answer, schema):
-        # 拒绝、截断或解析失败不产生可写入的候选。
+        # 已完成的结构不符与拒绝、内容过滤和传输失败分开。
+        if (
+            isinstance(raw, AIMessage)
+            and not raw.additional_kwargs.get("refusal")
+            and (
+                raw.response_metadata.get("finish_reason") in {"stop", "length"}
+                or raw.response_metadata.get("stop_reason") in {"end_turn", "max_tokens"}
+            )
+        ):
+            # 业务节点可以决定是否给这次已确认回包一次纠正机会。
+            raise StructuredOutputError("MODEL_FORMAT")
         raise ModelFailure("MODEL_FORMAT")
-    return answer, call_receipt(config, [result["raw"]], started)
+    return answer, call_receipt(config, [raw], started)
 
 
 def call_receipt(

@@ -454,6 +454,35 @@ class QueryModels {
     }
 
     /**
+     * 首次语义复核确有格式错误时，以原修订和原证据登记一份独立回执。
+     */
+    String retrySemantic(
+            Run run,
+            long revision,
+            int seconds,
+            String question,
+            List<QueryEvidenceSnippetDTO> evidence,
+            List<OutputRuleVO> rules,
+            Plan plan,
+            Memory memory,
+            QueryProtocol.SelectionReview selection) {
+        return step(
+                        run,
+                        "semantic-retry",
+                        revision,
+                        seconds,
+                        question,
+                        evidence,
+                        rules,
+                        plan,
+                        memory,
+                        null,
+                        selection,
+                        Check.class)
+                .decision();
+    }
+
+    /**
      * 模型只选择已获准的结果事实，保留现有调用回执与说明修订。
      */
     List<Integer> explain(String id, int attempt, long revision, int seconds, String scope, List<String> facts) {
@@ -591,7 +620,7 @@ class QueryModels {
         return switch (detail) {
             case "TIMEOUT" -> "QUERY_STEP_TIMEOUT";
             case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
-            case "MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN",
+            case "MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN", "MODEL_SEMANTIC_RESPONSE_INVALID",
                     "MODEL_RECORD_UNAVAILABLE", "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
             default -> "QUERY_STEP_FAILED";
         };
@@ -610,7 +639,7 @@ class QueryModels {
     private String phase(String path) {
         return switch (path) {
             case "/model/plan", "/model/repair-parameter" -> "GENERATING";
-            case "/model/semantic", "/model/output" -> "CHECKING";
+            case "/model/semantic", "/model/semantic-retry", "/model/output" -> "CHECKING";
             default -> "RETRIEVING";
         };
     }

@@ -23,10 +23,10 @@ class QueryScheduling {
     private final int concurrency;
 
     /**
-     * 部署可按来源连接和模型配额调整并发，单实例容量限制为四轮。
+     * 部署按来源连接、平台连接池和模型配额配置单实例容量。
      */
-    QueryScheduling(@Value("${dataocean.query.worker-concurrency:2}") int concurrency) {
-        Assert.isTrue(concurrency >= 1 && concurrency <= 4, "dataocean.query.worker-concurrency 必须在 1 到 4 之间");
+    QueryScheduling(@Value("${dataocean.query.worker-concurrency:8}") int concurrency) {
+        Assert.isTrue(concurrency > 0, "dataocean.query.worker-concurrency 必须为正整数");
         this.concurrency = concurrency;
     }
 
@@ -36,7 +36,7 @@ class QueryScheduling {
     @Bean(defaultCandidate = false)
     ThreadPoolTaskScheduler queryScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(concurrency + 2);
+        scheduler.setPoolSize(Math.addExact(concurrency, 2));
         scheduler.setThreadNamePrefix("query-worker-");
         return scheduler;
     }
