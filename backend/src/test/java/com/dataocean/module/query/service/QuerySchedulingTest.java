@@ -22,7 +22,7 @@ class QuerySchedulingTest {
      * 阻塞所有消费线程，确认各自都能开始，补写和解读仍有线程可用。
      */
     @ParameterizedTest
-    @ValueSource(ints = {1, 2, 4})
+    @ValueSource(ints = {1, 2, 4, 8, 12})
     void consumesOnlyConfiguredRowsAndReservesMaintenanceThreads(int concurrency) throws Exception {
         var scheduling = new QueryScheduling(concurrency);
         var scheduler = scheduling.queryScheduler();

@@ -26,6 +26,7 @@ from dataocean_ai.adapters.chat import (
     ModelConfiguration,
     ModelFailure,
     RerankProtocol,
+    StructuredOutputError,
     generate,
 )
 from dataocean_ai.adapters.embedding import embed
@@ -912,13 +913,16 @@ ALLOW、DENY 或 INSUFFICIENT。禁止输出的业务含义不能通过别名、
 
 @router.post("/model/{step}")
 async def model(
-    step: Literal["plan", "repair-parameter", "semantic", "output"], job: ModelJob, request: Request
+    step: Literal["plan", "repair-parameter", "semantic", "semantic-retry", "output"],
+    job: ModelJob,
+    request: Request,
 ) -> Plan | Check:
     """从同一请求的 Redis 检查点恢复已执行节点。"""
     node = {
         "plan": "sql-generate",
         "repair-parameter": "sql-repair",
         "semantic": "sql-semantic-check",
+        "semantic-retry": "sql-semantic-check",
         "output": "output-meaning",
     }[step]
     with model_call_scope("QUERY", node, request.headers.get("X-Query-Id", "")):
@@ -927,13 +931,16 @@ async def model(
 
 
 async def decide(step: str, job: ModelJob) -> Plan | Check:
-    """节点独立调用对应固定配置，并仅输出结构化结果。"""
+    """
+    节点独立调用对应固定配置，并仅输出结构化结果。
+    """
     if not isinstance(job.model, ChatConfiguration):
         # 回读标识无法发起规划或复核外发。
         raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
-    planning = step in {"plan", "repair-parameter"}
+    kind = "semantic" if step == "semantic-retry" else step
+    planning = kind in {"plan", "repair-parameter"}
     schema = Plan if planning else Check
-    system = PLAN_PROMPT if planning else CHECK_PROMPTS[step]
+    system = PLAN_PROMPT if planning else CHECK_PROMPTS[kind]
     if step == "repair-parameter":
         # 只调整绑定类型错误，保留已确认的业务条件。
         system += "\n输入 plan 的值与字段实际类型不兼容。用同一已发布依据校正对应列，保留原条件。"
@@ -948,9 +955,15 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             '"filters":[{"field":{"table":"a","column":"k"},"value":"2"}]}。'
             "示例只用于表示形状，请根据输入中的实际依据生成。"
         )
+    if kind == "semantic":
+        # 审核只需要固定键和枚举，明确结构而不示范某个默认决定。
+        system += "\nJSON 只能包含 decision 键。值取 ALLOW、DENY、INSUFFICIENT 之一，不附带正文。"
+    if step == "semantic-retry":
+        # 根据原输入重新复核，前一次的返回不参与业务判断。
+        system += "\n上一次返回的结构无法使用。重新根据输入核对后，只输出完整的 JSON 对象。"
     data = job.model_dump(exclude={"model"}, exclude_none=True)
     time = job.plan.time if job.plan else None
-    if step in {"semantic", "output"} and time and time.defaulted and time.start and time.end:
+    if kind in {"semantic", "output"} and time and time.defaulted and time.start and time.end:
         # 把已由服务端落实的日期作为统计条件交给审核，保留完整原问题。
         scope = (
             f"查询业务日期为 {time.start}。"
@@ -974,6 +987,10 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         return result
     except ModelFailure as failure:
         # 业务层可以区分真实模型失败，无须取得提供方正文。
+        if step == "semantic" and isinstance(failure, StructuredOutputError):
+            # 首次复核已收到失败结果，Java 可以再次核权并登记独立复核步骤。
+            logger.warning("问数模型输出结构不符，node=%s", step)
+            raise ModelFailure("MODEL_SEMANTIC_RESPONSE_INVALID") from None
         logger.warning("问数模型未完成，node=%s，类型=%s", step, failure.args[0])
         raise
 

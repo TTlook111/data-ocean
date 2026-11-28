@@ -60,6 +60,11 @@ class QueryWorker {
     private static final int MODEL_TIMEOUT_SECONDS = 28;
 
     /**
+     * 仅为确定的语义复核格式错误保留一次限时复核。
+     */
+    private static final int SEMANTIC_RETRY_SECONDS = 12;
+
+    /**
      * 向量召回和排序预算各自独立。
      */
     private static final int RETRIEVAL_TIMEOUT_SECONDS = 19;
@@ -494,20 +499,35 @@ class QueryWorker {
         long semantic = frozen.semanticRevision();
         var selected = List.of(basis.snippet());
         verifyEarlier(row, signature, memory);
-        var semanticDecision = checked.selection() == null
-                ? models.check(
-                        run, "semantic", semantic, MODEL_TIMEOUT_SECONDS, question, selected, rules, plan, memory)
-                : models.checkSelection(
-                        run,
-                        semantic,
-                        MODEL_TIMEOUT_SECONDS,
-                        question,
-                        selected,
-                        rules,
-                        plan,
-                        memory,
-                        checked.selection());
+        String semanticDecision;
+        try {
+            // 复用实际计划和当前已获准的候选证据。
+            semanticDecision = checked.selection() == null
+                    ? models.check(
+                            run, "semantic", semantic, MODEL_TIMEOUT_SECONDS, question, selected, rules, plan, memory)
+                    : models.checkSelection(
+                            run,
+                            semantic,
+                            MODEL_TIMEOUT_SECONDS,
+                            question,
+                            selected,
+                            rules,
+                            plan,
+                            memory,
+                            checked.selection());
+        } catch (QueryFailure failure) {
+            if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
+                // 无法确认结果、授权拒绝等继续沿用原结论。
+                throw failure;
+            }
+            // 新外发前复核取消、租约、当前发布、输出规则及历史依据。
+            runAccess.verifyBinding(row, basis.binding().id(), signature, basis.source().configurationId());
+            verifyEarlier(row, signature, memory);
+            semanticDecision = models.retrySemantic(
+                    run, semantic, SEMANTIC_RETRY_SECONDS, question, selected, rules, plan, memory, checked.selection());
+        }
         if (!"ALLOW".equals(semanticDecision)) {
+            // 只有通过复核的明确允许才能进入后续步骤。
             throw QueryFailure.knowledge();
         }
         if (outputRevision != null) {

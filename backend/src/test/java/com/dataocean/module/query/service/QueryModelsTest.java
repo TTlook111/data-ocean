@@ -109,6 +109,38 @@ class QueryModelsTest {
     }
 
     /**
+     * 原轮的额外复核只登记一次，接管者按原修订和原证据读取同一回执。
+     */
+    @Test
+    void semanticRetryHasAnIndependentResumableReceipt() {
+        var key = "semantic-retry";
+        var resumed = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 3, key)).thenReturn(1);
+        when(steps.canLookup("query-a", 4, key)).thenReturn(true);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // 同一请求的额外复核使用独立步骤，两次读取保持原问题。
+            assertThat(request.getURI().getPath()).endsWith("/model/semantic-retry");
+            assertThat(request.getHeaders().getFirst("X-Query-Step")).isEqualTo(key);
+            var lookup = request.getHeaders().getFirst("X-Query-Lookup");
+            lookups.add(lookup);
+            var body = new String(bytes, StandardCharsets.UTF_8);
+            assertThat(body).contains("净能耗");
+            if ("true".equals(lookup)) {
+                // 已登记的回执不重新取得外发凭据。
+                assertThat(body).doesNotContain("apiKey");
+            }
+            return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
+        });
+        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+                .isEqualTo("DENY");
+        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+                .isEqualTo("DENY");
+        assertThat(lookups).containsExactly("false", "true");
+        verify(registry).invocation(11L, 12);
+    }
+
+    /**
      * 旧代次失去租约时不能对尚未登记的步骤回读，新代次仍可正常首发。
      */
     @Test

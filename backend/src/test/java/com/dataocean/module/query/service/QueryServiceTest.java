@@ -637,6 +637,60 @@ class QueryServiceTest {
     }
 
     /**
+     * 已得到格式错误的复核可重跑一次，复核结论继续决定是否派发。
+     */
+    @ParameterizedTest
+    @CsvSource({"ALLOW, true", "DENY, false", "INSUFFICIENT, false"})
+    void retriesKnownSemanticFormatOnceWithoutAssumingApproval(String verdict, boolean allowed) throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenThrow(QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID"));
+        when(models.retrySemantic(
+                        any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
+                .thenReturn(verdict);
+        when(requests.permit(any())).thenReturn(1);
+        worker.work();
+        verify(models).retrySemantic(
+                any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, times(allowed ? 1 : 0)).permit(any());
+    }
+
+    /**
+     * 外发结果未知或供应商拒绝时维持原诊断，不提出新的复核请求。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"MODEL_RESULT_UNKNOWN", "MODEL_AUTH", "MODEL_FORMAT"})
+    void doesNotRetryUnconfirmedOrRejectedSemanticCalls(String diagnostic) throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenThrow(QueryFailure.step("CHECKING", diagnostic));
+        worker.work();
+
+        verify(models, never()).retrySemantic(
+                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 等待首次复核时用户停止，回包格式错误也不能再次外发。
+     */
+    @Test
+    void doesNotRetrySemanticCallAfterUserStops() throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenAnswer(call -> {
+                    // 模拟首个回复到达时原轮已登记停止请求。
+                    when(row.cancelRequested()).thenReturn(true);
+                    throw QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID");
+                });
+        worker.work();
+
+        verify(models, never()).retrySemantic(
+                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
      * 新轮次固定问题理解的独立修订，并把理解结果用在第一次知识召回。
      */
     @Test
