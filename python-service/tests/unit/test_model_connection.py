@@ -14,6 +14,7 @@ from dataocean_ai.adapters import model_receipts
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.embedding import embed
 from dataocean_ai.adapters.model_receipts import model_call_scope
+from dataocean_ai.adapters.model_transport import model_transport_scope, new_model_transport
 from dataocean_ai.adapters.probe import ProbeAnswer
 from dataocean_ai.api.app import create_app
 from dataocean_ai.core.config import GovernanceSettings
@@ -138,7 +139,7 @@ def test_connection_uses_protocol_adapter(
 
 
 @pytest.mark.parametrize("capability", ["chat", "embedding"])
-@pytest.mark.parametrize("failed_stage", ["tls", "read"])
+@pytest.mark.parametrize("failed_stage", ["tls", "tls-exhausted", "read"])
 def test_reconnect_only_before_model_request(monkeypatch, capability, failed_stage):
     """
     接入真实 SDK 与 HTTP 传输，验证握手可以重建，已发出的请求不可重放。
@@ -167,9 +168,9 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
 
         async def start_tls(self, *_args, **_kwargs):
             """
-            第一条连接可以在发送 HTTP 请求前断开。
+            TLS 握手可以在发送任意 HTTP 请求前连续断开。
             """
-            if failed_stage == "tls" and len(connections) == 1:
+            if failed_stage == "tls-exhausted" or (failed_stage == "tls" and len(connections) <= 2):
                 # 模拟已连通的 TCP 在握手期间被中断。
                 raise httpcore.ConnectError()
             return self
@@ -180,6 +181,7 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
             """
             if buffer.startswith(b"POST "):
                 # 不依赖 SDK 方法计数，直接观察传输层。
+                assert b"\r\ncookie:" not in buffer.lower()
                 sent.append(buffer.splitlines()[0])
 
         async def read(self, *_args, **_kwargs):
@@ -191,6 +193,7 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
                 raise httpcore.ReadTimeout()
             return (
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Set-Cookie: fixture_only=1; Path=/\r\n"
                 + f"Content-Length: {len(body)}\r\n\r\n".encode()
                 + body
             )
@@ -235,20 +238,39 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
             config = ModelConfiguration(protocol="OPENAI_EMBEDDINGS", **common)
             return await embed(config, ["合成请求"])
 
+    async def invoke_with_pool():
+        """
+        两次业务调用各自关闭客户端，但共用 API 生命周期的连接。
+        """
+        async with new_model_transport() as pool:
+            # 第二次调用只能复用连接，不能带上前一次的提供方 Cookie。
+            with model_transport_scope(pool):
+                return [await invoke(), await invoke()]
+
     monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", connect)
     monkeypatch.setattr(model_receipts, "_write", capture)
     if failed_stage == "tls":
-        # 两次握手只允许一个 POST，登记和完成事实仍属于同一次调用。
-        assert asyncio.run(invoke()) == ("ok" if capability == "chat" else [[0.1, 0.6]])
-        assert len(connections) == 2
-        assert ledger == [(ledger[0][0], "start"), (ledger[0][0], "finish")]
+        # 前两次握手失败，第三条连接承载两次独立的业务调用。
+        expected = "ok" if capability == "chat" else [[0.1, 0.6]]
+        assert asyncio.run(invoke_with_pool()) == [expected, expected]
+        assert len(connections) == 3
+        assert [action for _, action in ledger] == ["start", "finish", "start", "finish"]
+        assert ledger[0][0] == ledger[1][0] != ledger[2][0] == ledger[3][0]
+        assert len(sent) == 2
+    elif failed_stage == "tls-exhausted":
+        # 三次连接均失败就结束，未发送业务请求。
+        with pytest.raises(ModelFailure, match="^MODEL_RESULT_UNKNOWN$"):
+            asyncio.run(invoke())
+        assert len(connections) == 3
+        assert [action for _, action in ledger] == ["start"]
+        assert not sent
     else:
         # 已发出后发生读超时，原结果未知且不产生第二次连接和发送。
         with pytest.raises(ModelFailure, match="^MODEL_RESULT_UNKNOWN$"):
             asyncio.run(invoke())
         assert len(connections) == 1
         assert [action for _, action in ledger] == ["start"]
-    assert len(sent) == 1
+        assert len(sent) == 1
 
 
 def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> None:

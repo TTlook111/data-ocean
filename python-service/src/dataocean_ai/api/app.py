@@ -1,6 +1,8 @@
 """可独立构建和启动的正式 API，业务工作流按所属批次接入。"""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from importlib.metadata import version
 from typing import Literal
 from uuid import UUID, uuid4
@@ -12,6 +14,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from dataocean_ai.adapters.model_transport import model_transport_scope, new_model_transport
 from dataocean_ai.adapters.probe import router as model_router
 from dataocean_ai.core.config import GovernanceSettings, Settings
 from dataocean_ai.core.logging import configure_logging
@@ -42,12 +45,23 @@ class Health(BaseModel):
     version: str
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """
+    在当前 API 事件循环内拥有模型连接池，应用退出时释放连接。
+    """
+    async with new_model_transport() as transport:
+        # 请求从应用状态借用池，避免依赖启动任务的异步上下文。
+        app.state.model_transport = transport
+        yield
+
+
 def create_app() -> FastAPI:
     """应用工厂让启动与测试复用同一条真实路由及公共响应边界。"""
     # 正式版本来自同一个已构建包，API 与后续 Worker 不各自定义版本。
     release = version("dataocean-ai")
 
-    app = FastAPI(title="DataOcean AI", version=release)
+    app = FastAPI(title="DataOcean AI", version=release, lifespan=lifespan)
     # 工作流接收入口使用独立服务身份，不处理浏览器会话。
     app.include_router(governance_router)
     app.include_router(knowledge_router)
@@ -73,7 +87,9 @@ def create_app() -> FastAPI:
         trace_id = trace_id or str(uuid4())
         request.state.trace_id = trace_id
 
-        response = await call_next(request)
+        with model_transport_scope(getattr(request.app.state, "model_transport", None)):
+            # 同一请求内的业务节点借用本应用的传输，凭据仍由调用者持有。
+            response = await call_next(request)
         response.headers["X-Trace-Id"] = trace_id
         response.headers["Cache-Control"] = "no-store"
         return response

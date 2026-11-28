@@ -22,6 +22,7 @@ from openai import APIError as OpenAIAPIError
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_transport import model_transport
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +125,8 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
             client_type(
                 follow_redirects=False,
                 trust_env=False,
-                # HTTPX 只在 TCP 或 TLS 建连时重试，仍受当前节点预算约束。
-                transport=httpx.AsyncHTTPTransport(retries=1, trust_env=False) if openai else None,
+                # 同一 API 生命周期的底层连接可以复用，鉴权和回执仍属于本次调用。
+                transport=model_transport() if openai else None,
                 event_hooks=model_call_hooks(config),
             ) as transport,
             AsyncExitStack() as clients,
