@@ -11,6 +11,7 @@ from openai import APIError
 
 from dataocean_ai.adapters.chat import ModelConfiguration, ModelFailure
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_transport import model_transport
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +29,8 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 follow_redirects=False,
                 trust_env=False,
                 timeout=config.timeout,
-                # 仅恢复发送前中断的连接，保留同一次调用及回执。
-                transport=httpx.AsyncHTTPTransport(retries=1, trust_env=False),
+                # 和生成适配器共用连接恢复与复用策略。
+                transport=model_transport(),
                 event_hooks=model_call_hooks(config),
             ) as client,
         ):
