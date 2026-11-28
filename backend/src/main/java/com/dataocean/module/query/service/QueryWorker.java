@@ -155,7 +155,7 @@ class QueryWorker {
     private final QueryOutput output = new QueryOutput();
 
     /**
-     * 处于实际执行期的本机轮次，用于独立复核和取消。
+     * 按源执行编号保存本机在途 SQL，用于独立复核和取消。
      */
     private final ConcurrentHashMap<String, Running> running = new ConcurrentHashMap<>();
 
@@ -167,11 +167,9 @@ class QueryWorker {
     /**
      * 领取一个队列轮次，真实查询不阻塞其他模块的后台调度。
      */
-    @Scheduled(fixedDelay = 600, scheduler = "queryScheduler")
     void work() {
         try {
-            // 来源原结果尚在本机时优先补写，然后再领取轮次。
-            jdbc.retryCaptures();
+            // 一个工作线程只领取一轮，处理完再回到平台队列。
             processNext();
         } catch (DataAccessException | TransactionException unavailable) {
             // 平台库读写结论未知，由原记录和下一次领取继续核实。
@@ -184,15 +182,22 @@ class QueryWorker {
      */
     private void processNext() {
         var row = tx.execute(status -> {
-            // 领取与读取权威代次在同一事务内完成。
-            var next = requests.next();
-            return next == null || requests.claim(next.id(), next.runVersion()) != 1 ? null : requests.get(next.id());
+            // 先读取候选编号，只有加锁复核成功的当前轮次才能领取。
+            for (String id : requests.candidates()) {
+                var next = requests.next(id);
+                if (next != null && requests.claim(id, next.runVersion()) == 1) {
+                    // 领取与读取权威代次在同一事务内完成。
+                    return requests.get(id);
+                }
+            }
+            return null;
         });
         if (row == null) {
             // 空队列或领取竞争无需建立本机租约。
             return;
         }
-        leases.put(row.id(), row.runVersion());
+        // 本机旧线程晚于接管线程登记时，继续续租当前代次。
+        leases.merge(row.id(), row.runVersion(), Math::max);
         String execution = row.executionState();
         String evidenceSignature = null;
         try {
@@ -281,7 +286,6 @@ class QueryWorker {
             }
         } finally {
             leases.remove(row.id(), row.runVersion());
-            running.remove(row.id());
         }
     }
 
@@ -777,47 +781,54 @@ class QueryWorker {
                 "query.execute", Ids.text(row.sourceId()), List.of(compiled.sql(), compiled.parameters()));
         String executionId = UUID.randomUUID().toString();
         var captureAttempted = new AtomicBoolean();
-        running.put(row.id(), new Running(row, binding, signature, executionId));
-        jdbc.execute(
-                basis.source(),
-                executionId,
-                compiled,
-                session -> tx.executeWithoutResult(status -> {
-                    // 先锁定原用户，登记执行许可后才向源端发送。
-                    guard.shared();
-                    users.lock(row.userId());
-                    runAccess.verifyBinding(
-                            row, binding, signature, basis.source().configurationId());
-                    if (requests.hasUnresolvedExecution(row.userId(), row.sourceId(), executionFingerprint, row.id())) {
-                        // 不为另一条原文不同、实际执行相同的轮次派发 SQL。
-                        throw QueryFailure.technical();
-                    }
-                    if (requests.permit(new Permit(
-                                    row.id(),
-                                    row.runVersion(),
-                                    executionId,
-                                    binding,
-                                    signature,
-                                    json.write(prepared.reasoning()),
-                                    executionFingerprint,
-                                    json.write(prepared.usage()),
-                                    json.write(session)))
-                            != 1) {
-                        throw new QueryFailure("USER_CANCELLED");
-                    }
-                }),
-                data -> {
-                    // JDBC 关闭前保存已完整读取的结果，原执行编号保持不变。
-                    try {
-                        // 输出限制核验通过前不把业务数据写入平台库。
-                        output.checkResult(rules, data, json);
-                    } catch (BizIllegalException denied) {
-                        // 源端已成功返回，轮次因输出限制结束。
-                        stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);
-                        return true;
-                    }
-                    return capture(row.id(), executionId, json.write(data), captureAttempted.getAndSet(true));
-                });
+        running.put(executionId, new Running(row, binding, signature));
+        try {
+            // 从登记许可到源端返回，取消只命中本次实际执行。
+            jdbc.execute(
+                    basis.source(),
+                    executionId,
+                    compiled,
+                    session -> tx.executeWithoutResult(status -> {
+                        // 先锁定原用户，登记执行许可后才向源端发送。
+                        guard.shared();
+                        users.lock(row.userId());
+                        runAccess.verifyBinding(
+                                row, binding, signature, basis.source().configurationId());
+                        if (requests.hasUnresolvedExecution(
+                                row.userId(), row.sourceId(), executionFingerprint, row.id())) {
+                            // 不为另一条原文不同、实际执行相同的轮次派发 SQL。
+                            throw QueryFailure.technical();
+                        }
+                        if (requests.permit(new Permit(
+                                        row.id(),
+                                        row.runVersion(),
+                                        executionId,
+                                        binding,
+                                        signature,
+                                        json.write(prepared.reasoning()),
+                                        executionFingerprint,
+                                        json.write(prepared.usage()),
+                                        json.write(session)))
+                                != 1) {
+                            throw new QueryFailure("USER_CANCELLED");
+                        }
+                    }),
+                    data -> {
+                        // JDBC 关闭前保存已完整读取的结果，原执行编号保持不变。
+                        try {
+                            // 输出限制核验通过前不把业务数据写入平台库。
+                            output.checkResult(rules, data, json);
+                        } catch (BizIllegalException denied) {
+                            // 源端已成功返回，轮次因输出限制结束。
+                            stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);
+                            return true;
+                        }
+                        return capture(row.id(), executionId, json.write(data), captureAttempted.getAndSet(true));
+                    });
+        } finally {
+            // 并行接管或其他轮次不会清除原执行的取消句柄。
+            running.remove(executionId);
+        }
     }
 
     /**
@@ -1543,14 +1554,14 @@ class QueryWorker {
     @Scheduled(fixedDelay = 1000)
     void observe() {
         leases.forEach((id, run) -> requests.renew(id, run));
-        running.forEach((id, run) -> {
+        running.forEach((execution, run) -> {
             // 逐条核验在途查询的实时权限。
             try {
                 // 任何不再允许的执行交给 JDBC 取消。
                 runAccess.verifyRunning(run.row(), run.binding(), run.signature());
             } catch (BizIllegalException | QueryFailure cannotContinue) {
                 // 未能继续核验时对该轮尝试停止源查询。
-                jdbc.cancel(run.executionId());
+                jdbc.cancel(execution);
             }
         });
     }
@@ -1792,5 +1803,5 @@ class QueryWorker {
     /**
      * 独立心跳复核在途许可所用的请求、发布与输出签名。
      */
-    private record Running(Request row, long binding, String signature, String executionId) {}
+    private record Running(Request row, long binding, String signature) {}
 }
