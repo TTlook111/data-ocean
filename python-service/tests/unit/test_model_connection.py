@@ -1,12 +1,20 @@
 """用合成模型响应验证模型接入协议与内部权限边界。"""
 
+import asyncio
+import json
 from pathlib import Path
 
+import httpcore
 import httpx
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
+from dataocean_ai.adapters import model_receipts
+from dataocean_ai.adapters.chat import ChatConfiguration, ModelConfiguration, ModelFailure, generate
+from dataocean_ai.adapters.embedding import embed
+from dataocean_ai.adapters.model_receipts import model_call_scope
+from dataocean_ai.adapters.probe import ProbeAnswer
 from dataocean_ai.api.app import create_app
 from dataocean_ai.core.config import GovernanceSettings
 from dataocean_ai.governance.security import verify_java
@@ -88,7 +96,8 @@ def test_connection_uses_protocol_adapter(
 
         def __init__(self, **kwargs):
             """挂载目标协议的内存响应。"""
-            super().__init__(transport=transport_module.MockTransport(handle), **kwargs)
+            kwargs["transport"] = transport_module.MockTransport(handle)
+            super().__init__(**kwargs)
 
     def authenticated_java():
         """仅在合成协议测试中替代真实服务身份。"""
@@ -126,6 +135,120 @@ def test_connection_uses_protocol_adapter(
     assert response.status_code == 200
     assert calls == [request_path]
     assert response.json() == {"passed": True, "failureCode": None}
+
+
+@pytest.mark.parametrize("capability", ["chat", "embedding"])
+@pytest.mark.parametrize("failed_stage", ["tls", "read"])
+def test_reconnect_only_before_model_request(monkeypatch, capability, failed_stage):
+    """
+    接入真实 SDK 与 HTTP 传输，验证握手可以重建，已发出的请求不可重放。
+    """
+    connections = []
+    ledger = []
+    sent = []
+    response = {
+        "id": "fixture",
+        "model": "fixture",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": '{"check":"ok"}'},
+                "finish_reason": "stop",
+            }
+        ],
+        "data": [{"index": 0, "embedding": [0.1, 0.6]}],
+    }
+    body = json.dumps(response).encode()
+
+    class ProviderStream(httpcore.AsyncNetworkStream):
+        """
+        替换网络字节，保留 HTTPX 在 TLS 和响应阶段的真实重试边界。
+        """
+
+        async def start_tls(self, *_args, **_kwargs):
+            """
+            第一条连接可以在发送 HTTP 请求前断开。
+            """
+            if failed_stage == "tls" and len(connections) == 1:
+                # 模拟已连通的 TCP 在握手期间被中断。
+                raise httpcore.ConnectError()
+            return self
+
+        async def write(self, buffer, *_args, **_kwargs):
+            """
+            每次收到完整的 HTTP 请求头时计一次实际请求。
+            """
+            if buffer.startswith(b"POST "):
+                # 不依赖 SDK 方法计数，直接观察传输层。
+                sent.append(buffer.splitlines()[0])
+
+        async def read(self, *_args, **_kwargs):
+            """
+            模拟已经发完请求后丢失响应，或正常返回供 SDK 解析的结果。
+            """
+            if failed_stage == "read":
+                # 上游可能已处理请求，客户端不可再发送。
+                raise httpcore.ReadTimeout()
+            return (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+
+        async def aclose(self):
+            """
+            合成连接没有真实套接字需要归还。
+            """
+
+    async def connect(_backend, _host, _port, **_options):
+        """
+        所有连接尝试都使用合成传输，不访问外部网络。
+        """
+        connections.append(len(connections) + 1)
+        return ProviderStream()
+
+    async def capture(identity, action, _payload):
+        """
+        观察平台调用台账，同一模型请求和连接恢复共用同一个编号。
+        """
+        ledger.append((identity, action))
+        return True
+
+    async def invoke():
+        """
+        用正式生成或向量适配器调用合成提供方。
+        """
+        common = {
+            "revisionId": "1",
+            "endpoint": "https://provider.invalid/v1",
+            "modelName": "fixture",
+            "timeoutSeconds": 20,
+            "apiKey": "fixture",
+        }
+        with model_call_scope("QUERY", "intent", "fixture"):
+            # 模拟实际业务节点发出的模型调用。
+            if capability == "chat":
+                # 结构化解析也走实际 LangChain 路径。
+                config = ChatConfiguration(protocol="OPENAI_CHAT_COMPLETIONS", **common)
+                answer, _ = await generate(config, "合成系统提示", "合成请求", ProbeAnswer)
+                return answer.check
+            config = ModelConfiguration(protocol="OPENAI_EMBEDDINGS", **common)
+            return await embed(config, ["合成请求"])
+
+    monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", connect)
+    monkeypatch.setattr(model_receipts, "_write", capture)
+    if failed_stage == "tls":
+        # 两次握手只允许一个 POST，登记和完成事实仍属于同一次调用。
+        assert asyncio.run(invoke()) == ("ok" if capability == "chat" else [[0.1, 0.6]])
+        assert len(connections) == 2
+        assert ledger == [(ledger[0][0], "start"), (ledger[0][0], "finish")]
+    else:
+        # 已发出后发生读超时，原结果未知且不产生第二次连接和发送。
+        with pytest.raises(ModelFailure, match="^MODEL_RESULT_UNKNOWN$"):
+            asyncio.run(invoke())
+        assert len(connections) == 1
+        assert [action for _, action in ledger] == ["start"]
+    assert len(sent) == 1
 
 
 def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> None:

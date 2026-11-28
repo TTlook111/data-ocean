@@ -28,6 +28,8 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 follow_redirects=False,
                 trust_env=False,
                 timeout=config.timeout,
+                # 仅恢复发送前中断的连接，保留同一次调用及回执。
+                transport=httpx.AsyncHTTPTransport(retries=1, trust_env=False),
                 event_hooks=model_call_hooks(config),
             ) as client,
         ):

@@ -1,6 +1,7 @@
 """按任务配置的协议调用 LangChain，规范化模型结果与诊断信息。"""
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -21,6 +22,8 @@ from openai import APIError as OpenAIAPIError
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+
+logger = logging.getLogger(__name__)
 
 # 业务重排和回执接口共用相同的协议约束。
 RerankProtocol = Literal["COHERE_RERANK", "JSON_RERANK"]
@@ -113,7 +116,11 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
         async with (
             asyncio.timeout(config.timeout),
             client_type(
-                follow_redirects=False, trust_env=False, event_hooks=model_call_hooks(config)
+                follow_redirects=False,
+                trust_env=False,
+                # HTTPX 只在 TCP 或 TLS 建连时重试，仍受当前节点预算约束。
+                transport=httpx.AsyncHTTPTransport(retries=1, trust_env=False) if openai else None,
+                event_hooks=model_call_hooks(config),
             ) as transport,
             AsyncExitStack() as clients,
         ):
@@ -153,6 +160,13 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
         # 只在 SDK 边界转换提供方异常，避免把内部错误误报为外发结果未知。
         if isinstance(error.__cause__, ModelRecordingError):
             raise ModelFailure("MODEL_RECORD_UNAVAILABLE") from None
+        if isinstance(error.__cause__, (httpx.RequestError, httpx2.RequestError)):
+            # 只记录传输类别，避免错误正文携带地址或凭据。
+            logger.info(
+                "生成模型传输失败，revision=%s，transport=%s",
+                config.revision_id,
+                type(error.__cause__).__name__,
+            )
         status = getattr(error, "status_code", None)
         code = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
         raise ModelFailure(code.get(status, "MODEL_RESULT_UNKNOWN")) from None
