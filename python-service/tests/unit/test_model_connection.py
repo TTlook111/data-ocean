@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from ssl import CERT_REQUIRED
 
 import httpcore
 import httpx
@@ -14,7 +15,11 @@ from dataocean_ai.adapters import model_receipts
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.embedding import embed
 from dataocean_ai.adapters.model_receipts import model_call_scope
-from dataocean_ai.adapters.model_transport import model_transport_scope, new_model_transport
+from dataocean_ai.adapters.model_transport import (
+    model_ssl_context,
+    model_transport_scope,
+    new_model_transport,
+)
 from dataocean_ai.adapters.probe import ProbeAnswer
 from dataocean_ai.api.app import create_app
 from dataocean_ai.core.config import GovernanceSettings
@@ -271,6 +276,17 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
         assert len(connections) == 1
         assert [action for _, action in ledger] == ["start"]
         assert len(sent) == 1
+
+
+def test_model_ssl_context_reuses_trusted_ca_configuration():
+    """
+    复用证书设置仍检查服务身份与主机名。
+    """
+    context = model_ssl_context()
+    assert context is model_ssl_context()
+    assert context.verify_mode == CERT_REQUIRED
+    assert context.check_hostname
+    assert context.cert_store_stats()["x509_ca"] > 0
 
 
 def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> None:
