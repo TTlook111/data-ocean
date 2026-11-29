@@ -140,7 +140,7 @@ def test_registration_reply_loss_is_not_confirmed_unstarted(monkeypatch):
     boundary = Boundary()
     # 只替换连接、初始化及图读取边界，保留正式回执分流逻辑。
     monkeypatch.setattr(journal.Redis, "from_url", lambda *_args, **_kwargs: boundary)
-    monkeypatch.setattr(journal.QueryRedisSaver, "from_conn_string", lambda **_kwargs: boundary)
+    monkeypatch.setattr(journal, "query_saver", lambda *_args: boundary)
     monkeypatch.setattr(journal, "build", lambda _saver: boundary)
     with pytest.raises(HTTPException) as failed:
         # 普通 503 保持既有回读语义，避免下一代重发原节点。
@@ -148,7 +148,8 @@ def test_registration_reply_loss_is_not_confirmed_unstarted(monkeypatch):
     assert (failed.value.status_code, failed.value.detail) == (503, "QUERY_CHECKPOINT_UNAVAILABLE")
 
 
-def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypatch, shared):
     """
     八个独立轮次从空命名空间并发登记，每一轮都能写入和回读自己的结果。
     """
@@ -161,13 +162,28 @@ def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypa
     monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", namespace)
     ids = [str(uuid4()) for _ in range(8)]
     calls = []
+    setups = 0
+    setup = journal.QueryRedisSaver.asetup
+
+    async def counted_setup(saver):
+        """
+        记录实际初始化次数，继续建立真实 Redis 检查点。
+        """
+        nonlocal setups
+        setups += 1
+        await setup(saver)
+
+    monkeypatch.setattr(journal.QueryRedisSaver, "asetup", counted_setup)
 
     async def run():
         """
         精确核对两个测试索引的初始空状态及八轮并发。
         """
         names = {namespace + ":checkpoint", namespace + ":write"}
-        async with journal.Redis.from_url(url, decode_responses=True) as client:
+        async with (
+            journal.Redis.from_url(url, decode_responses=True) as client,
+            journal.query_checkpoint_lifespan() as store,
+        ):
             # 只认本轮唯一命名空间的索引。
             assert not names.intersection(await client.execute_command("FT._LIST"))
 
@@ -183,9 +199,13 @@ def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypa
                     calls.append(index)
                     return index
 
-                return await journal.journal(
-                    envelope(ids[index], "intent", lookup), {"i": index}, invoke
-                )
+                request = envelope(ids[index], "intent", lookup)
+                if shared:
+                    # 与正式 API 一样从应用状态借用同一检查点运行时。
+                    request.scope["app"] = SimpleNamespace(
+                        state=SimpleNamespace(query_checkpoints=store)
+                    )
+                return await journal.journal(request, {"i": index}, invoke)
 
             try:
                 # 八个请求同时触达依赖的索引检查与创建。
@@ -196,6 +216,9 @@ def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypa
                     *(ask(i, True) for i in range(8)), return_exceptions=True
                 ) == list(range(8))
                 assert sorted(calls) == list(range(8))
+                if shared:
+                    # 已有回执及同批的冷请求均共用一次成功初始化。
+                    assert setups == 1
             finally:
                 # 仅清理本次测试创建的索引和业务键。
                 for name in names.intersection(await client.execute_command("FT._LIST")):
@@ -203,6 +226,45 @@ def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypa
                 keys = [key async for key in client.scan_iter(match=namespace + ":*")]
                 if keys:
                     await client.unlink(*keys)
+
+    asyncio.run(run())
+
+
+def test_shared_checkpoint_attempt_can_recover_without_serial_retries(monkeypatch):
+    """
+    同批失联共同收到错误，下一批可以初始化并忽略前一代的迟到故障。
+    """
+    store = journal.QueryCheckpoints("redis://127.0.0.1:1", "fixture")
+    calls = 0
+    connection = (object(), object())
+
+    async def initialize():
+        """
+        第一次不可用，第二次恢复，避免访问其他 Redis 实例。
+        """
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # 让并发调用收到同一个已知 Redis 失败。
+            raise ConnectionError("fixture unavailable")
+        return connection
+
+    monkeypatch.setattr(store, "_initialize", initialize)
+
+    async def run():
+        """
+        核对旧任务失败不污染恢复后的成功缓存。
+        """
+        old = store.ready()
+        assert all(store.ready() is old for _ in range(32))
+        with pytest.raises(ConnectionError):
+            await old
+        current = store.ready()
+        assert current is not old
+        assert await current == connection
+        store.invalidate(old)
+        assert store.ready() is current
+        assert calls == 2
 
     asyncio.run(run())
 
