@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from dataocean_ai.adapters.model_receipts import new_receipt_transport, receipt_transport_scope
 from dataocean_ai.adapters.model_transport import model_transport_scope, new_model_transport
 from dataocean_ai.adapters.probe import router as model_router
 from dataocean_ai.core.config import GovernanceSettings, Settings
@@ -27,6 +28,7 @@ from dataocean_ai.knowledge.planning import router as planning_router
 from dataocean_ai.knowledge.readback import router as readback_router
 from dataocean_ai.knowledge.test_suggestions import router as test_suggestions_router
 from dataocean_ai.query.api import router as query_router
+from dataocean_ai.query.journal import query_checkpoint_lifespan
 
 # 仅输出进程运行事实，不把日志替代业务审计。
 logger = logging.getLogger(__name__)
@@ -48,11 +50,17 @@ class Health(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
-    在当前 API 事件循环内拥有模型连接池，应用退出时释放连接。
+    在当前 API 事件循环内管理分开的模型、台账和检查点连接。
     """
-    async with new_model_transport() as transport:
+    async with (
+        new_model_transport() as transport,
+        new_receipt_transport() as receipts,
+        query_checkpoint_lifespan() as checkpoints,
+    ):
         # 请求从应用状态借用池，避免依赖启动任务的异步上下文。
         app.state.model_transport = transport
+        app.state.receipt_transport = receipts
+        app.state.query_checkpoints = checkpoints
         yield
 
 
@@ -87,7 +95,10 @@ def create_app() -> FastAPI:
         trace_id = trace_id or str(uuid4())
         request.state.trace_id = trace_id
 
-        with model_transport_scope(getattr(request.app.state, "model_transport", None)):
+        with (
+            model_transport_scope(getattr(request.app.state, "model_transport", None)),
+            receipt_transport_scope(getattr(request.app.state, "receipt_transport", None)),
+        ):
             # 同一请求内的业务节点借用本应用的传输，凭据仍由调用者持有。
             response = await call_next(request)
         response.headers["X-Trace-Id"] = trace_id

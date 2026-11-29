@@ -16,7 +16,7 @@ _pool: ContextVar[httpx.AsyncHTTPTransport | None] = ContextVar(
 )
 
 
-class _BorrowedTransport(httpx.AsyncBaseTransport):
+class BorrowedTransport(httpx.AsyncBaseTransport):
     """
     只借用底层传输，单次客户端关闭时由应用继续管理连接池。
     """
@@ -74,4 +74,4 @@ def model_transport() -> httpx.AsyncBaseTransport:
     API 请求复用连接。独立调用自行拥有并关闭传输。
     """
     pool = _pool.get()
-    return new_model_transport() if pool is None else _BorrowedTransport(pool)
+    return new_model_transport() if pool is None else BorrowedTransport(pool)

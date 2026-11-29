@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 from ssl import CERT_REQUIRED
+from unittest.mock import AsyncMock
 
 import httpcore
 import httpx
@@ -287,6 +288,45 @@ def test_model_ssl_context_reuses_trusted_ca_configuration():
     assert context.verify_mode == CERT_REQUIRED
     assert context.check_hostname
     assert context.cert_store_stats()["x509_ca"] > 0
+
+
+def test_model_receipts_borrow_a_separate_pool_without_sharing_request_state(monkeypatch):
+    """
+    同一应用共用台账连接池，各次写入仍单独签名且不传播上次响应的 Cookie。
+    """
+    monkeypatch.setenv("AI_JAVA_URL", "http://127.0.0.1:18085")
+    identities = iter(["fixture-start", "fixture-finish"])
+    monkeypatch.setattr(model_receipts, "worker_token", lambda: next(identities))
+    seen = []
+
+    def accept(request):
+        """
+        模拟 Java 确认写入，记录固定测试身份及连接终点。
+        """
+        seen.append(
+            (request.url.path, request.headers["authorization"], request.headers.get("cookie"))
+        )
+        return httpx.Response(200, json={"data": True}, headers={"Set-Cookie": "fixture=unused"})
+
+    async def run():
+        """
+        单次回执退出时不关闭生命周期所属的池。
+        """
+        transport = httpx.MockTransport(accept)
+        transport.aclose = AsyncMock()
+        async with transport:
+            with model_receipts.receipt_transport_scope(transport):
+                # 实际开始与结束仍由同一回执编号成对写入。
+                assert await model_receipts._write("fixture", "start", {})
+                assert await model_receipts._write("fixture", "finish", {})
+            transport.aclose.assert_not_awaited()
+        transport.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+    assert seen == [
+        ("/internal/v1/model-calls/fixture/start", "Bearer fixture-start", None),
+        ("/internal/v1/model-calls/fixture/finish", "Bearer fixture-finish", None),
+    ]
 
 
 def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> None:
