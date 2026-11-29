@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import httpx2
 
+from dataocean_ai.adapters.model_transport import model_ssl_context
 from dataocean_ai.core.config import GovernanceSettings
 from dataocean_ai.governance.security import worker_token
 
@@ -61,7 +62,9 @@ async def _write(call: str, action: str, payload: dict) -> bool:
     try:
         # 内部身份不随提供方客户端转发，关闭代理和重定向。
         bearer = {"Authorization": "Bearer " + worker_token()}
-        async with httpx.AsyncClient(timeout=2, trust_env=False, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=2, trust_env=False, follow_redirects=False, verify=model_ssl_context()
+        ) as client:
             for _ in range(2):
                 # 传输中断后保留原调用标识，最多再核对一次写入。
                 try:

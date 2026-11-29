@@ -118,6 +118,13 @@ public class DatasourceMapper {
     }
 
     /**
+     * 固定来源行供当前事务只读核对，并与来源变更的排他锁协调。
+     */
+    public DatasourcePO lockForRead(long id) {
+        return records.lockForRead(id);
+    }
+
+    /**
      * 读取固定配置的明确字段，当前账户秘密由专用凭据查询取得。
      */
     public RevisionRow revision(long source, long revision) {

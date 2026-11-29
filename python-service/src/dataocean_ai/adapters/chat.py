@@ -22,7 +22,7 @@ from openai import APIError as OpenAIAPIError
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
-from dataocean_ai.adapters.model_transport import model_transport
+from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,9 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
                     **settings,
                     # LangChain 同时构造同步 SDK，确保其也使用相同出站策略。
                     http_client=clients.enter_context(
-                        httpx.Client(follow_redirects=False, trust_env=False)
+                        httpx.Client(
+                            follow_redirects=False, trust_env=False, verify=model_ssl_context()
+                        )
                     ),
                     http_async_client=transport,
                     use_responses_api=False,

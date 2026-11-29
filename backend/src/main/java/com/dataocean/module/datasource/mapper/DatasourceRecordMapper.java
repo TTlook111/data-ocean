@@ -33,6 +33,12 @@ public interface DatasourceRecordMapper extends BaseMapper<DatasourcePO> {
     DatasourcePO lock(long id);
 
     /**
+     * 锁定问数核对的来源版本，允许其他读者并行并阻止配置变更。
+     */
+    @Select("SELECT * FROM ds_source WHERE id=#{id} FOR SHARE")
+    DatasourcePO lockForRead(long id);
+
+    /**
      * 切换生效配置，并根据已确定的范围变化刷新目录版本和陈旧标记。
      */
     @Update(

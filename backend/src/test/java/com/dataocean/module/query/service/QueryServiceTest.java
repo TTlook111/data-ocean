@@ -160,7 +160,7 @@ class QueryServiceTest {
         when(actors.asActor(anyLong(), anyLong(), any(), anyString(), anyString()))
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(access.requireSource(USER, SOURCE)).thenReturn(grant);
-        when(catalog.source(SOURCE, true)).thenReturn(source);
+        when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId());
         when(fingerprints.command(anyString(), anyString(), any())).thenReturn(new byte[] {1});
         row = record("RETRIEVING");
         when(requests.get(id)).thenReturn(row);
@@ -634,6 +634,21 @@ class QueryServiceTest {
         worker.expire();
         verify(requests).expireResults();
         verify(explanations).expire();
+    }
+
+    /**
+     * 共享锁读取的当前修订发生变化时，原计划不能取得执行许可。
+     */
+    @Test
+    void rejectsChangedConnectionRevisionBeforeAllowingSourceExecution() throws SQLException {
+        ready();
+        when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId() + 1);
+
+        worker.work();
+
+        verify(catalog).lockConnectionRevisionForRead(SOURCE);
+        verify(requests, never()).permit(any());
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
     }
 
     /**

@@ -5,6 +5,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
+from ssl import SSLContext
 
 import httpx
 
@@ -32,6 +34,14 @@ class _BorrowedTransport(httpx.AsyncBaseTransport):
         return await self._pool.handle_async_request(request)
 
 
+@lru_cache(maxsize=1)
+def model_ssl_context() -> SSLContext:
+    """
+    复用 HTTPX 的默认可信证书集合，调用仍执行证书及主机名校验。
+    """
+    return httpx.create_ssl_context(trust_env=False)
+
+
 def new_model_transport() -> httpx.AsyncHTTPTransport:
     """
     为 TCP/TLS 建连提供至多两次额外尝试，整个请求仍受节点时限约束。
@@ -39,6 +49,7 @@ def new_model_transport() -> httpx.AsyncHTTPTransport:
     return httpx.AsyncHTTPTransport(
         retries=2,
         trust_env=False,
+        verify=model_ssl_context(),
         # 仅限制空闲连接；在途容量由现有工作队列和节点配置管理。
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
     )
