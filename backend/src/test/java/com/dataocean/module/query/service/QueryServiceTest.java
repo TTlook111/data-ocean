@@ -161,6 +161,13 @@ class QueryServiceTest {
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(access.requireSource(USER, SOURCE)).thenReturn(grant);
         when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId());
+        when(corpus.bases(eq(SOURCE), anyList()))
+                .thenAnswer(call -> {
+                    // 按真实顺序将整批片段交给各场景的模拟治理结果。
+                    return call.<List<Hit>>getArgument(1).stream()
+                            .map(hit -> corpus.basis(SOURCE, hit))
+                            .toList();
+                });
         when(fingerprints.command(anyString(), anyString(), any())).thenReturn(new byte[] {1});
         row = record("RETRIEVING");
         when(requests.get(id)).thenReturn(row);

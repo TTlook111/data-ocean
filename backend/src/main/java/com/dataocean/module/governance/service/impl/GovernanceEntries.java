@@ -16,7 +16,11 @@ import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
 import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.service.GovernanceTarget;
 
+import java.util.HashMap;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+import java.util.function.LongToIntFunction;
 
 import org.springframework.stereotype.Component;
 
@@ -48,8 +52,30 @@ public class GovernanceEntries {
      * 打开当前条目或已明确保留的历史来源。
      */
     public Context get(Source source, GovernanceTarget target) {
+        return get(source, target, id -> catalog.current(source, id), id -> catalog.pending(source.id(), id));
+    }
+
+    /**
+     * 同一批治理核对共用确切对象及当前阻断事实，离开本次调用后重新读库。
+     */
+    Function<GovernanceTarget, Context> reader(Source source) {
+        var contexts = new HashMap<GovernanceTarget, Context>();
+        var objects = new HashMap<Long, Entry>();
+        var pending = new HashMap<Long, Integer>();
+        return target -> contexts.computeIfAbsent(target, key -> {
+            // 表及其字段来自相同的成功快照，共享对象读取和待核实计数。
+            return get(source, key, id -> objects.computeIfAbsent(id, object -> catalog.current(source, object)),
+                    id -> pending.computeIfAbsent(id, object -> catalog.pending(source.id(), object)));
+        });
+    }
+
+    /**
+     * 解析稳定条目并保留来源和历史回读的原有判定。
+     */
+    private Context get(
+            Source source, GovernanceTarget target, LongFunction<Entry> current, LongToIntFunction countPending) {
         var item = find(target);
-        var entry = catalog.current(source, target.object());
+        var entry = current.apply(target.object());
         var field = entry == null || !target.isColumn() ? null : entry.column(target.target());
         boolean hasCurrent = entry != null && (!target.isColumn() || field != null);
         boolean removed = item != null
@@ -67,7 +93,7 @@ public class GovernanceEntries {
             throw BizIllegalException.missing();
         }
 
-        int pending = catalog.pending(source.id(), target.object());
+        int pending = countPending.applyAsInt(target.object());
         String availability = availability(source, removed || entry.retired(), pending > 0, hasCurrent);
         return new Context(target, entry, field, item, availability, pending);
     }
