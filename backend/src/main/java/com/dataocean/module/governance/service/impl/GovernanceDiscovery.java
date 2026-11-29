@@ -55,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -825,12 +826,21 @@ public class GovernanceDiscovery {
      * 审核前锁定当前表说明和字段定义。
      */
     private List<Dependency> dependencies(Source origin, Basis basis) {
+        return dependencies(origin, basis, target -> entries.get(origin, target));
+    }
+
+    /**
+     * 知识核对与候选审核沿用同样的结构和确认检查，知识批次可复用目录上下文。
+     */
+    private List<Dependency> dependencies(
+            Source origin, Basis basis, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var targets = new LinkedHashSet<GovernanceTarget>();
+        var checkedFields = new LinkedHashMap<GovernanceTarget, GovernanceEntries.Context>();
         for (StructureRef ref : basis.structures()) {
             // 优先检查发现时的技术依赖仍有效。
             var object = Ids.parse(ref.objectId());
             var target = GovernanceTarget.column(origin.id(), object, Ids.parse(ref.fieldId()));
-            var field = entries.get(origin, target);
+            var field = checkedFields.computeIfAbsent(target, read);
             if (!"AVAILABLE".equals(field.availability())
                     || !ref.fieldRevision().equals(Ids.text(field.columnRevision()))
                     || !ref.objectRevision()
@@ -847,14 +857,19 @@ public class GovernanceDiscovery {
                 throw BizIllegalException.state("业务依据已变化，请重新发现：" + ref.title());
             }
         }
-        return targets.stream().map(target -> confirmed(origin, target)).toList();
+        return targets.stream()
+                .map(target -> {
+                    // 字段在上面已读到同一结构和物化条目，核对确认修订时复用该条目。
+                    var context = checkedFields.get(target);
+                    return confirmed(target, context == null ? read.apply(target) : context);
+                })
+                .toList();
     }
 
     /**
      * 要求依赖的当前已保存定义就是其最后一次确认。
      */
-    private Dependency confirmed(Source source, GovernanceTarget target) {
-        var context = entries.get(source, target);
+    private Dependency confirmed(GovernanceTarget target, GovernanceEntries.Context context) {
         var item = context.item();
         if (!"AVAILABLE".equals(context.availability())
                 || item == null
@@ -869,13 +884,14 @@ public class GovernanceDiscovery {
     }
 
     /** 将关联或指标当前确认连同固定依赖交付给知识模块。 */
-    GovernanceFactVO confirmedForKnowledge(Source source, GovernanceTarget target) {
+    GovernanceFactVO confirmedForKnowledge(
+            Source source, GovernanceTarget target, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var row = candidates.read(source.id(), target.object(), target.target());
         if (row == null || !row.kind().equals(target.kind())) {
             throw BizIllegalException.missing();
         }
-        var candidate = view(row, source);
-        var anchor = entries.get(source, GovernanceTarget.table(source.id(), target.object()));
+        var candidate = view(row, source, read);
+        var anchor = read.apply(GovernanceTarget.table(source.id(), target.object()));
         if (candidate.getDefinition() == null) {
             throw BizIllegalException.denied();
         }
@@ -899,6 +915,14 @@ public class GovernanceDiscovery {
      * 候选可回读，资料没有查看权限时只返回安全结构和状态。
      */
     private GovernanceCandidateVO view(Candidate row, Source source) {
+        return view(row, source, target -> entries.get(source, target));
+    }
+
+    /**
+     * 在文档核对中复用已读取的依赖目录，保持与常规回看一致的资料权限。
+     */
+    private GovernanceCandidateVO view(
+            Candidate row, Source source, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var basis = json.read(row.evidence(), Basis.class);
         boolean visible = !row.usedBusinessNotes() && basis.notes().isEmpty() || permissions.has("business-notes.view");
         var result = new GovernanceCandidateVO();
@@ -911,7 +935,7 @@ public class GovernanceDiscovery {
         if ("CONFIRMED".equals(state)) {
             // 依赖再次改变后保留原确认版本，当前提示复核。
             try {
-                var current = dependencies(source, basis);
+                var current = dependencies(source, basis, read);
                 var recorded = List.of(json.read(row.dependencies(), Dependency[].class));
                 if (!current.equals(recorded)) {
                     // 比较依赖的实际编号，避免 JSON 数字节点的宽度影响状态。

@@ -25,6 +25,7 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
@@ -164,16 +165,42 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED, noRollbackFor = BizIllegalException.class)
     public Binding requirePinnedForQuery(long sourceId, long id) {
+        return checkedPinned(sourceId, id, (source, binding) -> {
+            // 普通交付只核验固定引用，无需保留正文集合。
+            requireGovernanceBasis(source, binding);
+            return binding;
+        });
+    }
+
+    /**
+     * 规划需要的引用正文沿用与普通续作一致的使用控制。
+     */
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED, noRollbackFor = BizIllegalException.class)
+    public PinnedEvidence readPinnedEvidenceForQuery(long sourceId, long id) {
+        return checkedPinned(sourceId, id, (source, binding) -> {
+            // 同一次核对直接返回规划要用的确切正文。
+            var stored = documents.references(binding.documentRevisionId());
+            return new PinnedEvidence(source, binding, references.readVerified(source, stored));
+        });
+    }
+
+    /**
+     * 依赖和主文档都按当前状态核验，只有规划需要读取主文档正文。
+     */
+    private <T> T checkedPinned(long sourceId, long id, BiFunction<Source, Binding, T> readBasis) {
         requireQueryAccess(sourceId);
 
         var source = catalog.source(sourceId, false);
         var binding = binding(sourceId, id);
-        requireRetainedBasis(source, binding);
+        requireRetainedUse(source, binding);
+        var result = readBasis.apply(source, binding);
         links.verifyRetainedPinned(binding, dependency -> {
             // 继续核对原先固定的依赖组合，不引入新版本的事实。
-            requireRetainedBasis(source, dependency);
+            requireRetainedUse(source, dependency);
+            requireGovernanceBasis(source, dependency);
         });
-        return binding;
+        return result;
     }
 
     /**
@@ -266,7 +293,7 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
     /**
      * 同一范围必须仍有已核实的生效入口，旧绑定的自身条件也须逐项复核。
      */
-    private void requireRetainedBasis(Source source, Binding binding) {
+    private void requireRetainedUse(Source source, Binding binding) {
         requireVerifiedBinding(binding);
         if (binding.activeBindingId() == null || isPaused(binding.scopeId())) {
             // 无生效入口或范围已暂停，不能靠历史版本继续使用。
@@ -280,7 +307,7 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
                 throw BizIllegalException.state("正式知识的当前生效范围已变化");
             }
         }
-        requireOwnBasis(source, binding);
+        requireScopeBasis(source, binding);
     }
 
     /**
@@ -324,12 +351,19 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
      * 回读和继续处理已有证据仍要复核当前来源、治理和回退状态。
      */
     private void requireOwnBasis(Source source, Binding binding) {
+        requireScopeBasis(source, binding);
+        requireGovernanceBasis(source, binding);
+    }
+
+    /**
+     * 核对来源目录和回退使用限制，再由调用方处理固定引用。
+     */
+    private void requireScopeBasis(Source source, Binding binding) {
         if (batches.rollbackPending(binding.scopeId())) {
             // 当前回退仍待核实时保留范围限制。
             throw BizIllegalException.state("当前来源不可用或治理范围尚未核实");
         }
         requireSourceBasis(source);
-        requireGovernanceBasis(source, binding);
     }
 
     /**

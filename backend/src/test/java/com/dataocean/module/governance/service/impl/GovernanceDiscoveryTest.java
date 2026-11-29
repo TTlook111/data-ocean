@@ -22,6 +22,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
+import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
@@ -34,6 +35,8 @@ import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
+import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
+import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
@@ -382,6 +385,7 @@ class GovernanceDiscoveryTest {
                         .getItems()
                         .get(0)
                         .getState());
+        verify(entries).get(source, GovernanceTarget.column(2L, 1L, 11L));
 
         // 最新确认指向另一修订，候选仍回读原版本并提示复核。
         item.setHeadRevisionId(13L);
@@ -390,6 +394,32 @@ class GovernanceDiscoveryTest {
                 discovery.list(2L, 1L, "METRIC", new PageQuery()).getItems().get(0);
         assertEquals("REVIEW", changed.getState());
         assertEquals(3, changed.getVersion());
+        verify(entries, times(2)).get(source, GovernanceTarget.column(2L, 1L, 11L));
+    }
+
+    /**
+     * 文档复核共用同一对象的结构与待复核计数，新一次复核能读到最新阻断。
+     */
+    @Test
+    void reusesSourceObjectOnlyWithinOneGovernanceRead() {
+        var source = new Source(2L, "示例源", "ENABLED", 10L, 11L, 1, false, null, null, null, null);
+        var table = GovernanceTarget.table(2L, 1L);
+        var field = GovernanceTarget.column(2L, 1L, 11L);
+        var current = new Entry(
+                1L, 1, false, null, List.of(new Column(11L, 12L, "product_id", "bigint", false, "", 1)));
+        when(catalog.current(source, 1L)).thenReturn(current);
+        var reader = new GovernanceEntries(
+                catalog, mock(GovernanceItemMapper.class), mock(GovernanceImpactMapper.class));
+
+        var batch = reader.reader(source);
+        assertEquals("AVAILABLE", batch.apply(table).availability());
+        assertEquals("AVAILABLE", batch.apply(field).availability());
+        verify(catalog).current(source, 1L);
+        verify(catalog).pending(2L, 1L);
+
+        when(catalog.pending(2L, 1L)).thenReturn(1);
+        assertEquals("PENDING_SOURCE_REVIEW", reader.reader(source).apply(field).availability());
+        verify(catalog, times(2)).current(source, 1L);
     }
 
     /**

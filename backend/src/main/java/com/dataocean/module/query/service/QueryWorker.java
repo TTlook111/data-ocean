@@ -730,7 +730,7 @@ class QueryWorker {
             // 复核查询权限、检索表述依赖的历史，以及每条片段的确切身份。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            return hits.stream().map(hit -> corpus.basis(row.sourceId(), hit)).toList();
+            return corpus.bases(row.sourceId(), hits);
         });
     }
 

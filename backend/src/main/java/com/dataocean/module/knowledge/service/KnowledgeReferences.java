@@ -4,6 +4,7 @@ import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
@@ -11,11 +12,13 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import org.springframework.stereotype.Component;
 
@@ -55,32 +58,59 @@ public class KnowledgeReferences {
      * 确认或发布时重核实际固定依据，普通快照推进不会替换业务修订。
      */
     public void verify(Source source, List<Reference> references) {
-        verify(source, references, false);
+        verify(source, references, false, null);
+    }
+
+    /**
+     * 需要正文时返回本次已经核对过的固定事实，供当前读取边界内直接组装证据。
+     */
+    public Map<Reference, GovernanceFactVO> readVerified(Source source, List<Reference> references) {
+        var verified = new LinkedHashMap<Reference, GovernanceFactVO>();
+        verify(source, references, false, verified::put);
+        return Collections.unmodifiableMap(verified);
     }
 
     /**
      * 在保留现行禁止的前提下核对目标版本的确切结构和确认依据。
      */
     public void verifyRollbackBasis(Source source, List<Reference> references) {
-        verify(source, references, true);
+        verify(source, references, true, null);
     }
 
     /**
      * 普通使用与回退核对共用确切引用比对，区别只在回退还原不改变使用限制。
      */
-    private void verify(Source source, List<Reference> references, boolean rollback) {
+    private void verify(
+            Source source,
+            List<Reference> references,
+            boolean rollback,
+            BiConsumer<Reference, GovernanceFactVO> verified) {
+        var targets = references.stream().map(stored -> target(source, stored)).toList();
+        var facts = rollback ? Map.<GovernanceTarget, GovernanceFactVO>of() : governance.requireAll(source, targets);
         for (Reference stored : references) {
             // 检查实际世代、治理修订和结构修订，旧内容继续保留以供追溯。
-            var target = new GovernanceTarget(source.id(), stored.objectId(), stored.kind(), stored.targetId());
+            var target = target(source, stored);
             var current =
-                    rollback ? governance.requireRollbackBasis(source, target) : governance.require(source, target);
-            if (stored.sourceId() != source.id()
+                    rollback ? governance.requireRollbackBasis(source, target) : facts.get(target);
+            if (current == null
+                    || stored.sourceId() != source.id()
                     || stored.generation() != current.getGeneration()
                     || stored.factRevisionId() != Ids.parse(current.getRevisionId())
                     || stored.structureRevisionId() != Ids.parse(current.getStructureRevisionId())) {
                 throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "治理依据已变化，请重新核对：" + stored.label());
             }
+            if (verified != null) {
+                // 仅将已通过现行治理和固定修订核对的正文交给调用方。
+                verified.accept(stored, current);
+            }
         }
+    }
+
+    /**
+     * 文档引用只在调用方核定的真实来源中定位。
+     */
+    private GovernanceTarget target(Source source, Reference stored) {
+        return new GovernanceTarget(source.id(), stored.objectId(), stored.kind(), stored.targetId());
     }
 
     /**
