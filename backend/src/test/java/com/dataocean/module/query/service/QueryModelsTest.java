@@ -2,23 +2,31 @@ package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.service.QueryModels.Run;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
+import com.dataocean.module.query.service.QueryProtocol.Index;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
@@ -28,7 +36,6 @@ import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
 /**
  * 通过真实 RestClient 协议核对数据源准入、节点身份、恢复手势和错误分类。
@@ -70,6 +77,9 @@ class QueryModelsTest {
         when(registry.requireBinding("sql-generate")).thenReturn(9L);
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         when(steps.issueExplanation("query-a", 2, "explanation-2")).thenReturn(1);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "repair-parameter-clarified")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
         models.requireScope(10);
         models.requireExplanationScope(10);
         assertThatThrownBy(() -> models.requireScope(12))
@@ -99,6 +109,119 @@ class QueryModelsTest {
     }
 
     /**
+     * 原轮的额外复核只登记一次，接管者按原修订和原证据读取同一回执。
+     */
+    @Test
+    void semanticRetryHasAnIndependentResumableReceipt() {
+        var key = "semantic-retry";
+        var resumed = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 3, key)).thenReturn(1);
+        when(steps.canLookup("query-a", 4, key)).thenReturn(true);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // 同一请求的额外复核使用独立步骤，两次读取保持原问题。
+            assertThat(request.getURI().getPath()).endsWith("/model/semantic-retry");
+            assertThat(request.getHeaders().getFirst("X-Query-Step")).isEqualTo(key);
+            var lookup = request.getHeaders().getFirst("X-Query-Lookup");
+            lookups.add(lookup);
+            var body = new String(bytes, StandardCharsets.UTF_8);
+            assertThat(body).contains("净能耗");
+            if ("true".equals(lookup)) {
+                // 已登记的回执不重新取得外发凭据。
+                assertThat(body).doesNotContain("apiKey");
+            }
+            return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
+        });
+        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+                .isEqualTo("DENY");
+        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+                .isEqualTo("DENY");
+        assertThat(lookups).containsExactly("false", "true");
+        verify(registry).invocation(11L, 12);
+    }
+
+    /**
+     * 首发明确未开始时归还登记，接管后的同一轮可用原节点重新申请。
+     */
+    @Test
+    void defersConfirmedUnstartedStepUntilItCanBeDispatchedAgain() {
+        var resumed = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        when(steps.issue("query-a", 4, "intent")).thenReturn(1);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // Python 在发出登记命令之前拒绝，后续代次仍使用同一节点。
+            lookups.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            assertThat(request.getHeaders().getFirst("X-Query-Step")).isEqualTo("intent");
+            return lookups.size() == 1
+                    ? response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_NOT_STARTED\"}")
+                    : response(HttpStatus.OK, "{\"retrievalQuery\":\"库存\"}");
+        });
+        assertThatThrownBy(() -> models.understand(run, 31, 12, "库存", memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        verify(steps).releaseUnstarted("query-a", 3, "intent");
+        assertThat(models.understand(resumed, 31, 12, "库存", memory).retrievalQuery()).isEqualTo("库存");
+        assertThat(lookups).containsExactly("false", "false");
+    }
+
+    /**
+     * 普通依赖错误仍核对原回执，派发状态不明时不回收登记。
+     */
+    @Test
+    void doesNotReleaseDispatchWhenCheckpointOutcomeIsUnknown() {
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var lookups = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // 模拟原调用已尝试登记但其结果不明，两次服务响应均不可确认。
+            lookups.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_UNAVAILABLE\"}");
+        });
+        assertThatThrownBy(() -> models.understand(run, 31, 12, "库存", memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        assertThat(lookups).containsExactly("false", "true");
+        verify(steps, never()).releaseUnstarted("query-a", 3, "intent");
+    }
+
+    /**
+     * 旧代次失去租约时不能对尚未登记的步骤回读，新代次仍可正常首发。
+     */
+    @Test
+    void expiredGenerationCannotReserveAnUnissuedStepInRedis() {
+        var owner = new Run("query-a", 4, false);
+        when(steps.issue("query-a", 4, "retrieve")).thenReturn(1);
+        var calls = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // Redis 回读可能占位，因此只允许拿到登记资格的代次发出请求。
+            calls.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            return response(HttpStatus.OK, "[]");
+        });
+
+        assertThatThrownBy(() -> models.retrieve(run, "净能耗", List.of(), 10))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        assertThat(models.retrieve(owner, "净能耗", List.of(), 10)).isEmpty();
+        assertThat(calls).containsExactly("false");
+    }
+
+    /**
+     * 解释修订失去租约时也不能新建 Redis 回读身份。
+     */
+    @Test
+    void expiredExplanationDoesNotReserveAReceipt() {
+        var models = client((request, bytes, execution) -> {
+            // 失去资格的解释不能访问 Python。
+            throw new AssertionError("无权回读解释修订");
+        });
+
+        assertThatThrownBy(() -> models.explain("query-a", 2, 31L, 8, "末轮范围", List.of("妥投量为 4 件。")))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        verify(registry, never()).invocation(anyLong(), anyInt());
+    }
+
+    /**
      * 问题理解以独立的阶段和模型修订派发，恢复时读取原回执。
      */
     @Test
@@ -111,6 +234,7 @@ class QueryModelsTest {
                 .thenReturn(
                         new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample"));
         when(steps.issue("query-a", 3, "intent")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "intent")).thenReturn(true);
         var seen = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
             assertThat(request.getURI().getPath()).endsWith("/intent");
@@ -147,6 +271,8 @@ class QueryModelsTest {
         when(registry.revisionReference(31L))
                 .thenReturn(new RevisionReference("31", "COHERE_RERANK", "https://provider.invalid", "sample"));
         when(steps.issue("query-a", 3, "rag-rerank")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "rag-rerank")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "supplement-scope")).thenReturn(true);
         var seen = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
             // 验证真实内部请求使用独立的步骤标识和正确的回读标志。
@@ -177,21 +303,117 @@ class QueryModelsTest {
      * 首次提问检验模型准入，缺少可选节点时使用已设计的回退决定。
      */
     @Test
-    void checksRequiredIntentAndOptionalNodesBeforeDispatch() {
+    void checksRequiredAndOptionalNodesBeforeDispatch() {
         var models = client((request, bytes, execution) -> {
             // 准入或读取分配时只访问模型配置，不能外发业务问题。
             throw new AssertionError("前置检查不得发起模型调用");
         });
         when(registry.requireBinding("intent")).thenReturn(31L);
-        models.requireIntentReady(10L);
+        when(registry.requireBinding("sql-generate")).thenReturn(31L);
+        when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
+        models.requireReady(10L, false);
         verify(registry).verifyActive(31L);
-        assertThatThrownBy(() -> models.requireIntentReady(12L)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> models.requireReady(12L, false))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 来源未准入和模型未配置使用不同的业务码。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
+                });
+        verify(registry).requireBinding("intent");
+        when(registry.requireBinding("intent")).thenThrow(BizIllegalException.state("未配置"));
+        assertThatThrownBy(() -> models.requireReady(10L, false))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 已准入来源才提示检查问题理解配置。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
+                });
         when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
         assertThatThrownBy(() -> models.revision("sql-generate")).isInstanceOf(QueryFailure.class);
 
         assertThat(models.repairRevision()).isZero();
         assertThat(models.historySummaryRevision()).isZero();
         assertThat(models.rerankRevision()).isZero();
+    }
+
+    /**
+     * 生成节点缺少分配时，新问题提前得到可理解的阻断原因。
+     */
+    @Test
+    void blocksWhenSqlGenerationIsUnavailable() {
+        when(registry.requireBinding("intent")).thenReturn(31L);
+        when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
+        var models = client((request, bytes, execution) -> {
+            // 提交资格只核对当前配置。
+            throw new AssertionError("资格核验不得外发模型");
+        });
+
+        assertThatThrownBy(() -> models.requireReady(10L, false))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("SQL 生成");
+    }
+
+    /**
+     * 只有存在输出规则的来源需要提前检查结果含义复核。
+     */
+    @Test
+    void checksOutputMeaningOnlyForRestrictedQueries() {
+        when(registry.requireBinding("intent")).thenReturn(30L);
+        when(registry.requireBinding("sql-generate")).thenReturn(30L);
+        when(registry.requireBinding("sql-semantic-check")).thenReturn(30L);
+        when(registry.requireBinding("output-meaning")).thenThrow(BizIllegalException.state("未配置"));
+        var models = client((request, bytes, execution) -> {
+            // 配置检查无需外发问题。
+            throw new AssertionError("配置检查不可调用模型");
+        });
+
+        models.requireReady(10L, false);
+        verify(registry, never()).requireBinding("output-meaning");
+        assertThatThrownBy(() -> models.requireReady(10L, true))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 受规则约束的来源收到专用业务码。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+                    assertThat(error.getMessage()).contains("输出含义识别");
+                });
+        when(registry.requireBinding("sql-semantic-check")).thenThrow(BizIllegalException.state("已停用"));
+        assertThatThrownBy(() -> models.requireReady(10L, false)).hasMessageContaining("SQL 意图语义核对");
+    }
+
+    /**
+     * 已落盘的限流回执按原节点和受控原因结算。
+     */
+    @Test
+    void preservesRateLimitFromModelReceipt() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        var models = client((request, bytes, execution) ->
+                response(HttpStatus.FAILED_DEPENDENCY, "{\"detail\":\"MODEL_RATE_LIMIT\"}"));
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOfSatisfying(QueryFailure.class, error -> {
+                    // 诊断应保留限流类别和原规划阶段。
+                    assertThat(error.diagnostic()).isEqualTo("MODEL_RATE_LIMIT");
+                    assertThat(error.phase()).isEqualTo("GENERATING");
+                });
+    }
+
+    /**
+     * 内部失败回执只接受精确已知的原因，原始文本或异常结构保持通用失败。
+     */
+    @Test
+    void keepsOnlyRecognizedFailureReasons() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        var bodies = Map.of(
+                "{\"detail\":\"MODEL_AUTH\"}", "MODEL_AUTH",
+                "{\"detail\":\"MODEL_INVALID_RESPONSE\"}", "MODEL_FORMAT",
+                "{\"detail\":\"MODEL_RESULT_UNKNOWN\"}", "MODEL_RESULT_UNKNOWN",
+                "{\"detail\":\"MODEL_RECORD_UNAVAILABLE\"}", "MODEL_RECORD_UNAVAILABLE",
+                "{\"detail\":\"TIMEOUT\"}", "QUERY_STEP_TIMEOUT",
+                "{\"detail\":\"provider MODEL_AUTH https://private.invalid\"}", "QUERY_STEP_FAILED",
+                "{\"detail\":{\"message\":\"MODEL_RATE_LIMIT\"}}", "QUERY_STEP_FAILED");
+        for (var entry : bodies.entrySet()) {
+            // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
+            var models = client((request, bytes, execution) ->
+                    response(HttpStatus.FAILED_DEPENDENCY, entry.getKey()));
+            assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                    .isInstanceOfSatisfying(QueryFailure.class,
+                            error -> assertThat(error.diagnostic()).isEqualTo(entry.getValue()));
+        }
     }
 
     /**
@@ -219,15 +441,119 @@ class QueryModelsTest {
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(0);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
         assertThatThrownBy(() -> interrupted.retrieve(run, "妥投量", List.of(), 9))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
+    }
+
+    /**
+     * 传输超时后原节点仍在运行，接管只读原回执并继续。
+     */
+    @Test
+    void resumesWithLateReceiptWithoutResendingModelWork() {
+        when(steps.canLookup("query-a", 4, "retrieve")).thenReturn(true);
+        when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
+        var calls = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            // 同一个节点的首次回查发现仍在运行，接管后取得迟到回执。
+            calls.add(request.getHeaders().getFirst("X-Query-Lookup"));
+            return switch (calls.size()) {
+                case 1 -> throw new ResourceAccessException("response timeout");
+                case 2 -> response(HttpStatus.TOO_EARLY, "{\"detail\":\"QUERY_STEP_RUNNING\"}");
+                default -> response(HttpStatus.OK, "[]");
+            };
+        });
+
+        assertThatThrownBy(() -> models.retrieve(run, "物流状态", List.of(), 19))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        assertThat(models.retrieve(new Run("query-a", 4, false), "物流状态", List.of(), 19))
+                .isEmpty();
+        assertThat(calls).containsExactly("false", "true", "true");
+    }
+
+    /**
+     * 即使已冻结向量入口，没有回执的原轮次首次召回也须检查当前模型启停。
+     */
+    @Test
+    void disabledEmbeddingBlocksTheFirstCallFromAFrozenRun() {
+        var embedding = new RevisionReference("41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample");
+        var index = new Index<>("6", "7", "8", "digest", "fixture", List.of(), embedding);
+        when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
+        when(registry.invocation(41L, 10)).thenThrow(BizIllegalException.state("模型已停用"));
+        var models = client((request, bytes, execution) -> {
+            // 向量模型停用后，首次召回不能向 Python 发起调用。
+            throw new AssertionError("停用模型的首次调用未被阻断");
+        });
+
+        assertThatThrownBy(() -> models.retrieve(run, "库存", List.of(index), 10))
+                .isInstanceOfSatisfying(QueryFailure.class, failure ->
+                        assertThat(failure.diagnostic()).isEqualTo("MODEL_CONFIGURATION_UNAVAILABLE"));
+    }
+
+    /**
+     * 停用后只读已登记的规划、复核和向量召回；暂时不可达能恢复同一回执。
+     */
+    @Test
+    void disabledModelsStillReadRegisteredReceiptsAfterConnectionFailure() {
+        when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
+        var chat = new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample");
+        var embedding = new RevisionReference("41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample");
+        when(registry.revisionReference(31L)).thenReturn(chat);
+        when(registry.invocation(eq(31L), anyInt())).thenThrow(new IllegalStateException("模型已停用"));
+        when(registry.invocation(eq(41L), anyInt())).thenThrow(new IllegalStateException("模型已停用"));
+        var index = new Index<>("6", "7", "8", "digest", "fixture", List.of(), embedding);
+        var offline = new AtomicBoolean(true);
+        var models = client((request, bytes, execution) -> {
+            // 恢复不能读取凭据、授权新外发或改变实际业务输入。
+            assertThat(request.getHeaders().getFirst("X-Query-Lookup")).isEqualTo("true");
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).doesNotContain("apiKey", "timeoutSeconds");
+            if (offline.get()) {
+                // 持久回执当前不可达，轮次应保留为待核实。
+                return response(HttpStatus.SERVICE_UNAVAILABLE, "{\"detail\":\"QUERY_CHECKPOINT_UNAVAILABLE\"}");
+            }
+            return switch (request.getHeaders().getFirst("X-Query-Step")) {
+                case "plan" -> response(HttpStatus.OK, "{\"decision\":\"READY\"}");
+                case "semantic" -> response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
+                default -> response(HttpStatus.OK, "[]");
+            };
+        });
+
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("RECOVERY_PENDING");
+        offline.set(false);
+        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision()).isEqualTo("READY");
+        assertThat(models.check(run, "semantic", 31, 10, "库存", List.of(), List.of(), null, memory))
+                .isEqualTo("ALLOW");
+        assertThat(models.retrieve(run, "库存", List.of(index), 10)).isEmpty();
+        verify(registry, never()).invocation(anyLong(), anyInt());
+    }
+
+    /**
+     * 只有执行端确认无恢复结果才关闭轮次，并携带真正失败的阶段。
+     */
+    @Test
+    void endsAtOriginalPhaseOnlyAfterConfirmedUnrecoverableReceipt() {
+        when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
+        var models = client((request, bytes, execution) ->
+                response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> {
+                    // 台账使用原规划阶段而不是接管前推进到的阶段。
+                    assertThat(failure.phase()).isEqualTo("GENERATING");
+                    assertThat(failure.diagnostic()).isEqualTo("QUERY_STEP_UNRECOVERABLE");
+                });
     }
 
     /** 摘要节点的澄清回读保持同一阶段，并只携带固定修订标识。 */
     @Test
     void summaryUsesItsOwnStepAndOmitsCredentialsOnLookup() {
         when(steps.issue("query-a", 3, "history-summary")).thenReturn(1).thenReturn(0);
+        when(steps.canLookup("query-a", 3, "history-summary")).thenReturn(true);
         when(registry.revisionReference(31L))
                 .thenReturn(
                         new RevisionReference("31", "OPENAI_CHAT_COMPLETIONS", "https://provider.invalid", "sample"));
@@ -285,10 +611,6 @@ class QueryModelsTest {
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
         List<ClientHttpRequestInterceptor> failures = List.of(
                 (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}"),
-                (request, bytes, execution) -> response(HttpStatus.OK, ""),
-                (request, bytes, execution) -> {
-                    throw new RestClientException("invalid transport");
-                },
                 (request, bytes, execution) -> {
                     if ("false".equals(request.getHeaders().getFirst("X-Query-Lookup"))) {
                         throw new ResourceAccessException("lost reply");

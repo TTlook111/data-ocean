@@ -26,6 +26,7 @@ from dataocean_ai.adapters.chat import (
     ModelConfiguration,
     ModelFailure,
     RerankProtocol,
+    StructuredOutputError,
     generate,
 )
 from dataocean_ai.adapters.embedding import embed
@@ -34,24 +35,32 @@ from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.adapters.reranking import rerank
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.index import Verified
-from dataocean_ai.query.journal import journal
+from dataocean_ai.query.journal import QueryStepError, journal
 
 logger = logging.getLogger(__name__)
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
 
 class QueryRoute(APIRoute):
-    """内部校验拒绝只返回错误分类，避免回显任何模型凭据。"""
+    """
+    内部问数路由只返回固定诊断，避免回显模型凭据和输入。
+    """
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         """包装同一个参数和身份边界的处理器。"""
         original = super().get_route_handler()
 
         async def handle(request: Request) -> Response:
-            """输入异常不携带提交原文。"""
+            """
+            保留节点回执和校验各自约定的错误字段。
+            """
             try:
                 return await original(request)
+            except QueryStepError as error:
+                # Java 依赖该字段区分继续回读、不可恢复与模型失败。
+                return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
             except RequestValidationError:
+                # 参数校验不回显请求内容。
                 return JSONResponse(status_code=422, content={"code": "QUERY_INPUT_INVALID"})
 
         return handle
@@ -60,6 +69,31 @@ class QueryRoute(APIRoute):
 router = APIRouter(
     prefix="/internal/v1/query", dependencies=[Depends(verify_java)], route_class=QueryRoute
 )
+
+
+class RevisionReference(BaseModel):
+    """
+    回读使用原调用指纹所需的固定模型配置，无需模型凭据。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原轮次使用的不可变模型修订。
+    revision_id: Identity = Field(alias="revisionId")
+    # 子类按节点限定可用协议。
+    protocol: str
+    # 原调用地址仅用于匹配指纹。
+    endpoint: str
+    # 原调用的服务端模型名称。
+    model_name: str = Field(alias="modelName")
+
+
+class EmbeddingRevisionReference(RevisionReference):
+    """
+    向量召回按原索引配置核验对应的模型修订。
+    """
+
+    # 向量召回只接受已实现的 Embedding 协议。
+    protocol: Literal["OPENAI_EMBEDDINGS"]
 
 
 class Index(BaseModel):
@@ -72,7 +106,7 @@ class Index(BaseModel):
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     collection: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{1,95}$")
     fragments: list[Verified] = Field(min_length=1, max_length=12)
-    embedding: ModelConfiguration = Field(repr=False)
+    embedding: ModelConfiguration | EmbeddingRevisionReference = Field(repr=False)
 
 
 class Retrieval(BaseModel):
@@ -153,7 +187,12 @@ async def recall(job: Retrieval) -> list[Hit]:
     try:
         with tracing_context(enabled=False):
             async with asyncio.timeout(min(19, job.remainingSeconds)):
-                models = {index.embedding.revision_id: index.embedding for index in job.indexes}
+                models = {}
+                for index in job.indexes:
+                    # 只有初次调用可以使用模型配置发起向量化。
+                    if not isinstance(index.embedding, ModelConfiguration):
+                        raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
+                    models[index.embedding.revision_id] = index.embedding
                 embedding_tasks = [
                     asyncio.create_task(embed(model, [job.question])) for model in models.values()
                 ]
@@ -236,21 +275,16 @@ class Check(BaseModel):
     decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
 
 
-class ContextRevisionReference(BaseModel):
-    """原调用指纹所需的不可变配置字段，回读时无需模型凭据。"""
+class ContextRevisionReference(RevisionReference):
+    """
+    问数上下文、规划及复核节点按固定生成模型修订回查。
+    """
 
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    # 原轮次已冻结的模型修订。
-    revision_id: Identity = Field(alias="revisionId")
-    # 仅接受问数上下文节点支持的生成协议。
+    # 仅接受问数生成模型支持的协议。
     protocol: Literal["OPENAI_CHAT_COMPLETIONS", "ANTHROPIC_MESSAGES"]
-    # 原调用基址仅用于匹配指纹。
-    endpoint: str
-    # 原调用的服务端模型名称。
-    model_name: str = Field(alias="modelName")
 
 
-class RerankRevisionReference(ContextRevisionReference):
+class RerankRevisionReference(RevisionReference):
     """
     重排回执核对原修订，不需要凭据。
     """
@@ -729,7 +763,8 @@ class ModelJob(BaseModel):
     """外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。"""
 
     model_config = ConfigDict(hide_input_in_errors=True)
-    model: ChatConfiguration = Field(repr=False)
+    # 回读与首发使用相同的模型身份，只有首发提供凭据。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
     question: str = Field(min_length=1, max_length=1210, repr=False)
     evidence: list[dict] = Field(default_factory=list, max_length=8, repr=False)
     rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
@@ -878,13 +913,16 @@ ALLOW、DENY 或 INSUFFICIENT。禁止输出的业务含义不能通过别名、
 
 @router.post("/model/{step}")
 async def model(
-    step: Literal["plan", "repair-parameter", "semantic", "output"], job: ModelJob, request: Request
+    step: Literal["plan", "repair-parameter", "semantic", "semantic-retry", "output"],
+    job: ModelJob,
+    request: Request,
 ) -> Plan | Check:
     """从同一请求的 Redis 检查点恢复已执行节点。"""
     node = {
         "plan": "sql-generate",
         "repair-parameter": "sql-repair",
         "semantic": "sql-semantic-check",
+        "semantic-retry": "sql-semantic-check",
         "output": "output-meaning",
     }[step]
     with model_call_scope("QUERY", node, request.headers.get("X-Query-Id", "")):
@@ -893,10 +931,16 @@ async def model(
 
 
 async def decide(step: str, job: ModelJob) -> Plan | Check:
-    """节点独立调用对应固定配置，并仅输出结构化结果。"""
-    planning = step in {"plan", "repair-parameter"}
+    """
+    节点独立调用对应固定配置，并仅输出结构化结果。
+    """
+    if not isinstance(job.model, ChatConfiguration):
+        # 回读标识无法发起规划或复核外发。
+        raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
+    kind = "semantic" if step == "semantic-retry" else step
+    planning = kind in {"plan", "repair-parameter"}
     schema = Plan if planning else Check
-    system = PLAN_PROMPT if planning else CHECK_PROMPTS[step]
+    system = PLAN_PROMPT if planning else CHECK_PROMPTS[kind]
     if step == "repair-parameter":
         # 只调整绑定类型错误，保留已确认的业务条件。
         system += "\n输入 plan 的值与字段实际类型不兼容。用同一已发布依据校正对应列，保留原条件。"
@@ -911,9 +955,15 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             '"filters":[{"field":{"table":"a","column":"k"},"value":"2"}]}。'
             "示例只用于表示形状，请根据输入中的实际依据生成。"
         )
+    if kind == "semantic":
+        # 审核只需要固定键和枚举，明确结构而不示范某个默认决定。
+        system += "\nJSON 只能包含 decision 键。值取 ALLOW、DENY、INSUFFICIENT 之一，不附带正文。"
+    if step == "semantic-retry":
+        # 根据原输入重新复核，前一次的返回不参与业务判断。
+        system += "\n上一次返回的结构无法使用。重新根据输入核对后，只输出完整的 JSON 对象。"
     data = job.model_dump(exclude={"model"}, exclude_none=True)
     time = job.plan.time if job.plan else None
-    if step in {"semantic", "output"} and time and time.defaulted and time.start and time.end:
+    if kind in {"semantic", "output"} and time and time.defaulted and time.start and time.end:
         # 把已由服务端落实的日期作为统计条件交给审核，保留完整原问题。
         scope = (
             f"查询业务日期为 {time.start}。"
@@ -937,6 +987,10 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         return result
     except ModelFailure as failure:
         # 业务层可以区分真实模型失败，无须取得提供方正文。
+        if step == "semantic" and isinstance(failure, StructuredOutputError):
+            # 首次复核已收到失败结果，Java 可以再次核权并登记独立复核步骤。
+            logger.warning("问数模型输出结构不符，node=%s", step)
+            raise ModelFailure("MODEL_SEMANTIC_RESPONSE_INVALID") from None
         logger.warning("问数模型未完成，node=%s，类型=%s", step, failure.args[0])
         raise
 

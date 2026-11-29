@@ -14,10 +14,12 @@ import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentDependencyMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
@@ -29,6 +31,7 @@ import com.dataocean.module.model.service.ModelRegistry;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,7 +70,7 @@ class KnowledgeVersionUseTest {
     private final KnowledgeDocumentDependencyMapper dependencies = mock(KnowledgeDocumentDependencyMapper.class);
 
     /**
-     * 验证固定版本采用的模型仍启用。
+     * 验证新向量调用使用的模型仍启用。
      */
     private final ModelRegistry models = mock(ModelRegistry.class);
 
@@ -75,6 +78,15 @@ class KnowledgeVersionUseTest {
      * 原用户的源授权可能在执行期间失效。
      */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /** 固定文档中供规划使用的引用。 */
+    private final KnowledgeDocumentMapper documents = mock(KnowledgeDocumentMapper.class);
+
+    /** 记录验证及正文读取是否复用同一次检查。 */
+    private final KnowledgeReferences references = mock(KnowledgeReferences.class);
+
+    /** 实际核对使用的当前来源目录。 */
+    private final Source source = new Source(1L, "隔离源", "ENABLED", 10L, 11L, 1, false, null, null, null, null);
 
     /**
      * 使用真实依赖遍历和版本判定。
@@ -87,9 +99,7 @@ class KnowledgeVersionUseTest {
     @BeforeEach
     void setup() {
         var catalog = mock(GovernanceCatalog.class);
-        var documents = mock(KnowledgeDocumentMapper.class);
-        when(catalog.source(1L, false))
-                .thenReturn(new Source(1L, "隔离源", "ENABLED", 10L, 11L, 1, false, null, null, null, null));
+        when(catalog.source(1L, false)).thenReturn(source);
         when(mapper.get(1L, 20L)).thenReturn(binding(20L, 2L, 21L));
         when(mapper.get(1L, 21L)).thenReturn(binding(21L, 2L, 21L));
         when(mapper.get(1L, 30L)).thenReturn(binding(30L, 3L, 31L));
@@ -103,7 +113,7 @@ class KnowledgeVersionUseTest {
                 withdrawals,
                 new KnowledgeDocumentLinks(documents, mapper, dependencies, withdrawals),
                 documents,
-                mock(KnowledgeReferences.class),
+                references,
                 models,
                 mock(MutationService.class),
                 mock(AuditService.class),
@@ -128,10 +138,11 @@ class KnowledgeVersionUseTest {
     void preservesTheFrozenBindingsAcrossACompatiblePublication() {
         assertThatThrownBy(() -> versions.requireForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
         assertThat(versions.requirePinnedForQuery(1L, 20L).id()).isEqualTo(20L);
-        verify(models).verifyActive(120L);
-        verify(models).verifyActive(130L);
+        verify(models, never()).verifyActive(120L);
+        verify(models, never()).verifyActive(130L);
         verify(models, never()).verifyActive(131L);
         assertThat(versions.requireForQuery(1L, 21L).id()).isEqualTo(21L);
+        verify(models).verifyActive(121L);
     }
 
     /**
@@ -156,19 +167,57 @@ class KnowledgeVersionUseTest {
     }
 
     /**
-     * 即使产物仍保留，撤权后不读取旧绑定，模型停用后不发起后续查询。
+     * 原轮次使用冻结的回执时，停用向量模型不影响已核实的知识绑定。
      */
     @Test
-    void keepsRevocationAndModelAvailabilityEffectiveForRetainedBindings() {
-        when(access.requireSource(7L, 1L))
-                .thenThrow(BizIllegalException.denied())
-                .thenReturn(null);
-        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
-        verify(mapper, never()).get(1L, 20L);
+    void retainsQueryEvidenceAfterEmbeddingIsDisabled() {
+        doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(120L);
         doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(130L);
-        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L))
+        doThrow(BizIllegalException.state("向量模型已停用")).when(models).verifyActive(121L);
+
+        assertThat(versions.requirePinnedForQuery(1L, 20L).id()).isEqualTo(20L);
+        assertThat(versions.requireCurrentEvidenceForQuery(1L, 21L).id()).isEqualTo(21L);
+        assertThatThrownBy(() -> versions.requireCurrentEvidenceForQuery(1L, 20L))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> versions.requireForQuery(1L, 21L))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("模型已停用");
+    }
+
+    /**
+     * 即使产物仍保留，撤权后也不读取原轮次的固定绑定。
+     */
+    @Test
+    void keepsRevocationEffectiveForRetainedBindings() {
+        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
+        verify(mapper, never()).get(1L, 20L);
+        assertThatThrownBy(() -> versions.requireCurrentEvidenceForQuery(1L, 21L))
+                .isInstanceOf(BizIllegalException.class);
+        verify(mapper, never()).get(1L, 21L);
+    }
+
+    /**
+     * 返回正文的入口仍检查原绑定的依赖和当前源授权。
+     */
+    @Test
+    void readsVerifiedFactsOnlyWhileTheRetainedBindingCanBeUsed() {
+        var reference = new Reference(0, 1L, 5L, 1, "TABLE", 5L, 6L, 7L, true, "表说明");
+        var fact = mock(GovernanceFactVO.class);
+        when(documents.references(20L)).thenReturn(List.of(reference));
+        when(references.readVerified(source, List.of(reference))).thenReturn(Map.of(reference, fact));
+
+        var checked = versions.readPinnedEvidenceForQuery(1L, 20L);
+        assertThat(checked.binding().id()).isEqualTo(20L);
+        assertThat(checked.facts()).containsEntry(reference, fact);
+        verify(references, never()).verify(source, List.of(reference));
+
+        when(pauses.isPaused(3L)).thenReturn(true);
+        assertThatThrownBy(() -> versions.readPinnedEvidenceForQuery(1L, 20L))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("暂停");
+        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> versions.readPinnedEvidenceForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
     }
 
     /**

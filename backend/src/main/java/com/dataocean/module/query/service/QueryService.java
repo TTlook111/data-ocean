@@ -5,6 +5,7 @@ import static com.dataocean.module.query.service.QueryProtocol.TERMINAL;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
@@ -24,8 +25,8 @@ import com.dataocean.module.query.entity.vo.QueryConversationVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QuerySnapshotVO;
-import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
 import com.dataocean.module.query.entity.vo.QueryTurnVO;
+import com.dataocean.module.query.entity.vo.QueryWorkbenchSourceVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
@@ -67,7 +68,7 @@ public class QueryService {
      */
     private final QueryRunAccess runAccess;
     /**
-     * 新问数接收前核对问题理解节点的可用配置。
+     * 新问数接收前核对实际所需模型节点的配置。
      */
     private final QueryModels models;
     /** 交付后独立跟踪解释修订。 */
@@ -93,15 +94,41 @@ public class QueryService {
      * 回看和反馈证据采用统一输出规则。
      */
     private final QueryOutput output = new QueryOutput();
-    /** 只列当前权威可用来源，禁用来源不再允许选择。 */
-    public List<QuerySourceOptionVO> sources() {
+    /**
+     * 列出可回看的有效来源，并按当前权限及模型准入返回提交资格。
+     */
+    public List<QueryWorkbenchSourceVO> sources() {
         permissions.require("query.view");
         long user = UserContext.getUser();
-        return access.current(user).stream()
-                .map(AccessScopeVO::getSource)
-                .filter(row -> "ENABLED"
-                        .equals(catalog.source(Ids.parse(row.getId()), false).lifecycle()))
-                .map(row -> new QuerySourceOptionVO(row.getId(), row.getName()))
+        var sources = access.current(user).stream()
+                .filter(scope -> "ENABLED"
+                        .equals(catalog.source(Ids.parse(scope.getSource().getId()), false).lifecycle()))
+                .toList();
+        boolean mayAsk = permissions.has("query.ask");
+        var admitted = sources.stream()
+                .filter(scope -> mayAsk && models.sourceAdmitted(Ids.parse(scope.getSource().getId())))
+                .toList();
+        var readiness = admitted.isEmpty()
+                ? null
+                : models.readiness(admitted.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
+
+        return sources.stream()
+                .map(scope -> {
+                    // 只向当前可提问且已准入的来源展示模型配置阻断原因。
+                    var row = scope.getSource();
+                    if (!mayAsk) {
+                        // 缺少提问功能时仍允许回看授权历史。
+                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.PERMISSION_DENIED.getCode(), null);
+                    }
+                    if (!models.sourceAdmitted(Ids.parse(row.getId()))) {
+                        // 来源准入先于模型检查。
+                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode(), null);
+                    }
+                    var block = readiness.block(!scope.getRules().isEmpty());
+                    return new QueryWorkbenchSourceVO(
+                            row.getId(), row.getName(), block == null ? 0 : block.code().getCode(),
+                            block == null ? null : block.reason());
+                })
                 .toList();
     }
 
@@ -262,7 +289,7 @@ public class QueryService {
             guard.shared();
             users.lock(actor.userId());
             actors.require(actor.userId(), actor.authenticationVersion(), "query.view", "query.ask");
-            access.requireSource(actor.userId(), source);
+            var scope = access.requireSource(actor.userId(), source);
             var replay = requests.byCommand(actor.userId(), command);
             if (replay != null) {
                 // 重放只返回原收据，不把最新会话指针作为隐式新参数。
@@ -307,7 +334,7 @@ public class QueryService {
                 parentId = parent == null ? conversation.latestRequestId() : parent.id();
             }
             // 在新轮次写入任何状态前确认配置，重放已有命令仍取原收据。
-            models.requireIntentReady(source);
+            models.requireReady(source, !scope.getRules().isEmpty());
             if (id.equals(conversationId)) {
                 conversations.insert(id, actor.userId(), source, question, id);
             } else {
@@ -391,6 +418,7 @@ public class QueryService {
                     row.supplement(),
                     state,
                     row.executionState(),
+                    failureDetail(row),
                     row.cancelRequested(),
                     row.clarification(),
                     data,
@@ -404,6 +432,46 @@ public class QueryService {
                     data == null ? null : explanations.snapshot(row, data),
                     data == null ? null : new QueryAnswerRefVO(row.id(), 1));
         });
+    }
+
+    /**
+     * 只按预定义阶段和原因生成用户可见提示，避免回显源端或模型响应。
+     */
+    private String failureDetail(Request row) {
+        if (!"TECHNICAL_FAILURE".equals(row.state()) || row.failurePhase() == null) {
+            // 历史记录可能没有诊断，其他终态由现有文案表达。
+            return null;
+        }
+        String phase =
+                switch (row.failurePhase()) {
+                    case "RETRIEVING" -> "理解问题或检索知识";
+                    case "GENERATING" -> "确定查询条件";
+                    case "CHECKING" -> "复核查询口径和权限";
+                    case "EXECUTING" -> "查询数据";
+                    case "FINALIZING" -> "核对查询结果";
+                    default -> "处理问数";
+                };
+        String cause =
+                switch (Objects.toString(row.failureCode(), "")) {
+                    case "SOURCE_CONNECTION_UNAVAILABLE" -> "连接数据源时出错，查询未发出。";
+                    case "SOURCE_EXECUTION_UNCERTAIN" -> "无法确认原查询的执行结果。";
+                    case "SOURCE_RESULT_NOT_RECOVERED" -> "原查询已结束，结果未取回。";
+                    case "QUERY_RESULT_EXPIRED" -> "原查询结果已超过保留期限。";
+                    case "QUERY_STEP_TIMEOUT" -> "此步骤的服务调用超时，未取得可用结果。";
+                    case "QUERY_STEP_UNCONFIRMED" -> "无法核实此步骤的执行结果，也没有可用的恢复记录。";
+                    case "QUERY_STEP_UNRECOVERABLE" -> "原步骤已结束，未取得可恢复的结果。";
+                    case "QUERY_STEP_INPUT_CHANGED" -> "此步骤的原输入与回读请求不一致。";
+                    case "MODEL_CONFIGURATION_UNAVAILABLE" -> "此步骤的模型节点当前不可用，请联系管理员。";
+                    case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
+                    case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
+                    case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
+                    case "MODEL_RESULT_UNKNOWN" -> "模型服务的返回结果未能确认。";
+                    case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";
+                    case "QUERY_STEP_FAILED" -> "此步骤的服务未返回可用结果。";
+                    case "QUERY_LEASE_EXPIRED" -> "执行中断，无法恢复。";
+                    default -> "此步骤出错，无法继续。";
+                };
+        return "在「" + phase + "」阶段中断。" + cause;
     }
 
     /** 评价及重放使用原提问人、当前资格和确切的已交付回答。 */

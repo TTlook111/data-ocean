@@ -8,17 +8,16 @@ import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
-import com.dataocean.module.governance.service.GovernanceKnowledgeService;
-import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.model.service.ModelRegistry;
+import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO.ConfirmedMetricRules;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO.Metric;
@@ -64,13 +63,9 @@ public class QueryCorpus {
     private final KnowledgeReleaseCandidateMapper candidates;
     /** 查阅固定片段及实际代次。 */
     private final KnowledgeBuildMapper builds;
-    /** 已发布文档采用的确切依赖。 */
-    private final KnowledgeDocumentMapper documents;
     /** 源端可信结构和实际标识。 */
     private final GovernanceCatalog catalog;
-    /** 现行治理定义与确切修订。 */
-    private final GovernanceKnowledgeService governance;
-    /** 已启用的固定 Embedding 配置。 */
+    /** 固定向量模型修订的回读标识。 */
     private final ModelRegistry models;
     /** 已持久化的治理证据。 */
     private final JsonCodec json;
@@ -95,8 +90,8 @@ public class QueryCorpus {
     }
 
     /** 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。 */
-    public List<Index> indexes(long source, List<Long> frozen, int remaining) {
-        var allowed = new ArrayList<Index>();
+    public List<Index<RevisionReference>> indexes(long source, List<Long> frozen) {
+        var allowed = new ArrayList<Index<RevisionReference>>();
         for (var id : frozen) {
             var binding = versions.requirePinnedForQuery(source, id);
             var candidate = candidates.selectById(binding.candidateId());
@@ -105,7 +100,7 @@ public class QueryCorpus {
                 // 正式索引必须保留确切候选身份。
                 throw QueryFailure.technical();
             }
-            allowed.add(new Index(
+            allowed.add(new Index<>(
                     Ids.text(binding.id()),
                     Ids.text(binding.candidateId()),
                     Ids.text(binding.documentRevisionId()),
@@ -114,7 +109,7 @@ public class QueryCorpus {
                     chunks.stream()
                             .map(chunk -> new Fragment(chunk.ordinal(), chunk.digest()))
                             .toList(),
-                    models.invocation(binding.embeddingRevisionId(), Math.min(16, remaining))));
+                    models.revisionReference(binding.embeddingRevisionId())));
         }
         return allowed;
     }
@@ -185,32 +180,69 @@ public class QueryCorpus {
 
     /** 只读取实际召回的固定片段并提供该片段确切治理依据。 */
     public Basis basis(long sourceId, Hit hit) {
-        var binding = versions.requirePinnedForQuery(sourceId, Ids.parse(hit.binding()));
-        var source = catalog.source(sourceId, false);
-        var chunk = builds.chunks(binding.buildId()).stream()
+        return bases(sourceId, List.of(hit)).get(0);
+    }
+
+    /**
+     * 保留候选顺序。同一绑定的发布核对和目录读取只在本次组装内复用。
+     */
+    List<Basis> bases(long sourceId, List<Hit> hits) {
+        var verified = new HashMap<Long, VerifiedPublication>();
+        var result = new ArrayList<Basis>(hits.size());
+        for (var hit : hits) {
+            // 复用同一已核验绑定，每次重新召回或复核仍须读取当前权威状态。
+            var published = verified.computeIfAbsent(Ids.parse(hit.binding()), binding -> {
+                var pinned = versions.readPinnedEvidenceForQuery(sourceId, binding);
+                return new VerifiedPublication(
+                        pinned, builds.chunks(pinned.binding().buildId()), new HashMap<>());
+            });
+            result.add(basis(published, hit));
+        }
+        return result;
+    }
+
+    /**
+     * 当前核对内的发布、片段清单和源对象，不跨模型调用保存。
+     *
+     * @param pinned 通过本次授权和发布控制的确切证据
+     * @param chunks 此绑定的固定片段及摘要
+     * @param directories 本次从同一目录上下文读取的对象
+     */
+    private record VerifiedPublication(
+            PinnedEvidence pinned, List<Chunk> chunks, Map<Long, GovernanceCatalog.Entry> directories) {}
+
+    /**
+     * 以确切摘要和固定依赖范围组装单个片段供规划使用。
+     */
+    private Basis basis(VerifiedPublication published, Hit hit) {
+        var pinned = published.pinned();
+        var source = pinned.source();
+        var chunk = published.chunks().stream()
                 .filter(row -> row.ordinal() == hit.ordinal() && row.digest().equals(hit.digest()))
                 .findFirst()
                 .orElseThrow(QueryFailure::technical);
-        var refs = documents.references(binding.documentRevisionId());
         var indexed = List.of(json.read(chunk.evidence(), Evidence[].class));
         var tables = new LinkedHashMap<String, Table>();
         var indexedFields = new LinkedHashMap<String, Field>();
         var facts = new LinkedHashMap<String, GovernanceFactVO>();
         for (var evidence : indexed) {
             // 模型不能扩大索引和固定正文共同证明的范围。
-            var ref = refs.stream()
-                    .filter(r -> Ids.text(r.targetId()).equals(evidence.targetId())
-                            && r.kind().equals(evidence.kind())
-                            && Ids.text(r.objectId()).equals(evidence.objectId())
-                            && Ids.text(r.factRevisionId()).equals(evidence.factRevisionId()))
+            var verified = pinned.facts().entrySet().stream()
+                    .filter(item -> {
+                        var ref = item.getKey();
+                        return Ids.text(ref.targetId()).equals(evidence.targetId())
+                                && ref.kind().equals(evidence.kind())
+                                && Ids.text(ref.objectId()).equals(evidence.objectId())
+                                && Ids.text(ref.factRevisionId()).equals(evidence.factRevisionId());
+                    })
                     .findFirst()
                     .orElseThrow(QueryFailure::technical);
-            var entry = catalog.current(source, ref.objectId());
+            var ref = verified.getKey();
+            var entry = published.directories().computeIfAbsent(ref.objectId(), id -> catalog.current(source, id));
             if (entry == null || entry.retired() || entry.generation() != ref.generation()) {
                 throw QueryFailure.knowledge();
             }
-            var fact = governance.require(
-                    source, new GovernanceTarget(sourceId, ref.objectId(), ref.kind(), ref.targetId()));
+            var fact = verified.getValue();
             if (!fact.getRevisionId().equals(evidence.factRevisionId())) {
                 throw QueryFailure.knowledge();
             }
@@ -241,7 +273,7 @@ public class QueryCorpus {
                 labels.put(field, label);
             }
         });
-        return new Basis(source, binding, chunk.ordinal(), chunk.body(), tables, indexedFields, facts, labels);
+        return new Basis(source, pinned.binding(), chunk.ordinal(), chunk.body(), tables, indexedFields, facts, labels);
     }
 
     /** 已确认目录与当前片段允许引用的字段。 */

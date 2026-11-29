@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from dataocean_ai.adapters import model_receipts
-from dataocean_ai.adapters.chat import ModelFailure
+from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError
 from dataocean_ai.query import api
 from dataocean_ai.query.journal import stable
 
@@ -298,7 +298,9 @@ def test_rerank_node_uses_its_own_receipt_and_complete_order(monkeypatch, http, 
     transport.assert_awaited_once()
 
 
-@pytest.mark.parametrize("step", ["plan", "repair-parameter", "semantic", "output"])
+@pytest.mark.parametrize(
+    "step", ["plan", "repair-parameter", "semantic", "semantic-retry", "output"]
+)
 def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
     """为工厂能耗检查规划和审核，服务凭据不会拼进模型正文。"""
     expected = (
@@ -357,16 +359,44 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
     assert result_type is schema
     assert "secret-fixture-value" not in data
     assert json.loads(data)["evidence"] == job["evidence"]
-    if step in {"plan", "semantic"}:
+    if step in {"plan", "semantic", "semantic-retry"}:
         # 规划和语义复核以确认规则核对口径，也能看到需要核验的实际列。
         assert "以确认规则为准" in system or "以 metricRules 确认" in system
-    if step in {"semantic", "output"}:
+    if step in {"semantic", "semantic-retry", "output"}:
         # 独立审核按服务端确定的完整时间范围处理。
         assert "包含起止日" in json.loads(data)["question"]
     else:
         # 规划与普通审核使用不同结构，参数修复保留原含义。
         assert "READY 的形状" in system
     assert ("输入 plan 的值与字段实际类型不兼容" in system) == (step == "repair-parameter")
+    assert ("上一次返回的结构无法使用" in system) == (step == "semantic-retry")
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "diagnostic"),
+    [
+        ("semantic", StructuredOutputError("MODEL_FORMAT"), "MODEL_SEMANTIC_RESPONSE_INVALID"),
+        ("semantic", ModelFailure("MODEL_FORMAT"), "MODEL_FORMAT"),
+        ("semantic", ModelFailure("MODEL_RESULT_UNKNOWN"), "MODEL_RESULT_UNKNOWN"),
+        ("semantic-retry", StructuredOutputError("MODEL_FORMAT"), "MODEL_FORMAT"),
+        ("output", StructuredOutputError("MODEL_FORMAT"), "MODEL_FORMAT"),
+    ],
+)
+def test_only_completed_first_semantic_format_can_trigger_retry(
+    monkeypatch, step, error, diagnostic
+):
+    """
+    只有首次语义复核确认收到的坏结构允许另一次受控调用。
+    """
+    job = api.ModelJob.model_validate(
+        {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "比较车间能耗"}
+    )
+    generate = AsyncMock(side_effect=error)
+    monkeypatch.setattr(api, "generate", generate)
+    with pytest.raises(ModelFailure, match=f"^{diagnostic}$"):
+        # 每个服务调用只向提供方发一次，纠正步骤由 Java 新登记。
+        asyncio.run(api.decide(step, job))
+    generate.assert_awaited_once()
 
 
 def test_semantic_scope_receives_exclusions_without_changing_legacy_shape(monkeypatch, http):
@@ -505,6 +535,27 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
     )
     with pytest.raises(ModelFailure, match="MODEL_FORMAT"):
         asyncio.run(api.explain_result(job))
+
+
+def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup():
+    """
+    向量召回和规划回读的指纹保留实际输入与修订，同时省去秘密和超时。
+    """
+    planning = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "能耗"}
+    recall = {"question": "能耗", "indexes": [index()], "remainingSeconds": 10}
+
+    for job, payload, location in (
+        (api.ModelJob, planning, planning["model"]),
+        (api.Retrieval, recall, recall["indexes"][0]["embedding"]),
+    ):
+        # 先按旧请求完整的模型配置计算指纹，再移除运行字段回读原输入。
+        original = stable(jsonable_encoder(job.model_validate(payload)))
+        location.pop("apiKey")
+        location.pop("timeoutSeconds")
+        restored = stable(jsonable_encoder(job.model_validate(payload)))
+        assert restored == original
+        location["revisionId"] = "99"
+        assert stable(jsonable_encoder(job.model_validate(payload))) != original
 
 
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):

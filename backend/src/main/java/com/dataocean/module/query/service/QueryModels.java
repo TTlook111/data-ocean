@@ -1,8 +1,11 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
+import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.entity.dto.QueryContextInputDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.dto.QueryExplanationInputDTO;
@@ -21,16 +24,18 @@ import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -44,11 +49,25 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 class QueryModels {
 
-    /** 可选历史节点使用更短的机器调用时限，给检索和执行保留时间。 */
+    /** 可选历史节点使用更短的机器调用时限，降低可选调用的等待成本。 */
     private static final String HISTORY_PATH = "/history-summary";
 
     /** 可选重排使用与摘要相同的短机器调用预算。 */
     private static final String RERANK_PATH = "/rerank";
+
+    /**
+     * 所有新轮次都会冻结这三个节点，按实际流程依次核验。
+     */
+    private static final List<RequiredNode> REQUIRED_NODES = List.of(
+            new RequiredNode("intent", "问题理解", ErrorCode.QUERY_INTENT_UNAVAILABLE),
+            new RequiredNode("sql-generate", "SQL 生成", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE),
+            new RequiredNode("sql-semantic-check", "SQL 意图语义核对", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE));
+
+    /**
+     * 只有存在有效输出限制时才需要独立的结果含义复核。
+     */
+    private static final RequiredNode OUTPUT_MEANING =
+            new RequiredNode("output-meaning", "输出含义识别", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE);
 
     /** 保持现有受认证地址、短超时和不跟随重定向。 */
     private final ObjectProvider<RestClient> worker;
@@ -98,29 +117,108 @@ class QueryModels {
 
     /** 问数是否可以在当前部署把已获准的内容发送给分配模型。 */
     void requireScope(long source) {
-        if (!allowedSources.contains(source) || worker.getIfAvailable() == null) {
+        if (!sourceAdmitted(source) || worker.getIfAvailable() == null) {
             throw QueryFailure.modelUnavailable();
         }
     }
 
     /**
-     * 接收新问数前核对节点已分配、启用且符合当前部署的外发准入。
+     * 当前部署是否允许把该来源的问数内容交给模型。
      */
-    void requireIntentReady(long source) {
-        try {
-            requireScope(source);
-            models.verifyActive(models.requireBinding("intent"));
-        } catch (QueryFailure | BizIllegalException unavailable) {
-            // 配置不完整时在提交处告知，避免产生无法运行的队列项。
-            throw BizIllegalException.state("问题理解模型暂不可用，请联系管理员检查模型配置");
+    boolean sourceAdmitted(long source) {
+        return allowedSources.contains(source);
+    }
+
+    /**
+     * 提交和来源列表共用的受控阻断原因。
+     *
+     * @param code 已公开的问数业务码
+     * @param reason 可向当前提问者展示的固定原因
+     */
+    record SubmissionBlock(ErrorCode code, String reason) {}
+
+    /**
+     * 一次配置核验保留共用及受输出限制来源各自的结果。
+     *
+     * @param common 所有新轮次的阻断原因，可为空
+     * @param restricted 需要输出复核时的额外阻断原因，可为空
+     */
+    record Readiness(SubmissionBlock common, SubmissionBlock restricted) {
+
+        /**
+         * 共用节点不可用时优先反馈，输出限制只影响对应来源。
+         */
+        SubmissionBlock block(boolean hasOutputRules) {
+            return common != null ? common : hasOutputRules ? restricted : null;
         }
     }
+
+    /**
+     * 提交新轮次前检查部署范围及该来源实际需要的模型配置。
+     */
+    void requireReady(long source, boolean hasOutputRules) {
+        if (!sourceAdmitted(source)) {
+            // 未获准的来源仍可回看历史，不读取模型配置。
+            throw new BizIllegalException(ErrorCode.QUERY_SOURCE_NOT_ADMITTED, "当前数据源未开通智能问数");
+        }
+        var block = readiness(hasOutputRules).block(hasOutputRules);
+        if (block != null) {
+            // 只返回固定原因，配置中的地址和凭据不进入接口。
+            throw new BizIllegalException(block.code(), block.reason());
+        }
+    }
+
+    /**
+     * 同一次配置检查复用已经核验的模型修订，不读取凭据或发起模型请求。
+     */
+    Readiness readiness(boolean checkOutput) {
+        if (worker.getIfAvailable() == null) {
+            // 问数内部服务未配置时，保留现有服务不可用业务码。
+            return new Readiness(new SubmissionBlock(ErrorCode.QUERY_INTENT_UNAVAILABLE, "问数服务暂不可用"), null);
+        }
+        var verified = new HashSet<Long>();
+        for (var node : REQUIRED_NODES) {
+            // 所有新轮次共用的首个阻断原因适用于当前来源列表。
+            var block = checkNode(node, verified);
+            if (block != null) {
+                // 核对失败后无需再检查仅受输出限制的分支。
+                return new Readiness(block, null);
+            }
+        }
+        return new Readiness(null, checkOutput ? checkNode(OUTPUT_MEANING, verified) : null);
+    }
+
+    /**
+     * 核对节点是否有可用模型修订，源端异常只映射到该节点的固定名称。
+     */
+    private SubmissionBlock checkNode(RequiredNode node, Set<Long> verified) {
+        try {
+            long revision = models.requireBinding(node.code());
+            if (verified.add(revision)) {
+                // 同一个模型分配到多个节点时，当前修订和目的地只核验一次。
+                models.verifyActive(revision);
+            }
+            return null;
+        } catch (BizIllegalException unavailable) {
+            // 每个节点只展示预定义标题及业务码。
+            return new SubmissionBlock(node.blockCode(), "问数服务暂不可用，" + node.title() + "节点暂无可用模型。");
+        }
+    }
+
+    /**
+     * 接收新轮次所需的具体模型分配。
+     *
+     * @param code 节点配置中的固定编号
+     * @param title 提问者可见的节点名称
+     * @param blockCode 节点不可用时的问数业务码
+     */
+    private record RequiredNode(String code, String title, ErrorCode blockCode) {}
 
     /**
      * 查询和结果说明均须在部署允许的数据源范围内。
      */
     boolean explanationSourceAdmitted(long source) {
-        return allowedSources.contains(source) && explanationSources.contains(source);
+        return sourceAdmitted(source) && explanationSources.contains(source);
     }
 
     /** 未显式批准业务结果外发时停止解释，已交付结果仍保持可用。 */
@@ -211,33 +309,52 @@ class QueryModels {
             String question,
             Memory memory,
             Class<T> type) {
-        boolean lookup = steps.issue(run.id(), run.version(), step) != 1;
+        boolean lookup = lookupIssuedStep(run, step);
         var reference = new QueryContextInputDTO<>(models.revisionReference(revision), question, memory);
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
-        var input = new QueryContextInputDTO<>(models.invocation(revision, seconds), question, memory);
-        return call(run.id(), step, false, path, input, reference, type);
+        var input = new QueryContextInputDTO<>(invocation(revision, seconds, path), question, memory);
+        return callFirst(run, step, path, input, reference, type);
     }
 
-    /** 通过实际固定向量模型召回并验证代次。 */
-    List<Hit> retrieve(Run run, String question, List<Index> indexes, int seconds) {
-        var input = Map.of("question", question, "indexes", indexes, "remainingSeconds", seconds);
-        return List.of(call(run, "retrieve", "/retrieve", input, Hit[].class));
+    /**
+     * 召回回读核对固定向量修订及索引内容，首发才为每个修订读取调用配置。
+     */
+    List<Hit> retrieve(Run run, String question, List<Index<RevisionReference>> indexes, int seconds) {
+        var step = run.key("retrieve");
+        boolean lookup = lookupIssuedStep(run, step);
+        var receipt = Map.of("question", question, "indexes", indexes, "remainingSeconds", seconds);
+        if (lookup) {
+            // 检查点核对初次使用的索引和向量模型身份。
+            return List.of(call(run.id(), step, true, "/retrieve", receipt, Hit[].class));
+        }
+        var configurations = indexes.stream()
+                .map(Index::embedding)
+                .distinct()
+                .collect(Collectors.toMap(
+                        reference -> reference,
+                        reference -> invocation(Long.parseLong(reference.revisionId()), Math.min(16, seconds), "/retrieve")));
+        var invocationIndexes = indexes.stream()
+                .map(index -> new Index<>(index.binding(), index.candidate(), index.revision(), index.fingerprint(),
+                        index.collection(), index.fragments(), configurations.get(index.embedding())))
+                .toList();
+        var input = Map.of("question", question, "indexes", invocationIndexes, "remainingSeconds", seconds);
+        return List.of(callFirst(run, step, "/retrieve", input, receipt, Hit[].class));
     }
 
     /** 每个召回阶段只发一次真实排序请求，凭据不进入回执查询。 */
     RerankOrder rerank(Run run, long revision, int seconds, String query, List<String> texts) {
         var step = run.key(ModelRegistry.RAG_RERANK);
-        boolean lookup = steps.issue(run.id(), run.version(), step) != 1;
+        boolean lookup = lookupIssuedStep(run, step);
         var receipt = new QueryRerankInputDTO<>(models.revisionReference(revision), query, texts);
         if (lookup) {
             // 已登记过的阶段只读原检查点，即使当前模型配置被停用也无需凭据。
             return call(run.id(), step, true, RERANK_PATH, receipt, RerankOrder.class);
         }
-        var input = new QueryRerankInputDTO<>(models.invocation(revision, Math.min(9, seconds)), query, texts);
-        return call(run.id(), step, false, RERANK_PATH, input, receipt, RerankOrder.class);
+        var input = new QueryRerankInputDTO<>(invocation(revision, Math.min(9, seconds), RERANK_PATH), query, texts);
+        return callFirst(run, step, RERANK_PATH, input, receipt, RerankOrder.class);
     }
 
     /** 生成受控运算与业务条件。 */
@@ -337,17 +454,50 @@ class QueryModels {
     }
 
     /**
+     * 首次语义复核确有格式错误时，以原修订和原证据登记一份独立回执。
+     */
+    String retrySemantic(
+            Run run,
+            long revision,
+            int seconds,
+            String question,
+            List<QueryEvidenceSnippetDTO> evidence,
+            List<OutputRuleVO> rules,
+            Plan plan,
+            Memory memory,
+            QueryProtocol.SelectionReview selection) {
+        return step(
+                        run,
+                        "semantic-retry",
+                        revision,
+                        seconds,
+                        question,
+                        evidence,
+                        rules,
+                        plan,
+                        memory,
+                        null,
+                        selection,
+                        Check.class)
+                .decision();
+    }
+
+    /**
      * 模型只选择已获准的结果事实，保留现有调用回执与说明修订。
      */
     List<Integer> explain(String id, int attempt, long revision, int seconds, String scope, List<String> facts) {
         var step = "explanation-" + attempt;
         boolean lookup = steps.issueExplanation(id, attempt, step) != 1;
+        if (lookup && !steps.canLookupExplanation(id, attempt, step)) {
+            // 修订已经停止或租约过期时，不能在 Python 为它登记回读身份。
+            throw new QueryFailure("RECOVERY_PENDING");
+        }
         var input = new QueryExplanationInputDTO(models.invocation(revision, seconds), scope, facts);
         return call(id, step, lookup, "/explanation", input, QueryExplanationSelectionVO.class)
                 .getFactIds();
     }
 
-    /** 当前部署、版本和活动时间同时约束实际调用。 */
+    /** 当前部署、固定版本和单次时限约束实际调用。 */
     private <T> T step(
             Run run,
             String kind,
@@ -361,22 +511,63 @@ class QueryModels {
             List<QueryProtocol.RequestedTerm> terms,
             QueryProtocol.SelectionReview selection,
             Class<T> type) {
-        var input = new QueryModelInputDTO(
-                models.invocation(revision, Math.min(28, seconds)),
-                question,
-                evidence,
-                rules.stream().map(OutputRuleVO::getContent).toList(),
-                plan,
-                memory,
-                terms,
-                selection);
-        return call(run, kind, "/model/" + kind, input, type);
+        var step = run.key(kind);
+        boolean lookup = lookupIssuedStep(run, step);
+        var ruleText = rules.stream().map(OutputRuleVO::getContent).toList();
+        var reference = new QueryModelInputDTO<>(
+                models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection);
+        if (lookup) {
+            // 旧回执使用原输入和修订匹配指纹。
+            return call(run.id(), step, true, "/model/" + kind, reference, type);
+        }
+        var input = new QueryModelInputDTO<>(
+                invocation(revision, Math.min(28, seconds), "/model/" + kind),
+                question, evidence, ruleText, plan, memory, terms, selection);
+        return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 
-    /** 新派发事实先提交，旧请求的所有后续 HTTP 只能查回执。 */
-    private <T> T call(Run run, String phase, String path, Object input, Class<T> type) {
-        var step = run.key(phase);
-        return call(run.id(), step, steps.issue(run.id(), run.version(), step) != 1, path, input, type);
+    /**
+     * 只在取到首次派发许可后获取凭据，模型停用时按实际节点诊断。
+     */
+    private ModelInvocation invocation(long revision, int seconds, String path) {
+        try {
+            return models.invocation(revision, seconds);
+        } catch (BizIllegalException unavailable) {
+            // 回读从不进入模型启停与凭据检查。
+            throw QueryFailure.step(phase(path), "MODEL_CONFIGURATION_UNAVAILABLE");
+        }
+    }
+
+    /**
+     * 区分重复登记和失去租约，防止旧工作者在 Redis 抢先封住尚未外发的步骤。
+     */
+    private boolean lookupIssuedStep(Run run, String step) {
+        if (steps.issue(run.id(), run.version(), step) == 1) {
+            // 首次登记成功可以派发实际节点。
+            return false;
+        }
+        if (!steps.canLookup(run.id(), run.version(), step)) {
+            // 新代次自行领取或处理停止，旧代次无需接触检查点。
+            throw new QueryFailure("RECOVERY_PENDING");
+        }
+        return true;
+    }
+
+    /**
+     * 下游明确未申请派发时撤回当前登记，由原轮次退避后重新核权并申请。
+     */
+    private <T> T callFirst(Run run, String step, String path, Object input, Object receipt, Class<T> type) {
+        try {
+            // 首发仍保留独立的无凭据回读参数。
+            return call(run.id(), step, false, path, input, receipt, type);
+        } catch (QueryFailure failure) {
+            if (!"QUERY_CHECKPOINT_NOT_STARTED".equals(failure.state())) {
+                // 结果不明、已有回执和终态错误维持现有处理。
+                throw failure;
+            }
+            steps.releaseUnstarted(run.id(), run.version(), step);
+            throw new QueryFailure("RECOVERY_PENDING");
+        }
     }
 
     /** 机器间 HTTP 断连后仅核对已有回执，避免未知窗口重复外发。 */
@@ -391,45 +582,87 @@ class QueryModels {
             String id, String step, boolean lookup, String path, Object input, Object receipt, Class<T> type) {
         try {
             return send(id, step, lookup, path, input, type);
-        } catch (ResourceAccessException lostReply) {
-            // 传输错误不能证明接收结果，恢复入口只读实际已经落盘的回执。
-            if (lookup) {
+        } catch (RestClientResponseException rejected) {
+            int status = rejected.getStatusCode().value();
+            if (!lookup && status == 503 && "QUERY_CHECKPOINT_NOT_STARTED".equals(responseDetail(rejected))) {
+                // 已认证的首发响应确认未触及派发登记，不能用回读制造结束结论。
+                throw new QueryFailure("QUERY_CHECKPOINT_NOT_STARTED");
+            }
+            if (!lookup && (status >= 500 || status == 425 || status == 409)) {
+                // 外发接口报错仍可能已经保存回执，使用原输入回查一次。
+                return call(id, step, true, path, receipt, type);
+            }
+            if (status >= 500 || status == 425) {
+                // 服务暂不可用或原节点仍在运行，保留原轮次继续核实。
                 throw new QueryFailure("RECOVERY_PENDING");
             }
-            return readReceipt(id, step, path, receipt, type);
-        } catch (RestClientResponseException rejected) {
-            if (!lookup && rejected.getStatusCode().value() == 503) {
-                // 检查点获确认前的超时也可能已经提交回执，先只读核对一次。
-                return readReceipt(id, step, path, receipt, type);
+            String detail = responseDetail(rejected);
+            if ("QUERY_CHECKPOINT_UNAVAILABLE".equals(detail) || "QUERY_STEP_OUTCOME_UNKNOWN".equals(detail)) {
+                // 已登记的旧版暂缺回执同样进入恢复等待。
+                throw new QueryFailure("RECOVERY_PENDING");
             }
-            log.info(
-                    "问数内部节点失败，request={}，step={}，http={}",
-                    id,
-                    step,
-                    rejected.getStatusCode().value());
-            throw QueryFailure.technical();
+            if (status == 410 && "QUERY_STEP_UNRECOVERABLE".equals(detail)) {
+                // 执行端已确认没有活动节点，也没有可用的检查点。
+                throw QueryFailure.step(phase(path), "QUERY_STEP_UNRECOVERABLE");
+            }
+            log.info("问数内部节点失败，request={}，step={}，http={}", id, step, status);
+            if (status == 409 && "QUERY_STEP_CONFLICT".equals(detail)) {
+                // Redis 已核实原输入或固定修订与本次回读不一致。
+                throw QueryFailure.step(phase(path), "QUERY_STEP_INPUT_CHANGED");
+            }
+            throw QueryFailure.step(phase(path), status == 424 ? receiptDiagnostic(detail) : "QUERY_STEP_FAILED");
         } catch (RestClientException unavailable) {
-            log.info(
-                    "问数内部节点连接失败，request={}，step={}，分类={}",
-                    id,
-                    step,
-                    unavailable.getClass().getSimpleName());
-            throw QueryFailure.technical();
+            // 断连和无效回包都不能证明原节点已结束。
+            if (lookup) {
+                // 回读也不可用时释放工作线程，等下一次领取。
+                throw new QueryFailure("RECOVERY_PENDING");
+            }
+            return call(id, step, true, path, receipt, type);
         }
     }
 
     /**
-     * 首次回包不能确认时只读取同一阶段，连接中断保留恢复待核实状态。
+     * 从内部响应读取固定约定的错误字段，无法转换时采用通用失败类别。
      */
-    private <T> T readReceipt(String id, String step, String path, Object input, Class<T> type) {
+    private String responseDetail(RestClientResponseException rejected) {
         try {
-            return send(id, step, true, path, input, type);
-        } catch (ResourceAccessException interrupted) {
-            throw new QueryFailure("RECOVERY_PENDING");
-        } catch (RestClientException unresolved) {
-            log.info("问数节点回执待核实，request={}，step={}", id, step);
-            throw QueryFailure.technical();
+            var error = rejected.getResponseBodyAs(StepError.class);
+            return error == null ? "" : Objects.toString(error.detail(), "");
+        } catch (RestClientException | IllegalStateException invalidResponse) {
+            // 非约定响应不参与诊断映射，正文不进入日志。
+            return "";
         }
+    }
+
+    /**
+     * 只放行已落盘的已知模型失败类别，异常文本不作为诊断码使用。
+     */
+    private String receiptDiagnostic(String detail) {
+        return switch (detail) {
+            case "TIMEOUT" -> "QUERY_STEP_TIMEOUT";
+            case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
+            case "MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN", "MODEL_SEMANTIC_RESPONSE_INVALID",
+                    "MODEL_RECORD_UNAVAILABLE", "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
+            default -> "QUERY_STEP_FAILED";
+        };
+    }
+
+    /**
+     * Python 内部接口统一使用的受控错误字段。
+     *
+     * @param detail 服务端的固定错误类别
+     */
+    private record StepError(String detail) {}
+
+    /**
+     * 将原节点地址映射为失败阶段，恢复时可以回读已走过的阶段。
+     */
+    private String phase(String path) {
+        return switch (path) {
+            case "/model/plan", "/model/repair-parameter" -> "GENERATING";
+            case "/model/semantic", "/model/semantic-retry", "/model/output" -> "CHECKING";
+            default -> "RETRIEVING";
+        };
     }
 
     /** 私有内容、凭据与响应正文不进入日志。 */
@@ -447,7 +680,8 @@ class QueryModels {
                 .retrieve()
                 .body(type);
         if (result == null) {
-            throw QueryFailure.technical();
+            // 空回包缺少节点结果，仍可尝试读原回执。
+            throw new RestClientException("问数节点回包为空");
         }
         return result;
     }

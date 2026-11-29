@@ -4,6 +4,7 @@ import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceConnection;
 import com.dataocean.module.datasource.source.SourceJdbc;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
@@ -11,14 +12,20 @@ import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.IntSupplier;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
@@ -36,8 +43,15 @@ class QueryJdbc {
     private final SourceJdbc jdbc;
     /** 凭据只在打开真实连接时解密。 */
     private final SourceSecretCodec cipher;
-    /** 每次派发只在本进程保留 JDBC 句柄，供取消操作使用。 */
+    /**
+     * 按真实源执行编号保留本机 JDBC 句柄，供核实及取消。
+     */
     private final ConcurrentHashMap<String, PreparedStatement> inFlight = new ConcurrentHashMap<>();
+
+    /**
+     * 已读完的结果等待平台台账恢复期间，保留原连接供接管者确认仍有结果可写。
+     */
+    private final ConcurrentHashMap<String, PendingCapture> pending = new ConcurrentHashMap<>();
 
     /** 从已授权目录和固定运算编译读语句。 */
     Compiled compile(QueryCorpus.Basis basis, Plan plan) {
@@ -47,7 +61,7 @@ class QueryJdbc {
     }
 
     /**
-     * 根据真实源列比较输入参数，使用同一只读连接和递减预算。
+     * 根据真实源列比较输入参数，使用同一只读连接和单次超时。
      */
     boolean sameTextValue(QueryCorpus.Basis basis, Field field, String first, String second, int remaining) {
         var source = basis.source();
@@ -72,75 +86,164 @@ class QueryJdbc {
         }
     }
 
-    /** 执行一次真实源端读，SQL 派发前由调用方登记许可。 */
-    QueryDataVO execute(Source source, String request, Compiled compiled, IntSupplier remaining, Runnable permit)
+    /**
+     * 执行已登记的原 SQL，资源关闭前捕获完整结果。
+     */
+    void execute(
+            Source source, String execution, Compiled compiled, Consumer<Session> permit, Predicate<QueryDataVO> capture)
             throws SQLException {
         var revision = sources.revision(source.id(), source.configurationId());
         int seconds = Math.min(30, revision.limits().getQueryTimeoutSeconds());
         var target = connectionTarget(revision, seconds);
-        try (var connection = jdbc.open(target, password(source), "do-query-" + request);
-                var statement = connection.prepareStatement(compiled.sql())) {
+        String marker = "do-query-" + execution;
+        var connection = jdbc.open(target, password(source), marker);
+        boolean retained = false;
+        Throwable failure = null;
+        try (var statement = connection.prepareStatement(compiled.sql())) {
             if (!jdbc.readOnlySafety(connection, target)) {
                 // 动态账号安全检查失败时不派发模型生成的当前业务请求。
                 throw QueryFailure.denied();
             }
-            statement.setQueryTimeout(Math.min(seconds, remaining.getAsInt()));
+            var session = jdbc.session(connection, target, marker);
+            statement.setQueryTimeout(seconds);
             statement.setMaxRows(2001);
             for (int i = 0; i < compiled.parameters().size(); i++) {
+                // 始终绑定已编译且受控的输入。
                 statement.setObject(i + 1, compiled.parameters().get(i));
             }
-            inFlight.put(request, statement);
+            inFlight.put(execution, statement);
             try {
-                // 只有登记到固定执行代次后才发送这条确切语句。
-                permit.run();
+                // 源身份和执行号共同登记成功之后才发送业务 SQL。
+                permit.accept(session);
+                QueryDataVO data;
                 try (var result = statement.executeQuery()) {
-                    var rows = new ArrayList<List<String>>();
-                    String displayUnit = compiled.unit();
-                    String measuredUnit = null;
-                    while (result.next()) {
-                        if (rows.size() == 2000) {
-                            return new QueryDataVO(
-                                    compiled.columns(),
-                                    rows,
-                                    true,
-                                    displayUnit,
-                                    compiled.scope(),
-                                    null,
-                                    compiled.series());
-                        }
-                        var values = new ArrayList<String>();
-                        for (int col = 1; col <= compiled.columns().size(); col++) {
-                            var value = result.getString(col);
-                            if (value != null && value.length() > 200) {
-                                // 不存储超出此工作台支持范围的单元大对象。
-                                throw QueryFailure.resource();
-                            }
-                            values.add(value);
-                        }
-                        rows.add(values);
-                        if (compiled.verifiesUnit() && values.get(values.size() - 1) != null) {
-                            var current = unit(result, compiled.columns().size());
-                            if (current != null) {
-                                // 空计数行可以保留零，同一序列的实际参与行须使用同一个单位。
-                                if (measuredUnit != null && !measuredUnit.equals(current)) {
-                                    throw QueryFailure.knowledge();
-                                }
-                                measuredUnit = current;
-                                displayUnit = current;
-                            }
-                        }
+                    // 先完整且限量地读取业务结果，后续只重试持久化。
+                    data = read(result, compiled);
+                    if (!capture.test(data)) {
+                        // 平台库暂不可确认时，保持这条连接和原结果供下一次回写。
+                        pending.put(execution, new PendingCapture(connection, () -> capture.test(data)));
+                        retained = true;
                     }
-                    return new QueryDataVO(
-                            compiled.columns(), rows, false, displayUnit, compiled.scope(), null, compiled.series());
                 }
             } finally {
-                inFlight.remove(request, statement);
+                // 只读语句退出后不再尝试取消已完成的业务 SQL。
+                inFlight.remove(execution, statement);
+            }
+        } catch (SQLException | RuntimeException | Error problem) {
+            // 保留实际执行失败，连接关闭异常仅作为附带诊断。
+            failure = problem;
+            throw problem;
+        } finally {
+            if (!retained) {
+                // 尚待落库的连接由后续回写负责关闭。
+                try {
+                    connection.close();
+                } catch (SQLException closeFailure) {
+                    if (failure == null) {
+                        // 只有关闭本身失败时通知调用方确认已捕获结果。
+                        throw closeFailure;
+                    }
+                    failure.addSuppressed(closeFailure);
+                }
             }
         }
     }
 
     /**
-     * 源连接由固定修订和当前剩余时间决定。
+     * 独立调度补写内存里已有的结果，完成后交还来源连接。
+     */
+    @Scheduled(fixedDelay = 600, scheduler = "queryScheduler")
+    void retryCaptures() {
+        pending.forEach((execution, capture) -> {
+            if (capture.persist().getAsBoolean() && pending.remove(execution, capture)) {
+                // 持久化完成后，原连接不再承担会话核实。
+                closeRetained(capture);
+            }
+        });
+    }
+
+    /**
+     * 应用退出时释放尚在等待补写的来源连接，由接管者核实实际结果。
+     */
+    @PreDestroy
+    void releasePendingCaptures() {
+        pending.forEach((execution, capture) -> {
+            if (pending.remove(execution, capture)) {
+                // 仅释放由当前进程持有的原执行会话。
+                closeRetained(capture);
+            }
+        });
+    }
+
+    /**
+     * 已完成补写或原进程退出后，源连接的关闭不影响平台台账。
+     */
+    private void closeRetained(PendingCapture capture) {
+        try {
+            capture.connection().close();
+        } catch (SQLException ignored) {
+            // 独立的源会话核实仍以数据库实况为准。
+        }
+    }
+
+    /**
+     * 从原配置的独立只读连接核实会话身份，连接变化或观察失败交给轮次继续等待。
+     */
+    boolean isStopped(long source, long configuration, Session session) throws SQLException {
+        var revision = sources.revision(source, configuration);
+        var target = connectionTarget(revision, 5);
+        try (var observer = jdbc.open(target, password(source, configuration), "do-query-check")) {
+            // 复用采集探针的同实例、同账号及会话标识约束。
+            return jdbc.isStopped(observer, target, session);
+        }
+    }
+
+    /**
+     * 读取已派发语句的限量结果和实际单位，供原执行捕获。
+     */
+    private QueryDataVO read(ResultSet result, Compiled compiled) throws SQLException {
+        var rows = new ArrayList<List<String>>();
+        String displayUnit = compiled.unit();
+        String measuredUnit = null;
+        while (result.next()) {
+            if (rows.size() == 2000) {
+                return new QueryDataVO(
+                        compiled.columns(), rows, true, displayUnit, compiled.scope(), null, compiled.series());
+            }
+            var values = new ArrayList<String>();
+            for (int col = 1; col <= compiled.columns().size(); col++) {
+                var value = result.getString(col);
+                if (value != null && value.length() > 200) {
+                    // 不存储超出此工作台支持范围的单元大对象。
+                    throw QueryFailure.resource();
+                }
+                values.add(value);
+            }
+            rows.add(values);
+            if (compiled.verifiesUnit() && values.get(values.size() - 1) != null) {
+                var current = unit(result, compiled.columns().size());
+                if (current != null) {
+                    // 空计数行可以保留零，同一序列的实际参与行须使用同一个单位。
+                    if (measuredUnit != null && !measuredUnit.equals(current)) {
+                        throw QueryFailure.knowledge();
+                    }
+                    measuredUnit = current;
+                    displayUnit = current;
+                }
+            }
+        }
+        return new QueryDataVO(compiled.columns(), rows, false, displayUnit, compiled.scope(), null, compiled.series());
+    }
+
+    /**
+     * 核对原执行是否仍持有本机 JDBC 句柄。
+     */
+    boolean isInFlight(String execution) {
+        return inFlight.containsKey(execution) || pending.containsKey(execution);
+    }
+
+    /**
+     * 源连接由固定修订和单次操作时限决定。
      */
     private SourceConnection connectionTarget(DatasourceMapper.RevisionRow revision, int budget) {
         var config = revision.configuration();
@@ -158,8 +261,15 @@ class QueryJdbc {
      * 只在当前已授权只读连接建立时读取冻结的凭据修订。
      */
     private String password(Source source) {
-        var credential = sources.credential(source.id(), source.configurationId());
-        return cipher.decrypt(credential.ciphertext(), "datasource:credential:" + source.id(), credential.keyVersion());
+        return password(source.id(), source.configurationId());
+    }
+
+    /**
+     * 观察连接和原执行一致，均读取登记时固定的连接凭据。
+     */
+    private String password(long source, long configuration) {
+        var credential = sources.credential(source, configuration);
+        return cipher.decrypt(credential.ciphertext(), "datasource:credential:" + source, credential.keyVersion());
     }
 
     /**
@@ -178,9 +288,11 @@ class QueryJdbc {
         return value;
     }
 
-    /** 发出对该轮真实 JDBC 语句的取消，调用成功不等同于源端最终状态。 */
-    void cancel(String request) {
-        var statement = inFlight.get(request);
+    /**
+     * 发出对原 JDBC 语句的取消，最终状态仍需核实。
+     */
+    void cancel(String execution) {
+        var statement = inFlight.get(execution);
         if (statement != null) {
             try {
                 statement.cancel();
@@ -189,4 +301,11 @@ class QueryJdbc {
             }
         }
     }
+    /**
+     * 原读取已完成，补写成功或轮次已收尾时释放连接。
+     *
+     * @param connection 原执行会话，向接管者保留待捕获结果的来源身份
+     * @param persist 仅尝试原执行编号的台账写入及回读
+     */
+    private record PendingCapture(Connection connection, BooleanSupplier persist) {}
 }
