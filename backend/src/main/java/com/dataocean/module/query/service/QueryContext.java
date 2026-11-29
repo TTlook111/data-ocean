@@ -148,7 +148,7 @@ class QueryContext {
             return false;
         }
         try {
-            versions.requireForQuery(turn.sourceId(), turn.bindingId());
+            versions.requireCurrentEvidenceForQuery(turn.sourceId(), turn.bindingId());
             return true;
         } catch (BizIllegalException changed) {
             // 历史旧绑定或禁止范围不向后继请求传递。

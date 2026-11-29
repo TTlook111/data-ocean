@@ -59,7 +59,7 @@ class QueryContextTest {
         assertThat(memory.earlier()).extracting(MemoryTurn::requestId).containsExactly("1");
         assertThat(memory.earlier().get(0).question()).isNull();
         assertThat(memory.earlier().get(0).plan().metric()).isEqualTo("合计");
-        when(versions.requireForQuery(1, 1)).thenThrow(BizIllegalException.denied());
+        when(versions.requireCurrentEvidenceForQuery(1, 1)).thenThrow(BizIllegalException.denied());
         assertThatThrownBy(() -> context.verify(current, "scope", memory)).isInstanceOf(QueryFailure.class);
     }
 

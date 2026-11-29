@@ -471,7 +471,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
   expect(screen.getByText('数据源暂无生效知识')).toBeVisible();
   expect(screen.getByText('query-gap-1')).toBeVisible();
-  expect(screen.getByText('检索知识')).toBeVisible();
+  expect(screen.getByText('理解问题或检索知识')).toBeVisible();
   expect(screen.getByText('未执行')).toBeVisible();
   expect(screen.queryByText('点踩原因')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '分派负责人' }));
@@ -496,6 +496,14 @@ it('技术失败的受限详情保留可分派的状态证据', async () => {
         executionState: 'UNKNOWN',
         failedAt: occurredAt,
       },
+      {
+        requestId: 'query-error-2',
+        state: 'TECHNICAL_FAILURE',
+        phase: 'CHECKING',
+        diagnostic: 'MODEL_RATE_LIMIT',
+        executionState: 'NOT_SUBMITTED',
+        failedAt: occurredAt,
+      },
     ],
   });
   mount('/feedback/21');
@@ -503,6 +511,7 @@ it('技术失败的受限详情保留可分派的状态证据', async () => {
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
   expect(screen.getByText('当前无权查看原问题与业务证据')).toBeVisible();
   expect(screen.getByText('源端执行状态待核实')).toBeVisible();
+  expect(screen.getByText('模型服务限流')).toBeVisible();
   expect(screen.getByText('执行查询')).toBeVisible();
   expect(screen.getByRole('button', { name: '分派负责人' })).toBeEnabled();
 });

@@ -2,12 +2,17 @@
 
 import asyncio
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Request
+from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError, ResponseError
 
 from dataocean_ai.adapters.chat import ModelFailure
+from dataocean_ai.api.app import create_app
+from dataocean_ai.query import api as query_api
 from dataocean_ai.query import journal
 
 
@@ -42,7 +47,7 @@ def test_bad_identity_and_offline_checkpoint_fail_before_dispatch(monkeypatch):
         (envelope("bad", "plan"), 400, "QUERY_REQUEST_REQUIRED"),
         (envelope(request_id.upper(), "plan"), 400, "QUERY_REQUEST_REQUIRED"),
         (envelope(request_id, "invalid step"), 400, "QUERY_STEP_REQUIRED"),
-        (envelope(request_id, "plan"), 503, "QUERY_CHECKPOINT_UNAVAILABLE"),
+        (envelope(request_id, "plan"), 503, "QUERY_CHECKPOINT_NOT_STARTED"),
     ]:
         # 错误响应使用封闭类别，不返回原始模型输入。
         with pytest.raises(HTTPException) as error:
@@ -52,7 +57,267 @@ def test_bad_identity_and_offline_checkpoint_fail_before_dispatch(monkeypatch):
     monkeypatch.setattr(journal.Redis, "from_url", offline)
     with pytest.raises(HTTPException) as error:
         asyncio.run(journal.journal(envelope(request_id, "plan"), {}, no_dispatch))
-    assert error.value.detail == "QUERY_CHECKPOINT_UNAVAILABLE"
+    assert error.value.detail == "QUERY_CHECKPOINT_NOT_STARTED"
+
+
+@pytest.mark.parametrize(
+    ("reason", "retries"),
+    [
+        ("Index already exists", True),
+        ("SEARCH_INDEX_EXISTS Index already exists", True),
+        ("Unknown Index name", False),
+    ],
+)
+def test_setup_retries_only_existing_index_races(monkeypatch, reason, retries):
+    """
+    两个索引可先后被其他冷请求建好，其余初始化异常保留原分类。
+    """
+    attempts = 0
+
+    async def setup(_saver):
+        """
+        模拟两个索引的存在检查与实际创建之间发生竞争。
+        """
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            # RedisVL 暴露底层 Redis 命令错误为异常原因。
+            raise journal.RedisSearchError("测试初始化失败") from ResponseError(reason)
+
+    monkeypatch.setattr(journal.AsyncRedisSaver, "asetup", setup)
+    saver = object.__new__(journal.QueryRedisSaver)
+    if retries:
+        # 两次冲突后最后一次完整初始化能够成功。
+        asyncio.run(saver.asetup())
+        assert attempts == 3
+    else:
+        # 模块、权限或索引结构等异常不能当作竞争吞掉。
+        with pytest.raises(journal.RedisSearchError):
+            asyncio.run(saver.asetup())
+        assert attempts == 1
+
+
+def test_registration_reply_loss_is_not_confirmed_unstarted(monkeypatch):
+    """
+    派发登记一旦尝试，即使回包断连也不能向 Java 保证本次尚未开始。
+    """
+    monkeypatch.setenv("AI_CHECKPOINT_URL", "redis://127.0.0.1:1")
+
+    class Boundary:
+        """
+        允许建立检查点与读取空回执，仅在申请派发的命令上断开。
+        """
+
+        async def __aenter__(self):
+            """
+            返回测试中的 Redis 或检查点句柄。
+            """
+            return self
+
+        async def __aexit__(self, *_error):
+            """
+            关闭合成句柄。
+            """
+
+        async def aget_state(self, _options):
+            """
+            表示还没有可回读的已完成结果。
+            """
+            return SimpleNamespace(values={})
+
+        async def eval(self, *_args):
+            """
+            派发命令可能已提交，调用端无法确认返回。
+            """
+            raise ConnectionError()
+
+    async def no_dispatch():
+        """
+        未取得许可时不进入模型调用。
+        """
+        pytest.fail("登记命令结果未知时不得外发")
+
+    boundary = Boundary()
+    # 只替换连接、初始化及图读取边界，保留正式回执分流逻辑。
+    monkeypatch.setattr(journal.Redis, "from_url", lambda *_args, **_kwargs: boundary)
+    monkeypatch.setattr(journal, "query_saver", lambda *_args: boundary)
+    monkeypatch.setattr(journal, "build", lambda _saver: boundary)
+    with pytest.raises(HTTPException) as failed:
+        # 普通 503 保持既有回读语义，避免下一代重发原节点。
+        asyncio.run(journal.journal(envelope(str(uuid4()), "plan"), {}, no_dispatch))
+    assert (failed.value.status_code, failed.value.detail) == (503, "QUERY_CHECKPOINT_UNAVAILABLE")
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_eight_cold_queries_share_indexes_without_losing_first_dispatch(monkeypatch, shared):
+    """
+    八个独立轮次从空命名空间并发登记，每一轮都能写入和回读自己的结果。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        # 冷启动依赖真实搜索索引，不能用内存替代。
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    namespace = "dataocean:query-review-test:cold:" + uuid4().hex
+    monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", namespace)
+    ids = [str(uuid4()) for _ in range(8)]
+    calls = []
+    setups = 0
+    setup = journal.QueryRedisSaver.asetup
+
+    async def counted_setup(saver):
+        """
+        记录实际初始化次数，继续建立真实 Redis 检查点。
+        """
+        nonlocal setups
+        setups += 1
+        await setup(saver)
+
+    monkeypatch.setattr(journal.QueryRedisSaver, "asetup", counted_setup)
+
+    async def run():
+        """
+        精确核对两个测试索引的初始空状态及八轮并发。
+        """
+        names = {namespace + ":checkpoint", namespace + ":write"}
+        async with (
+            journal.Redis.from_url(url, decode_responses=True) as client,
+            journal.query_checkpoint_lifespan() as store,
+        ):
+            # 只认本轮唯一命名空间的索引。
+            assert not names.intersection(await client.execute_command("FT._LIST"))
+
+            async def ask(index, lookup=False):
+                """
+                各轮结果绑定各自输入，回读不能再次发出。
+                """
+
+                async def invoke():
+                    """
+                    记录每个轮次唯一一次模型动作。
+                    """
+                    calls.append(index)
+                    return index
+
+                request = envelope(ids[index], "intent", lookup)
+                if shared:
+                    # 与正式 API 一样从应用状态借用同一检查点运行时。
+                    request.scope["app"] = SimpleNamespace(
+                        state=SimpleNamespace(query_checkpoints=store)
+                    )
+                return await journal.journal(request, {"i": index}, invoke)
+
+            try:
+                # 八个请求同时触达依赖的索引检查与创建。
+                assert await asyncio.gather(
+                    *(ask(i) for i in range(8)), return_exceptions=True
+                ) == list(range(8))
+                assert await asyncio.gather(
+                    *(ask(i, True) for i in range(8)), return_exceptions=True
+                ) == list(range(8))
+                assert sorted(calls) == list(range(8))
+                if shared:
+                    # 已有回执及同批的冷请求均共用一次成功初始化。
+                    assert setups == 1
+            finally:
+                # 仅清理本次测试创建的索引和业务键。
+                for name in names.intersection(await client.execute_command("FT._LIST")):
+                    await client.execute_command("FT.DROPINDEX", name)
+                keys = [key async for key in client.scan_iter(match=namespace + ":*")]
+                if keys:
+                    await client.unlink(*keys)
+
+    asyncio.run(run())
+
+
+def test_shared_checkpoint_attempt_can_recover_without_serial_retries(monkeypatch):
+    """
+    同批失联共同收到错误，下一批可以初始化并忽略前一代的迟到故障。
+    """
+    store = journal.QueryCheckpoints("redis://127.0.0.1:1", "fixture")
+    calls = 0
+    connection = (object(), object())
+
+    async def initialize():
+        """
+        第一次不可用，第二次恢复，避免访问其他 Redis 实例。
+        """
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # 让并发调用收到同一个已知 Redis 失败。
+            raise ConnectionError("fixture unavailable")
+        return connection
+
+    monkeypatch.setattr(store, "_initialize", initialize)
+
+    async def run():
+        """
+        核对旧任务失败不污染恢复后的成功缓存。
+        """
+        old = store.ready()
+        assert all(store.ready() is old for _ in range(32))
+        with pytest.raises(ConnectionError):
+            await old
+        current = store.ready()
+        assert current is not old
+        assert await current == connection
+        store.invalidate(old)
+        assert store.ready() is current
+        assert calls == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("digest", "error", "status", "detail"),
+    [
+        (None, None, 503, "QUERY_CHECKPOINT_UNAVAILABLE"),
+        ("different", None, 409, "QUERY_STEP_CONFLICT"),
+        ("same", "MODEL_RESULT_UNKNOWN", 424, "MODEL_RESULT_UNKNOWN"),
+        ("same", "provider-private-text", 424, "QUERY_STEP_FAILED"),
+    ],
+)
+def test_query_http_preserves_only_known_diagnostics(monkeypatch, digest, error, status, detail):
+    """
+    已认证的正式路由保留 Java 需要的失败分类，拒绝输出提供方原文。
+    """
+    monkeypatch.delenv("AI_CHECKPOINT_URL", raising=False)
+    monkeypatch.setenv("AI_JAVA_PUBLIC_KEY", "unused-test-key.pem")
+    app = create_app()
+    client = TestClient(app)
+    path = "/internal/v1/query/rerank"
+    headers = {"X-Query-Id": str(uuid4()), "X-Query-Step": "rerank", "X-Query-Lookup": "true"}
+    payload = {
+        "model": {
+            "revisionId": "11",
+            "protocol": "JSON_RERANK",
+            "endpoint": "https://example.invalid/rerank",
+            "modelName": "test-model",
+        },
+        "query": "合成问题",
+        "documents": ["候选一", "候选二"],
+    }
+    assert client.post(path, headers=headers, json=payload).status_code == 401
+
+    def authorized_service():
+        """
+        只绕过签名生成，保留真实路由校验与异常转发。
+        """
+
+    async def read_saved(_request, _payload, _invoke):
+        """
+        让正式回执边界处理已保存的结果，不产生外发。
+        """
+        return journal.receipt({"digest": digest, "value": None, "error": error}, "same")
+
+    app.dependency_overrides[query_api.verify_java] = authorized_service
+    if digest is not None:
+        # 无检查点实例的场景由真实入口直接生成 503。
+        monkeypatch.setattr(query_api, "journal", read_saved)
+    response = client.post(path, headers=headers, json=payload)
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
 
 
 def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
@@ -75,12 +340,17 @@ def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
         """首次失败落盘后再次读取，调用次数必须保持不变。"""
         with pytest.raises(HTTPException) as missing:
             await journal.journal(envelope(request_id, "semantic", True), {}, failure)
-        assert missing.value.detail == "QUERY_STEP_OUTCOME_UNKNOWN"
+        assert missing.value.status_code == 410
+        assert missing.value.detail == "QUERY_STEP_UNRECOVERABLE"
+        with pytest.raises(HTTPException) as late:
+            # 未发起即被核实的同一阶段也不能接受迟到的首发。
+            await journal.journal(envelope(request_id, "semantic"), {}, failure)
+        assert late.value.detail == "QUERY_STEP_UNRECOVERABLE"
         for lookup in (False, True):
             # 第二次只回放已经确认的失败类型。
             with pytest.raises(HTTPException) as failed:
                 await journal.journal(envelope(request_id, "plan", lookup), {"flags": [1]}, failure)
-            assert failed.value.status_code == 503
+            assert failed.value.status_code == 424
             assert failed.value.detail == "TIMEOUT"
 
     asyncio.run(run())
@@ -132,7 +402,7 @@ def test_node_receipt_preserves_confirmed_value_or_failure() -> None:
     with pytest.raises(HTTPException) as error:
         # 超时回执在回查时保持原原因，避免外发被误认为未发生。
         journal.receipt(failed, "digest")
-    assert (error.value.status_code, error.value.detail) == (503, "TIMEOUT")
+    assert (error.value.status_code, error.value.detail) == (424, "TIMEOUT")
 
 
 def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,8 +448,14 @@ def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPa
 
         task_a = asyncio.create_task(journal.journal(request("explanation-1"), {"id": 1}, first))
         await asyncio.wait_for(first_started.wait(), 8)
-        task_b = asyncio.create_task(journal.journal(request("explanation-2"), {"id": 2}, second))
         try:
+            # 查回执时真实执行仍持有活动标记，不能把它判作丢失。
+            with pytest.raises(HTTPException) as running:
+                await journal.journal(request("explanation-1", True), {"id": 1}, must_not_invoke)
+            assert (running.value.status_code, running.value.detail) == (425, "QUERY_STEP_RUNNING")
+            task_b = asyncio.create_task(
+                journal.journal(request("explanation-2"), {"id": 2}, second)
+            )
             # 让第二份回执先落盘，再释放先启动的慢节点，避免时序偶发。
             assert await asyncio.wait_for(asyncio.shield(task_b), 8) == "second"
         finally:
@@ -195,3 +471,46 @@ def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPa
         )
 
     asyncio.run(run())
+
+
+def test_lookup_resumes_after_redis_is_reachable_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    回执已保存在实际 Redis，连接故障和恢复均沿用同一请求与节点。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        # 集成场景需要可用的隔离命名空间及 Redis 检查点模块。
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", "dataocean:query-review-test")
+    request_id = str(uuid4())
+    calls = 0
+
+    async def invoke() -> str:
+        """
+        只允许原始节点执行一次。
+        """
+        nonlocal calls
+        calls += 1
+        return "original"
+
+    async def run() -> None:
+        """
+        在同一轮注入连接失败，恢复后必须读到已经保存的成功回执。
+        """
+        monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+        payload = {"model": {"revisionId": "42"}, "question": "库存"}
+        assert await journal.journal(envelope(request_id, "plan"), payload, invoke) == "original"
+        monkeypatch.setenv("AI_CHECKPOINT_URL", "redis://127.0.0.1:1")
+        with pytest.raises(HTTPException) as unavailable:
+            # 此时没有可核实的结束证据。
+            await journal.journal(envelope(request_id, "plan", True), payload, invoke)
+        assert (unavailable.value.status_code, unavailable.value.detail) == (
+            503,
+            "QUERY_CHECKPOINT_UNAVAILABLE",
+        )
+        monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+        restored = await journal.journal(envelope(request_id, "plan", True), payload, invoke)
+        assert restored == "original"
+
+    asyncio.run(run())
+    assert calls == 1

@@ -1,6 +1,7 @@
 """按任务配置的协议调用 LangChain，规范化模型结果与诊断信息。"""
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -21,6 +22,9 @@ from openai import APIError as OpenAIAPIError
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
+
+logger = logging.getLogger(__name__)
 
 # 业务重排和回执接口共用相同的协议约束。
 RerankProtocol = Literal["COHERE_RERANK", "JSON_RERANK"]
@@ -76,6 +80,12 @@ class ModelFailure(Exception):
     """跨 LangChain 和两个 SDK 的稳定诊断状态。"""
 
 
+class StructuredOutputError(ModelFailure):
+    """
+    提供方已经完成返回，但无法解析为本节点要求的业务结构。
+    """
+
+
 class _ControlledAnthropic(ChatAnthropic):
     """使当前锁定的 Anthropic 集成使用受控 HTTP 连接。"""
 
@@ -113,7 +123,11 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
         async with (
             asyncio.timeout(config.timeout),
             client_type(
-                follow_redirects=False, trust_env=False, event_hooks=model_call_hooks(config)
+                follow_redirects=False,
+                trust_env=False,
+                # 同一 API 生命周期的底层连接可以复用，鉴权和回执仍属于本次调用。
+                transport=model_transport() if openai else None,
+                event_hooks=model_call_hooks(config),
             ) as transport,
             AsyncExitStack() as clients,
         ):
@@ -130,7 +144,9 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
                     **settings,
                     # LangChain 同时构造同步 SDK，确保其也使用相同出站策略。
                     http_client=clients.enter_context(
-                        httpx.Client(follow_redirects=False, trust_env=False)
+                        httpx.Client(
+                            follow_redirects=False, trust_env=False, verify=model_ssl_context()
+                        )
                     ),
                     http_async_client=transport,
                     use_responses_api=False,
@@ -153,6 +169,13 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
         # 只在 SDK 边界转换提供方异常，避免把内部错误误报为外发结果未知。
         if isinstance(error.__cause__, ModelRecordingError):
             raise ModelFailure("MODEL_RECORD_UNAVAILABLE") from None
+        if isinstance(error.__cause__, (httpx.RequestError, httpx2.RequestError)):
+            # 只记录传输类别，避免错误正文携带地址或凭据。
+            logger.info(
+                "生成模型传输失败，revision=%s，transport=%s",
+                config.revision_id,
+                type(error.__cause__).__name__,
+            )
         status = getattr(error, "status_code", None)
         code = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
         raise ModelFailure(code.get(status, "MODEL_RESULT_UNKNOWN")) from None
@@ -169,10 +192,21 @@ async def generate[Answer: BaseModel](
         runner = model.with_structured_output(schema, method=method, include_raw=True)
         result = await runner.ainvoke([SystemMessage(system), HumanMessage(prompt)])
     answer = result["parsed"]
+    raw = result["raw"]
     if not isinstance(answer, schema):
-        # 拒绝、截断或解析失败不产生可写入的候选。
+        # 已完成的结构不符与拒绝、内容过滤和传输失败分开。
+        if (
+            isinstance(raw, AIMessage)
+            and not raw.additional_kwargs.get("refusal")
+            and (
+                raw.response_metadata.get("finish_reason") in {"stop", "length"}
+                or raw.response_metadata.get("stop_reason") in {"end_turn", "max_tokens"}
+            )
+        ):
+            # 业务节点可以决定是否给这次已确认回包一次纠正机会。
+            raise StructuredOutputError("MODEL_FORMAT")
         raise ModelFailure("MODEL_FORMAT")
-    return answer, call_receipt(config, [result["raw"]], started)
+    return answer, call_receipt(config, [raw], started)
 
 
 def call_receipt(

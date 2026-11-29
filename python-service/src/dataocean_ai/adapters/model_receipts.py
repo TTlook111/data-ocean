@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import httpx2
 
+from dataocean_ai.adapters.model_transport import BorrowedTransport, model_ssl_context
 from dataocean_ai.core.config import GovernanceSettings
 from dataocean_ai.governance.security import worker_token
 
@@ -36,6 +37,9 @@ class CallScope:
 
 
 _scope: ContextVar[CallScope | None] = ContextVar("model_call_scope", default=None)
+_transport: ContextVar[httpx.AsyncHTTPTransport | None] = ContextVar(
+    "model_receipt_transport", default=None
+)
 
 
 class ModelRecordingError(Exception):
@@ -53,6 +57,30 @@ def model_call_scope(module: str, node: str, origin: str) -> Iterator[None]:
         _scope.reset(token)
 
 
+def new_receipt_transport() -> httpx.AsyncHTTPTransport:
+    """
+    使用独立连接池承载 Python 到 Java 的台账请求。
+    """
+    return httpx.AsyncHTTPTransport(
+        trust_env=False,
+        verify=model_ssl_context(),
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=32),
+    )
+
+
+@contextmanager
+def receipt_transport_scope(pool: httpx.AsyncHTTPTransport | None) -> Iterator[None]:
+    """
+    只在当前 API 请求内借用台账连接，离开后还原原上下文。
+    """
+    token = _transport.set(pool)
+    try:
+        yield
+    finally:
+        # 进程外调用和测试不应借到已关闭的池。
+        _transport.reset(token)
+
+
 async def _write(call: str, action: str, payload: dict) -> bool:
     """在固定内部服务上有界重试同一幂等动作。"""
     base = GovernanceSettings.from_environment().java_url
@@ -61,7 +89,11 @@ async def _write(call: str, action: str, payload: dict) -> bool:
     try:
         # 内部身份不随提供方客户端转发，关闭代理和重定向。
         bearer = {"Authorization": "Bearer " + worker_token()}
-        async with httpx.AsyncClient(timeout=2, trust_env=False, follow_redirects=False) as client:
+        pool = _transport.get()
+        transport = new_receipt_transport() if pool is None else BorrowedTransport(pool)
+        async with httpx.AsyncClient(
+            timeout=2, trust_env=False, follow_redirects=False, transport=transport
+        ) as client:
             for _ in range(2):
                 # 传输中断后保留原调用标识，最多再核对一次写入。
                 try:

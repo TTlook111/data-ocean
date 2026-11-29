@@ -21,25 +21,26 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
-import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,9 +62,7 @@ class QueryCorpusTest {
     private final KnowledgeVersionService versions = mock(KnowledgeVersionService.class);
 
     private final KnowledgeBuildMapper builds = mock(KnowledgeBuildMapper.class);
-    private final KnowledgeDocumentMapper documents = mock(KnowledgeDocumentMapper.class);
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
-    private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
     private final JsonMapper mapper = JsonMapper.builder().build();
     private final JsonCodec json = new JsonCodec(mapper);
     private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
@@ -85,7 +84,7 @@ class QueryCorpusTest {
 
     /** 仅替换平台读写，使用实际补查、片段验证和 SQL 编译。 */
     private final QueryCorpus corpus =
-            new QueryCorpus(publications, versions, candidates, builds, documents, catalog, governance, models, json);
+            new QueryCorpus(publications, versions, candidates, builds, catalog, models, json);
 
     /**
      * 创建同一发布中两个不同物理对象的片段。
@@ -112,18 +111,18 @@ class QueryCorpusTest {
         when(catalog.source(SOURCE, false)).thenReturn(source);
         when(catalog.current(source, 21)).thenReturn(table(21, "biz_b"));
         when(catalog.current(source, 11)).thenReturn(table(11, "biz_a"));
-        when(documents.references(4L))
-                .thenReturn(List.of(
-                        new Reference(1, SOURCE, 11, 1, "TABLE", 11, 102, 11, true, "妥投线路"),
-                        new Reference(1, SOURCE, 11, 1, "COLUMN", 12, 103, 12, true, "线路")));
         var table = GovernanceTarget.table(SOURCE, 11);
         var column = GovernanceTarget.column(SOURCE, 11, 12);
-        when(governance.require(source, table))
-                .thenReturn(
-                        new GovernanceFactVO(table.view(), "102", 1, "11", "妥投线路", mapper.readTree("{}"), List.of()));
-        when(governance.require(source, column))
-                .thenReturn(new GovernanceFactVO(
-                        column.view(), "103", 1, "12", "线路", mapper.readTree("{\"meaning\":\"线路\"}"), List.of()));
+        var other = GovernanceTarget.table(SOURCE, 21);
+        var facts = Map.of(
+                new Reference(1, SOURCE, 11, 1, "TABLE", 11, 102, 11, true, "妥投线路"),
+                new GovernanceFactVO(table.view(), "102", 1, "11", "妥投线路", mapper.readTree("{}"), List.of()),
+                new Reference(1, SOURCE, 11, 1, "COLUMN", 12, 103, 12, true, "线路"),
+                new GovernanceFactVO(column.view(), "103", 1, "12", "线路", mapper.readTree("{\"meaning\":\"线路\"}"), List.of()),
+                new Reference(1, SOURCE, 21, 1, "TABLE", 21, 101, 21, true, "异表"),
+                new GovernanceFactVO(other.view(), "101", 1, "21", "异表", mapper.readTree("{}"), List.of()));
+        when(versions.readPinnedEvidenceForQuery(SOURCE, BINDING))
+                .thenReturn(new PinnedEvidence(source, binding, facts));
     }
 
     /**
@@ -147,14 +146,14 @@ class QueryCorpusTest {
         var candidate = new KnowledgeReleaseCandidatePO();
         candidate.setFingerprint("frozen-fingerprint");
         when(candidates.selectById(60L)).thenReturn(candidate);
-        var index = corpus.indexes(SOURCE, List.of(BINDING), 20).get(0);
+        var index = corpus.indexes(SOURCE, List.of(BINDING)).get(0);
         assertThat(index.collection()).isEqualTo("fixture-index");
         assertThat(index.fingerprint()).isEqualTo("frozen-fingerprint");
         assertThat(index.fragments()).extracting(item -> item.digest()).containsExactly("b", "a");
-        verify(models).invocation(33L, 16);
+        verify(models).revisionReference(33L);
 
         when(candidates.selectById(60L)).thenReturn(null);
-        assertThatThrownBy(() -> corpus.indexes(SOURCE, List.of(BINDING), 20))
+        assertThatThrownBy(() -> corpus.indexes(SOURCE, List.of(BINDING)))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
 
@@ -178,7 +177,7 @@ class QueryCorpusTest {
                 "READY", null, "6", "VALUES", null, null, List.of(new Field("deliveries", "route")), List.of());
         var compiled = new QuerySql().compile(basis, plan, false, "logistics");
         assertThat(compiled.sql()).contains("FROM \"biz_a\".\"deliveries\"");
-        verify(governance, never()).require(source, GovernanceTarget.table(SOURCE, 21));
+        verify(versions).readPinnedEvidenceForQuery(SOURCE, BINDING);
     }
 
     /**
@@ -189,7 +188,7 @@ class QueryCorpusTest {
         assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_c.deliveries", null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
-        verify(governance, never()).require(any(), any());
+        verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
     }
 
     /**
@@ -201,7 +200,24 @@ class QueryCorpusTest {
         assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_a.deliveries", null))
                 .isInstanceOf(BizIllegalException.class);
         verify(builds, never()).chunks("verified-build");
-        verify(governance, never()).require(any(), any());
+        verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
+    }
+
+    /**
+     * 同一批候选共用绑定核对和片段读取，后续核对仍会发现撤权。
+     */
+    @Test
+    void readsTheVerifiedPublicationOncePerCandidatePass() {
+        var hits = List.of(new Hit("6", 1, "a"), new Hit("6", 0, "b"));
+
+        assertThat(corpus.bases(SOURCE, hits)).extracting(QueryCorpus.Basis::text)
+                .containsExactly("原表正文", "异表正文");
+        verify(versions).readPinnedEvidenceForQuery(SOURCE, BINDING);
+        verify(builds).chunks("verified-build");
+        verify(catalog).current(source, 11);
+
+        when(versions.readPinnedEvidenceForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> corpus.bases(SOURCE, hits)).isInstanceOf(BizIllegalException.class);
     }
 
     /**

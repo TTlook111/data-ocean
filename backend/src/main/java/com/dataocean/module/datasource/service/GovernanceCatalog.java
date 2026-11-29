@@ -81,6 +81,18 @@ public class GovernanceCatalog {
     }
 
     /**
+     * 在只读核对事务中固定实际连接修订，避免为读取一个字段重复装配目录快照。
+     */
+    public Long lockConnectionRevisionForRead(long id) {
+        var source = sources.lockForRead(id);
+        if (source == null) {
+            // 保留来源不存在时的原访问语义。
+            throw BizIllegalException.missing();
+        }
+        return source.getCurrentConnectionRevisionId();
+    }
+
+    /**
      * 确保对象、快照、作用域和各字段均属于当前成功目录。
      */
     public Entry current(Source source, long id) {

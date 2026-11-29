@@ -1,8 +1,11 @@
 """校验 Java 服务身份及注入本服务的短期调用凭据。"""
 
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 
 import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import Header, HTTPException
 
 from dataocean_ai.core.config import GovernanceSettings
@@ -36,6 +39,18 @@ def verify_java(authorization: str | None = Header(default=None)) -> None:
         raise HTTPException(status_code=401, detail="INVALID_SERVICE_IDENTITY") from None
 
 
+@lru_cache(maxsize=1)
+def _worker_signing_key(pem: bytes) -> RSAPrivateKey:
+    """
+    复用最近一次读到的 RSA 密钥，避免每次签名重新解析并校验它。
+    """
+    key = load_pem_private_key(pem, password=None)
+    if not isinstance(key, RSAPrivateKey):
+        # 机器签名协议只接受 RSA 私钥。
+        raise ValueError("worker signing key must be RSA")
+    return key
+
+
 def worker_token() -> str:
     """按固定受众签发短期令牌，仅用于取用本次已登记任务的上下文。"""
     now = datetime.now(UTC)
@@ -43,7 +58,8 @@ def worker_token() -> str:
     if private_file is None:
         # 直接调用执行入口时继续拒绝未配置身份。
         raise KeyError("AI_WORKER_PRIVATE_KEY")
-    key = private_file.read_bytes()
+    # 每次读取当前文件内容，密钥替换生效后立即用新密钥签发。
+    key = _worker_signing_key(private_file.read_bytes())
     return jwt.encode(
         {
             "iss": "dataocean-python",

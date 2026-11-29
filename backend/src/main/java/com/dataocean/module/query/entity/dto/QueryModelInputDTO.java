@@ -1,6 +1,5 @@
 package com.dataocean.module.query.entity.dto;
 
-import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
@@ -15,18 +14,18 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 
 /**
- * 外发模型调用的有界输入。
+ * 规划与复核的原输入，模型字段使用调用配置或同修订的回读标识。
  */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-public class QueryModelInputDTO {
+public class QueryModelInputDTO<M> {
 
     /**
      * 调用所固定的受控模型配置及许可。
      */
     @ToString.Exclude
-    private ModelInvocation model;
+    private M model;
 
     /**
      * 当前轮次使用的业务问题。

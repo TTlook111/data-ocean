@@ -9,14 +9,18 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
@@ -28,6 +32,7 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
@@ -79,7 +84,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.IntSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -93,6 +99,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -153,7 +160,14 @@ class QueryServiceTest {
         when(actors.asActor(anyLong(), anyLong(), any(), anyString(), anyString()))
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(access.requireSource(USER, SOURCE)).thenReturn(grant);
-        when(catalog.source(SOURCE, true)).thenReturn(source);
+        when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId());
+        when(corpus.bases(eq(SOURCE), anyList()))
+                .thenAnswer(call -> {
+                    // 按真实顺序将整批片段交给各场景的模拟治理结果。
+                    return call.<List<Hit>>getArgument(1).stream()
+                            .map(hit -> corpus.basis(SOURCE, hit))
+                            .toList();
+                });
         when(fingerprints.command(anyString(), anyString(), any())).thenReturn(new byte[] {1});
         row = record("RETRIEVING");
         when(requests.get(id)).thenReturn(row);
@@ -225,6 +239,88 @@ class QueryServiceTest {
         assertThatThrownBy(() -> service.conversations(SOURCE)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.turns(conversationId)).isInstanceOf(BizIllegalException.class);
         verify(conversations).turns(conversationId);
+    }
+
+    /**
+     * 同一数据源列表可保留历史来源，并单独反馈来源、模型和功能权限对提问的限制。
+     */
+    @Test
+    void distinguishesHistoryAccessFromPermissionToAsk() {
+        var logistics = new AccessScopeVO(new AccessSourceOptionVO("72", "物流"), List.of(), List.of());
+        var stock = new AccessScopeVO(new AccessSourceOptionVO("73", "库存"), List.of(), List.of());
+        when(access.current(USER)).thenReturn(List.of(logistics, stock));
+        when(catalog.source(SOURCE, false)).thenReturn(source);
+        when(catalog.source(73L, false))
+                .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
+        when(permissions.has("query.ask")).thenReturn(true);
+        when(models.sourceAdmitted(SOURCE)).thenReturn(true);
+                when(models.readiness(false)).thenReturn(
+                new QueryModels.Readiness(null, null),
+                new QueryModels.Readiness(new QueryModels.SubmissionBlock(
+                        ErrorCode.QUERY_INTENT_UNAVAILABLE, "问题理解节点暂无可用模型"), null));
+
+        var sources = service.sources();
+        assertThat(sources).extracting(item -> item.getId()).containsExactly("72", "73");
+        assertThat(sources)
+                .extracting(item -> item.getAskBlockedCode())
+                .containsExactly(0, ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
+        assertThat(service.sources())
+                .extracting(item -> item.getAskBlockedCode())
+                .containsExactly(
+                        ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
+
+        when(permissions.has("query.ask")).thenReturn(false);
+        assertThat(service.sources())
+                .extracting(item -> item.getAskBlockedCode())
+                .containsOnly(ErrorCode.PERMISSION_DENIED.getCode());
+    }
+
+    /**
+     * 同一工作台里只有带规则的来源被缺少输出模型阻断。
+     */
+    @Test
+    void reportsOutputMeaningBlockOnlyOnRestrictedSources() {
+        var rules = List.of(new OutputRuleVO("1", "采购限制", "不得返回采购成本", 1, null));
+        var ordinary = new AccessScopeVO(new AccessSourceOptionVO("72", "物流"), List.of(), List.of());
+        var restricted = new AccessScopeVO(new AccessSourceOptionVO("73", "库存"), rules, List.of());
+        when(access.current(USER)).thenReturn(List.of(ordinary, restricted));
+        when(catalog.source(SOURCE, false)).thenReturn(source);
+        when(catalog.source(73L, false))
+                .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
+        when(permissions.has("query.ask")).thenReturn(true);
+        when(models.sourceAdmitted(SOURCE)).thenReturn(true);
+        when(models.sourceAdmitted(73L)).thenReturn(true);
+        var block = new QueryModels.SubmissionBlock(
+                ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "输出含义识别节点暂无可用模型");
+        when(models.readiness(true)).thenReturn(new QueryModels.Readiness(null, block));
+
+        var sources = service.sources();
+        assertThat(sources).extracting(item -> item.getAskBlockedCode())
+                .containsExactly(0, ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+        assertThat(sources.get(1).getAskBlockedReason()).contains("输出含义识别");
+        verify(models).readiness(true);
+
+        // 提交入口使用当前授权实际包含的规则，复用与来源列表一致的场景判断。
+        when(access.requireSource(USER, SOURCE)).thenReturn(restricted);
+        doThrow(new BizIllegalException(block.code(), block.reason())).when(models).requireReady(SOURCE, true);
+        assertThatThrownBy(() -> service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command))
+                .hasMessageContaining("输出含义识别");
+        verify(requests, never()).insert(any());
+    }
+
+    /**
+     * 问数详情显示有效失败类别，旧的通用失败码仍可回看。
+     */
+    @Test
+    void displaysSafeModelFailureDetails() {
+        when(row.state()).thenReturn("TECHNICAL_FAILURE");
+        when(row.failurePhase()).thenReturn("GENERATING");
+        when(row.failureCode()).thenReturn("MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED");
+
+        assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "调用限额");
+        assertThat(service.read(id).getFailureDetail()).contains("检查模型配置");
+        assertThat(service.read(id).getFailureDetail()).contains("格式不符合要求");
+        assertThat(service.read(id).getFailureDetail()).contains("未返回可用结果");
     }
 
     /**
@@ -307,22 +403,24 @@ class QueryServiceTest {
     void cancelsTheInFlightStatementWhenTheSourceGrantChanges() throws SQLException {
         ready();
         when(requests.permit(any())).thenReturn(1);
-        when(jdbc.execute(eq(source), eq(id), any(), any(), any())).thenAnswer(call -> {
-            // 许可后先核对仍有效的运行，再模拟查询返回之前撤权。
-            call.<Runnable>getArgument(4).run();
-            worker.observe();
-            verify(jdbc, never()).cancel(id);
-            when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
-            worker.observe();
-            throw new SQLException("source cancelled");
-        });
+        doAnswer(call -> {
+                    // 许可后先核对仍有效的运行，再模拟查询返回之前撤权。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    worker.observe();
+                    verify(jdbc, never()).cancel(call.getArgument(1));
+                    when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
+                    worker.observe();
+                    throw new SQLException("source cancelled");
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
 
         worker.work();
 
-        verify(jdbc).cancel(id);
-        verify(requests, never()).capture(eq(id), anyInt(), anyString());
+        verify(jdbc).cancel(anyString());
+        verify(requests, never()).capture(eq(id), anyString(), anyString());
         worker.observe();
-        verify(jdbc).cancel(id);
+        verify(jdbc).cancel(anyString());
     }
 
     /**
@@ -381,11 +479,17 @@ class QueryServiceTest {
      * 必备模型不可用时拒绝入队，原命令的回执仍可以读取。
      */
     @Test
-    void checksIntentConfigurationOnlyForNewCommands() {
+    void checksRequiredModelsOnlyForNewCommands() {
         var input = new AskQueryDTO("72", "物流状态", null, null, null);
-        doThrow(BizIllegalException.state("问题理解模型暂不可用")).when(models).requireIntentReady(SOURCE);
+        doThrow(new BizIllegalException(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "SQL 生成节点暂无可用模型"))
+                .when(models).requireReady(SOURCE, false);
 
-        assertThatThrownBy(() -> service.ask(input, command)).hasMessage("问题理解模型暂不可用");
+        assertThatThrownBy(() -> service.ask(input, command))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
+                    // 原命令未接收时返回具体配置原因。
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+                    assertThat(error.getMessage()).contains("SQL 生成");
+                });
         verify(requests, never()).insert(any());
         verify(conversations, never()).insert(anyString(), anyLong(), anyLong(), anyString(), anyString());
 
@@ -492,8 +596,9 @@ class QueryServiceTest {
 
         worker.work();
 
-        verify(requests).stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature);
-        verify(requests, never()).capture(anyString(), anyInt(), anyString());
+        verify(requests)
+                .stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature, null);
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
         verify(explanations, never()).initial(any());
     }
@@ -504,11 +609,18 @@ class QueryServiceTest {
     @Test
     void workRegistersOneExecutionBeforeCaptureAndDelivery() throws SQLException {
         ready();
+        // 第一个候选已被其他消费者锁住，继续争取下一个候选。
+        var locked = UUID.randomUUID().toString();
+        when(requests.candidates()).thenReturn(List.of(locked, id));
+        when(requests.next(locked)).thenReturn(null);
+        // 即使旧数据已耗完累计时限，当前节点仍应完成原查询。
+        when(row.remainingMillis()).thenReturn(0);
+        when(row.processingStartedAt()).thenReturn(time.minusMinutes(3));
         var captured = record("FINALIZING");
         delivered(captured);
         when(captured.state()).thenReturn("FINALIZING");
         when(requests.permit(any())).thenReturn(1);
-        when(requests.capture(eq(id), eq(2), anyString())).thenAnswer(call -> {
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 模拟 JDBC 返回后写入的实际快照和可交付状态。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -520,6 +632,7 @@ class QueryServiceTest {
             return 1;
         });
         worker.work();
+        verify(requests, never()).claim(eq(locked), anyInt());
         verify(requests)
                 .permit(argThat(permit ->
                         BINDING == permit.binding() && permit.reasoning().contains("SELECT route")));
@@ -528,6 +641,75 @@ class QueryServiceTest {
         worker.expire();
         verify(requests).expireResults();
         verify(explanations).expire();
+    }
+
+    /**
+     * 共享锁读取的当前修订发生变化时，原计划不能取得执行许可。
+     */
+    @Test
+    void rejectsChangedConnectionRevisionBeforeAllowingSourceExecution() throws SQLException {
+        ready();
+        when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId() + 1);
+
+        worker.work();
+
+        verify(catalog).lockConnectionRevisionForRead(SOURCE);
+        verify(requests, never()).permit(any());
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
+    }
+
+    /**
+     * 已得到格式错误的复核可重跑一次，复核结论继续决定是否派发。
+     */
+    @ParameterizedTest
+    @CsvSource({"ALLOW, true", "DENY, false", "INSUFFICIENT, false"})
+    void retriesKnownSemanticFormatOnceWithoutAssumingApproval(String verdict, boolean allowed) throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenThrow(QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID"));
+        when(models.retrySemantic(
+                        any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
+                .thenReturn(verdict);
+        when(requests.permit(any())).thenReturn(1);
+        worker.work();
+        verify(models).retrySemantic(
+                any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, times(allowed ? 1 : 0)).permit(any());
+    }
+
+    /**
+     * 外发结果未知或供应商拒绝时维持原诊断，不提出新的复核请求。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"MODEL_RESULT_UNKNOWN", "MODEL_AUTH", "MODEL_FORMAT"})
+    void doesNotRetryUnconfirmedOrRejectedSemanticCalls(String diagnostic) throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenThrow(QueryFailure.step("CHECKING", diagnostic));
+        worker.work();
+
+        verify(models, never()).retrySemantic(
+                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 等待首次复核时用户停止，回包格式错误也不能再次外发。
+     */
+    @Test
+    void doesNotRetrySemanticCallAfterUserStops() throws SQLException {
+        ready();
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenAnswer(call -> {
+                    // 模拟首个回复到达时原轮已登记停止请求。
+                    when(row.cancelRequested()).thenReturn(true);
+                    throw QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID");
+                });
+        worker.work();
+
+        verify(models, never()).retrySemantic(
+                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(requests, never()).permit(any());
     }
 
     /**
@@ -627,9 +809,9 @@ class QueryServiceTest {
             when(models.summarize(any(), eq(35L), anyInt(), anyString(), any()))
                     .thenReturn(new HistorySummary(List.of("old")));
         } else {
-            // 尚未核实网络结果时将确定性回退固定在原轮次。
+            // 确认无可恢复回执后，将确定性回退固定在原轮次。
             when(models.summarize(any(), eq(35L), anyInt(), anyString(), any()))
-                    .thenThrow(new QueryFailure("RECOVERY_PENDING"));
+                    .thenThrow(QueryFailure.technical("QUERY_STEP_UNCONFIRMED"));
         }
 
         worker.work();
@@ -677,7 +859,7 @@ class QueryServiceTest {
 
         verify(requests, never()).freezeSummary(anyString(), anyInt(), anyString());
         verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
-        verify(requests).stop(eq(id), eq(2), eq("PERMISSION_DENIED"), eq("NOT_SUBMITTED"), any(), any());
+        verify(requests).stop(eq(id), eq(2), eq("PERMISSION_DENIED"), eq("NOT_SUBMITTED"), any(), any(), isNull());
     }
 
     /** 重排只读取已获权正文，原阶段的排序或回退在规划前固定。 */
@@ -693,8 +875,8 @@ class QueryServiceTest {
             // 模型仅交换原候选位置。
             ranking.thenReturn(new RerankOrder(List.of(1, 0)));
         } else {
-            // 结果未知时原始候选仍可使用，恢复不会重新计算排序。
-            ranking.thenThrow(new QueryFailure("RECOVERY_PENDING"));
+            // 确认无可恢复回执后采用原始候选，后续恢复不重新计算排序。
+            ranking.thenThrow(QueryFailure.technical("QUERY_STEP_UNCONFIRMED"));
         }
         var hitsInOrder = applied ? List.of(hits.get(1), hits.get(0)) : hits;
         var snippets = applied ? List.of(second, first) : List.of(first, second);
@@ -942,7 +1124,8 @@ class QueryServiceTest {
                         "KNOWLEDGE_INSUFFICIENT",
                         "NOT_SUBMITTED",
                         "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(jdbc, never()).compile(any(), any());
         verify(requests, never()).permit(any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
@@ -1060,12 +1243,15 @@ class QueryServiceTest {
         delivered(captured);
         when(captured.state()).thenReturn("FINALIZING");
         when(requests.permit(any())).thenReturn(1);
-        when(jdbc.execute(eq(source), eq(id), any(), any(), any())).thenAnswer(call -> {
-            // 通过实际执行许可回调后返回合成行。
-            call.<Runnable>getArgument(4).run();
-            return data;
-        });
-        when(requests.capture(eq(id), eq(2), anyString())).thenAnswer(call -> {
+        doAnswer(call -> {
+                    // 通过实际执行许可回调后返回合成行。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 用已捕获状态完成工作者的交付路径。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -1075,7 +1261,7 @@ class QueryServiceTest {
         worker.work();
 
         var execution = ArgumentCaptor.forClass(Compiled.class);
-        verify(jdbc).execute(eq(source), eq(id), execution.capture(), any(), any());
+        verify(jdbc).execute(eq(source), anyString(), execution.capture(), any(), any());
         assertThat(execution.getValue().sql())
                 .contains("FROM \"biz_a\".\"deliveries\"", "t0.\"business_date\" = ?", "t0.\"arrival_date\" = ?");
         var oldArrival = mixed ? "2026-11-21" : LocalDate.parse("2026-11-21");
@@ -1274,7 +1460,8 @@ class QueryServiceTest {
                         "KNOWLEDGE_INSUFFICIENT",
                         "NOT_SUBMITTED",
                         "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(requests, never()).permit(any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -1327,7 +1514,8 @@ class QueryServiceTest {
                             "KNOWLEDGE_INSUFFICIENT",
                             "NOT_SUBMITTED",
                             "INSUFFICIENT_KNOWLEDGE",
-                            new QueryOutput().signature(List.of()));
+                            new QueryOutput().signature(List.of()),
+                            null);
         }
         verify(requests, never()).permit(any());
     }
@@ -1759,7 +1947,8 @@ class QueryServiceTest {
                         "KNOWLEDGE_INSUFFICIENT",
                         "NOT_SUBMITTED",
                         "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(requests, never()).permit(any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -1818,7 +2007,8 @@ class QueryServiceTest {
                         missing ? "KNOWLEDGE_INSUFFICIENT" : "TECHNICAL_FAILURE",
                         "NOT_SUBMITTED",
                         missing ? "INSUFFICIENT_KNOWLEDGE" : "QUERY_PLAN_TARGET_MISMATCH",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
         if (missing) {
             // 没有依据时不调用规划模型猜测表名。
             verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
@@ -1854,12 +2044,15 @@ class QueryServiceTest {
         delivered(captured);
         when(captured.state()).thenReturn("FINALIZING");
         when(requests.permit(any())).thenReturn(1);
-        when(jdbc.execute(eq(source), eq(id), any(), any(), any())).thenAnswer(call -> {
-            // 走真实许可回调，返回合成业务行。
-            call.<Runnable>getArgument(4).run();
-            return data;
-        });
-        when(requests.capture(eq(id), eq(2), anyString())).thenAnswer(call -> {
+        doAnswer(call -> {
+                    // 走真实许可回调，返回合成业务行。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
             // 按已捕获状态校验最终交付。
             when(requests.get(id)).thenReturn(captured);
             return 1;
@@ -1874,7 +2067,7 @@ class QueryServiceTest {
         order.verify(corpus).targetedScope(SOURCE, List.of(BINDING), recalled, question, null);
         order.verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any());
         var execution = ArgumentCaptor.forClass(Compiled.class);
-        order.verify(jdbc).execute(eq(source), eq(id), execution.capture(), any(), any());
+        order.verify(jdbc).execute(eq(source), anyString(), execution.capture(), any(), any());
         assertThat(execution.getValue().sql()).contains("FROM \"biz_a\".\"deliveries\"");
         verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
         verify(requests).permit(any());
@@ -2062,8 +2255,54 @@ class QueryServiceTest {
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
                 .thenReturn(new Plan(decision, null, null, null, null, null, List.of(), List.of()));
         worker.work();
-        verify(requests).stop(id, 2, state, "NOT_SUBMITTED", diagnostic(state), new QueryOutput().signature(List.of()));
+        verify(requests)
+                .stop(id, 2, state, "NOT_SUBMITTED", diagnostic(state), new QueryOutput().signature(List.of()), null);
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
+     * 只用匹配已确认公式的指标和实际缺失依赖生成入队指纹。
+     */
+    @ParameterizedTest
+    @CsvSource({"METRIC_RULES,false", "METRIC_COLUMNS,true"})
+    void persistsVerifiedMetricGap(String kind, boolean missingColumn) throws SQLException {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var amount = new Field("deliveries", "amount");
+        when(row.question()).thenReturn("查订单金额合计");
+        when(basis.labels()).thenReturn(Map.of(amount, "金额"));
+        when(basis.tables()).thenReturn(deliveryTable("biz_a", 11, new Column(13, 13, "amount", "int", false, "", 2)));
+        var definition = JsonMapper.builder().build().createObjectNode();
+        definition.put("rule", "SUM(deliveries.amount)");
+        if (missingColumn) {
+            // 指标已记录执行规则，但片段仍缺确认依赖的字段。
+            var rules =
+                    definition.putObject("metricRules").put("dateMode", "NONE").put("unitMode", "NONE");
+            rules.putArray("fixedFilters");
+        }
+        var dependency = new GovernanceTargetVO("11", "COLUMN", "14");
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("11", "METRIC", "20"), "30", 1, "11", "订单金额", definition, List.of(dependency));
+        when(basis.facts()).thenReturn(Map.of("METRIC:20", fact));
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(amount), List.of()));
+        var signature = new QueryOutput().signature(List.of());
+        var gap = new QueryFailure.Gap(kind, "30", missingColumn ? List.of("14") : List.of());
+        when(fingerprints.command("feedback.query.verifiedGap", Long.toString(SOURCE), List.of(USER, signature, gap)))
+                .thenReturn(new byte[32]);
+
+        worker.work();
+
+        verify(requests)
+                .stop(
+                        id,
+                        2,
+                        "KNOWLEDGE_INSUFFICIENT",
+                        "NOT_SUBMITTED",
+                        "INSUFFICIENT_KNOWLEDGE",
+                        signature,
+                        "0".repeat(64));
+        verify(requests, never()).permit(any());
     }
 
     /**
@@ -2087,29 +2326,33 @@ class QueryServiceTest {
                         "KNOWLEDGE_INSUFFICIENT",
                         "NOT_SUBMITTED",
                         "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
     }
 
     /**
      * 回执未知、SQL 响应未知和模型坏输入保留不同状态。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"sql", "runtime", "pending", "input", "cancel", "expired", "moved"})
+    @ValueSource(strings = {"sql", "runtime", "pending", "input", "cancel", "moved"})
     void keepsRecoveryAndSourceFailureBoundaries(String mode) throws SQLException {
         ready();
         switch (mode) {
-            case "sql" -> {
-                when(row.executionId()).thenReturn("known");
-                when(jdbc.execute(any(), anyString(), any(), any(), any())).thenThrow(new SQLException("lost"));
-            }
+            case "sql" -> doAnswer(call -> {
+                        // 真正派发后丢失 JDBC 响应，台账已经保留执行编号。
+                        when(row.state()).thenReturn("EXECUTING");
+                        when(row.executionId()).thenReturn("known");
+                        throw new SQLException("lost");
+                    })
+                    .when(jdbc)
+                    .execute(any(), anyString(), any(), any(), any());
             case "runtime" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
                     .thenThrow(new IllegalStateException("internal"));
             case "pending" -> when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                     .thenThrow(new QueryFailure("RECOVERY_PENDING"));
-            case "input" -> when(corpus.indexes(eq(SOURCE), anyList(), anyInt()))
+            case "input" -> when(corpus.indexes(eq(SOURCE), anyList()))
                     .thenReturn(List.of());
             case "cancel" -> when(row.cancelRequested()).thenReturn(true);
-            case "expired" -> when(row.remainingMillis()).thenReturn(100);
             case "moved" -> when(row.runInput())
                     .thenReturn(json.write(new RunInput(
                             "stale",
@@ -2128,14 +2371,21 @@ class QueryServiceTest {
             default -> throw new AssertionError(mode);
         }
         worker.work();
-        if ("pending".equals(mode)) {
-            verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any());
+        if ("pending".equals(mode) || "sql".equals(mode)) {
+            if ("sql".equals(mode)) {
+                // 数据源失联后保留原执行，仅安排核实。
+                verify(requests).verifyExecution(id, 2, "known");
+            }
+            if ("pending".equals(mode)) {
+                // 故障恢复使用原轮次退避，不占着当前工作线程。
+                verify(requests).deferReceipt(id, 2);
+            }
+            verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any(), any());
         } else {
             String expected =
                     switch (mode) {
                         case "input" -> "KNOWLEDGE_INSUFFICIENT";
                         case "cancel" -> "USER_CANCELLED";
-                        case "expired" -> "RESOURCE_EXCEEDED";
                         case "moved" -> "PERMISSION_DENIED";
                         default -> "TECHNICAL_FAILURE";
                     };
@@ -2144,10 +2394,80 @@ class QueryServiceTest {
                             id,
                             2,
                             expected,
-                            "sql".equals(mode) ? "UNKNOWN" : "NOT_SUBMITTED",
-                            "sql".equals(mode) ? "SOURCE_EXECUTION_UNCERTAIN" : diagnostic(expected),
-                            "cancel".equals(mode) ? null : new QueryOutput().signature(List.of()));
+                            "NOT_SUBMITTED",
+                            diagnostic(expected),
+                            "cancel".equals(mode) ? null : new QueryOutput().signature(List.of()),
+                            null);
         }
+    }
+
+    /**
+     * 捕获异常且台账无法回读时保留结果，恢复后先读后台记录再补写原执行。
+     */
+    @Test
+    void readsTheLedgerBeforeRetryingAnUnconfirmedCapture() throws SQLException {
+        ready();
+        var executing = record("EXECUTING");
+        var captured = record("FINALIZING");
+        delivered(captured);
+        when(captured.state()).thenReturn("FINALIZING");
+        when(requests.permit(any())).thenReturn(1);
+        when(requests.capture(eq(id), anyString(), anyString()))
+                .thenThrow(new TransientDataAccessResourceException("未写入"))
+                .thenAnswer(call -> {
+                    // 补写后可以由当前代次交付。
+                    when(requests.get(id)).thenReturn(captured);
+                    return 1;
+                });
+        when(requests.byExecution(eq(id), anyString()))
+                .thenThrow(new TransientDataAccessResourceException("读库暂不可用"))
+                .thenReturn(executing);
+        when(requests.deliver(id, 2)).thenReturn(1);
+        doAnswer(call -> {
+                    // 源端数据只读一次，第二次调用模拟恢复后的同一份内存结果。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    var save = call.<Predicate<QueryDataVO>>getArgument(4);
+                    assertThat(save.test(data)).isFalse();
+                    assertThat(save.test(data)).isTrue();
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+
+        worker.work();
+
+        var order = inOrder(requests);
+        var execution = ArgumentCaptor.forClass(String.class);
+        order.verify(requests).capture(eq(id), execution.capture(), anyString());
+        order.verify(requests, times(2)).byExecution(id, execution.getValue());
+        order.verify(requests).capture(eq(id), eq(execution.getValue()), anyString());
+        order.verify(requests).deliver(id, 2);
+    }
+
+    /**
+     * 接管时按原会话核实，探针失败或未获得源端结束证据都保留防重。
+     */
+    @Test
+    void takesOverOriginalSqlWithoutDispatchingAgain() throws SQLException {
+        ready();
+        var session = new Session("fixture", 9, null, "do-query-fixture");
+        when(row.state()).thenReturn("EXECUTING");
+        when(row.executionId()).thenReturn("known");
+        when(row.executionState()).thenReturn("UNKNOWN");
+        when(row.sourceSession()).thenReturn(json.write(session));
+        when(row.reasoning()).thenReturn(json.write(new Reasoning(null, null, List.of(), List.of(), null, 4L)));
+        when(requests.byExecution(id, "known")).thenReturn(row);
+        when(jdbc.isStopped(SOURCE, 4L, session)).thenThrow(new SQLException("observer unavailable")).thenReturn(true);
+
+        worker.work();
+        verify(requests).verifyExecution(id, 2, "known");
+        verify(requests, never()).finishMissing(id, 2, "known");
+
+        worker.work();
+        verify(requests).finishMissing(id, 2, "known");
+        verify(requests, times(3)).byExecution(id, "known");
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        verify(requests, never()).permit(any());
     }
 
     /** 没有生效知识保存可归组的确切事实，模型不会被用来猜测根因。 */
@@ -2163,7 +2483,8 @@ class QueryServiceTest {
                         "KNOWLEDGE_INSUFFICIENT",
                         "NOT_SUBMITTED",
                         "NO_PUBLISHED_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()));
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(models, never()).retrieve(any(), anyString(), anyList(), anyInt());
     }
 
@@ -2181,14 +2502,15 @@ class QueryServiceTest {
      */
     private void ready() throws SQLException {
         when(context.adjacentDay(anyString())).thenReturn(null);
-        when(requests.next()).thenReturn(row);
+        when(requests.candidates()).thenReturn(List.of(id));
+        when(requests.next(id)).thenReturn(row);
         when(requests.claim(id, 2)).thenReturn(1);
         when(requests.freeze(eq(id), eq(2), anyString())).thenReturn(1);
         when(requests.stage(eq(id), eq(2), anyString())).thenReturn(1);
         when(context.capture(eq(row), anyString()))
                 .thenReturn(new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()));
         when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
-        when(corpus.indexes(eq(SOURCE), anyList(), anyInt())).thenReturn(List.of(mock(Index.class)));
+        when(corpus.indexes(eq(SOURCE), anyList())).thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(any(), eq(31L), anyInt(), anyString(), any()))
@@ -2213,11 +2535,13 @@ class QueryServiceTest {
         var compiled = new Compiled(
                 "SELECT route", List.of(), data.getColumns(), List.of(label), "", "", false, null, usage, Set.of());
         when(jdbc.compile(eq(basis), any())).thenReturn(compiled);
-        when(jdbc.execute(eq(source), eq(id), eq(compiled), any(), any())).thenAnswer(call -> {
-            assertThat(call.<IntSupplier>getArgument(3).getAsInt()).isPositive();
-            call.<Runnable>getArgument(4).run();
-            return data;
-        });
+        doAnswer(call -> {
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), eq(compiled), any(), any());
     }
 
     /**

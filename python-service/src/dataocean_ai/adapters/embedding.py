@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import re
+from contextlib import AsyncExitStack
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
@@ -11,6 +12,7 @@ from openai import APIError
 
 from dataocean_ai.adapters.chat import ModelConfiguration, ModelFailure
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +30,11 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 follow_redirects=False,
                 trust_env=False,
                 timeout=config.timeout,
+                # 和生成适配器共用连接恢复与复用策略。
+                transport=model_transport(),
                 event_hooks=model_call_hooks(config),
             ) as client,
+            AsyncExitStack() as clients,
         ):
             model = OpenAIEmbeddings(
                 model=config.model_name,
@@ -39,6 +44,12 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 max_retries=0,
                 check_embedding_ctx_length=False,
                 chunk_size=len(texts),
+                # SDK 同时构造同步客户端，复用信任配置并随本次调用释放。
+                http_client=clients.enter_context(
+                    httpx.Client(
+                        follow_redirects=False, trust_env=False, verify=model_ssl_context()
+                    )
+                ),
                 http_async_client=client,
             )
             rows = await model.aembed_documents(texts)

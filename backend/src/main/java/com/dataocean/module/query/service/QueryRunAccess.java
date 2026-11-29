@@ -87,7 +87,26 @@ class QueryRunAccess {
      * 当前规则的变更必须重新请求执行，本轮旧模型检查不复用。
      */
     List<OutputRuleVO> requireRules(Request row, String signature) {
-        var rules = checked(row).getRules();
+        return matchingRules(checked(row).getRules(), signature);
+    }
+
+    /**
+     * 在途 SQL 可能正由其他代次核实，源端取消仅依据原轮次的取消和授权事实。
+     */
+    void verifyRunning(Request row, long binding, String signature) {
+        var latest = requests.get(row.id());
+        if (latest.cancelRequested() || TERMINAL.contains(latest.state())) {
+            // 仅终态或明确取消要求停止实际执行。
+            throw new QueryFailure("USER_CANCELLED");
+        }
+        matchingRules(actorScope(row).getRules(), signature);
+        verifyPinned(row, binding, null);
+    }
+
+    /**
+     * 当前规则与原执行的规则签名必须一致。
+     */
+    private List<OutputRuleVO> matchingRules(List<OutputRuleVO> rules, String signature) {
         if (!signature.equals(output.signature(rules))) {
             // 继续执行必须保持输出权限的原受控范围。
             throw QueryFailure.denied();
@@ -100,17 +119,23 @@ class QueryRunAccess {
      */
     List<OutputRuleVO> verifyBinding(Request row, long binding, String signature, Long configuration) {
         var rules = requireRules(row, signature);
+        verifyPinned(row, binding, configuration);
+        return rules;
+    }
+
+    /**
+     * 连接修订和发布资格均以原发起人的当前权限检查。
+     */
+    private void verifyPinned(Request row, long binding, Long configuration) {
         asActor(row, () -> {
             // 连接修订和发布资格均以同一可信发起人检查。
             if (configuration != null
-                    && !configuration.equals(
-                            catalog.source(row.sourceId(), true).configurationId())) {
+                    && !configuration.equals(catalog.lockConnectionRevisionForRead(row.sourceId()))) {
                 // 已经冻结的执行只能使用原来的实际连接修订。
                 throw QueryFailure.technical();
             }
             return versions.requirePinnedForQuery(row.sourceId(), binding);
         });
-        return rules;
     }
 
     /**

@@ -22,8 +22,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.core.JacksonException;
@@ -252,42 +252,9 @@ public class QueryExplanations {
         revisions.expire();
     }
 
-    /** 解释节点没有 JDBC 依赖，进程中断时后续重试不会重发原查询。 */
-    @Scheduled(fixedDelay = 650, scheduler = "queryScheduler")
+    /** 在专用消费线程上生成一份已领取的说明。 */
     void work() {
-        var task = tx.execute(status -> {
-            guard.shared();
-            var candidate = revisions.next();
-            if (candidate == null) {
-                return null;
-            }
-            var query = queries.lock(candidate.requestId());
-            var job = revisions.lock(candidate.requestId(), candidate.revision());
-            if (job == null || !"QUEUED".equals(job.status())) {
-                // 其他调度者或取消已经处理，不能继续预留预算。
-                return null;
-            }
-            try {
-                var data = requireResult(query);
-                if (generationBlock(query, data, job.revision()) != null) {
-                    // 领取时补验旧队列以及提交后变化的资格。
-                    finishWithoutModel(job, "UNAVAILABLE");
-                    return null;
-                }
-                models.requireExplanationScope(query.sourceId());
-                long model = models.revision("result-explanation");
-                int budget = Math.min(22000, query.remainingMillis());
-                if (queries.reserveExplanation(query.id(), budget) != 1) {
-                    throw QueryFailure.resource();
-                }
-                revisions.claim(query.id(), job.revision(), model);
-                return new Work(query, job.revision(), model, budget / 1000, data);
-            } catch (BizIllegalException | QueryFailure unavailable) {
-                // 解释缺少配置、权限或预算只影响当前说明修订。
-                finishWithoutModel(job, "FAILED");
-                return null;
-            }
-        });
+        var task = tx.execute(this::claimNext);
         if (task == null) {
             return;
         }
@@ -316,11 +283,57 @@ public class QueryExplanations {
     }
 
     /**
+     * 顺序寻找可领取修订。先锁请求，再锁说明，与停止和手动重试的顺序一致。
+     */
+    private Work claimNext(TransactionStatus status) {
+        guard.shared();
+        for (var candidate : revisions.candidates()) {
+            var query = queries.tryLockForExplanation(candidate.requestId());
+            if (query == null && queries.get(candidate.requestId()) != null) {
+                // 仍存在的请求被其他事务持有，尝试本批候选中的下一项。
+                continue;
+            }
+            var job = revisions.lock(candidate.requestId(), candidate.revision());
+            if (job == null || !"QUEUED".equals(job.status())) {
+                // 他人领取或停止后，不能为旧候选预留预算。
+                continue;
+            }
+            try {
+                var data = requireResult(query);
+                if (generationBlock(query, data, job.revision()) != null) {
+                    // 领取时补验旧队列以及提交后变化的资格。
+                    finishWithoutModel(job, "UNAVAILABLE");
+                    return null;
+                }
+                models.requireExplanationScope(query.sourceId());
+                long model = models.revision("result-explanation");
+                int budget = Math.min(22000, query.remainingMillis());
+                if (queries.reserveExplanation(query.id(), budget) != 1) {
+                    throw QueryFailure.resource();
+                }
+                if (revisions.claim(query.id(), job.revision(), model) != 1) {
+                    // 未实际取得修订时退回本事务预留的预算，外发依赖真实领取。
+                    status.setRollbackOnly();
+                    return null;
+                }
+                return new Work(query, job.revision(), model, budget / 1000, data);
+            } catch (BizIllegalException | QueryFailure unavailable) {
+                // 说明缺少配置、权限或预算时只结算当前修订。
+                finishWithoutModel(job, "FAILED");
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * 未派发模型的修订按已有领取和结算协议结束。
      */
     private void finishWithoutModel(Explanation job, String status) {
-        revisions.claim(job.requestId(), job.revision(), null);
-        revisions.finish(job.requestId(), job.revision(), status, null, "NOT_AVAILABLE");
+        if (revisions.claim(job.requestId(), job.revision(), null) == 1) {
+            // 只结束当前事务实际接收的待处理修订。
+            revisions.finish(job.requestId(), job.revision(), status, null, "NOT_AVAILABLE");
+        }
     }
 
     /**
