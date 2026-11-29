@@ -18,6 +18,11 @@ import org.springframework.util.Assert;
 class QueryScheduling {
 
     /**
+     * 单实例的说明生成容量，独立于主问数消费线程。
+     */
+    private static final int EXPLANATION_CONCURRENCY = 2;
+
+    /**
      * 单实例可以同时处理的问数轮次数。
      */
     private final int concurrency;
@@ -31,13 +36,24 @@ class QueryScheduling {
     }
 
     /**
-     * 工作线程可等待模型或源查询，结果补写与解读各有一个可用线程。
+     * 工作线程可等待模型或源查询，结果补写保留一个可用线程。
      */
     @Bean(defaultCandidate = false)
     ThreadPoolTaskScheduler queryScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(Math.addExact(concurrency, 2));
+        scheduler.setPoolSize(Math.addExact(concurrency, 1));
         scheduler.setThreadNamePrefix("query-worker-");
+        return scheduler;
+    }
+
+    /**
+     * 在专用线程池中处理结果说明，长调用不占用主问数或结果补写名额。
+     */
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskScheduler queryExplanationScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(EXPLANATION_CONCURRENCY);
+        scheduler.setThreadNamePrefix("query-explanation-");
         return scheduler;
     }
 
@@ -50,6 +66,20 @@ class QueryScheduling {
             // 每个消费者在上一轮处理完成后才再次领取。
             for (int lane = 0; lane < concurrency; lane++) {
                 scheduler.scheduleWithFixedDelay(worker::work, Duration.ofMillis(600));
+            }
+        };
+    }
+
+    /**
+     * 两个消费者各自处理完一份说明后再领取下一份。
+     */
+    @Bean
+    ApplicationRunner explanationConsumers(
+            @Qualifier("queryExplanationScheduler") TaskScheduler scheduler, QueryExplanations explanations) {
+        return args -> {
+            // 各消费者的延迟独立计算，仍由平台库决定具体修订的领取资格。
+            for (int lane = 0; lane < EXPLANATION_CONCURRENCY; lane++) {
+                scheduler.scheduleWithFixedDelay(explanations::work, Duration.ofMillis(650));
             }
         };
     }

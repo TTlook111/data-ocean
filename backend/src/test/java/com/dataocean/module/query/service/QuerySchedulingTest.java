@@ -19,16 +19,19 @@ import org.springframework.boot.DefaultApplicationArguments;
 class QuerySchedulingTest {
 
     /**
-     * 阻塞所有消费线程，确认各自都能开始，补写和解读仍有线程可用。
+     * 阻塞主问数及说明消费者，确认两组可并行，结果补写还有线程可用。
      */
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4, 8, 12})
     void consumesOnlyConfiguredRowsAndReservesMaintenanceThreads(int concurrency) throws Exception {
         var scheduling = new QueryScheduling(concurrency);
         var scheduler = scheduling.queryScheduler();
+        var explanationScheduler = scheduling.queryExplanationScheduler();
         var worker = mock(QueryWorker.class);
+        var explanations = mock(QueryExplanations.class);
         var processing = new CountDownLatch(concurrency);
-        var maintenance = new CountDownLatch(2);
+        var explaining = new CountDownLatch(2);
+        var maintenance = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(invocation -> {
                     // 模拟已经领取轮次，等待真实模型或 JDBC 返回。
@@ -38,23 +41,37 @@ class QuerySchedulingTest {
                 })
                 .when(worker)
                 .work();
+        doAnswer(invocation -> {
+                    // 说明通过自己的线程池工作，主问数被阻塞时也能同时开始两份。
+                    assertThat(Thread.currentThread().getName()).startsWith("query-explanation-");
+                    explaining.countDown();
+                    awaitRelease(release);
+                    return null;
+                })
+                .when(explanations)
+                .work();
         Runnable background = () -> {
-            // 两个保留线程都必须在轮次完成之前获得执行机会。
+            // 说明和主问数都在处理时，结果补写仍能取得预留线程。
             maintenance.countDown();
             awaitRelease(release);
         };
         scheduler.initialize();
+        explanationScheduler.initialize();
         try {
             // 走正式应用启动调用，验证固定延迟任务可以真正重叠。
             scheduling.queryConsumers(scheduler, worker).run(new DefaultApplicationArguments());
             assertThat(processing.await(5, TimeUnit.SECONDS)).isTrue();
-            scheduler.execute(background);
+            scheduling.explanationConsumers(explanationScheduler, explanations)
+                    .run(new DefaultApplicationArguments());
+            assertThat(explaining.await(5, TimeUnit.SECONDS)).isTrue();
             scheduler.execute(background);
             assertThat(maintenance.await(5, TimeUnit.SECONDS)).isTrue();
             verify(worker, times(concurrency)).work();
+            verify(explanations, times(2)).work();
         } finally {
             // 先释放模拟调用，再销毁调度器，避免单测遗留线程。
             release.countDown();
+            explanationScheduler.destroy();
             scheduler.destroy();
         }
     }
