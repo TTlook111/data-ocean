@@ -1,6 +1,7 @@
 package com.dataocean.module.query.mapper;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Select;
@@ -43,9 +44,9 @@ public interface QueryExplanationMapper {
     /** 仅寻找候选，领取前按请求在先、解释在后的顺序锁定。 */
     @Select(
             """
-            SELECT * FROM qry_explanation WHERE status='QUEUED' ORDER BY created_at,request_id,revision LIMIT 1
+            SELECT * FROM qry_explanation WHERE status='QUEUED' ORDER BY created_at,request_id,revision LIMIT 8
             """)
-    Explanation next();
+    List<Explanation> candidates();
 
     /** 请求行已经锁定后，读取该解释的当前真实状态。 */
     @Select("SELECT * FROM qry_explanation WHERE request_id=#{id} AND revision=#{revision} FOR UPDATE")

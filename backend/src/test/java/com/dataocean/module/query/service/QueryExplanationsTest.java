@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -61,6 +62,7 @@ class QueryExplanationsTest {
     private final QueryRequestMapper queries = mock(QueryRequestMapper.class);
     private final QueryExplanationMapper revisions = mock(QueryExplanationMapper.class);
     private final QueryModels models = mock(QueryModels.class);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AccessScopeService access = mock(AccessScopeService.class);
     private final Request row = mock(Request.class);
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
@@ -75,8 +77,7 @@ class QueryExplanationsTest {
                 .setAuthentication(
                         new UsernamePasswordAuthenticationToken(new IamPrincipal(7, 1, "fixture", "能耗操作员"), null));
         var actors = mock(ServiceActorPermission.class);
-        var tx = mock(PlatformTransactionManager.class);
-        when(tx.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
+        when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(actors.asActor(anyLong(), anyLong(), any(), anyString(), anyString()))
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(access.requireSource(7, 71)).thenReturn(new AccessScopeVO(null, List.of(), List.of()));
@@ -109,7 +110,7 @@ class QueryExplanationsTest {
                 actors,
                 mock(KnowledgeVersionService.class),
                 access,
-                new TransactionTemplate(tx),
+                new TransactionTemplate(transactions),
                 mock(GuardMapper.class),
                 models,
                 json);
@@ -352,12 +353,54 @@ class QueryExplanationsTest {
             case "reserved" -> when(queries.reserveExplanation(id, 22000)).thenReturn(0);
             case "rules" -> when(row.ruleSignature()).thenReturn("other");
             case "result" -> when(row.executedAt()).thenReturn(now.minusDays(2));
-            case "missing" -> when(queries.lock(id)).thenReturn(null);
+            case "missing" -> {
+                // 已经丢失原快照的旧记录也按现有路径结束。
+                when(queries.tryLockForExplanation(id)).thenReturn(null);
+                when(queries.get(id)).thenReturn(null);
+            }
             default -> throw new AssertionError(state);
         }
         service.work();
         verify(revisions).finish(id, 1, "resource".equals(state) ? "UNAVAILABLE" : "FAILED", null, "NOT_AVAILABLE");
         verify(models, never()).explain(anyString(), anyInt(), anyLong(), anyInt(), anyString(), any());
+    }
+
+    /**
+     * 当另一个消费者正锁住队列头时，跳到下一项，随后看到已领取的旧候选也不会重复调用。
+     */
+    @Test
+    void skipsBusyRequestAndDoesNotDispatchAnAlreadyClaimedRevision() {
+        queued();
+        var held = UUID.randomUUID().toString();
+        var head = new Explanation(held, 1, command, "QUEUED", null, null, null, null, now, now);
+        when(revisions.candidates()).thenReturn(List.of(head, revision("QUEUED", 1)));
+        when(queries.get(held)).thenReturn(mock(Request.class));
+        when(revisions.lock(id, 1)).thenReturn(revision("QUEUED", 1), revision("GENERATING", 1));
+        when(models.explain(eq(id), eq(1), eq(5L), eq(22), anyString(), any())).thenReturn(List.of(1));
+
+        service.work();
+        service.work();
+
+        verify(revisions, never()).lock(held, 1);
+        verify(revisions).claim(id, 1, 5L);
+        verify(queries).reserveExplanation(id, 22000);
+        verify(models).explain(eq(id), eq(1), eq(5L), eq(22), anyString(), any());
+    }
+
+    /**
+     * 说明接收失败时退回同事务的预算，未取得修订的线程不能发起模型。
+     */
+    @Test
+    void rollsBackBudgetWhenRevisionClaimDoesNotSucceed() {
+        queued();
+        when(revisions.claim(id, 1, 5L)).thenReturn(0);
+
+        service.work();
+
+        verify(transactions).commit(argThat(status -> status.isRollbackOnly()));
+        verify(queries).reserveExplanation(id, 22000);
+        verify(models, never()).explain(anyString(), anyInt(), anyLong(), anyInt(), anyString(), any());
+        verify(revisions, never()).finish(anyString(), anyInt(), anyString(), any(), any());
     }
 
     /**
@@ -513,8 +556,10 @@ class QueryExplanationsTest {
      */
     private void queued() {
         var revision = revision("QUEUED", 1);
-        when(revisions.next()).thenReturn(revision);
+        when(revisions.candidates()).thenReturn(List.of(revision));
+        when(queries.tryLockForExplanation(id)).thenReturn(row);
         when(revisions.lock(id, 1)).thenReturn(revision);
+        when(revisions.claim(eq(id), eq(1), any())).thenReturn(1);
     }
 
     /**

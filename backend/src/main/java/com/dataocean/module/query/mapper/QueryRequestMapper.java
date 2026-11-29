@@ -106,6 +106,12 @@ public interface QueryRequestMapper {
     @Select("SELECT * FROM qry_request WHERE id=#{id} FOR UPDATE")
     Request lock(String id);
 
+    /**
+     * 说明工作者先取得原请求行锁，遇到其他操作正在处理的请求便尝试下一项。
+     */
+    @Select("SELECT * FROM qry_request WHERE id=#{id} FOR UPDATE SKIP LOCKED")
+    Request tryLockForExplanation(String id);
+
     /** 仅锁和当前提问人匹配的回答。 */
     @Select("SELECT * FROM qry_request WHERE id=#{id} AND user_id=#{user} FOR UPDATE")
     Request lockOwned(String id, long user);
