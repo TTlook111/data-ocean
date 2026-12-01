@@ -349,7 +349,7 @@
 }
 
 .turn + .turn,
-.turn + .currentTurn,
+.earlierHistory:has(> .turn:last-child) + .currentTurn,
 .currentTurn + .turn {
   /* 用间距分开相邻问答，避免把上一轮解释误读为下一轮答案。 */
   padding-top: 18px;
@@ -363,6 +363,8 @@
 .explanation {
   /* 完整答复是本轮的主要阅读内容，保留原文换行。 */
   margin: 0;
+  /* 单行说明至少保留等待区按钮的高度，防止在对话底部切换时推动视口。 */
+  min-block-size: 32px;
   color: #182a44;
   font-size: 16px;
   line-height: 1.7;
@@ -390,6 +392,14 @@
   align-self: center;
   color: var(--do-muted);
   font-size: var(--do-font-meta);
+}
+
+/* 较早轮次沿用对话的行距，连续阅读时保持原有间隔。 */
+.earlierHistory {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .explanationState {
@@ -490,17 +500,25 @@
 }
 
 @media (hover: hover) {
-  /* 工具行与评价状态一起隐去，保留位置、键盘顺序及状态播报。 */
-  .answer :is(.answerToolbar, .ratingStatus) {
-    opacity: 0;
-    pointer-events: none;
+  /* 逐项显隐，保留工具栏布局、评价状态位置和原键盘顺序。 */
+  .answer :is(.answerToolbar > :not(.answerActions), .answerActions > button, .ratingStatus) {
+    opacity: var(--answer-tools-opacity, 0);
+    pointer-events: var(--answer-tools-pointer, none);
   }
 
-  /* 悬停、聚焦、查看明细和编辑评价时，两处同步显示。 */
-  .answer:is(:hover, :focus-within, [data-details-open]) :is(.answerToolbar, .ratingStatus),
-  .answer [data-rating-open] :is(.answerToolbar, .ratingStatus) {
-    opacity: 1;
-    pointer-events: auto;
+  /* 当前结果常驻查询依据，其余工具随回答悬停、聚焦、展开或编辑显示。 */
+  .answer:not([data-historical]) .basisButton,
+  .answer:is(:hover, :focus-within, [data-details-open], :has([data-rating-open])) {
+    --answer-tools-opacity: 1;
+    --answer-tools-pointer: auto;
+  }
+}
+
+/* 鼠标经过时做短渐变，键盘聚焦与减少动态效果时立即显示。 */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .answer:not(:focus-within)
+    :is(.answerToolbar > :not(.answerActions), .answerActions > button, .ratingStatus) {
+    transition: opacity 140ms ease;
   }
 }
 

@@ -3,7 +3,6 @@ import { Button, ConfigProvider, Segmented, Select } from 'antd';
 import type { ThemeConfig } from 'antd';
 import dayjs from 'dayjs';
 import { useState } from 'react';
-import { LoadingIndicator } from '../../shared/LoadingIndicator';
 import { QueryDateRange } from '../../shared/QueryDateRange';
 import { displayTime } from '../../shared/Records';
 import type { DashboardRange, DashboardReport, OverviewReport } from './types';
@@ -133,10 +132,12 @@ export function OverviewToolbar<
         />
         <Button
           type="text"
-          aria-label={refreshLabel}
+          aria-label={refreshing ? '正在刷新统计' : refreshLabel}
+          aria-busy={refreshing}
           title={refreshLabel}
-          icon={refreshing ? <LoadingIndicator /> : <ReloadOutlined />}
-          disabled={report.isPending || refreshing}
+          icon={<ReloadOutlined aria-hidden />}
+          loading={refreshing}
+          disabled={report.isPending}
           onClick={() => void refreshReport()}
         />
       </div>

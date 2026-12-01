@@ -113,12 +113,15 @@ export function ReadState({
   children,
   empty = false,
   loading = false,
+  loadingText = '正在加载',
 }: {
   error: Error | null;
   retry: () => void;
   children: ReactNode;
   empty?: boolean;
   loading?: boolean;
+  /** 读请求的具体名称，缺省时使用共用等待文案。 */
+  loadingText?: string;
 }) {
   // 详情失权与普通连接失败分别反馈，不渲染旧资料或正常空态。
   if (error instanceof ApiError && Math.floor(error.code / 1000) === 403) {
@@ -134,7 +137,7 @@ export function ReadState({
   if (loading)
     return (
       <div className="read-loading muted">
-        <LoadingStatus>正在加载</LoadingStatus>
+        <LoadingStatus>{loadingText}</LoadingStatus>
       </div>
     );
   return children;

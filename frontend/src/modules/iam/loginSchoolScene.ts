@@ -162,7 +162,8 @@ export function startLoginSchool(
       wave: forms.wave[Math.floor(((index + 0.35) * forms.wave.length) / count)],
     };
     const phase = (index * 1.618) % (2 * Math.PI);
-    const spread = motion.matches ? 0 : 0.46 + 0.12 * Math.cos(phase);
+    // 收小初始散开距离，首帧也给锚尖和尾部留出画面边距。
+    const spread = motion.matches ? 0 : 0.2 + 0.06 * Math.cos(phase);
     school.setColorAt(index, palette[(index * 13 + Math.floor(index / 17)) % palette.length]);
     return {
       homes,
@@ -200,7 +201,7 @@ export function startLoginSchool(
   let press: Press | null = null;
   let frame = 0;
   let previous = 0;
-  let activeUntil = performance.now() + 1350;
+  let activeUntil = performance.now() + 1050;
   let contextReady = true;
 
   /**
@@ -210,7 +211,7 @@ export function startLoginSchool(
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
     const aspect = width / height;
-    const zoom = Math.max(5.2, 5.58 / aspect);
+    const zoom = Math.max(5.65, 6.15 / aspect);
     camera.left = -zoom * aspect;
     camera.right = zoom * aspect;
     camera.top = zoom;
@@ -237,7 +238,7 @@ export function startLoginSchool(
     previous = time;
     if (input && !input.held && time > input.expiry) input = null;
     const still = motion.matches;
-    const damping = 0.88 ** dt;
+    const damping = 0.84 ** dt;
     const atRest = !input && time >= activeUntil;
     vortex.visible = Boolean(input?.held);
     if (input?.held) {
@@ -253,16 +254,16 @@ export function startLoginSchool(
       const home = item.homes[formation];
       let pullX = 0;
       let pullY = 0;
-      let spring = 0.043;
+      let spring = 0.052;
       if (input && (!still || input.held)) {
         // 掠过时拨开近鱼，按住时同时施加向心力与切向力。
         const dx = input.x - (still ? home.x : item.x);
         const dy = input.y - (still ? home.y : item.y);
         const distance = Math.max(0.22, Math.hypot(dx, dy));
-        const reach = input.held ? Math.min(camera.right * 1.19, 8.5) : 1.75;
+        const reach = input.held ? Math.min(camera.right * 1.08, 8) : 1.42;
         const influence = Math.max(0, 1 - distance / reach);
-        const inward = input.held ? 0.26 : -0.19;
-        const turn = input.held ? 0.3 : 0;
+        const inward = input.held ? 0.29 : -0.13;
+        const turn = input.held ? 0.34 : 0;
         pullX = ((dx * inward - dy * turn) / distance) * influence;
         pullY = ((dy * inward + dx * turn) / distance) * influence;
         spring -= input.held ? influence * 0.034 : 0;
@@ -284,7 +285,8 @@ export function startLoginSchool(
       const facing =
         speed > 0.025 ? Math.atan2(item.vy, item.vx) : 0.17 + Math.sin(item.phase) * 0.48;
       const turn = Math.atan2(Math.sin(facing - item.angle), Math.cos(facing - item.angle));
-      item.angle = atRest || still ? facing : item.angle + turn * 0.26;
+      // 按经过时间平滑转向，使不同刷新率下的跟手速度接近。
+      item.angle = atRest || still ? facing : item.angle + turn * (1 - 0.7 ** dt);
       const depth = 0.24 * Math.cos(item.phase) + (input?.held ? Math.min(0.27, speed * 0.7) : 0);
       transform.position.set(item.x, item.y, depth);
       transform.rotation.set(0.18 * Math.sin(item.phase), 0.2 * Math.cos(item.phase), item.angle);
@@ -294,7 +296,13 @@ export function startLoginSchool(
     }
     school.instanceMatrix.needsUpdate = true;
     renderer.render(scene, camera);
-    if (!still && (input?.held || time < activeUntil)) schedule();
+    if (!still && (input?.held || time < activeUntil)) {
+      // 拖动或归位期间继续绘制。
+      schedule();
+    } else {
+      // 停帧后从正常时间步恢复，避免下一次触碰时突跳。
+      previous = 0;
+    }
   }
 
   /**
@@ -306,14 +314,14 @@ export function startLoginSchool(
       x: (2 * ((event.clientX - bounds.left) / bounds.width) - 1) * camera.right,
       y: (1 - 2 * ((event.clientY - bounds.top) / bounds.height)) * camera.top,
       held,
-      expiry: performance.now() + 210,
+      expiry: performance.now() + 150,
     };
   }
 
   /**
    * 给当前反馈留出足够时间完成，并避免不操作时无限播放。
    */
-  function wake(duration = 1200) {
+  function wake(duration = 900) {
     activeUntil = performance.now() + duration;
     schedule();
   }
@@ -324,7 +332,7 @@ export function startLoginSchool(
   function changeFormation() {
     formation = formation === 'anchor' ? 'wave' : 'anchor';
     setFormation(formation);
-    wake(1550);
+    wake(1250);
   }
 
   /**
