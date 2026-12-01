@@ -146,8 +146,9 @@ export function QueryWorkbench({
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const sourcePickerRef = useRef<RefSelectProps>(null);
   const messageId = useId();
+  const transcriptRef = useRef<HTMLElement>(null);
+  const earlierHistoryRef = useRef<HTMLDivElement>(null);
   const currentTurnRef = useRef<HTMLDivElement>(null);
-  const anchoredTurn = useRef('');
   const mayView = session.permissionCodes.includes('query.view');
   const access = useQuery({
     queryKey: ['workbench-sources'],
@@ -246,13 +247,47 @@ export function QueryWorkbench({
     sourceAvailable &&
     askSources.some((item) => item.id !== source);
 
+  const turnReady = Boolean(row) && !turns.isPending;
   useLayoutEffect(() => {
-    if (!id) anchoredTurn.current = '';
-    if (!row || turns.isPending || anchoredTurn.current === context) return;
-    // 进入会话或选择一轮时定位一次，轮询及加载更早的答复不打断阅读。
-    anchoredTurn.current = context;
-    currentTurnRef.current?.scrollIntoView?.({ block: 'start', inline: 'nearest' });
-  }, [context, id, row, turns.isPending]);
+    // 只在切换轮次或轮次首次可读时定位，说明和轮询更新不触发重新定位。
+    const turn = currentTurnRef.current;
+    const transcript = transcriptRef.current;
+    const history = earlierHistoryRef.current;
+    if (!turnReady || !turn || !transcript) return;
+    const pendingHistory = `.${styles.historyLoading}`;
+    turn.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+    if (!history?.querySelector(pendingHistory)) return;
+
+    let historyHeight = history.offsetHeight;
+    let scrollTop = transcript.scrollTop;
+    const interaction = new AbortController();
+    const observer = new ResizeObserver(() => {
+      // 首批较早答复撑高时补偿位置，浏览器或用户已滚动时保留现位置。
+      const newHeight = history.offsetHeight;
+      if (newHeight !== historyHeight && Math.abs(transcript.scrollTop - scrollTop) < 1) {
+        turn.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+        scrollTop = transcript.scrollTop;
+      }
+      historyHeight = newHeight;
+      if (!history.querySelector(pendingHistory)) stop();
+    });
+
+    /**
+     * 用户开始阅读或初次历史加载结束时，把滚动位置交回页面。
+     */
+    function stop() {
+      observer.disconnect();
+      interaction.abort();
+    }
+
+    // 主动滚动、点击或键盘操作以后，历史加载继续进行。
+    const options = { signal: interaction.signal, passive: true };
+    transcript.addEventListener('wheel', stop, options);
+    transcript.addEventListener('pointerdown', stop, options);
+    transcript.addEventListener('keydown', stop, options);
+    observer.observe(history);
+    return stop;
+  }, [context, turnReady]);
 
   // 由服务端终态关闭连接，详情先完成时仍保留最后一条正文事件。
   useEffect(() => {
@@ -687,7 +722,12 @@ export function QueryWorkbench({
             />
           </div>
         </header>
-        <section className={styles.transcript} aria-label="当前问数" tabIndex={0}>
+        <section
+          ref={transcriptRef}
+          className={styles.transcript}
+          aria-label="当前问数"
+          tabIndex={0}
+        >
           <div className={styles.thread}>
             {/* 首次读取时在正文可用空间内提示，侧栏与输入区继续由原布局承接。 */}
             {((mayView && access.isPending) || (sourceAvailable && id && detail.isPending)) && (
@@ -745,16 +785,21 @@ export function QueryWorkbench({
                 重试读取同一对话的历史
               </Button>
             )}
-            {row && previous.length > earlierTurns.length && (
-              <Button
-                className={styles.historyMore}
-                size="small"
-                onClick={() => moreHistory('before')}
-              >
-                查看更早问答
-              </Button>
+            {/* 独立测量较早轮次，避免异步答复把当前轮次挤出视口。 */}
+            {row && earlierTurns.length > 0 && (
+              <div ref={earlierHistoryRef} className={styles.earlierHistory}>
+                {previous.length > earlierTurns.length && (
+                  <Button
+                    className={styles.historyMore}
+                    size="small"
+                    onClick={() => moreHistory('before')}
+                  >
+                    查看更早问答
+                  </Button>
+                )}
+                {renderHistory(earlierTurns)}
+              </div>
             )}
-            {row && renderHistory(earlierTurns)}
             {row && (
               <div ref={currentTurnRef} className={styles.currentTurn}>
                 <QueryTurn

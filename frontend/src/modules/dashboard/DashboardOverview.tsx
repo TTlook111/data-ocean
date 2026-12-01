@@ -226,7 +226,12 @@ export function DashboardOverview() {
           <Button onClick={() => view.chooseSource('')}>查看全部数据源</Button>
         </ReadAccessDenied>
       ) : (
-        <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
+        <ReadState
+          error={report.error}
+          loading={report.isPending}
+          loadingText="正在读取统计"
+          retry={report.refetch}
+        >
           {/* 保留主趋势通栏与下方四图的原型结构。 */}
           {data &&
             (total ? (

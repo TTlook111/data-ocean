@@ -167,6 +167,7 @@ export function QueryAnswer({
       {hasBasis && (
         <QueryIconButton
           label="查询依据"
+          className={styles.basisButton}
           icon={<BookOutlined aria-hidden />}
           aria-expanded={panel === 'basis'}
           aria-controls={panelId + '-basis'}
@@ -204,6 +205,7 @@ export function QueryAnswer({
     <article
       className={styles.answer}
       aria-label="查询结果"
+      data-historical={historical || undefined}
       data-details-open={panel !== null || undefined}
       onPointerEnter={requestHistoryRating}
       onFocus={requestHistoryRating}
