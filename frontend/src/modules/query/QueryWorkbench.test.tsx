@@ -451,8 +451,8 @@ it('同一对话按原顺序显示历史问答，并分别处理已过期和失�
   expect(await screen.findByText('当前权限不足，无法读取该轮问数。')).toBeVisible();
   expect(screen.queryByText('受限旧问题')).not.toBeInTheDocument();
   expect(screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)).toEqual([
-    '历史可售库存155箱',
-    '本轮可售库存85箱',
+    '本次查询的历史可售库存为 155 箱。',
+    '本次查询的本轮可售库存为 85 箱。',
   ]);
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
 });
@@ -603,8 +603,10 @@ it('核实原执行时可以停止问数并关闭事件订阅', async () => {
   expect(event.close).toHaveBeenCalled();
 });
 
-/** 同轮次完成事件直接交付正文，错误修订和等候中的旧结果保持不可见。 */
-it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
+/**
+ * 说明等待期间可读原值、展开明细，只有当前修订的完成事件能更新正文。
+ */
+it('先交付单值和明细，再原位接收当前修订的 SSE 说明', async () => {
   const connections: EventTarget[] = [];
   vi.stubGlobal(
     'EventSource',
@@ -626,13 +628,24 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
     return {
       ...ended('answer'),
       state: 'RESULT_DELIVERED',
-      result: { ...series, columns: [{ name: 'value', label: '商品种数' }], rows: [['4']] },
+      result: {
+        ...series,
+        columns: [{ name: 'value', label: '商品种数' }],
+        rows: [['4']],
+        unit: '种',
+        series: null,
+      },
       explanation: { revision: 2, status: 'GENERATING', text: null },
     };
   });
   mount();
-  expect(await screen.findByText('思考中')).toBeVisible();
-  expect(screen.queryByRole('heading', { name: /商品种数/ })).not.toBeInTheDocument();
+  const answer = await screen.findByRole('heading', { name: '本次查询的商品种数为 4 种。' });
+  expect(answer).toBeVisible();
+  expect(screen.getByText('正在生成说明')).toBeVisible();
+  const details = screen.getByRole('button', { name: '数据明细' });
+  details.focus();
+  fireEvent.click(details);
+  expect(screen.getByRole('cell', { name: '4' })).toBeVisible();
   const events = connections.at(-1)!;
   const message = {
     id: 'answer',
@@ -650,6 +663,7 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
     );
   });
   expect(screen.queryByText(message.explanationText)).not.toBeInTheDocument();
+  expect(answer).toHaveTextContent('本次查询的商品种数为 4 种。');
   act(() => {
     events.dispatchEvent(
       new MessageEvent('query.updated', {
@@ -657,8 +671,11 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
       }),
     );
   });
-  expect(await screen.findByText(message.explanationText)).toBeVisible();
-  expect(screen.queryByText('思考中')).not.toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: message.explanationText })).toBe(answer);
+  expect(screen.queryByText('正在生成说明')).not.toBeInTheDocument();
+  expect(details).toHaveFocus();
+  expect(details).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('cell', { name: '4' })).toBeVisible();
 });
 
 /**
@@ -706,7 +723,7 @@ it.each([true, false])('恢复丢失的说明重试回执，旧命令已受理 %
 
   fireEvent.click(screen.getByRole('button', { name: '重试说明' }));
 
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted[0]).toBeTruthy();
   expect(submitted[1]).toBe(submitted[0]);
   expect(submitted).toHaveLength(previousAccepted ? 3 : 2);
@@ -751,11 +768,11 @@ it('切到其他轮次重试后仍能核实原轮次的重试回执', async () =
 
   await act(async () => router.navigate('/query?source=1&request=B'));
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
 
   await act(async () => router.navigate('/query?source=1&request=A'));
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted.map(({ id }) => id)).toEqual(['A', 'B', 'A']);
   expect(submitted[0]?.key).toBeTruthy();
   expect(submitted[1]?.key).not.toBe(submitted[0]?.key);
@@ -864,7 +881,7 @@ it('刷新页面后沿用原说明重试编号，确认回执后清理', async (
   mount();
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
 
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted).toEqual([submitted[0], submitted[0]]);
   await waitFor(() => expect(sessionStorage.getItem(storageKey)).toBeNull());
 });
@@ -969,6 +986,36 @@ it('未知执行保留待核实反馈并隐藏重新查询入口', () => {
   expect(screen.queryByRole('button', { name: /重新查询/ })).not.toBeInTheDocument();
 });
 
+/**
+ * 说明尚在排队时，零值、带精度的负值和 SQL 空值按原快照分别呈现。
+ */
+it.each([
+  ['0', '元', '本次查询的余额为 0 元。'],
+  ['-9.250', '', '本次查询的余额为 -9.250。'],
+  [null, '元', '余额暂无数据。'],
+] as const)('单值首答保留原值 %s 和对应单位', (value, unit, expected) => {
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('balance'),
+        state: 'RESULT_DELIVERED',
+        result: {
+          ...series,
+          columns: [{ name: 'value', label: '余额' }],
+          rows: [[value]],
+          unit,
+          series: null,
+        },
+        explanation: { revision: 1, status: 'QUEUED', text: null },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: expected })).toBeVisible();
+  expect(screen.getByText('说明排队中')).toBeVisible();
+  expect(screen.getByRole('button', { name: '数据明细' })).toBeVisible();
+});
+
 /** 解释失败保留原值，原始口径仍可从依据查看。 */
 it('解释失败仍显示原结果和查询依据，重试只触发解释动作', () => {
   const explain = vi.fn();
@@ -995,8 +1042,7 @@ it('解释失败仍显示原结果和查询依据，重试只触发解释动作'
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: '重试说明' }));
-  expect(screen.getByText('85', { selector: 'strong' })).toBeVisible();
-  expect(screen.getByText('箱')).toBeVisible();
+  expect(screen.getByRole('heading', { name: '本次查询的可售库存为 85 箱。' })).toBeVisible();
   const scope = screen.getByText('按仓库当前可售数量统计。');
   expect(scope).not.toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '查询依据' }));
@@ -1029,7 +1075,7 @@ it('数据源未启用说明时保留金额和查询依据', () => {
       onExplainAgain={vi.fn()}
     />,
   );
-  expect(screen.getByText('40.00', { selector: 'strong' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: '本次查询的订单金额为 40.00 元。' })).toBeVisible();
   expect(screen.getByText('当前数据源未启用结果说明')).toBeVisible();
   expect(screen.queryByRole('button', { name: '重试说明' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '查询依据' })).toBeVisible();
@@ -1100,8 +1146,8 @@ it('单值结果只显示完整答复，同时保留明细和出处', () => {
       onDownload={vi.fn()}
     />,
   );
-  expect(screen.getByText('实际可售库存 85 箱。')).toBeVisible();
-  expect(screen.queryByRole('heading', { name: /可售库存.*85/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '实际可售库存 85 箱。' })).toBeVisible();
+  expect(screen.queryByText('本次查询的可售库存为 85 箱。')).not.toBeInTheDocument();
   const scope = screen.getByText('源库核对口径。');
   expect(scope).not.toBeVisible();
   const basis = screen.getByRole('button', { name: '查询依据' });

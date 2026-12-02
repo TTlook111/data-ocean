@@ -360,6 +360,7 @@
   align-self: center;
 }
 
+.metric,
 .explanation {
   /* 完整答复是本轮的主要阅读内容，保留原文换行。 */
   margin: 0;
@@ -367,6 +368,7 @@
   min-block-size: 32px;
   color: #182a44;
   font-size: 16px;
+  font-weight: 400;
   line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -427,23 +429,21 @@
   padding-block-start: 4px;
 }
 
-.metric {
-  /* 回退数值沿用答复的阅读尺度，小窗口自然换行。 */
+.pendingMetric {
+  /* 数值和说明进度同排阅读，窗口较窄或答复较长时自然换行。 */
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 1px 7px;
-  margin: 0;
-  color: #182a44;
-  font: inherit;
-  font-size: 16px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
+  align-items: flex-start;
+  column-gap: 12px;
 }
 
-.metric strong {
-  /* 通过字重和等宽数字突出实际查询值。 */
-  font-weight: 600;
+.pendingMetric > .explanationState {
+  /* 状态跟在首答旁，不占用下方明细工具的空间。 */
+  margin-top: 0;
+}
+
+.metric {
+  /* 单值原始精度按等宽数字排布，沿用完整答复的字号。 */
   font-variant-numeric: tabular-nums;
 }
 
