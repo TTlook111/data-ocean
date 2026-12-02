@@ -10,6 +10,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongFunction;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -222,9 +224,7 @@ public class QueryCorpus {
                 .findFirst()
                 .orElseThrow(QueryFailure::technical);
         var indexed = List.of(json.read(chunk.evidence(), Evidence[].class));
-        var tables = new LinkedHashMap<String, Table>();
-        var indexedFields = new LinkedHashMap<String, Field>();
-        var facts = new LinkedHashMap<String, GovernanceFactVO>();
+        var verifiedFacts = new ArrayList<Map.Entry<Reference, GovernanceFactVO>>();
         for (var evidence : indexed) {
             // 模型不能扩大索引和固定正文共同证明的范围。
             var verified = pinned.facts().entrySet().stream()
@@ -237,16 +237,38 @@ public class QueryCorpus {
                     })
                     .findFirst()
                     .orElseThrow(QueryFailure::technical);
+            verifiedFacts.add(verified);
+        }
+        return assemble(source, pinned.binding(), chunk.ordinal(), chunk.body(), verifiedFacts, id -> published
+                .directories()
+                .computeIfAbsent(id, key -> catalog.current(source, key)));
+    }
+
+    /**
+     * 候选验证与正式问数共用目录、已确认字段和治理事实的组装，仅正式问数带发布绑定。
+     */
+    static Basis assemble(
+            Source source,
+            Binding binding,
+            int ordinal,
+            String body,
+            List<Map.Entry<Reference, GovernanceFactVO>> verifiedFacts,
+            LongFunction<GovernanceCatalog.Entry> directory) {
+        var tables = new LinkedHashMap<String, Table>();
+        var indexedFields = new LinkedHashMap<String, Field>();
+        var facts = new LinkedHashMap<String, GovernanceFactVO>();
+        for (var verified : verifiedFacts) {
+            // 每份依据都要与当前成功目录的稳定对象、世代和已确认修订相符。
             var ref = verified.getKey();
-            var entry = published.directories().computeIfAbsent(ref.objectId(), id -> catalog.current(source, id));
+            var entry = directory.apply(ref.objectId());
             if (entry == null || entry.retired() || entry.generation() != ref.generation()) {
                 throw QueryFailure.knowledge();
             }
             var fact = verified.getValue();
-            if (!fact.getRevisionId().equals(evidence.factRevisionId())) {
+            if (!fact.getRevisionId().equals(Ids.text(ref.factRevisionId()))) {
                 throw QueryFailure.knowledge();
             }
-            facts.put(factKey(ref.kind(), evidence.targetId()), fact);
+            facts.put(factKey(ref.kind(), Ids.text(ref.targetId())), fact);
             String name = entry.observation().structure().object().name();
             if ("TABLE".equals(ref.kind())) {
                 // 同名不同模式必须有明确指代，首条链路按逻辑表名做唯一定位。
@@ -259,7 +281,7 @@ public class QueryCorpus {
                 if (column == null) {
                     throw QueryFailure.knowledge();
                 }
-                indexedFields.put(evidence.targetId(), new Field(name, column.name()));
+                indexedFields.put(Ids.text(ref.targetId()), new Field(name, column.name()));
             }
         }
         var labels = new LinkedHashMap<Field, String>();
@@ -273,7 +295,7 @@ public class QueryCorpus {
                 labels.put(field, label);
             }
         });
-        return new Basis(source, pinned.binding(), chunk.ordinal(), chunk.body(), tables, indexedFields, facts, labels);
+        return new Basis(source, binding, ordinal, body, tables, indexedFields, facts, labels);
     }
 
     /** 已确认目录与当前片段允许引用的字段。 */

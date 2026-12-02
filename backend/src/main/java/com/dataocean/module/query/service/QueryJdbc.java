@@ -90,10 +90,31 @@ class QueryJdbc {
      * 执行已登记的原 SQL，资源关闭前捕获完整结果。
      */
     void execute(
-            Source source, String execution, Compiled compiled, Consumer<Session> permit, Predicate<QueryDataVO> capture)
+            Source source,
+            String execution,
+            Compiled compiled,
+            Consumer<Session> permit,
+            Predicate<QueryDataVO> capture)
             throws SQLException {
+        execute(source, execution, compiled, 30, permit, capture);
+    }
+
+    /**
+     * 发布验算额外遵守本轮剩余预算，连接保护、绑定参数和限量读取与正式问数共用。
+     */
+    void execute(
+            Source source,
+            String execution,
+            Compiled compiled,
+            int budgetSeconds,
+            Consumer<Session> permit,
+            Predicate<QueryDataVO> capture)
+            throws SQLException {
+        if (budgetSeconds < 1) {
+            throw new SQLException("QUERY_BUDGET_EXHAUSTED");
+        }
         var revision = sources.revision(source.id(), source.configurationId());
-        int seconds = Math.min(30, revision.limits().getQueryTimeoutSeconds());
+        int seconds = Math.min(budgetSeconds, Math.min(30, revision.limits().getQueryTimeoutSeconds()));
         var target = connectionTarget(revision, seconds);
         String marker = "do-query-" + execution;
         var connection = jdbc.open(target, password(source), marker);

@@ -34,6 +34,8 @@
 
 ## 模块定位专题
 
+发布前核对业务指标的题单编辑及逐日结果回看见[前端知识模块](../../frontend/README.md#知识文档与发布准备)，候选编译、只读实测与独立预期比较见[知识发布验证](../../backend/README.md#知识文档与发布验证)。
+
 表说明与字段治理已接入正式 [React 工作台](../../frontend/README.md#表说明与字段治理)与 [Java 治理模块](../../backend/README.md#表说明与字段治理)。Python 生成入口见[表说明和字段解释](../../python-service/README.md#表说明和字段解释)。当前实测范围见[C 批验收](../backend/governance/验收.md)。
 
 首个知识事项已接入正式 [React 知识页面](../../frontend/README.md#知识文档与发布准备)及 [Java 知识模块](../../backend/README.md#知识文档与发布准备)。正式版本的隔离恢复与解除限制由 [KnowledgeRecoveryService](../../backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeRecoveryService.java) 编排，并沿用候选验证的执行事实与证据校验。实际范围见[D 批验收](../backend/knowledge/验收.md)。

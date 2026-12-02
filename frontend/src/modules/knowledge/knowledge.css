@@ -1294,3 +1294,35 @@
   flex-wrap: wrap;
   gap: 4px;
 }
+.knowledge-metric-point {
+  /* 结果类型是短选项，数值与对应日期同排。 */
+  display: grid;
+  grid-template-columns: minmax(72px, 88px) minmax(64px, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.knowledge-metric-filter {
+  /* 同一条筛选的两个输入和移除动作底边对齐。 */
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(80px, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.knowledge-metric-filter > .ant-form-item {
+  /* 条件行自行控制纵向留白。 */
+  min-width: 0;
+  margin: 0;
+}
+
+.knowledge-metric-dates .ant-picker {
+  /* 固定窗口的两端与下方业务条件使用相同列宽。 */
+  width: 100%;
+}
+
+.knowledge-metric-add {
+  /* 分开条件列表与下一组独立期望。 */
+  margin-bottom: 16px;
+}

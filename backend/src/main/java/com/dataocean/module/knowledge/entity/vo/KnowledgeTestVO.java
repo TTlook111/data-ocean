@@ -1,5 +1,7 @@
 package com.dataocean.module.knowledge.entity.vo;
 
+import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
+import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
 
 import lombok.AllArgsConstructor;
@@ -152,5 +154,15 @@ public class KnowledgeTestVO {
          * 准备时引用的实际文档确认。
          */
         private String documentRevisionId;
+
+        /**
+         * 业务指标题冻结的指标、业务日期及筛选。
+         */
+        private KnowledgeMetricRuleDTO metricRule;
+
+        /**
+         * 与实测独立保存的人工预期。
+         */
+        private KnowledgeMetricValuesDTO expectedMetric;
     }
 }

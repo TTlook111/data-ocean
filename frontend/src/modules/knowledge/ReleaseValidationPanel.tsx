@@ -2,6 +2,7 @@ import { Alert, App, Button, Form, Input, Modal, Radio, Select, Table, Tag } fro
 import { useState } from 'react';
 import { displayTime } from '../../shared/Records';
 import { useSession } from '../../shared/session';
+import { metricPointText, metricSummary, type MetricValues } from './metricTest';
 import { factKindNames, releaseStates, type ReleaseTask } from './types';
 import { useReleaseCommand } from './useReleaseCommand';
 
@@ -36,7 +37,10 @@ export type ValidationQuestion = {
   testId: string;
   testRevisionId: string;
   revision: number;
-  mode: 'NUMERIC' | 'EXPLANATION';
+  mode: 'NUMERIC' | 'METRIC' | 'EXPLANATION';
+  /** 预计与实测分别来自不可变审核修订及本轮源查询。 */
+  expectedMetric?: MetricValues | null;
+  actualMetric?: MetricValues | null;
   question: string;
   expected: string;
   basis: string;
@@ -241,18 +245,26 @@ export function ValidationReport({
               dataSource={list}
               columns={[
                 { title: '标准题', dataIndex: 'question', ellipsis: true },
-                { title: '预期', dataIndex: 'expected', width: 150, ellipsis: true },
+                {
+                  title: '预期',
+                  width: 150,
+                  ellipsis: true,
+                  render: (_, row) =>
+                    row.expectedMetric ? metricSummary(row.expectedMetric) : row.expected,
+                },
                 {
                   title: '实际及依据',
                   width: 172,
                   ellipsis: true,
                   render: (_, row) =>
-                    row.actualCount ??
-                    (row.evidence.length
-                      ? '已召回 ' + row.evidence.length + ' 段依据'
-                      : row.failureCode
-                        ? (failureLabels[row.failureCode] ?? '未取得技术结果')
-                        : '—'),
+                    row.actualMetric
+                      ? metricSummary(row.actualMetric)
+                      : (row.actualCount ??
+                        (row.evidence.length
+                          ? '已召回 ' + row.evidence.length + ' 段依据'
+                          : row.failureCode
+                            ? (failureLabels[row.failureCode] ?? '未取得技术结果')
+                            : '—')),
                 },
                 {
                   title: '结果',
@@ -390,14 +402,19 @@ export function ValidationQuestionDialog({
       >
         <section tabIndex={0} aria-label="预期与判定依据">
           <h3>预期与判定依据</h3>
-          <p className={row.mode === 'NUMERIC' ? 'knowledge-validation-count' : undefined}>
-            {row.expected}
-          </p>
+          {row.expectedMetric ? (
+            <MetricValuesTable data={row.expectedMetric} />
+          ) : (
+            <p className={row.mode === 'NUMERIC' ? 'knowledge-validation-count' : undefined}>
+              {row.expected}
+            </p>
+          )}
           <h4>依据</h4>
           <p>{row.basis}</p>
         </section>
         <section tabIndex={0} aria-label="完整实际结果">
           <h3>实际结果</h3>
+          {row.actualMetric && <MetricValuesTable data={row.actualMetric} />}
           {row.actualCount !== null && (
             <p className="knowledge-validation-count">{row.actualCount}</p>
           )}
@@ -440,11 +457,14 @@ export function ValidationQuestionDialog({
               }
             />
           )}
-          {row.actualCount === null && row.evidence.length === 0 && !row.failureCode && (
-            <p className="muted">
-              {canReadEvidence ? '暂无实际结果' : '候选原文仅供获准查看知识文档的人员阅读'}
-            </p>
-          )}
+          {!row.actualMetric &&
+            row.actualCount === null &&
+            row.evidence.length === 0 &&
+            !row.failureCode && (
+              <p className="muted">
+                {canReadEvidence ? '暂无实际结果' : '候选原文仅供获准查看知识文档的人员阅读'}
+              </p>
+            )}
         </section>
       </div>
       {changed && administrable && (
@@ -488,5 +508,25 @@ export function ValidationQuestionDialog({
         </Form>
       )}
     </Modal>
+  );
+}
+/**
+ * 预期与实测以相同日期顺序展示，单位和缺测状态可以逐项核对。
+ */
+function MetricValuesTable({ data }: { data: MetricValues }) {
+  return (
+    <Table
+      size="small"
+      rowKey="date"
+      pagination={false}
+      dataSource={data.points}
+      columns={[
+        { title: '业务日期', dataIndex: 'date' },
+        {
+          title: data.unit ? `数值（${data.unit}）` : '数值',
+          render: (_, point) => metricPointText(point),
+        },
+      ]}
+    />
   );
 }

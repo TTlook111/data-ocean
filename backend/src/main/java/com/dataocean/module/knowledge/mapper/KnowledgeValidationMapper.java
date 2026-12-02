@@ -46,6 +46,7 @@ public interface KnowledgeValidationMapper {
             String content,
             String state,
             Long actualCount,
+            String actualMetric,
             String observedChunks,
             String statementText,
             String failureCode,
@@ -131,7 +132,7 @@ public interface KnowledgeValidationMapper {
     @Select(
             """
             SELECT q.id,q.test_revision_id,r.test_case_id AS test_id,r.revision,a.executor_id,
-                   q.authentication_version,q.access_digest,r.content,q.state,q.actual_count,
+                   q.authentication_version,q.access_digest,r.content,q.state,q.actual_count,q.actual_metric,
                    q.observed_chunks,q.statement_text,q.failure_code,j.decision,j.reason,j.decided_by,j.created_at AS decided_at
             FROM kn_release_validation_result q JOIN kn_test_case_revision r ON r.id=q.test_revision_id
             JOIN kn_test_review a ON a.revision_id=r.id
@@ -215,6 +216,16 @@ public interface KnowledgeValidationMapper {
             @Param("hits") String hits,
             @Param("statement") String statement,
             @Param("failure") String failure);
+
+    /**
+     * 按原运行行一次写入实际数值、召回章节和无参数模板，重复回报不会覆盖结论。
+     */
+    @Update(
+            """
+            UPDATE kn_release_validation_result SET state=#{state},actual_metric=#{actual},observed_chunks=#{hits},
+                statement_text=#{statement},observed_at=UTC_TIMESTAMP(3) WHERE id=#{id} AND state='PENDING'
+            """)
+    void metricResult(long id, String state, String actual, String hits, String statement);
 
     /**
      * 原始技术结果不修改，人工依据以独立记录保留。

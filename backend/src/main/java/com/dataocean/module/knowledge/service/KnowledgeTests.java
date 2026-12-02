@@ -68,6 +68,11 @@ public class KnowledgeTests {
     private final KnowledgeValidationQuery countQueries;
 
     /**
+     * 业务指标题按正式问数的编译规则审核。
+     */
+    private final KnowledgeMetricExecutor metricQueries;
+
+    /**
      * 共用权限、命令和审计入口。
      */
     private final PermissionService permissions;
@@ -194,8 +199,11 @@ public class KnowledgeTests {
                 throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "文档的确认修订已变化，请先核对题目依据");
             }
             var facts = documents.references(current.documentRevisionId());
-            references.verify(origin, facts);
             var body = json.read(current.content(), Content.class);
+            if (!"METRIC".equals(body.getMode())) {
+                // 业务指标题由编译器读取这一份已核实的依据，其他题沿用文档修订核对。
+                references.verify(origin, facts);
+            }
             ensureReady(origin, body, facts);
             if (Objects.equals(current.reviewedRevisionId(), revision)) {
                 return result(command, id, expected);
@@ -219,6 +227,12 @@ public class KnowledgeTests {
             if (body.getExpectedExplanation().isBlank()) {
                 throw BizIllegalException.invalid("请填写说明题的判定要点");
             }
+            return;
+        }
+        if ("METRIC".equals(body.getMode())) {
+            // 审核独立期望及确切日期，但实际值仅在候选验证时读取。
+            KnowledgeMetricComparison.requireExpected(body.getMetricRule(), body.getExpectedMetric());
+            metricQueries.verify(source, facts, body.getMetricRule(), List.of());
             return;
         }
         var rule = body.getCountRule();
@@ -293,10 +307,12 @@ public class KnowledgeTests {
                 input.getCoverage(),
                 input.getQuestion().strip(),
                 numeric ? input.getExpectedCount() : null,
-                numeric ? "" : value(input.getExpectedExplanation()),
+                "EXPLANATION".equals(input.getMode()) ? value(input.getExpectedExplanation()) : "",
                 value(input.getEvidence()),
                 numeric ? input.getCountRule() : null,
-                Long.toString(revision));
+                Long.toString(revision),
+                "METRIC".equals(input.getMode()) ? input.getMetricRule() : null,
+                "METRIC".equals(input.getMode()) ? input.getExpectedMetric() : null);
     }
 
     /**
