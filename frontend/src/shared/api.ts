@@ -57,11 +57,17 @@ export function resetCsrf() {
  */
 export async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown; command?: string } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    command?: string;
+    signal?: AbortSignal;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET';
 
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json', ...options.headers };
   if (method !== 'GET') {
     // 登录写入也受 CSRF 保护，令牌不进入 URL 或本地持久存储。
     csrf ??= await api<{ headerName: string; token: string }>('/auth/csrf');
@@ -82,7 +88,9 @@ export async function api<T>(
       method,
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: AbortSignal.timeout(30000),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(30000)])
+        : AbortSignal.timeout(30000),
       headers,
       body: multipart ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     });

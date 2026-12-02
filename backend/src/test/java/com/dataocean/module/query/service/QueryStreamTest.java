@@ -1,6 +1,8 @@
 package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -19,6 +21,7 @@ import com.dataocean.module.query.service.QueryService.Progress;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,6 +58,8 @@ class QueryStreamTest {
 
         var session = new MockHttpSession();
         var actor = new IamPrincipal(7L, 1L, "review", "测试会话");
+        when(access.readAsActor(eq(session.getId()), eq(actor), any(), eq("query.view")))
+                .thenAnswer(call -> call.<Supplier<Progress>>getArgument(2).get());
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor, null));
 
         var now = Instant.parse("2026-11-26T10:00:00Z");
@@ -70,7 +75,9 @@ class QueryStreamTest {
         stream.tick();
         if (revoked) {
             // 会话撤权发生在下一次发布前，已完成详情也不能再传至原连接。
-            doThrow(BizIllegalException.denied()).when(access).require(session.getId(), actor, "query.view");
+            doThrow(BizIllegalException.denied())
+                    .when(access)
+                    .readAsActor(eq(session.getId()), eq(actor), any(), eq("query.view"));
         }
         stream.tick();
         stream.tick();
@@ -90,6 +97,7 @@ class QueryStreamTest {
             assertThat(text).contains("COMPLETED", "已核验结果");
         }
         verify(query, times(revoked ? 2 : 3)).progress("request", 7);
-        verify(access, times(3)).require(session.getId(), actor, "query.view");
+        verify(access).require(session.getId(), actor, "query.view");
+        verify(access, times(2)).readAsActor(eq(session.getId()), eq(actor), any(), eq("query.view"));
     }
 }

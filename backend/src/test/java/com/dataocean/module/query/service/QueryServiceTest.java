@@ -32,8 +32,8 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
-import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
@@ -53,7 +53,9 @@ import com.dataocean.module.query.mapper.QueryConversationMapper;
 import com.dataocean.module.query.mapper.QueryConversationMapper.Conversation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
+import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.mapper.QueryRequestMapper.SavedResult;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.HistorySummary;
@@ -74,6 +76,7 @@ import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -95,11 +98,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
-import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -540,14 +543,16 @@ class QueryServiceTest {
     @Test
     void readsOnlyStillAuthorizedSnapshot() {
         delivered(row);
+        stubStreamHead();
         when(permissions.effective(USER)).thenReturn(Set.of("query.view"), Set.of("query.view", "query.sql"));
-        when(explanations.view(id, SOURCE)).thenReturn(new QueryExplanationVO(1, "QUEUED", null, null));
+        when(explanations.view(any(ReadHead.class))).thenReturn(new QueryExplanationVO(1, "QUEUED", null, null));
         assertThat(service.read(id).getSql()).isNull();
         assertThat(service.read(id).getSql()).isEqualTo("SELECT route");
         assertThat(service.progress(id, USER).terminal()).isFalse();
         assertThat(service.progress(id, USER).explanationText()).isNull();
         assertThatThrownBy(() -> service.progress(id, USER + 1)).isInstanceOf(BizIllegalException.class);
-        when(explanations.view(id, SOURCE)).thenReturn(new QueryExplanationVO(1, "COMPLETED", "妥投线路为三号线。", null));
+        when(explanations.view(any(ReadHead.class)))
+                .thenReturn(new QueryExplanationVO(1, "COMPLETED", "妥投线路为三号线。", null));
         assertThat(service.progress(id, USER).explanationText()).isEqualTo("妥投线路为三号线。");
         when(row.ruleSignature()).thenReturn("revoked");
         assertThatThrownBy(() -> service.read(id)).isInstanceOf(BizIllegalException.class);
@@ -564,11 +569,149 @@ class QueryServiceTest {
     void refusesRestrictedLegacyResultsOnReadAndStream() {
         String signature = restrictedResult("{\"采购单价\":12.00,\"币种\":\"CNY\"}");
         delivered(row);
+        stubStreamHead();
         when(row.ruleSignature()).thenReturn(signature);
-        when(explanations.view(id, SOURCE)).thenReturn(new QueryExplanationVO(1, "COMPLETED", "已结束", null));
+        when(explanations.view(any(ReadHead.class))).thenReturn(new QueryExplanationVO(1, "COMPLETED", "已结束", null));
 
         assertThatThrownBy(() -> service.read(id)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.progress(id, USER)).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 已核验的不可变快照免读正文，相邻轮次的版本不能让受限历史通过；撤权仍须立即生效。
+     */
+    @Test
+    void validatesUnseenContentsBeforeIssuingAReadVersion() {
+        String signature = restrictedResult("普通货物");
+        delivered(row);
+        when(row.ruleSignature()).thenReturn(signature);
+        grant.setSource(new AccessSourceOptionVO(Long.toString(SOURCE), "物流"));
+        when(access.current(USER)).thenReturn(List.of(grant));
+        when(catalog.source(SOURCE, false)).thenReturn(source);
+        when(permissions.has("query.ask")).thenReturn(true);
+        when(fingerprints.command(eq("query.read-version"), anyString(), any()))
+                .thenAnswer(call -> call.<String>getArgument(1).getBytes(StandardCharsets.UTF_8));
+        var allowed = QueryService.readHead(row, null);
+        var safeContents = new SavedResult(id, row.result());
+        var known = List.of(service.read(id).getReadVersion());
+        var other = UUID.randomUUID().toString();
+        when(row.id()).thenReturn(other);
+        var restricted = QueryService.readHead(row, null);
+        data.setRows(List.of(List.of("商品采购单价为 12.00 元")));
+        var restrictedContents = new SavedResult(other, json.write(data));
+        var selected = List.of(id, other);
+        when(requests.readHeads(USER, SOURCE, id, selected)).thenReturn(List.of(allowed, restricted));
+        when(requests.readResultContents(USER, SOURCE, signature, selected))
+                .thenReturn(List.of(safeContents, restrictedContents));
+        when(requests.readResultContents(USER, SOURCE, signature, List.of(other)))
+                .thenReturn(List.of(restrictedContents));
+        assertThat(service.refresh(SOURCE, id, selected, null).getTurns())
+                .extracting(turn -> turn.getId())
+                .containsExactly(id);
+        assertThat(service.refresh(SOURCE, id, selected, known).getTurns())
+                .extracting(turn -> turn.getId())
+                .containsExactly(id);
+        verify(requests).readResultContents(USER, SOURCE, signature, List.of(other));
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        assertThat(service.refresh(SOURCE, id, selected, known).getTurns()).isEmpty();
+    }
+
+    /**
+     * 进度投影与用于生成快照的模拟请求共享状态，其他账号的读数始终为空。
+     */
+    private void stubStreamHead() {
+        when(requests.readHeads(USER, null, null, List.of(id)))
+                .thenAnswer(call -> List.of(new ReadHead(
+                        id,
+                        SOURCE,
+                        row.state(),
+                        row.executionState(),
+                        row.cancelRequested(),
+                        row.runVersion(),
+                        row.updatedAt(),
+                        row.executedAt(),
+                        row.executionId(),
+                        row.result() != null,
+                        row.bindingId(),
+                        row.ruleSignature(),
+                        row.remainingMillis(),
+                        1,
+                        "QUEUED",
+                        time,
+                        null,
+                        null,
+                        null)));
+    }
+
+    /**
+     * 详情与批量响应版本相同。共享绑定每次只核实一次，下一次必须能看到暂停和规则变化。
+     */
+    @Test
+    void rechecksOnlyAuthorizedVisibleVersionsWithinOnePass() {
+        delivered(row);
+        var scope = new AccessScopeVO(new AccessSourceOptionVO(Long.toString(SOURCE), "物流"), List.of(), List.of());
+        when(permissions.has("query.ask")).thenReturn(true);
+        when(access.current(USER)).thenReturn(List.of(scope));
+        when(catalog.source(SOURCE, false)).thenReturn(source);
+        when(permissions.effective(USER)).thenReturn(Set.of("query.view", "query.ask", "query.sql"));
+        var detail = service.read(id);
+        var second = UUID.randomUUID().toString();
+        var foreign = UUID.randomUUID().toString();
+        var selected = List.of(id, second, foreign);
+        var first = new ReadHead(
+                id,
+                SOURCE,
+                row.state(),
+                row.executionState(),
+                row.cancelRequested(),
+                row.runVersion(),
+                row.updatedAt(),
+                row.executedAt(),
+                row.executionId(),
+                true,
+                BINDING,
+                row.ruleSignature(),
+                row.remainingMillis(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+        var sibling = new ReadHead(
+                second,
+                SOURCE,
+                row.state(),
+                row.executionState(),
+                false,
+                1,
+                time,
+                time,
+                null,
+                true,
+                BINDING,
+                row.ruleSignature(),
+                row.remainingMillis(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+        when(requests.readHeads(USER, SOURCE, id, selected)).thenReturn(List.of(first, sibling));
+        var check = service.refresh(SOURCE, id, selected, null);
+        assertThat(check.getTurns()).extracting(turn -> turn.getId()).containsExactly(id, second);
+        assertThat(check.getTurns().get(0).getReadVersion()).isEqualTo(detail.getReadVersion());
+        assertThat(check.getTurns().get(0).isSqlVisible()).isTrue();
+        verify(versions, times(2)).requirePinnedForQuery(SOURCE, BINDING);
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        assertThat(service.refresh(SOURCE, id, selected, List.of(detail.getReadVersion()))
+                        .getTurns())
+                .isEmpty();
+        verify(versions, times(3)).requirePinnedForQuery(SOURCE, BINDING);
+        when(access.current(USER)).thenReturn(List.of());
+        assertThat(service.refresh(SOURCE, id, selected, null).getTurns()).isEmpty();
+        verify(requests, times(2)).readHeads(USER, SOURCE, id, selected);
     }
 
     /**

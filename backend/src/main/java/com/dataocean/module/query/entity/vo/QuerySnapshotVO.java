@@ -108,4 +108,9 @@ public class QuerySnapshotVO {
      * 已交付结果用于评价的稳定引用。
      */
     private QueryAnswerRefVO answerRef;
+
+    /**
+     * 已通过核权的快照版本，工作台用它与下一次批量校验对照。
+     */
+    private String readVersion;
 }
