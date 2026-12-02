@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 
@@ -32,6 +33,29 @@ class QueryOutputTest {
      * 单元格 JSON 按应用现有类型化解析方式读取。
      */
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
+
+    /**
+     * 配置预览与问数沿用同一正文语义，确认过的标点和换行不改变判定。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"不得返回商品采购成本或采购单价", " 不得返回商品采购成本\n或采购单价．。 "})
+    void executesTheContentRecognizedInRulePreview(String content) {
+        assertThat(OutputRuleSupport.queryExecutable(content)).isTrue();
+        assertThatCode(() -> output.checkSupported(List.of(rule(1, content)))).doesNotThrowAnyException();
+    }
+
+    /**
+     * 一条不能执行的限制就阻断适用的整组规则，不能只采用已认识的部分。
+     */
+    @Test
+    void deniesUnknownContentAlongsideAnExecutableRule() {
+        String unknown = "不得返回商品采购成本或采购单价，但允许导出";
+        assertThat(OutputRuleSupport.queryExecutable(unknown)).isFalse();
+        assertThatThrownBy(() -> output.checkDirectRequest(
+                        List.of(rule(1, OutputRuleSupport.PROCUREMENT), rule(2, unknown)), "可售库存是多少？"))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("PERMISSION_DENIED");
+    }
 
     /** 采购值不能交付，作为业务过滤条件时仍核对实际投影。 */
     @Test

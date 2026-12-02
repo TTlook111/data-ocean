@@ -61,6 +61,8 @@
 
 ## 数据访问授权
 
+输出限制的[正文判定](src/main/java/com/dataocean/module/access/service/OutputRuleSupport.java)由规则预览与问数执行共用。新增、编辑的核对会返回有效引用的数据源和两类授权计数，见[授权接口](../docs/backend/access/设计与接口.md)。
+
 [access](src/main/java/com/dataocean/module/access/) 管理审批责任、输出限制、部门初始配置、访问申请及生效授权。权限与状态规则见[授权设计与接口](../docs/backend/access/设计与接口.md)。
 
 | 文件 | 职责 |

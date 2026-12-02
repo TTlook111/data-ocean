@@ -26,6 +26,8 @@
 
 ## 数据访问授权
 
+输出限制配置预览与问数执行共用 [OutputRuleSupport](../../backend/src/main/java/com/dataocean/module/access/service/OutputRuleSupport.java) 判断拟提交的正文，逐源引用来自[授权读取](../../backend/src/main/java/com/dataocean/module/access/mapper/AccessReadMapper.java)。
+
 | 范围 | 入口 |
 | --- | --- |
 | 审批责任、输出限制、部门初始配置、申请审批及访问范围 | [React 页面](../../frontend/README.md#数据访问授权)、[Java 业务及接口入口](../../backend/README.md#数据访问授权)、[授权设计与接口](../backend/access/设计与接口.md) |
