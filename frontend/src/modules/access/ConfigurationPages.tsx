@@ -1,4 +1,16 @@
-import { Button, Descriptions, Form, Input, Modal, Space, Tabs, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Form,
+  Input,
+  Modal,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
@@ -17,7 +29,7 @@ import {
   saveAccess,
   statusOptions,
 } from './AccessControls';
-import type { OutputRule, Responsibility } from './types';
+import type { OutputRule, OutputRulePreview, Responsibility } from './types';
 
 /**
  * 数据源接入与审批责任使用同一管理入口的两个页签。
@@ -340,24 +352,39 @@ function RuleEditor({ row, close }: { row?: OutputRule; close: () => void }) {
       form={form}
       initialValues={row ? { name: row.name, content: row.content } : undefined}
       close={close}
-      preview={
-        row
-          ? (values) =>
-              previewAccess(`/rules/${row.id}`, { ...values, expectedVersion: row.version })
-          : undefined
-      }
-      confirm={(values) => (
-        <Space orientation="vertical">
-          {/* 新规则全文以及改动前后的明确比较。 */}
-          <Typography.Text strong>{values.name}</Typography.Text>
-          {row && row.content !== values.content && (
-            <Typography.Text type="secondary" className="detail-text">
-              {row.content}
-            </Typography.Text>
-          )}
-          <Typography.Paragraph className="detail-text">{values.content}</Typography.Paragraph>
-        </Space>
-      )}
+      preview={async (values) => {
+        const result = await previewAccess<OutputRulePreview>(row ? `/rules/${row.id}` : '/rules', {
+          ...values,
+          expectedVersion: row?.version,
+        });
+        if (typeof result?.queryExecutable !== 'boolean' || !Array.isArray(result.sources)) {
+          // 缺少专用核对字段时保留草稿，不能把旧的汇总响应显示成零引用。
+          throw new Error('未取得问数支持情况和数据源引用，请重新核对');
+        }
+        return result;
+      }}
+      confirm={(values, verified) => {
+        // 核对页显示服务端签名时使用的正文，保留原表单内容供返回修改。
+        const change = verified?.changes.find(({ field }) => field === 'content');
+        const previous = change?.before ?? row?.content;
+        const proposed = change?.after ?? values.content;
+        return (
+          <Space orientation="vertical">
+            <Typography.Text strong>{values.name}</Typography.Text>
+            {previous && previous !== proposed && (
+              <div>
+                <Typography.Text type="secondary">原限制</Typography.Text>
+                <p className="detail-text">{previous}</p>
+              </div>
+            )}
+            <div>
+              <Typography.Text type="secondary">拟保存限制</Typography.Text>
+              <p className="detail-text">{proposed}</p>
+            </div>
+          </Space>
+        );
+      }}
+      renderImpact={(verified) => <OutputRuleImpact preview={verified} />}
       save={(values, command, reviewToken) =>
         saveAccess(
           row ? `/rules/${row.id}` : '/rules',
@@ -379,5 +406,64 @@ function RuleEditor({ row, close }: { row?: OutputRule; close: () => void }) {
         <Input.TextArea maxLength={2000} rows={5} />
       </Form.Item>
     </AccessEditor>
+  );
+}
+
+/**
+ * 就近说明问数能否执行这条限制，并按数据源展示同次核对的有效引用。
+ */
+function OutputRuleImpact({ preview }: { preview: OutputRulePreview }) {
+  const sources = preview.sources;
+  return (
+    <section className="output-rule-impact" aria-label="问数执行与当前引用">
+      {/* 未支持的规则提示实际阻断后果，仍可按原业务含义保存。 */}
+      {preview.queryExecutable ? (
+        <div>
+          <Tag color="success">问数支持此规则</Tag>
+          {preview.warnings.map((warning) => (
+            <span key={warning} className="muted">
+              {warning}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <Alert
+          type="warning"
+          showIcon
+          title="问数暂不支持此规则"
+          description={preview.warnings.join(' ')}
+        />
+      )}
+      {/* 数据源去重，个人授权和部门配置的计数各自保留。 */}
+      {sources.length ? (
+        <section aria-label="当前引用的数据源">
+          <h4>当前有效引用（{sources.length} 个数据源）</h4>
+          <Table
+            size="small"
+            tableLayout="fixed"
+            rowKey={(row) => row.source.id}
+            dataSource={sources}
+            pagination={{ pageSize: 5, showSizeChanger: false, hideOnSinglePage: true }}
+            columns={[
+              { title: '数据源', render: (_, row) => row.source.name },
+              { title: '个人授权', dataIndex: 'personalGrants', width: 96, align: 'right' },
+              {
+                title: '部门配置',
+                dataIndex: 'departmentConfigurations',
+                width: 96,
+                align: 'right',
+              },
+            ]}
+          />
+          {sources.length > 1 && (
+            <p className="muted">
+              {preview.affected.map(({ kind, count }) => `${kind} ${count}`).join('，')}
+            </p>
+          )}
+        </section>
+      ) : (
+        <p className="muted">当前没有生效的数据源引用</p>
+      )}
+    </section>
   );
 }

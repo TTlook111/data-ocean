@@ -8,6 +8,7 @@ import com.dataocean.module.access.entity.dto.ResponsibilityDTO;
 import com.dataocean.module.access.entity.query.AccessListQuery;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.DepartmentAccessVO;
+import com.dataocean.module.access.entity.vo.OutputRulePreviewVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.entity.vo.ResponsibilityVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
@@ -32,7 +33,7 @@ public interface AccessConfigurationService {
     /**
      * 核对共享规则的新旧正文和实际引用范围。
      */
-    ImpactPreviewVO previewRule(long id, OutputRuleDTO input);
+    OutputRulePreviewVO previewRule(Long id, OutputRuleDTO input);
 
     /**
      * 分页读取用于当前办理的稳定源引用。

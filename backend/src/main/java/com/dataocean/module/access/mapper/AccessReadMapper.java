@@ -119,6 +119,17 @@ public interface AccessReadMapper {
             """;
 
     /**
+     * 规则影响和个人实时访问共用开放授权、子项生效与联合生效条件。
+     */
+    String EFFECTIVE_PERSONAL_GRANT = "g.ended_at IS NULL AND i.state='EFFECTIVE' AND " + JOINT_AVAILABLE;
+
+    /**
+     * 部门配置在开放、部门启用且已完成复核时才参与规则影响和实时访问。
+     */
+    String EFFECTIVE_DEPARTMENT_CONFIG =
+            "cfg.ended_at IS NULL AND d.lifecycle='ENABLED' AND d.access_review_required=0";
+
+    /**
      * 审批队列先限定可见子项，再用相同口径筛选及分页申请。
      */
     @Select(
@@ -263,33 +274,50 @@ public interface AccessReadMapper {
     int pendingImpact(long source);
 
     /**
-     * 统计实际引用共享规则且尚未结束的个人来源。
+     * 核对规则在各数据源的有效引用，部门按配置计数，个人按授权笔数计数。
      */
     @Select(
             """
-            SELECT COUNT(*) FROM access_grant g
-            JOIN access_request_item i ON i.id=g.item_id
-            JOIN access_request r ON r.id=i.request_id
-            JOIN iam_user u ON u.id=r.applicant_id AND u.lifecycle='ENABLED'
-            JOIN ds_source s ON s.id=i.source_id AND s.lifecycle='ENABLED'
-            JOIN access_item_rule selection ON selection.item_id=i.id AND selection.rule_id=#{rule}
-            WHERE g.ended_at IS NULL AND
+            SELECT s.id AS sourceId,s.name AS sourceName,
+                COUNT(CASE WHEN ref.kind='REQUEST' THEN 1 END) AS personalGrants,
+                COUNT(CASE WHEN ref.kind='DEPARTMENT' THEN 1 END) AS departmentConfigurations
+            FROM (
+                SELECT i.source_id,'REQUEST' AS kind
+                FROM access_item_rule selection
+                JOIN access_request_item i ON i.id=selection.item_id
+                JOIN access_grant g ON g.item_id=i.id
+                JOIN access_request r ON r.id=i.request_id
+                JOIN iam_user u ON u.id=r.applicant_id AND u.lifecycle='ENABLED'
+                WHERE selection.rule_id=#{rule} AND
             """
-                    + JOINT_AVAILABLE)
-    int activeRuleGrants(long rule);
+                    + EFFECTIVE_PERSONAL_GRANT
+                    + """
+                UNION ALL
+                SELECT cfg.source_id,'DEPARTMENT' AS kind
+                FROM access_department_rule selection
+                JOIN access_department_source cfg ON cfg.id=selection.configuration_id
+                JOIN iam_department d ON d.id=cfg.department_id
+                WHERE selection.rule_id=#{rule} AND
+            """
+                    + EFFECTIVE_DEPARTMENT_CONFIG
+                    + """
+
+            ) ref
+            JOIN ds_source s ON s.id=ref.source_id AND s.lifecycle='ENABLED'
+            GROUP BY s.id,s.name
+            ORDER BY s.name,s.id
+            """)
+    List<RuleSourceUse> activeRuleSources(long rule);
 
     /**
-     * 统计有效部门配置引用，不将成员数量和配置数量混用。
+     * 单源影响的数据库投影，合计和明细来自同一份快照。
+     *
+     * @param sourceId 稳定数据源编号
+     * @param sourceName 数据源当前名称
+     * @param personalGrants 引用规则的有效个人授权数
+     * @param departmentConfigurations 引用规则的有效部门配置数
      */
-    @Select(
-            """
-            SELECT COUNT(*) FROM access_department_source c
-            JOIN iam_department d ON d.id=c.department_id AND d.lifecycle='ENABLED' AND d.access_review_required=0
-            JOIN ds_source s ON s.id=c.source_id AND s.lifecycle='ENABLED'
-            JOIN access_department_rule selection ON selection.configuration_id=c.id AND selection.rule_id=#{rule}
-            WHERE c.ended_at IS NULL
-            """)
-    int activeRuleDepartments(long rule);
+    record RuleSourceUse(long sourceId, String sourceName, int personalGrants, int departmentConfigurations) {}
 
     /**
      * 当前申请规则从受约束的关系获取，按办理时选择顺序返回。
@@ -386,11 +414,14 @@ public interface AccessReadMapper {
     @Select(
             """
             SELECT cfg.* FROM access_department_source cfg
-            JOIN iam_department d ON d.id=cfg.department_id AND d.lifecycle='ENABLED' AND d.access_review_required=0
+            JOIN iam_department d ON d.id=cfg.department_id
             JOIN iam_user_department m ON m.department_id=d.id AND m.left_at IS NULL
             JOIN iam_user u ON u.id=m.user_id AND u.lifecycle='ENABLED'
             JOIN ds_source s ON s.id=cfg.source_id AND s.lifecycle='ENABLED'
-            WHERE cfg.ended_at IS NULL AND m.user_id=#{user}
+            WHERE m.user_id=#{user} AND
+            """
+                    + EFFECTIVE_DEPARTMENT_CONFIG + """
+
             ORDER BY cfg.id
             """)
     List<DepartmentSourcePO> departmentSources(long user);
@@ -405,10 +436,9 @@ public interface AccessReadMapper {
             JOIN access_request r ON r.id=i.request_id
             JOIN iam_user u ON u.id=r.applicant_id AND u.lifecycle='ENABLED'
             JOIN ds_source s ON s.id=i.source_id AND s.lifecycle='ENABLED'
-            WHERE g.ended_at IS NULL AND i.state='EFFECTIVE' AND r.applicant_id=#{user}
-                AND
+            WHERE r.applicant_id=#{user} AND
             """
-                    + JOINT_AVAILABLE + """
+                    + EFFECTIVE_PERSONAL_GRANT + """
             ORDER BY g.id
             """)
     List<AccessGrantPO> personalSources(long user);

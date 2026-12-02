@@ -1,4 +1,4 @@
-import type { Person } from '../iam/types';
+import type { Person, Preview } from '../iam/types';
 
 /**
  * 审批与来源仅使用现有人员模型中的公开身份字段。
@@ -29,6 +29,23 @@ export interface OutputRule {
   version: number;
   /** 当前规则的更新时间。 */
   updatedAt?: string | null;
+}
+
+/**
+ * 问数可执行性只针对拟保存的这条规则，引用数按同一签名预览的有效来源统计。
+ */
+export interface OutputRulePreview extends Preview {
+  /** 服务端对限制正文的实际判定。 */
+  queryExecutable: boolean;
+  /** 同一数据源只出现一次，各类引用单独计数。 */
+  sources: {
+    /** 当前源的公开编号与名称。 */
+    source: SourceOption;
+    /** 生效个人授权笔数。 */
+    personalGrants: number;
+    /** 生效部门配置项数。 */
+    departmentConfigurations: number;
+  }[];
 }
 
 /**

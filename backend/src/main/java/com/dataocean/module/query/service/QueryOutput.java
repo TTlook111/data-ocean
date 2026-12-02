@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 
@@ -28,10 +29,6 @@ import tools.jackson.databind.JsonNode;
  */
 final class QueryOutput {
 
-    /**
-     * 首条链路可以无歧义编译为业务语义的输出限制。
-     */
-    private static final String PROCUREMENT = "不得返回商品采购成本或采购单价";
     /**
      * 实际列名与中文治理标签共同用于拒绝受限血缘。
      */
@@ -92,7 +89,7 @@ final class QueryOutput {
      * 在问数的安全边界只处理明确可核验的规则，规则未知时关闭交付。
      */
     void checkSupported(List<OutputRuleVO> rules) {
-        if (rules.stream().anyMatch(rule -> !PROCUREMENT.equals(normal(rule.getContent())))) {
+        if (rules.stream().anyMatch(rule -> !OutputRuleSupport.queryExecutable(rule.getContent()))) {
             // 对当前无法核查的规则关闭结果交付。
             throw QueryFailure.denied();
         }
@@ -252,12 +249,5 @@ final class QueryOutput {
      */
     private boolean protectedValue(String value) {
         return PURCHASE_VALUE.matcher(value.toLowerCase(Locale.ROOT)).find();
-    }
-
-    /**
-     * 规则书写中的末尾句号和空格不改变首条链路支持的意义。
-     */
-    private String normal(String value) {
-        return value.replaceAll("[\\s。．.]", "");
     }
 }
