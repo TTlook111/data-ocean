@@ -8,6 +8,8 @@ import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.access.entity.vo.AccessScopeVO;
+import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
@@ -19,6 +21,7 @@ import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeValidationDTO.Judgment;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeValidationDTO.Start;
 import com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO;
@@ -28,6 +31,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper.Task;
@@ -40,6 +44,8 @@ import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Fragment;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Verified;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
+import com.dataocean.module.knowledge.service.KnowledgeMetricComparison;
+import com.dataocean.module.knowledge.service.KnowledgeMetricExecutor;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
 import com.dataocean.module.knowledge.service.KnowledgeValidationQuery;
 import com.dataocean.module.knowledge.service.KnowledgeValidationService;
@@ -148,6 +154,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      * 实际计数走采集模块提供的只读连接。
      */
     private final KnowledgeValidationQuery query;
+
+    /**
+     * 使用候选命中依据执行已审核的单日和趋势指标。
+     */
+    private final KnowledgeMetricExecutor metricQueries;
 
     /**
      * 仅返回固定模型修订的短期调用资料。
@@ -500,9 +511,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
             runs.result(row.id(), "PENDING_JUDGMENT", null, json.write(hits), null, null);
             return;
         }
-        if (!"NUMERIC".equals(content.getMode())
-                || content.getCountRule() == null
-                || content.getExpectedCount() == null) {
+        boolean metric = "METRIC".equals(content.getMode());
+        if (!metric
+                && (!"NUMERIC".equals(content.getMode())
+                        || content.getCountRule() == null
+                        || content.getExpectedCount() == null)) {
             // 留存旧审核条件缺失的实际原因，不执行歧义题目。
             runs.result(row.id(), "CONDITIONS_INVALID", null, null, null, "QUERY_BASIS_INVALID");
             return;
@@ -512,6 +525,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
             var facts = documents.references(Ids.parse(content.getDocumentRevisionId())).stream()
                     .filter(ref -> hits.contains(ref.sectionIndex()))
                     .toList();
+            if (metric) {
+                // 指标预期只用于对账，不进入编译、向量检索或业务 SQL。
+                evaluateMetric(source, run, row, hits, content, facts);
+                return;
+            }
             var actual = actors.asActor(
                     row.executorId(),
                     row.authenticationVersion(),
@@ -542,6 +560,43 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         } catch (BizIllegalException invalid) {
             runs.result(row.id(), "CONDITIONS_INVALID", null, null, null, "QUERY_BASIS_INVALID");
         }
+    }
+
+    /**
+     * 在原审核人的权限下执行结构化指标，并在结果写入前再次核权、核对时间预算。
+     */
+    private void evaluateMetric(
+            Source source, Run run, Question row, List<Integer> hits, Content content, List<Reference> facts) {
+        KnowledgeMetricComparison.requireExpected(content.getMetricRule(), content.getExpectedMetric());
+        Runnable permit = () -> {
+            // 相同运行和同一批输出规则仍有效才允许派发及保存实测。
+            if (remaining(run) <= 0 || !authorizedQuestion(source, row)) {
+                throw BizIllegalException.denied();
+            }
+        };
+        var actual = actors.asActor(
+                row.executorId(),
+                row.authenticationVersion(),
+                () -> {
+                    try {
+                        var limits = access.requireSource(row.executorId(), source.id())
+                                .getRules();
+                        return metricQueries.execute(
+                                source, facts, content.getMetricRule(), limits, remaining(run), permit);
+                    } catch (SQLException failed) {
+                        throw new QueryFailure();
+                    }
+                },
+                "test-cases.review",
+                "test-cases.view");
+        permit.run();
+        boolean matches = KnowledgeMetricComparison.matches(content.getExpectedMetric(), actual.values());
+        runs.metricResult(
+                row.id(),
+                matches ? "PASSED" : "FAILED",
+                json.write(actual.values()),
+                json.write(hits),
+                actual.statement());
     }
 
     /**
@@ -746,10 +801,12 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      * 普通发布和隔离恢复的逐题数据遵守同一披露权限。
      */
     KnowledgeValidationVO validationDetail(long source, Run run, List<Run> history) {
-        boolean visible = canRead(source);
+        var scope = readableScope(source);
+        boolean visible = scope != null;
         boolean evidenceVisible = visible && permissions.has("knowledge.view");
-        var questions =
-                !visible || run == null ? List.<KnowledgeValidationVO.Question>of() : view(run, evidenceVisible);
+        var questions = !visible || run == null
+                ? List.<KnowledgeValidationVO.Question>of()
+                : view(run, evidenceVisible, scope.getRules());
         return new KnowledgeValidationVO(
                 run == null ? null : viewRun(run),
                 history.stream().map(this::viewRun).toList(),
@@ -761,7 +818,8 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     /**
      * 按原代次的持久证据构造题目回读。
      */
-    private List<KnowledgeValidationVO.Question> view(Run run, boolean evidenceVisible) {
+    private List<KnowledgeValidationVO.Question> view(
+            Run run, boolean evidenceVisible, List<OutputRuleVO> readerRules) {
         // 只有具备正文查看权限时才读取并披露固定片段及含原文的裁定依据。
         var chunks = evidenceVisible
                 ? builds.chunks(run.buildId()).stream().collect(Collectors.toMap(Chunk::ordinal, Function.identity()))
@@ -769,6 +827,13 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         return runs.questions(run.id()).stream()
                 .map(row -> {
                     var content = content(row);
+                    var actualMetric = row.actualMetric() == null
+                            ? null
+                            : json.read(row.actualMetric(), KnowledgeMetricValuesDTO.class);
+                    if (!metricVisible(run.sourceId(), row, content, actualMetric, readerRules)) {
+                        // 结果受当前限制时，题单预期和实测值一并隐藏。
+                        return null;
+                    }
                     var matches = !evidenceVisible || row.observedChunks() == null
                             ? List.<Fragment>of()
                             : List.of(json.read(row.observedChunks(), Integer[].class)).stream()
@@ -798,14 +863,48 @@ public class KnowledgeValidations implements KnowledgeValidationService {
                                     : content.getExpectedExplanation(),
                             content.getEvidence(),
                             row.actualCount() == null ? null : row.actualCount().toString(),
-                            row.statementText(),
+                            !evidenceVisible && "METRIC".equals(content.getMode()) ? null : row.statementText(),
                             row.failureCode(),
                             row.state(),
                             Ids.text(row.executorId()),
                             matches,
-                            judgment);
+                            judgment,
+                            content.getExpectedMetric(),
+                            actualMetric);
                 })
+                .filter(Objects::nonNull)
                 .toList();
+    }
+
+    /**
+     * 对有输出限制的查看人按冻结章节复核指标的实际投影，失效依据不披露业务数值。
+     */
+    private boolean metricVisible(
+            long source, Question row, Content body, KnowledgeMetricValuesDTO actual, List<OutputRuleVO> rules) {
+        if (rules.isEmpty() || !"METRIC".equals(body.getMode())) {
+            // 仅业务指标需要在既有查看权限之上复核投影。
+            return true;
+        }
+        try {
+            var facts = documents.references(Ids.parse(body.getDocumentRevisionId()));
+            if (row.observedChunks() != null) {
+                // 有技术结果的历史轮次沿用当时真正命中的章节。
+                var hits = List.of(json.read(row.observedChunks(), Integer[].class));
+                facts = facts.stream()
+                        .filter(ref -> hits.contains(ref.sectionIndex()))
+                        .toList();
+            }
+            metricQueries.verify(
+                    catalog.source(source, false),
+                    facts,
+                    body.getMetricRule(),
+                    rules,
+                    body.getExpectedMetric().getUnit(),
+                    actual == null ? "" : actual.getUnit());
+            return true;
+        } catch (BizIllegalException denied) {
+            return false;
+        }
     }
 
     /**
@@ -930,7 +1029,8 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      */
     private String authorization(long source, long executor, long auth) {
         actors.require(executor, auth, "test-cases.review", "test-cases.view");
-        var scope = access.requireSource(executor, source);
+        // 无授权是逐题条件失败。正常返回空范围，避免子事务将整个构建标记为回滚。
+        var scope = access.findSource(executor, source).orElseThrow(BizIllegalException::denied);
         if (!index.allowsValidationRules(source, scope.getRules())) {
             throw BizIllegalException.denied();
         }
@@ -962,11 +1062,13 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     /**
      * 实际证据按查看者自己的当前范围回读，不继承执行人的访问权。
      */
-    private boolean canRead(long source) {
-        return permissions.has("test-cases.view")
-                && access.findSource(UserContext.getUser(), source)
-                        .map(scope -> index.allowsValidationRules(source, scope.getRules()))
-                        .orElse(false);
+    private AccessScopeVO readableScope(long source) {
+        if (!permissions.has("test-cases.view")) {
+            return null;
+        }
+        return access.findSource(UserContext.getUser(), source)
+                .filter(scope -> index.allowsValidationRules(source, scope.getRules()))
+                .orElse(null);
     }
 
     /**
@@ -975,7 +1077,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     void requireReader(long source) {
         permissions.require("releases.view");
         permissions.require("knowledge.view");
-        if (!canRead(source)) {
+        if (readableScope(source) == null) {
             throw BizIllegalException.denied();
         }
     }

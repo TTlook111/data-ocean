@@ -23,7 +23,7 @@ type Task = {
     /** 题目需要覆盖的能力或边界。 */
     coverage: 'CAPABILITY' | 'BOUNDARY';
     /** 按现有标准题方式准备预期条件。 */
-    mode: 'NUMERIC' | 'EXPLANATION';
+    mode: 'NUMERIC' | 'METRIC' | 'EXPLANATION';
     /** 供作者复核的判定提示。 */
     validationHint: string;
     /** 原文档确认章节。 */
@@ -215,7 +215,13 @@ export function KnowledgeTestSuggestions({
                 <h3>{candidate.question}</h3>
                 <div className="knowledge-test-suggestion-meta">
                   <Tag>{candidate.coverage === 'CAPABILITY' ? '关键能力' : '使用边界'}</Tag>
-                  <Tag>{candidate.mode === 'NUMERIC' ? '数值题' : '说明题'}</Tag>
+                  <Tag>
+                    {candidate.mode === 'METRIC'
+                      ? '业务指标题'
+                      : candidate.mode === 'NUMERIC'
+                        ? '计数题'
+                        : '说明题'}
+                  </Tag>
                 </div>
                 <p>{candidate.validationHint}</p>
                 <p className="table-secondary">依据章节 {candidate.sectionTitles.join('、')}</p>

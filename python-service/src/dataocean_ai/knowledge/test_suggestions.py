@@ -68,7 +68,7 @@ class Candidate(BaseModel):
     question: Annotated[str, StringConstraints(min_length=1, max_length=300)]
     coverage: Literal["CAPABILITY", "BOUNDARY"]
     # 提示作者沿用已有题单类型补齐真实条件。
-    mode: Literal["NUMERIC", "EXPLANATION"]
+    mode: Literal["NUMERIC", "METRIC", "EXPLANATION"]
     validationHint: Annotated[str, StringConstraints(min_length=1, max_length=800)]  # noqa: N815
     # 原文档的零起始章节序号。
     sections: list[Annotated[int, Field(ge=0, le=11)]] = Field(min_length=1, max_length=12)
@@ -102,6 +102,7 @@ async def suggest_tests(request: Request) -> SuggestionResult:
         "题干要具体，判定提示说清楚需要检查的口径、限制或条件，不复述已有相同问题。"
         "需要反映不支持范围时应检验正确拒答或澄清，不推断新业务事实。"
         "仅当文档支持主键去重计数、已确认单键关联及主表字段等值筛选时才使用 NUMERIC。"
+        "具有已确认业务日期及求和或差额求和口径的单日或逐日指标题使用 METRIC。"
         "其他题使用 EXPLANATION。不得假定样例、给出预期数值、写 SQL 或提供所谓实际执行结果。"
         '只输出一个 JSON 对象，例如 {"candidates":[{"question":"题目",'
         '"coverage":"BOUNDARY","mode":"EXPLANATION","validationHint":"需核对的判定点",'

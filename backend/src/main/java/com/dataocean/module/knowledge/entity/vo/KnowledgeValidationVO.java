@@ -1,5 +1,6 @@
 package com.dataocean.module.knowledge.entity.vo;
 
+import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Fragment;
 
 import java.time.Instant;
@@ -158,6 +159,16 @@ public class KnowledgeValidationVO {
          * 说明题的当前人工裁定。
          */
         private Judgment judgment;
+
+        /**
+         * 原审核修订的指标期望。
+         */
+        private KnowledgeMetricValuesDTO expectedMetric;
+
+        /**
+         * 本次业务源实际返回的日期、数值与单位。
+         */
+        private KnowledgeMetricValuesDTO actualMetric;
     }
 
     /**
