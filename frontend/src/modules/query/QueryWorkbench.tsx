@@ -21,7 +21,9 @@ import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
 import { HistoricalQueryTurn, QueryTurn, queryTurnOptions } from './QueryTurn';
-import type { Conversation, Explanation, Snapshot, Source, Turn } from './types';
+import { subscribeQueryProgress } from './workbenchStream';
+import { refreshWorkbench, type ReadWindow } from './workbenchRefresh';
+import type { Conversation, Explanation, Turn } from './types';
 import styles from './query.module.css';
 
 /** 轮次正文分批读取，长期会话不会一次加载全部结果表格。 */
@@ -48,16 +50,6 @@ const QUERY_REQUIRED_NODE_UNAVAILABLE = 409406;
 function isModelConfigurationBlock(code?: number) {
   return code === QUERY_INTENT_UNAVAILABLE || code === QUERY_REQUIRED_NODE_UNAVAILABLE;
 }
-
-/** SSE 的同轮次已核验答复，其他状态继续用快照定位。 */
-type QueryUpdate = Pick<Snapshot, 'id' | 'runVersion' | 'state'> & {
-  /** 答复所属的解释修订。 */
-  explanationRevision: number | null;
-  /** 客户端只把完成状态应用到已有快照。 */
-  explanationStatus: string | null;
-  /** 服务端已核验的完整答复。 */
-  explanationText: string | null;
-};
 
 /**
  * 输入区内一次操作失败的反馈。
@@ -149,13 +141,16 @@ export function QueryWorkbench({
   const transcriptRef = useRef<HTMLElement>(null);
   const earlierHistoryRef = useRef<HTMLDivElement>(null);
   const currentTurnRef = useRef<HTMLDivElement>(null);
+  const readWindow = useRef<ReadWindow | null>(null);
+  const [connectedStream, setConnectedStream] = useState<string | null>(null);
   const mayView = session.permissionCodes.includes('query.view');
   const access = useQuery({
-    queryKey: ['workbench-sources'],
-    queryFn: () => api<Source[]>('/query/sources'),
+    queryKey: ['workbench-sources', session.userId],
+    queryFn: ({ signal }) => refreshWorkbench(cache, readWindow, signal),
     enabled: mayView,
-    refetchInterval: 4000,
+    refetchInterval: () => (readWindow.current?.explaining ? 1800 : 4000),
     refetchOnWindowFocus: 'always',
+    networkMode: 'always',
     retry: false,
   });
   const sources = access.isError ? [] : (access.data ?? []);
@@ -212,6 +207,13 @@ export function QueryWorkbench({
   const detail = useQuery({
     ...queryTurnOptions(source, id),
     enabled: sourceAvailable && Boolean(id),
+    // SSE 尚未就绪或断线时才按原轮次轮询，收回资格的轮次等待工作台统一核对。
+    refetchInterval: ({ state }) =>
+      connectedStream !== context &&
+      state.data &&
+      (activeState(state.data.state) || explaining(state.data))
+        ? 1800
+        : false,
   });
   const row =
     sourceAvailable && !detail.isError && detail.data?.sourceId === source
@@ -226,7 +228,7 @@ export function QueryWorkbench({
     retry: false,
   });
   const isActive = activeState(row?.state);
-  const streamEligible = sourceAvailable && !detail.isError;
+  const streamEligible = sourceAvailable && !detail.isError && (isActive || explaining(row));
   const streamRevision = row?.explanation?.revision ?? 1;
   const waiting = row?.state === 'WAITING';
   // 模型重新分配只改变提交新问题的资格，澄清仍按原轮的账号、来源和固定模型校验。
@@ -289,66 +291,17 @@ export function QueryWorkbench({
     return stop;
   }, [context, turnReady]);
 
-  // 由服务端终态关闭连接，详情先完成时仍保留最后一条正文事件。
+  // 仅在有进度或说明待交付时订阅，完成、澄清和失权均交回可见窗口统一核对。
   useEffect(() => {
     if (!streamEligible || !id || waiting || typeof EventSource === 'undefined') return;
-    const stream = new EventSource('/api/v1/query/requests/' + id + '/events');
-    const { queryKey } = queryTurnOptions(source, id);
-    const read = () => {
-      void cache.invalidateQueries({ queryKey, exact: true });
-    };
-    /** 只把正文应用到已核验的同源、同代次、同修订快照，避免旧消息恢复失权内容。 */
-    const update = (event: Event) => {
-      if (visibleContext.current !== context) return;
-      if (event instanceof MessageEvent && typeof event.data === 'string') {
-        let next: QueryUpdate | null = null;
-        try {
-          next = JSON.parse(event.data) as QueryUpdate | null;
-        } catch {
-          // 事件无法解析时仍可从详情恢复。
-        }
-        const current = cache.getQueryState(queryKey);
-        const snapshot = current?.data;
-        if (
-          next?.id === id &&
-          typeof next.state === 'string' &&
-          (!snapshot || next.runVersion >= snapshot.runVersion) &&
-          (next.explanationRevision ?? 1) >= streamRevision &&
-          !activeState(next.state) &&
-          next.explanationStatus !== 'QUEUED' &&
-          next.explanationStatus !== 'GENERATING'
-        ) {
-          // 原生 EventSource 会自动重连，正常终态应主动停止。
-          stream.close();
-        }
-        const text = next?.explanationText;
-        if (
-          next?.id === id &&
-          next.explanationStatus === 'COMPLETED' &&
-          typeof text === 'string' &&
-          text.trim() &&
-          current?.status === 'success' &&
-          snapshot?.result &&
-          snapshot.sourceId === source &&
-          snapshot.runVersion === next.runVersion &&
-          snapshot.explanation &&
-          snapshot.explanation.revision === next.explanationRevision &&
-          explaining(snapshot)
-        ) {
-          // 丢弃事件前发出的旧读取，避免它覆盖已收到的完成状态。
-          void cache.cancelQueries({ queryKey, exact: true }, { revert: false });
-          cache.setQueryData(queryKey, {
-            ...snapshot,
-            explanation: { ...snapshot.explanation, status: 'COMPLETED', text },
-          });
-          return;
-        }
-      }
-      read();
-    };
-    stream.addEventListener('query.updated', update);
-    stream.addEventListener('error', read);
-    return () => stream.close();
+    return subscribeQueryProgress(
+      cache,
+      source,
+      id,
+      streamRevision,
+      () => visibleContext.current === context,
+      (healthy) => setConnectedStream(healthy ? context : null),
+    );
   }, [cache, context, id, source, streamEligible, streamRevision, waiting]);
 
   /**
@@ -551,6 +504,27 @@ export function QueryWorkbench({
   const following = currentTurnIndex < 0 ? [] : conversationTurns.slice(0, currentTurnIndex);
   const earlierTurns = previous.slice(0, HISTORY_BATCH + loadedWindow.before).reverse();
   const laterTurns = following.slice(-(HISTORY_BATCH + loadedWindow.after)).reverse();
+  const visibleIds = [
+    id,
+    ...earlierTurns.map((turn) => turn.id),
+    ...laterTurns.map((turn) => turn.id),
+  ].join(',');
+  const pendingExplanation = explaining(row);
+  useLayoutEffect(() => {
+    // 可见窗口变化只更新下次核验的范围，初次展示仍从有权限的单轮详情进入。
+    readWindow.current =
+      sourceAvailable && id
+        ? {
+            source,
+            conversation: conversationId,
+            ids: visibleIds.split(','),
+            explaining: pendingExplanation,
+          }
+        : null;
+    return () => {
+      readWindow.current = null;
+    };
+  }, [source, sourceAvailable, id, conversationId, visibleIds, pendingExplanation]);
 
   /** 历史问答使用自己的原轮次编号查看、跳转和导出。 */
   function renderHistory(items: Turn[]) {
@@ -575,7 +549,8 @@ export function QueryWorkbench({
   const noAccess = mayView && !access.isPending && !access.isError && !sourceAvailable;
   const unavailableApi = access.error instanceof ApiError && access.error.code === 404001;
   const inaccessible =
-    detail.error instanceof ApiError && detail.error.code >= 403000 && detail.error.code < 404000;
+    detail.data === null ||
+    (detail.error instanceof ApiError && detail.error.code >= 403000 && detail.error.code < 404000);
 
   return (
     <div className={styles.workspace}>
@@ -826,7 +801,7 @@ export function QueryWorkbench({
                 查看更多后续问答
               </Button>
             )}
-            {sourceAvailable && detail.isError && (
+            {sourceAvailable && (detail.isError || detail.data === null) && (
               <Alert
                 showIcon
                 type={inaccessible ? 'warning' : 'error'}

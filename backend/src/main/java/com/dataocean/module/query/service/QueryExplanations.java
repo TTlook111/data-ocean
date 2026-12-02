@@ -12,6 +12,7 @@ import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.mapper.QueryExplanationMapper;
 import com.dataocean.module.query.mapper.QueryExplanationMapper.Explanation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
+import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 
 import java.time.LocalDateTime;
@@ -112,17 +113,35 @@ public class QueryExplanations {
     /**
      * 订阅只需要说明进度，不必解码完整的查询结果。
      */
-    QueryExplanationVO view(String request, long source) {
-        var row = revisions.latest(request);
-        return row == null ? null : viewRevision(row, source);
+    QueryExplanationVO view(ReadHead head) {
+        return viewStatus(
+                head.explanationRevision(),
+                head.explanationStatus(),
+                head.explanationText(),
+                head.explanationModelRevisionId(),
+                head.explanationFailureCode(),
+                head.sourceId());
     }
 
     /**
      * 工作台详情复用查数快照及后端入队资格。
      */
     QueryExplanationVO snapshot(Request query, QueryDataVO data) {
-        var row = revisions.latest(query.id());
+        return snapshot(query, data, latest(query.id()));
+    }
+
+    /**
+     * 有确切最新台账时复用同一修订生成展示状态和正文。
+     */
+    QueryExplanationVO snapshot(Request query, QueryDataVO data, Explanation row) {
         return row == null ? null : snapshotRevision(row, query, data);
+    }
+
+    /**
+     * 同一份最新修订用于详情的正文和回读版本，避免两次读取跨越说明完成时点。
+     */
+    Explanation latest(String request) {
+        return revisions.latest(request);
     }
 
     /**
@@ -152,22 +171,26 @@ public class QueryExplanations {
      * 只有已交付说明保留正文，未调用过模型的修订按真实状态展示。
      */
     private QueryExplanationVO viewRevision(Explanation row, long source) {
-        String state = row.status();
+        return viewStatus(row.revision(), row.status(), row.text(), row.modelRevisionId(), row.failureCode(), source);
+    }
+
+    /**
+     * 进度投影与完整台账共用启停和未生成状态的解释，订阅无需再读一遍台账。
+     */
+    private QueryExplanationVO viewStatus(
+            int revision, String state, String text, Long model, String failure, long source) {
         if ("COMPLETED".equals(state)) {
-            return new QueryExplanationVO(row.revision(), state, row.text(), null);
+            return new QueryExplanationVO(revision, state, text, null);
         }
         if (!models.explanationSourceAdmitted(source)) {
             // 即使历史说明曾失败，当前准入仍是新生成的先决条件。
-            return new QueryExplanationVO(row.revision(), "UNAVAILABLE", null, SOURCE_BLOCK);
+            return new QueryExplanationVO(revision, "UNAVAILABLE", null, SOURCE_BLOCK);
         }
-        if ("UNAVAILABLE".equals(state)
-                || "FAILED".equals(state)
-                        && row.modelRevisionId() == null
-                        && "NOT_AVAILABLE".equals(row.failureCode())) {
+        if ("UNAVAILABLE".equals(state) || "FAILED".equals(state) && model == null && "NOT_AVAILABLE".equals(failure)) {
             // 新旧记录只要在调用前停止，就没有一次生成结果。
             state = "NOT_GENERATED";
         }
-        return new QueryExplanationVO(row.revision(), state, null, null);
+        return new QueryExplanationVO(revision, state, null, null);
     }
 
     /**

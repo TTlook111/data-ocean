@@ -3,7 +3,8 @@ import { Alert, Button, Spin } from 'antd';
 import type { ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
-import { QueryAnswer, activeState, explaining, statusText } from './QueryAnswer';
+import { QueryAnswer, activeState, statusText } from './QueryAnswer';
+import { turnKey } from './workbenchRefresh';
 import { QueryFeedbackSupplement } from './QueryFeedbackSupplement';
 import type { Snapshot } from './types';
 import styles from './query.module.css';
@@ -11,12 +12,13 @@ import styles from './query.module.css';
 /** 当前与历史轮次共享缓存及实时核权，读取不会再次执行查询。 */
 export function queryTurnOptions(source: string, id: string) {
   return queryOptions({
-    queryKey: ['workbench-request', source, id],
-    queryFn: () => api<Snapshot>('/query/requests/' + id),
+    queryKey: turnKey(source, id),
+    queryFn: ({ signal }): Promise<Snapshot | null> =>
+      api<Snapshot>('/query/requests/' + id, { signal }),
     retry: false,
-    refetchInterval: (query) =>
-      activeState(query.state.data?.state) || explaining(query.state.data) ? 1800 : 4500,
-    refetchOnWindowFocus: 'always',
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 
@@ -65,7 +67,7 @@ export function QueryTurn({
         <QueryAnswer row={row} {...actions} historical={Boolean(onSelect)} />
       )}
       {/* 补充与问数澄清分别保存，入口随原问题的终态出现。 */}
-      {(awaitsFeedback || row.state === 'RESULT_DELIVERED') && (
+      {(awaitsFeedback || (row.state === 'RESULT_DELIVERED' && row.result)) && (
         <QueryFeedbackSupplement key={row.id} requestId={row.id} awaitIntake={awaitsFeedback} />
       )}
     </section>

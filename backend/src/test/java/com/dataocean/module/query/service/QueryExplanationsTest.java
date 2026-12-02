@@ -434,7 +434,8 @@ class QueryExplanationsTest {
         when(models.explanationSourceAdmitted(71L)).thenReturn(false);
         when(revisions.latest(id)).thenReturn(revision("FAILED", 2));
 
-        assertThat(service.view(id, 71L).getStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(service.view(QueryService.readHead(row, service.latest(id))).getStatus())
+                .isEqualTo("UNAVAILABLE");
         assertThatThrownBy(() -> service.retry(id, command))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessage("当前数据源未启用结果说明");
@@ -447,7 +448,8 @@ class QueryExplanationsTest {
         // 来源重新获准后，原修订可以在额度内重试。
         when(models.explanationSourceAdmitted(71L)).thenReturn(true);
         when(revisions.latest(id)).thenReturn(revision("UNAVAILABLE", 1));
-        assertThat(service.view(id, 71L).getStatus()).isEqualTo("NOT_GENERATED");
+        assertThat(service.view(QueryService.readHead(row, service.latest(id))).getStatus())
+                .isEqualTo("NOT_GENERATED");
         var view = service.snapshot(row, json.read(row.result(), QueryDataVO.class));
         assertThat(view.getStatus()).isEqualTo("NOT_GENERATED");
         assertThat(view.getBlockedReason()).isNull();

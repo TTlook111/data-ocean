@@ -199,7 +199,9 @@ it('显示实际必需模型阻断原因并保留授权历史', async () => {
   expect(await screen.findByText(reason)).toBeVisible();
   expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
-  expect(vi.mocked(api)).toHaveBeenCalledWith('/query/requests/answer');
+  expect(vi.mocked(api)).toHaveBeenCalledWith('/query/requests/answer', {
+    signal: expect.any(AbortSignal),
+  });
 });
 
 /**
@@ -252,7 +254,7 @@ it('首次选择可问数来源并在资格变化时保留草稿', async () => {
   await act(() => {
     // 模拟该来源的配置变化，页面仍停留在原来的来源。
     client.setQueryData(
-      ['workbench-sources'],
+      ['workbench-sources', '7'],
       [historyOnly, { ...enabled, askBlockedCode: 409405 }],
     );
   });
@@ -471,7 +473,7 @@ it('长会话先读取相邻轮次，再把更早记录补到正文上方', asyn
   });
   mount();
   await screen.findByRole('button', { name: 'seven原问题' });
-  expect(vi.mocked(api)).not.toHaveBeenCalledWith('/query/requests/one');
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/one')).toBe(false);
   expect(screen.queryByRole('button', { name: 'one原问题' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '查看更早问答' }));
   await screen.findByRole('button', { name: 'one原问题' });
@@ -909,7 +911,7 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   expect(option).toBeTruthy();
   fireEvent.click(option!);
   expect(router.state.location.search).toBe('?source=2');
-  expect(vi.mocked(api)).not.toHaveBeenCalledWith('/query/requests/answer');
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
 });
 
 /** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */

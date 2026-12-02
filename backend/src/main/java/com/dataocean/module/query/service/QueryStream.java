@@ -6,6 +6,7 @@ import com.dataocean.common.security.UserContext;
 import com.dataocean.module.iam.service.StreamSessionPermission;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -21,6 +22,11 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class QueryStream {
+
+    /**
+     * 空闲连接周期性写一个 SSE 注释以发现断开的浏览器，不触发详情回读。
+     */
+    private static final long KEEP_ALIVE_NANOS = Duration.ofSeconds(10).toNanos();
 
     /** 并发连接数量有界，状态与答复都通过当前订阅资格验证。 */
     private final ConcurrentHashMap<String, Subscription> listeners = new ConcurrentHashMap<>();
@@ -41,10 +47,10 @@ public class QueryStream {
         var id = UUID.randomUUID().toString();
         var listener = new Subscription(request, session, actor, emitter);
         emitter.onCompletion(() -> listeners.remove(id));
-        emitter.onTimeout(() -> listeners.remove(id));
+        emitter.onTimeout(() -> close(id, listener));
         emitter.onError(error -> listeners.remove(id));
         send(id, listener, initial);
-        if (!initial.terminal()) {
+        if (!initial.terminal() && listener.previous != null) {
             listeners.put(id, listener);
         }
         return emitter;
@@ -55,8 +61,12 @@ public class QueryStream {
     void tick() {
         listeners.forEach((id, listener) -> {
             try {
-                sessions.require(listener.session, listener.actor, "query.view");
-                send(id, listener, queries.progress(listener.request, listener.actor.userId()));
+                var progress = sessions.readAsActor(
+                        listener.session,
+                        listener.actor,
+                        () -> queries.progress(listener.request, listener.actor.userId()),
+                        "query.view");
+                send(id, listener, progress);
             } catch (RuntimeException stopped) {
                 close(id, listener);
             }
@@ -65,16 +75,23 @@ public class QueryStream {
 
     /** 用同一个事实修订形成幂等游标，重连只回当前状态。 */
     private void send(String id, Subscription listener, QueryService.Progress next) {
-        if (next.equals(listener.previous)) {
-            return;
-        }
         try {
+            long now = System.nanoTime();
+            if (next.equals(listener.previous)) {
+                // 长时间没有业务变化时只写传输保活，不重复派送状态或说明。
+                if (now - listener.lastWriteNanos >= KEEP_ALIVE_NANOS) {
+                    listener.emitter.send(SseEmitter.event().comment("keep-alive"));
+                    listener.lastWriteNanos = now;
+                }
+                return;
+            }
             String event =
                     next.id() + ":" + next.runVersion() + ":" + next.updatedAt().toEpochMilli() + ":" + next.state()
                             + ":" + next.explanationRevision() + ":" + next.explanationStatus();
             listener.emitter.send(
                     SseEmitter.event().id(event).name("query.updated").data(next));
             listener.previous = next;
+            listener.lastWriteNanos = now;
             if (next.terminal()) {
                 close(id, listener);
             }
@@ -102,5 +119,10 @@ public class QueryStream {
         private final SseEmitter emitter;
         /** 最近一次实际发送的状态。 */
         private volatile QueryService.Progress previous;
+
+        /**
+         * 上一次成功写入的单调时钟，用于探测空闲连接。
+         */
+        private volatile long lastWriteNanos;
     }
 }
