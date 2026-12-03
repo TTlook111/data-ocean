@@ -34,7 +34,7 @@ export function OverviewState<R extends DashboardReport<DashboardRange>>({
   /** 当前页面的统计快照、已选来源及原请求的恢复动作。 */
   view: ReturnType<typeof useOverview<DashboardRange, R>>;
 }) {
-  const { data, report, sourceUnavailable, chooseSource } = view;
+  const { data, report, refresh, sourceUnavailable, chooseSource } = view;
   const session = useSession();
   const navigate = useNavigate();
   const noSources = data?.total === null;
@@ -74,7 +74,7 @@ export function OverviewState<R extends DashboardReport<DashboardRange>>({
           title="暂时无法读取统计"
           error={report.error}
           retryLabel="重新读取"
-          retry={() => void report.refetch({ cancelRefetch: false })}
+          retry={() => void refresh()}
         />
       </div>
     );

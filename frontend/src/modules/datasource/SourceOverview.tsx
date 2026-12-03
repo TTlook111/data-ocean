@@ -103,6 +103,7 @@ export function SourceOverview() {
         <div className="overview-grid">
           {/* 上排左侧任务趋势与右侧终态分布。 */}
           <OverviewPanel<SourceMeasure>
+            motion={view.motion}
             title="采集运行趋势"
             unit="次"
             layout="hero"
@@ -119,6 +120,7 @@ export function SourceOverview() {
             }
           />
           <OverviewPanel<SourceMeasure>
+            motion={view.motion}
             title="采集结果分布"
             unit="次"
             layout="ring"
@@ -130,6 +132,7 @@ export function SourceOverview() {
           />
           {/* 下排左侧成功耗时与右侧事实待核实存量。 */}
           <OverviewPanel<SourceMeasure>
+            motion={view.motion}
             title="采集耗时"
             unit="秒"
             layout="duration"
@@ -140,6 +143,7 @@ export function SourceOverview() {
             onDrill={onDrill}
           />
           <OverviewPanel<SourceMeasure>
+            motion={view.motion}
             title="待核实变化"
             unit="项"
             layout="pending"

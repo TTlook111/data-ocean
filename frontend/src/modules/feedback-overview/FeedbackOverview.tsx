@@ -62,6 +62,7 @@ export function FeedbackOverview() {
       {data?.total && (
         <div className="overview-grid">
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="新增与解决趋势"
             points={data.points}
             total={data.total}
@@ -83,6 +84,7 @@ export function FeedbackOverview() {
             }
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="积压与等待验证"
             points={data.points}
             total={data.total}
@@ -93,6 +95,7 @@ export function FeedbackOverview() {
             note={historyGap ? '历史待验证状态缺失的时段留空' : undefined}
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="结案类型"
             points={data.points}
             total={data.total}
@@ -104,6 +107,7 @@ export function FeedbackOverview() {
             onDrill={onDrill}
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="解决耗时"
             points={data.points}
             total={data.total}

@@ -87,6 +87,7 @@ export function KnowledgeOverview() {
         <div className="overview-grid">
           {/* 正式可用存量采用通栏阶梯趋势。 */}
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="正式知识可用变化"
             unit="篇"
             layout="hero"
@@ -105,6 +106,7 @@ export function KnowledgeOverview() {
           />
           {/* 三列分别承接批次、逐题验证与维护。 */}
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="发布动态"
             unit="批"
             layout="publishing"
@@ -121,6 +123,7 @@ export function KnowledgeOverview() {
             }
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="验证异常"
             unit="题次"
             layout="validation"
@@ -137,6 +140,7 @@ export function KnowledgeOverview() {
             }
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="期末维护关注"
             unit="篇"
             layout="dots"
