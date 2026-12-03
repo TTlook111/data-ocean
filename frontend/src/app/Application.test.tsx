@@ -26,6 +26,12 @@ Object.defineProperties(HTMLDialogElement.prototype, {
 // 路由测试使用画布不可用时的静态回退，鱼群操控由浏览器检查。
 vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 
+// jsdom 没有页面滚动，侧栏选中项的实际定位由浏览器验收。
+Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+  configurable: true,
+  value: vi.fn(),
+});
+
 /**
  * 仅控制身份服务是否暂不可用，安全边界和页面挂载使用真实应用组件。
  */
@@ -107,6 +113,21 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/feedback/overview'))).toBe(
     false,
   );
+
+  // 从后台账号菜单返回问数，继续使用当前账号的问数权限。
+  expect(screen.queryByRole('button', { name: '问数工作台' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+  const workbench = await screen.findByRole('menuitem', { name: '问数工作台' });
+  await waitFor(() => {
+    // 菜单浮层完成挂载后，三个入口同时可操作。
+    expect(workbench).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '账号信息' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeVisible();
+  });
+  fireEvent.click(workbench);
+  await waitFor(() => expect(router.state.location.pathname).toBe('/query'));
+  expect(await screen.findByText('当前账号暂无问数权限。')).toBeVisible();
+  expect(api).not.toHaveBeenCalledWith('/query/sources');
 });
 
 /** 登录完成后以问数为落点，权限只限制实际操作。 */

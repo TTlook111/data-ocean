@@ -68,7 +68,7 @@ h3 {
   min-height: 0;
   overflow: hidden;
 }
-/* 品牌、面包屑、问数入口和账号保持原型中的横向顺序。 */
+/* 左侧品牌和面包屑让出右侧账号区，问数入口在账号菜单内。 */
 .topbar {
   height: 64px;
   flex: 0 0 64px;
@@ -127,12 +127,6 @@ h3 {
   text-overflow: ellipsis;
   color: var(--do-ink);
   font-weight: 500;
-}
-/* 问数入口保留原位置，未接入时不伪造可用业务。 */
-.workbench-link {
-  flex: none;
-  white-space: nowrap;
-  margin-left: auto;
 }
 /* 头像和两行身份信息采用原型的紧凑结构。 */
 .admin-identity {
