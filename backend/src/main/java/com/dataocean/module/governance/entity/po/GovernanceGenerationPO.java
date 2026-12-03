@@ -38,7 +38,7 @@ public class GovernanceGenerationPO {
     private Integer batchPosition;
 
     /**
-     * 接收时固定的每轮最大取样行数，未获准或无有效预算时为空。
+     * 接收时固定的每轮最大取样行数，旧任务可能没有固定额度。
      */
     private String sampleRowLimits;
 

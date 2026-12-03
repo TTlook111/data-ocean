@@ -559,7 +559,7 @@ public class GovernanceQueries implements GovernanceQueryService {
         return new GovernanceActionsVO(
                 available && permissions.has("governance.edit"),
                 suggest,
-                suggest ? ai.sourceUnavailableReason(context.target().source()) : null,
+                suggest ? ai.unavailableReason() : null,
                 available && permissions.has("governance.confirm"),
                 available && permissions.has("governance.supplement"),
                 available && permissions.has("governance.forbid"),
