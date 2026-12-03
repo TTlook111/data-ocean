@@ -253,6 +253,7 @@ export function DashboardOverview() {
             }
             return (
               <OverviewPanel<Measure>
+                motion={view.motion}
                 key={panel}
                 title={title}
                 unit={unit}

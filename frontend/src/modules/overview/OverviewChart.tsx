@@ -1,19 +1,15 @@
 import { BarChart, LineChart, PieChart, ScatterChart } from 'echarts/charts';
-import type {
-  BarSeriesOption,
-  LineSeriesOption,
-  PieSeriesOption,
-  ScatterSeriesOption,
-} from 'echarts/charts';
+import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
-import type { GridComponentOption, TooltipComponentOption } from 'echarts/components';
 import { init, use as registerCharts } from 'echarts/core';
-import type { ComposeOption, EChartsType } from 'echarts/core';
+import type { EChartsType } from 'echarts/core';
 import { SVGRenderer } from 'echarts/renderers';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, PointerEvent } from 'react';
+import { drawingOptions, sweepAxis, type OverviewOptions } from './overviewDraw';
+import type { OverviewMotion } from './overviewMotion';
 import { periodLabel, valueText } from './types';
-import type { DashboardPoint, DashboardSeries } from './types';
+import type { DashboardPoint, DashboardRange, DashboardSeries } from './types';
 
 // 懒加载页面只注册趋势和分类图需要的渲染组件。
 registerCharts([
@@ -26,23 +22,29 @@ registerCharts([
   SVGRenderer,
 ]);
 
-/**
- * 限制图表选项为此页面实际使用的组件。
- */
-type Options = ComposeOption<
-  | BarSeriesOption
-  | LineSeriesOption
-  | PieSeriesOption
-  | ScatterSeriesOption
-  | GridComponentOption
-  | TooltipComponentOption
->;
+/** 通过起止日期联动，避免周、月桶或缺失区间按数组位置错配。 */
+function showDate(instance: EChartsType, points: DashboardRange[], range?: DashboardRange) {
+  const index = range
+    ? points.findIndex(
+        (point) => point.fromDate === range.fromDate && point.toDate === range.toDate,
+      )
+    : -1;
+  if (index >= 0) {
+    // 复用 ECharts 原生提示框，同时保留各图自己单位和真实空缺。
+    instance.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: index });
+  } else {
+    // 没有相同统计区间时，收起上一日提示。
+    instance.dispatchAction({ type: 'hideTip' });
+    instance.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' });
+  }
+}
 
 /**
  * 在一个焦点内读取各图的数据点，完整数值另有可展开数据表。
  */
 export function OverviewChart<M extends string>({
   title,
+  motion,
   points,
   series,
   ring = false,
@@ -51,9 +53,12 @@ export function OverviewChart<M extends string>({
   stacked = false,
   ringSurface = '#ffffff',
   onDrill,
+  onSettled,
 }: {
   /** 图表的可访问名称。 */
   title: string;
+  /** 当前看板的播放节奏和同日读数组。 */
+  motion?: OverviewMotion;
   /** 趋势点或环图对应的全期统计。 */
   points: DashboardPoint<M>[];
   /** 保持顺序的指标图例。 */
@@ -70,14 +75,28 @@ export function OverviewChart<M extends string>({
   ringSurface?: string;
   /** 从选中的指标和时间点打开原回执。 */
   onDrill?: (measure: M, point: DashboardPoint<M>) => void;
+  /** 绘制结束后强调面板已有读数。 */
+  onSettled?: () => void;
 }) {
+  const reader = useId();
   const host = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
+  const stopDrawing = useRef<(() => void) | undefined>(undefined);
   const [active, setActive] = useState<number | null>(null);
   const distribution = ring || dots || rank;
+  const readingsGroup = motion?.readings;
+  const drillEnabled = Boolean(onDrill);
+  const hasData = points.some((point) =>
+    series.some(({ measure }) => {
+      // 真实零值趋势可以绘制，全零环图沿用现有空环语义。
+      const value = point[measure];
+      return typeof value === 'number' && Number.isFinite(value) && (!ring || value > 0);
+    }),
+  );
   const width = distribution ? series.length : points.length;
   const position = active === null ? null : Math.min(active, width - 1);
-  const options = useMemo<Options>(() => {
+  const options = useMemo<OverviewOptions>(() => {
     // 环形分布使用全期互斥分类，直接对应图例和统计明细。
     if (ring) {
       return {
@@ -270,7 +289,7 @@ export function OverviewChart<M extends string>({
           connectNulls: false,
           step: item.step ? 'end' : undefined,
           symbol: 'circle',
-          showSymbol: Boolean(onDrill) || decimalSeries || sparse,
+          showSymbol: drillEnabled || decimalSeries || sparse,
           symbolSize: (_value, { dataIndex }) => {
             // 连续零值无需逐点标记，单日和耗时仍可识别。
             return decimalSeries || points.length === 1 || (values[dataIndex] ?? 0) > 0 ? 6 : 0;
@@ -281,15 +300,25 @@ export function OverviewChart<M extends string>({
         };
       }),
     };
-  }, [points, ring, dots, rank, stacked, ringSurface, series, onDrill]);
+  }, [points, ring, dots, rank, stacked, ringSurface, series, drillEnabled]);
 
   useEffect(() => {
     // 容器宽度随侧栏和工作区变化，图表随容器重排。
-    if (!host.current) return;
-    const instance = init(host.current, null, { renderer: 'svg' });
+    const element = host.current;
+    if (!element) return;
+    const instance = init(element, null, { renderer: 'svg' });
     chart.current = instance;
-    const observer = new ResizeObserver(() => instance.resize());
-    observer.observe(host.current);
+    let previousWidth = element.clientWidth;
+    let previousHeight = element.clientHeight;
+    const observer = new ResizeObserver(() => {
+      // 初次观察并非尺寸变化，实际改变后结束旧坐标中的动效。
+      if (element.clientWidth === previousWidth && element.clientHeight === previousHeight) return;
+      previousWidth = element.clientWidth;
+      previousHeight = element.clientHeight;
+      stopDrawing.current?.();
+      instance.resize();
+    });
+    observer.observe(element);
     return () => {
       // 路由离开后释放图表以及观察者。
       observer.disconnect();
@@ -299,9 +328,95 @@ export function OverviewChart<M extends string>({
   }, []);
 
   useEffect(() => {
-    // 后台统计刷新时用完整选项替换数据，保留组件与键盘入口。
-    chart.current?.setOption(options, { notMerge: true });
-  }, [options]);
+    const instance = chart.current;
+    const element = host.current;
+    if (!instance || !element) return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    let sweep: Animation | undefined;
+    let timer: number | undefined;
+
+    /** 结束当前图的短时动效，坐标轴及键盘入口仍在原处。 */
+    function clearDrawing() {
+      sweep?.cancel();
+      window.clearTimeout(timer);
+      stopDrawing.current = undefined;
+      if (element) delete element.dataset.overviewDrawing;
+    }
+
+    /** 偏好或工作区尺寸改变时，直接交付当前统计结果。 */
+    function finishImmediately() {
+      clearDrawing();
+      instance?.clear();
+      instance?.setOption(options, { notMerge: true });
+    }
+
+    const frame = requestAnimationFrame(() => {
+      // 进入页面、切换范围和手动刷新只预约一次；无样本和静默回读直接渲染。
+      const delay = hasData ? motion?.takeDelay(title) : undefined;
+      if (delay === undefined || reduce.matches) {
+        instance.setOption(options, { notMerge: true });
+        if (!distribution && readingsGroup?.selected()) {
+          // 后台回读时仍可对照同一日期。
+          showDate(instance, points, readingsGroup.selected());
+        }
+        return;
+      }
+      const playback = drawingOptions(options, delay, width, !distribution);
+      // 同步重建系列可重播初次绘制，画布尺寸和外层控件不变。
+      instance.clear();
+      instance.setOption(playback.options, { notMerge: true });
+      element.dataset.overviewDrawing = 'true';
+      stopDrawing.current = finishImmediately;
+      if (!distribution) {
+        // 趋势指示线与折线、时间柱共用起止时刻。
+        sweep = sweepAxis(
+          instance,
+          marker.current,
+          points.length,
+          stacked ? 28 : 14,
+          playback.duration,
+          delay,
+        );
+      }
+      timer = window.setTimeout(() => {
+        clearDrawing();
+        if (!reduce.matches) onSettled?.();
+      }, delay + playback.duration);
+    });
+
+    /** 系统中途开启减少动态效果，立即完成当前绘制。 */
+    function changeMotion() {
+      if (reduce.matches) stopDrawing.current?.();
+    }
+
+    reduce.addEventListener('change', changeMotion);
+    return () => {
+      // 切换范围或卸载时取消旧动画，避免迟到效果覆盖真实新结果。
+      cancelAnimationFrame(frame);
+      reduce.removeEventListener('change', changeMotion);
+      clearDrawing();
+    };
+  }, [
+    options,
+    motion,
+    title,
+    width,
+    distribution,
+    hasData,
+    onSettled,
+    points,
+    readingsGroup,
+    stacked,
+  ]);
+
+  useEffect(() => {
+    // 分类环图、点图和排行没有日期轴，保留各自的读数逻辑。
+    if (distribution || !readingsGroup) return;
+    return readingsGroup.subscribe(reader, (range) => {
+      const instance = chart.current;
+      if (instance) showDate(instance, points, range);
+    });
+  }, [distribution, points, reader, readingsGroup]);
 
   useEffect(() => {
     // 明细只针对有记录的图点。取消订阅时保留其他图表事件。
@@ -349,6 +464,9 @@ export function OverviewChart<M extends string>({
       // 分类图键盘读数时同时高亮当前类别。
       chart.current?.dispatchAction({ type: 'downplay', seriesIndex: 0 });
       chart.current?.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: next });
+    } else {
+      // 键盘读取的真实区间与鼠标使用同一联动。
+      readingsGroup?.select(reader, points[next]);
     }
     chart.current?.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: next });
   }
@@ -358,6 +476,7 @@ export function OverviewChart<M extends string>({
    */
   function clearPoint() {
     setActive(null);
+    readingsGroup?.clear(reader);
     chart.current?.dispatchAction({ type: 'hideTip' });
     if (distribution) {
       // 分类图退出辅助读数后恢复常态。
@@ -366,6 +485,25 @@ export function OverviewChart<M extends string>({
       // 趋势图的轴线提示独立于提示框，离开读数时一并关闭。
       chart.current?.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' });
     }
+  }
+
+  /** 从实际绘图区读取日期，移到轴外时收起其他图的同日提示。 */
+  function followPointer(event: PointerEvent<HTMLDivElement>) {
+    const instance = chart.current;
+    const element = host.current;
+    if (distribution || !readingsGroup || !instance || !element || event.pointerType === 'touch')
+      return;
+    const rect = element.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    if (!instance.containPixel({ gridIndex: 0 }, [x, y])) {
+      // 移到坐标标签或留白时停止跨图读数。
+      readingsGroup.clear(reader);
+      return;
+    }
+    const index = instance.convertFromPixel({ xAxisIndex: 0 }, x);
+    const range = points[Math.round(index)];
+    if (range) readingsGroup.select(reader, range);
   }
 
   const point = position === null ? null : points[distribution ? 0 : position];
@@ -378,9 +516,13 @@ export function OverviewChart<M extends string>({
       tabIndex={0}
       onKeyDown={readPoint}
       onBlur={clearPoint}
+      onPointerMove={followPointer}
+      onPointerLeave={() => readingsGroup?.clear(reader)}
     >
       {/* 图形内容的可访问数值由下方播报与数据表提供。 */}
       <div className="overview-chart-host" aria-hidden="true" ref={host} />
+      {/* 时间指示线跟随当前图的实际坐标，鼠标和键盘仍由原入口接收。 */}
+      {!distribution && <div className="overview-sweep" aria-hidden="true" ref={marker} />}
       <span className="sr-only" aria-live="polite">
         {point &&
           [

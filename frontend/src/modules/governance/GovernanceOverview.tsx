@@ -85,6 +85,7 @@ export function GovernanceOverview() {
         <div className="overview-grid">
           {/* 高主图在左，进度与待核对在右。 */}
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="表字段确认趋势"
             unit="项"
             layout="hero"
@@ -101,6 +102,7 @@ export function GovernanceOverview() {
             }
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="期末治理进度"
             unit="个"
             layout="ring"
@@ -111,6 +113,7 @@ export function GovernanceOverview() {
             onDrill={onDrill}
           />
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="变更后待核对"
             unit="项"
             layout="pending"
@@ -122,6 +125,7 @@ export function GovernanceOverview() {
           />
           {/* 下方通栏承接关联和指标的独立审核。 */}
           <OverviewPanel<Measure>
+            motion={view.motion}
             title="关联与指标审核"
             unit="项"
             layout="relations"

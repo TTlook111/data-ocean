@@ -47,7 +47,7 @@ export function OverviewToolbar<
   /** 在报表重新读取时由页面保持日历是否打开。 */
   datePicker?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const { data, report, range, period, today, apply, chooseSource } = view;
+  const { data, report, refresh, range, period, today, apply, chooseSource } = view;
   const [refreshing, setRefreshing] = useState(false);
 
   /**
@@ -57,7 +57,7 @@ export function OverviewToolbar<
     setRefreshing(true);
     try {
       // 已有读请求时沿用该请求，避免重复打断。
-      await report.refetch({ cancelRefetch: false });
+      await refresh();
     } finally {
       // 读完后恢复刷新入口。
       setRefreshing(false);

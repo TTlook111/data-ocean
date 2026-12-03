@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, ApiError, queryString } from '../../shared/api';
 import { useSession } from '../../shared/session';
+import { useOverviewMotion } from './overviewMotion';
 import type { DashboardRange, DashboardReport, OverviewReport } from './types';
 
 // 下钻条件与主图时间范围独立，关闭详情只删除这些条件。
@@ -33,6 +35,14 @@ export function useOverview<
     params.get('fromDate') ?? today.subtract(period === '7' ? 6 : 29, 'day').format('YYYY-MM-DD');
   const toDate = params.get('toDate') ?? today.format('YYYY-MM-DD');
   const range = { sourceId, fromDate, toDate };
+  const scope = queryString(range);
+  const visibleScope = useRef(scope);
+  const [refreshed, setRefreshed] = useState<{ scope: string; sequence: number }>();
+  const motion = useOverviewMotion(scope, refreshed?.scope === scope ? refreshed.sequence : 0);
+  useLayoutEffect(() => {
+    // 切换统计范围后，只允许当前范围的手动刷新回包触发重播。
+    visibleScope.current = scope;
+  }, [scope]);
   // 下钻期间沿用原统计截止时刻，关闭后恢复最新统计。
   const query = queryString({ ...range, asOf: params.get('asOf') });
   const report = useQuery({
@@ -48,6 +58,15 @@ export function useOverview<
   // 所选源不存在或已不可见共用 404，不能据此断言账号被拒绝访问看板。
   const sourceUnavailable =
     report.error instanceof ApiError && report.error.code === 404001 && Boolean(sourceId);
+
+  /** 真实统计回包后重播当前范围，即使数据和上次相同。 */
+  async function refresh() {
+    const result = await report.refetch({ cancelRefetch: false });
+    if (result.isSuccess && visibleScope.current === scope) {
+      // 旧范围的迟到刷新不会驱动新范围的图表。
+      setRefreshed((previous) => ({ scope, sequence: (previous?.sequence ?? 0) + 1 }));
+    }
+  }
 
   /**
    * 应用来源或时间条件，同时退出原有下钻。
@@ -103,6 +122,8 @@ export function useOverview<
   return {
     data,
     report,
+    refresh,
+    motion,
     range,
     period,
     today,
