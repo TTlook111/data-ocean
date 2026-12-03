@@ -1,12 +1,11 @@
 import { ExportOutlined } from '@ant-design/icons';
-import { Button, Empty } from 'antd';
 import { Link } from 'react-router';
 import { queryString } from '../../shared/api';
-import { ReadAccessDenied, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { OverviewToolbar } from '../overview/OverviewControls';
 import { useOverview } from '../overview/useOverview';
 import { OverviewPanel } from '../overview/OverviewPanel';
+import { OverviewState } from '../overview/OverviewState';
 import type { DashboardRange, DashboardSeries } from '../overview/types';
 import { SourceOverviewDrawer } from './SourceOverviewDrawer';
 import './source-overview.css';
@@ -87,7 +86,7 @@ const allSeries = [...collection, ...outcomes, ...duration, ...pending];
 export function SourceOverview() {
   const session = useSession();
   const view = useOverview<SourcePoint>('/datasources/overview');
-  const { data, report, range, params, sourceDenied } = view;
+  const { data, range, params } = view;
   const canDrill = allowed(session, 'collections.view');
   const drill = canDrill
     ? allSeries.find((item) => item.measure === params.get('metric'))
@@ -99,78 +98,68 @@ export function SourceOverview() {
     <div className="overview-page sources-overview">
       {/* 顶栏沿用原型中分开的来源与期间区。 */}
       <OverviewToolbar view={view} refreshLabel="刷新接入统计" />
-      {sourceDenied ? (
-        <ReadAccessDenied title="当前数据源无法查看">
-          <Button onClick={() => view.chooseSource('')}>查看全部数据源</Button>
-        </ReadAccessDenied>
-      ) : (
-        <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
-          {data &&
-            (data.total ? (
-              <div className="overview-grid">
-                {/* 上排左侧任务趋势与右侧终态分布。 */}
-                <OverviewPanel<SourceMeasure>
-                  title="采集运行趋势"
-                  unit="次"
-                  layout="hero"
-                  points={data.points}
-                  total={data.total}
-                  series={collection}
-                  onDrill={onDrill}
-                  footer={
-                    canDrill && (
-                      <Link to={'/collections' + sourceSearch}>
-                        采集记录 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-                <OverviewPanel<SourceMeasure>
-                  title="采集结果分布"
-                  unit="次"
-                  layout="ring"
-                  ringLabel="次已结束采集"
-                  points={data.points}
-                  total={data.total}
-                  series={outcomes}
-                  onDrill={onDrill}
-                />
-                {/* 下排左侧成功耗时与右侧事实待核实存量。 */}
-                <OverviewPanel<SourceMeasure>
-                  title="采集耗时"
-                  unit="秒"
-                  layout="duration"
-                  emptyText="所选期间暂无成功采集耗时样本"
-                  points={data.points}
-                  total={data.total}
-                  series={duration}
-                  onDrill={onDrill}
-                />
-                <OverviewPanel<SourceMeasure>
-                  title="待核实变化"
-                  unit="项"
-                  layout="pending"
-                  note="每个区间取期末仍待事实核实的结构变化"
-                  points={data.points}
-                  total={data.total}
-                  series={pending}
-                  onDrill={onDrill}
-                  footer={
-                    allowed(session, 'catalog.view') && (
-                      <Link to={'/catalog' + sourceSearch}>
-                        元数据目录 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-              </div>
-            ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可统计的数据源" />
-            ))}
-        </ReadState>
+      <OverviewState view={view} />
+      {data?.total && (
+        <div className="overview-grid">
+          {/* 上排左侧任务趋势与右侧终态分布。 */}
+          <OverviewPanel<SourceMeasure>
+            title="采集运行趋势"
+            unit="次"
+            layout="hero"
+            points={data.points}
+            total={data.total}
+            series={collection}
+            onDrill={onDrill}
+            footer={
+              canDrill && (
+                <Link to={'/collections' + sourceSearch}>
+                  采集记录 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          <OverviewPanel<SourceMeasure>
+            title="采集结果分布"
+            unit="次"
+            layout="ring"
+            ringLabel="次已结束采集"
+            points={data.points}
+            total={data.total}
+            series={outcomes}
+            onDrill={onDrill}
+          />
+          {/* 下排左侧成功耗时与右侧事实待核实存量。 */}
+          <OverviewPanel<SourceMeasure>
+            title="采集耗时"
+            unit="秒"
+            layout="duration"
+            emptyText="所选期间暂无成功采集耗时样本"
+            points={data.points}
+            total={data.total}
+            series={duration}
+            onDrill={onDrill}
+          />
+          <OverviewPanel<SourceMeasure>
+            title="待核实变化"
+            unit="项"
+            layout="pending"
+            note="每个区间取期末仍待事实核实的结构变化"
+            points={data.points}
+            total={data.total}
+            series={pending}
+            onDrill={onDrill}
+            footer={
+              allowed(session, 'catalog.view') && (
+                <Link to={'/catalog' + sourceSearch}>
+                  元数据目录 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+        </div>
       )}
       {/* 明细只在当前身份获准时打开，截止时刻随原数值固定。 */}
-      {drill && data && (
+      {drill && data?.total && (
         <SourceOverviewDrawer
           metric={sourceOverviewMetrics[drill.measure]}
           title={drill.label}

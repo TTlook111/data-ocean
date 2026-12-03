@@ -101,6 +101,12 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   // 确实存在的页面仍按原功能权限限制访问。
   await act(() => router.navigate('/iam/users'));
   expect(await screen.findByText('当前无权查看此页面')).toBeInTheDocument();
+  // 统计权限缺失时直接给出看板拒绝态，不挂载图表或请求其数据。
+  await act(() => router.navigate('/feedback-dashboard'));
+  expect(await screen.findByRole('heading', { name: '当前无权查看此看板' })).toBeVisible();
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/feedback/overview'))).toBe(
+    false,
+  );
 });
 
 /** 登录完成后以问数为落点，权限只限制实际操作。 */
