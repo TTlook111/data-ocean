@@ -745,9 +745,6 @@ export function Application() {
                 : []),
             ]}
           />
-          <Button type="text" className="workbench-link" onClick={() => navigate('/query')}>
-            问数工作台
-          </Button>
           <ActionMenuButton
             placement="bottomRight"
             type="text"
@@ -755,6 +752,7 @@ export function Application() {
             label={`${session.displayName}，${account.data?.primaryDepartment?.name ?? ''}，用户菜单`}
             menu={{
               items: [
+                { key: 'workbench', label: '问数工作台' },
                 { key: 'account', label: '账号信息' },
                 {
                   key: 'logout',
@@ -764,7 +762,8 @@ export function Application() {
               ],
               onClick: ({ key }) => {
                 if (key === 'logout') void logout();
-                else navigate('/account');
+                else if (key === 'workbench') navigate('/query');
+                else if (key === 'account') navigate('/account');
               },
             }}
           >
