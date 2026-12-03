@@ -24,6 +24,15 @@ function statusInScope(scope: string, status: string) {
   return scope !== 'OWNED' || !closedStatuses.has(status);
 }
 
+/**
+ * 入口只打开事项详情，状态决定回看进度、结果或合并记录的用词。
+ */
+function detailActionLabel(status: Issue['status']) {
+  if (status === 'MERGED') return '查看合并';
+  if (closedStatuses.has(status)) return '查看结果';
+  return status === 'PENDING_SUPPLEMENT' ? '查看进度' : '查看详情';
+}
+
 /** 常用条件与收起的条件统一保存在队列地址中。 */
 type Criteria = {
   keyword?: string;
@@ -207,7 +216,7 @@ export function FeedbackQueue() {
         filtered={Boolean(issueId || Object.values(filters).some(Boolean))}
         onReset={reset}
         emptyDescription={scope === 'MINE' ? '暂无待办事项' : '暂无入队事项'}
-        scroll={{ x: 1104 }}
+        scroll={{ x: 1160 }}
         columns={[
           {
             title: '问题 / 编号',
@@ -246,22 +255,28 @@ export function FeedbackQueue() {
             render: (value: string | null) => value ?? '待分派',
           },
           {
-            title: '下一步 / 最近更新',
-            key: 'next',
-            width: 160,
+            title: '时间',
+            key: 'time',
+            width: 192,
             render: (_, row) => (
-              <div className="feedback-table-value">
-                <span className="feedback-table-primary">{row.nextAction ?? '查看进度'}</span>
-                <small>{displayTime(row.updatedAt)}</small>
+              <div className="feedback-table-value feedback-date-cell">
+                {/* 最近更新用于快速定位近期事项，提出时间仍按上海业务时区展示。 */}
+                <span>更新 {displayTime(row.updatedAt)}</span>
+                <small>提出 {displayTime(row.createdAt)}</small>
               </div>
             ),
           },
           {
-            title: '提出时间',
-            dataIndex: 'createdAt',
-            width: 136,
-            className: 'feedback-date-cell',
-            render: displayTime,
+            title: '下一步',
+            key: 'next',
+            width: 160,
+            ellipsis: true,
+            render: (_, row) => {
+              // 无下一步或下一步已由入口表达时用空值占位。
+              return row.nextAction && row.nextAction !== detailActionLabel(row.status)
+                ? row.nextAction
+                : '—';
+            },
           },
           {
             title: '操作',
@@ -269,20 +284,20 @@ export function FeedbackQueue() {
             width: 104,
             fixed: 'right',
             className: 'record-actions-cell',
-            render: (_, row) => (
-              <Button
-                id={'feedback-issue-' + row.id}
-                type="link"
-                aria-label={'查看事项 #' + row.id}
-                onClick={() => openIssue(row)}
-              >
-                {row.status === 'MERGED'
-                  ? '查看合并'
-                  : closedStatuses.has(row.status)
-                    ? '查看结果'
-                    : '进入办理'}
-              </Button>
-            ),
+            render: (_, row) => {
+              // 保留事项编号与行焦点标识，办理资格由详情核验。
+              const actionLabel = detailActionLabel(row.status);
+              return (
+                <Button
+                  id={'feedback-issue-' + row.id}
+                  type="link"
+                  aria-label={`${actionLabel}，事项 #${row.id}`}
+                  onClick={() => openIssue(row)}
+                >
+                  {actionLabel}
+                </Button>
+              );
+            },
           },
         ]}
         pagination={{

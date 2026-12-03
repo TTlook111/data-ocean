@@ -120,7 +120,7 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
     return page([issue], Number(params.get('pageNum') ?? 1), 22);
   });
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看事项 #21' });
+  await screen.findByRole('button', { name: '查看详情，事项 #21' });
   // 先选择范围，随后才读到筛选和表格，三者共用同一队列面板。
   const queue = screen.getByRole('region', { name: '问题队列与处理' });
   const scope = within(queue).getByRole('tab', { name: '全部事项', selected: true });
@@ -146,11 +146,49 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
       '/feedback/issues?sourceId=17&scope=MINE&pageNum=2&pageSize=10',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toHaveFocus();
   fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
   expect(router.state.location.search).toContain('pageNum=2');
-  await waitFor(() => expect(screen.getByRole('button', { name: '查看事项 #21' })).toHaveFocus());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: '查看详情，事项 #21' })).toHaveFocus(),
+  );
+});
+
+/**
+ * 两个时间共用一列，下一步和操作分别显示在相邻列。
+ */
+it('在队列同行展示时间、下一步与对应入口', async () => {
+  vi.mocked(api).mockResolvedValue(
+    page([
+      {
+        ...issue,
+        createdAt: '2026-11-21T11:00:00Z',
+        nextAction: '分派负责人',
+      },
+      { ...issue, id: '22', status: 'PENDING_SUPPLEMENT', nextAction: '等待用户补充' },
+      { ...issue, id: '23', status: 'RESOLVED', nextAction: '查看结果' },
+      { ...issue, id: '24', status: 'MERGED', nextAction: '查看主事项' },
+    ]),
+  );
+  mount();
+  const action = await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  const actionCell = action.closest('td')!;
+  const nextCell = actionCell.previousElementSibling!;
+  const timeCell = nextCell.previousElementSibling!;
+  expect(timeCell).toHaveTextContent('更新 2026-11-22 18:00');
+  expect(timeCell).toHaveTextContent('提出 2026-11-21 19:00');
+  expect(nextCell).toHaveTextContent(/^分派负责人$/);
+  expect(actionCell).toHaveTextContent(/^查看详情$/);
+  const waiting = screen.getByRole('button', { name: '查看进度，事项 #22' });
+  const waitingNext = waiting.closest('td')?.previousElementSibling;
+  expect(waitingNext).toHaveTextContent(/^等待用户补充$/);
+  expect(waitingNext?.previousElementSibling).toHaveTextContent('提出 —');
+  const resolved = screen.getByRole('button', { name: '查看结果，事项 #23' });
+  expect(resolved.closest('td')).toHaveTextContent(/^查看结果$/);
+  expect(resolved.closest('td')?.previousElementSibling).toHaveTextContent(/^—$/);
+  const merged = screen.getByRole('button', { name: '查看合并，事项 #24' });
+  expect(merged.closest('td')?.previousElementSibling).toHaveTextContent(/^查看主事项$/);
 });
 
 /** 返回时事项已移出筛选范围则回查询输入，已用条件可以整体清空。 */
@@ -320,7 +358,7 @@ it('完成详情中的核查并反映新记录', async () => {
     return { targetId: '21', version: 3 } as T;
   });
   mount('/feedback');
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByText('技术问题')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重新分派' }));
   expect(await screen.findByRole('dialog', { name: '重新分派' })).toBeInTheDocument();
@@ -463,7 +501,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
         : page([gap]),
   );
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看事项 #21' });
+  await screen.findByRole('button', { name: '查看详情，事项 #21' });
   fireEvent.click(screen.getByRole('button', { name: '更多筛选' }));
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: '事项来源' }));
   fireEvent.click(await screen.findByRole('option', { name: '问数知识缺口' }));
@@ -473,7 +511,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
   );
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
   await waitFor(() => expect(router.state.location.search).toContain('origin=QUERY_KNOWLEDGE_GAP'));
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByText('业务知识')).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
   expect(screen.getByText('数据源暂无生效知识')).toBeVisible();
