@@ -26,7 +26,7 @@
   padding: 16px 24px;
 }
 
-/* 队列表格的摘要和下一步按同一正文与元信息节奏排列。 */
+/* 队列表格默认保留两行内容的阅读空间。 */
 .feedback-records .ant-table-tbody > tr[data-row-key] {
   height: 64px;
 }
@@ -47,8 +47,9 @@
   white-space: nowrap;
 }
 
-/* 缩窄窗口时日期留在单行，由表格保留横向视口。 */
+/* 更新、提出时间各占一行，缩窄时由表格保留横向视口。 */
 .feedback-date-cell {
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
