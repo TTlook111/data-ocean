@@ -13,8 +13,8 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Empty, Input, Select, Spin, type RefSelectProps } from 'antd';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { api, ApiError, queryString } from '../../shared/api';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
@@ -25,7 +25,7 @@ import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
-import { HistoricalQueryTurn, QueryTurn, queryTurnOptions } from './QueryTurn';
+import { HistoricalQueryTurn, QueryProgress, QueryTurn, queryTurnOptions } from './QueryTurn';
 import { subscribeQueryProgress } from './workbenchStream';
 import { refreshWorkbench, type ReadWindow } from './workbenchRefresh';
 import type { Conversation, Explanation, Turn } from './types';
@@ -72,6 +72,22 @@ type QueryMessage = {
    * 用于提供对应处理动作的业务码。
    */
   code?: number;
+};
+
+/**
+ * 当前提交的界面反馈，从原输入轮次跟随受理回执到新轮次。
+ */
+type QuerySubmission = {
+  /** 发送动作发起时的来源与轮次。 */
+  context: string;
+  /** 送出的本地问题，供真实轮次首次读出前展示。 */
+  question: string;
+  /** 缺项补充留在当前轮次，新问题在对话末尾预览。 */
+  clarification: boolean;
+  /** 受理回执中的目标轮次。路由切换前同时保留发起位置。 */
+  acceptedContext?: string;
+  /** 目标轮次已可见时，浏览器回退不再显示发起位置的临时问题。 */
+  entered?: boolean;
 };
 
 /**
@@ -166,13 +182,14 @@ export function QueryWorkbench({
   loggingOut: boolean;
 }) {
   const [params, setParams] = useSearchParams();
+  const navigationType = useNavigationType();
   const cache = useQueryClient();
   const [input, setInput] = useState({ context: '', text: '' });
   const [search, setSearch] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [showNotices, setShowNotices] = useState(false);
   const [sending, setSending] = useState(false);
-  const [pendingQuestion, setPendingQuestion] = useState('');
+  const [submission, setSubmission] = useState<QuerySubmission>();
   const [message, setMessage] = useState<QueryMessage>();
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [historyWindow, setHistoryWindow] = useState({ context: '', before: 0, after: 0 });
@@ -184,6 +201,8 @@ export function QueryWorkbench({
   const transcriptRef = useRef<HTMLElement>(null);
   const earlierHistoryRef = useRef<HTMLDivElement>(null);
   const currentTurnRef = useRef<HTMLDivElement>(null);
+  const pendingTurnRef = useRef<HTMLDivElement>(null);
+  const animatedResult = useRef<string>(undefined);
   const readWindow = useRef<ReadWindow | null>(null);
   const [connectedStream, setConnectedStream] = useState<string | null>(null);
   const mayView = session.permissionCodes.includes('query.view');
@@ -274,6 +293,49 @@ export function QueryWorkbench({
   const streamEligible = sourceAvailable && !detail.isError && (isActive || explaining(row));
   const streamRevision = row?.explanation?.revision ?? 1;
   const waiting = row?.state === 'WAITING';
+  // 收到回执后保留原问题，等目标地址可见再切换等待文案。
+  const acceptedSubmission = navigationType !== 'POP' && submission?.acceptedContext === context;
+  if (submission && acceptedSubmission && !submission.entered) {
+    // 与路由首次显示同步交接，旧地址再次出现时不恢复提交预览。
+    setSubmission({ ...submission, entered: true });
+  }
+  const currentSubmission =
+    sourceAvailable &&
+    submission &&
+    (acceptedSubmission || (!submission.entered && submission.context === context))
+      ? submission
+      : undefined;
+  const pendingQuestion =
+    currentSubmission &&
+    !currentSubmission.clarification &&
+    (!acceptedSubmission || (!row && detail.isPending))
+      ? currentSubmission.question
+      : undefined;
+  const previewingQuestion = Boolean(pendingQuestion);
+  const pendingProgress = acceptedSubmission ? '正在读取查询进度' : '正在发送';
+  const submittedContext =
+    currentSubmission && acceptedSubmission && row?.id === id ? context : undefined;
+
+  /**
+   * 只标记本次发送后首次读到的结果，后续说明和重新核权沿用现有正文。
+   */
+  const enterResult = useCallback(
+    (result: HTMLDivElement | null) => {
+      if (!result || !submittedContext || animatedResult.current === submittedContext) return;
+      // 记录已出现的轮次，避免结果重新挂载时重放。
+      animatedResult.current = submittedContext;
+      result.dataset.resultEntry = '';
+    },
+    [submittedContext],
+  );
+
+  useLayoutEffect(() => {
+    // 长对话中仅在提交预览首次出现时把它带入视野，阶段变化沿用当前阅读位置。
+    if (previewingQuestion) {
+      pendingTurnRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [previewingQuestion]);
+
   // 模型重新分配只改变提交新问题的资格，澄清仍按原轮的账号、来源和固定模型校验。
   const canSubmit =
     canAskSource ||
@@ -350,10 +412,15 @@ export function QueryWorkbench({
   /**
    * 切换源或轮次，保留独立 URL 以便刷新回看。
    */
-  function open(nextSource: string, request?: string) {
-    visibleContext.current = `${nextSource}/${request ?? ''}`;
+  function open(
+    nextSource: string,
+    request?: string,
+    accepted?: Pick<QuerySubmission, 'context' | 'question' | 'clarification'>,
+  ) {
+    const nextContext = `${nextSource}/${request ?? ''}`;
+    visibleContext.current = nextContext;
     setMessage(undefined);
-    setPendingQuestion('');
+    setSubmission(accepted && { ...accepted, acceptedContext: nextContext });
     setParams(queryString({ source: nextSource, request }));
   }
 
@@ -378,25 +445,26 @@ export function QueryWorkbench({
     const question = forceNew ? row?.question : draft.trim();
     if (!question || !(forceNew ? canAskSource : canSubmit) || !contextReady || sending || isActive)
       return;
-    const body =
-      waiting && !forceNew
-        ? { answer: question }
-        : {
-            sourceId: source,
-            question,
-            previousId: row?.id,
-            conversationId,
-            inheritContext: !forceNew,
-          };
-    const path =
-      waiting && !forceNew ? '/query/requests/' + id + '/clarifications' : '/query/requests';
+    const clarification = waiting && !forceNew;
+    const body = clarification
+      ? { answer: question }
+      : {
+          sourceId: source,
+          question,
+          previousId: row?.id,
+          conversationId,
+          inheritContext: !forceNew,
+        };
+    const path = clarification ? '/query/requests/' + id + '/clarifications' : '/query/requests';
     const signature = path + JSON.stringify(body);
     if (pending.current?.signature !== signature) {
       pending.current = { signature, key: crypto.randomUUID() };
     }
     setMessage(undefined);
     setSending(true);
-    setPendingQuestion(waiting && !forceNew ? '' : question);
+    const localSubmission = { context, question, clarification };
+    setSubmission(localSubmission);
+    let followedReceipt = false;
     try {
       const accepted = await api<{ id: string }>(path, {
         method: 'POST',
@@ -407,7 +475,8 @@ export function QueryWorkbench({
       // 已提交仍要刷新列表，只有发送方仍在原轮次时才跟随回执。
       if (visibleContext.current === context) {
         setInput({ context: '', text: '' });
-        open(source, accepted.id);
+        open(source, accepted.id, localSubmission);
+        followedReceipt = true;
       }
       await cache.invalidateQueries({ queryKey: ['workbench-history', source] });
       await cache.invalidateQueries({ queryKey: ['workbench-turns', conversationId] });
@@ -419,7 +488,10 @@ export function QueryWorkbench({
       }
     } finally {
       setSending(false);
-      setPendingQuestion('');
+      // 提交失败或回包时已离开当前轮次，只撤下尚未跟随回执的本地预览。
+      if (!followedReceipt) {
+        setSubmission((current) => (current === localSubmission ? undefined : current));
+      }
     }
   }
 
@@ -750,7 +822,8 @@ export function QueryWorkbench({
         >
           <div className={styles.thread}>
             {/* 首次读取时在正文可用空间内提示，侧栏与输入区继续由原布局承接。 */}
-            {((mayView && access.isPending) || (sourceAvailable && id && detail.isPending)) && (
+            {((mayView && access.isPending) ||
+              (sourceAvailable && id && detail.isPending && !pendingQuestion)) && (
               <div className={styles.threadLoading} role="status">
                 <div className={styles.threadLoadingIcon} aria-hidden="true">
                   <Spin size="medium" />
@@ -802,8 +875,13 @@ export function QueryWorkbench({
                 </Empty>
               </div>
             )}
-            {sourceAvailable && !id && !pendingQuestion && (
-              <div className={styles.welcomePrompt}>
+            {/* 首问提交时在原地淡出欢迎内容，同时显示实际送出的原问题。 */}
+            {sourceAvailable && !id && (
+              <div
+                className={`${styles.welcomePrompt} ${styles.askWelcome}`}
+                data-sending={previewingQuestion || undefined}
+                aria-hidden={previewingQuestion || undefined}
+              >
                 <span className={styles.welcomeIcon} aria-hidden>
                   <DatabaseOutlined />
                 </span>
@@ -839,6 +917,13 @@ export function QueryWorkbench({
                 <QueryTurn
                   key={row.id}
                   row={row}
+                  animateProgress={Boolean(currentSubmission)}
+                  pendingStatus={
+                    waiting && currentSubmission?.clarification && sending
+                      ? pendingProgress
+                      : undefined
+                  }
+                  onResultEntry={enterResult}
                   onDownload={() => void exportAnswer(row.id)}
                   onDownloadChart={() => void exportAnswer(row.id, true)}
                   onRequery={canAskSource && !waiting ? () => void send(true) : undefined}
@@ -846,9 +931,6 @@ export function QueryWorkbench({
                   onStopExplanation={mayAsk ? () => void stop() : undefined}
                 />
               </div>
-            )}
-            {sourceAvailable && !row && pendingQuestion && (
-              <p className={styles.question}>{pendingQuestion}</p>
             )}
             {row && renderHistory(laterTurns)}
             {row && following.length > laterTurns.length && (
@@ -859,6 +941,18 @@ export function QueryWorkbench({
               >
                 查看更多后续问答
               </Button>
+            )}
+            {/* 发送、受理后首读及真实轮次之间共用问题和进度的左右轴。 */}
+            {pendingQuestion && (
+              <div
+                ref={pendingTurnRef}
+                className={styles.turn}
+                role="group"
+                aria-label="正在提交的问数"
+              >
+                <p className={`${styles.question} ${styles.questionEntry}`}>{pendingQuestion}</p>
+                <QueryProgress animate>{pendingProgress}</QueryProgress>
+              </div>
             )}
             {sourceAvailable && (detail.isError || detail.data === null) && (
               <Alert
