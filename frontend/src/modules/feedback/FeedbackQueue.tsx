@@ -85,10 +85,29 @@ export function FeedbackQueue() {
   }
 
   return (
-    <>
+    <section className="panel records-panel feedback-records" aria-label="问题队列与处理">
+      {/* 分组同时影响实际查询和分页，切换后从第一页读起。 */}
+      <Tabs
+        className="feedback-queue-tabs"
+        size="small"
+        tabBarGutter={40}
+        activeKey={scope}
+        onChange={(value) => {
+          // 切换分组时清除在目标分组不可出现的已应用状态。
+          const status =
+            filters.status && statusInScope(value, filters.status) ? filters.status : undefined;
+          setParams(queryString({ issueId, ...filters, status, pageSize, scope: value }));
+        }}
+        items={[
+          { key: 'MINE', label: '待我处理' },
+          { key: 'OWNED', label: '我负责的' },
+          { key: 'ALL', label: '全部事项' },
+          { key: 'CLOSED', label: '结案回看' },
+        ]}
+      />
       {/* 已应用条件留在地址中，列表刷新与返回不会改变查询。 */}
       <section
-        className="panel query-panel compact-query registry-query-panel"
+        className="query-panel compact-query registry-query-panel feedback-queue-filters"
         aria-label="查询问题事项"
       >
         <Form<Criteria>
@@ -179,132 +198,111 @@ export function FeedbackQueue() {
         </Form>
       </section>
       {/* 台账已关联的事项才在后台出现，查询失败交给共用状态处理。 */}
-      <section className="panel records-panel feedback-records" aria-label="问题队列与处理">
-        {/* 分组同时影响实际查询和分页，切换后从第一页读起。 */}
-        <Tabs
-          className="feedback-queue-tabs"
-          size="small"
-          tabBarGutter={40}
-          activeKey={scope}
-          onChange={(value) => {
-            // 切换分组时清除在目标分组不可出现的已应用状态。
-            const status =
-              filters.status && statusInScope(value, filters.status) ? filters.status : undefined;
-            setParams(queryString({ issueId, ...filters, status, pageSize, scope: value }));
-          }}
-          items={[
-            { key: 'MINE', label: '待我处理' },
-            { key: 'OWNED', label: '我负责的' },
-            { key: 'ALL', label: '全部事项' },
-            { key: 'CLOSED', label: '结案回看' },
-          ]}
-        />
-        <RecordTable<Issue>
-          rowKey="id"
-          dataSource={listing.data?.items}
-          loading={listing.isPending}
-          error={listing.error}
-          retry={listing.refetch}
-          filtered={Boolean(issueId || Object.values(filters).some(Boolean))}
-          onReset={reset}
-          emptyDescription={scope === 'MINE' ? '暂无待办事项' : '暂无入队事项'}
-          scroll={{ x: 1104 }}
-          columns={[
-            {
-              title: '问题 / 编号',
-              key: 'issue',
-              width: 204,
-              render: (_, row) => (
-                <div className="feedback-table-value">
-                  <span className="feedback-table-primary" title={row.summary}>
-                    {row.summary ?? '事项 #' + row.id}
-                  </span>
-                  <small>
-                    #{row.id}
-                    {row.referenceCount ? ` · ${row.referenceCount} 个关联问数` : ''}
-                  </small>
-                </div>
-              ),
-            },
-            {
-              title: '来源',
-              dataIndex: 'origin',
-              width: 120,
-              render: (value: string) => originLabels[value] ?? value,
-            },
-            { title: '数据源', dataIndex: 'sourceName', width: 176, ellipsis: true },
-            {
-              title: '状态',
-              dataIndex: 'status',
-              width: 88,
-              render: (state: string) => <Status value={state} label={statusLabels[state]} />,
-            },
-            {
-              title: '负责人',
-              dataIndex: 'assigneeName',
-              width: 116,
-              ellipsis: true,
-              render: (value: string | null) => value ?? '待分派',
-            },
-            {
-              title: '下一步 / 最近更新',
-              key: 'next',
-              width: 160,
-              render: (_, row) => (
-                <div className="feedback-table-value">
-                  <span className="feedback-table-primary">{row.nextAction ?? '查看进度'}</span>
-                  <small>{displayTime(row.updatedAt)}</small>
-                </div>
-              ),
-            },
-            {
-              title: '提出时间',
-              dataIndex: 'createdAt',
-              width: 136,
-              className: 'feedback-date-cell',
-              render: displayTime,
-            },
-            {
-              title: '操作',
-              key: 'action',
-              width: 104,
-              fixed: 'right',
-              className: 'record-actions-cell',
-              render: (_, row) => (
-                <Button
-                  id={'feedback-issue-' + row.id}
-                  type="link"
-                  aria-label={'查看事项 #' + row.id}
-                  onClick={() => openIssue(row)}
-                >
-                  {row.status === 'MERGED'
-                    ? '查看合并'
-                    : closedStatuses.has(row.status)
-                      ? '查看结果'
-                      : '进入办理'}
-                </Button>
-              ),
-            },
-          ]}
-          pagination={{
-            current: listing.data?.pageNum ?? 1,
-            pageSize: listing.data?.pageSize ?? 10,
-            total: listing.data?.total,
-            onChange: (nextPage, size) => {
-              // 切页只改变分页，不覆盖已应用的过滤条件。
-              setParams(
-                queryString({
-                  issueId,
-                  ...filters,
-                  scope,
-                  pageNum: nextPage,
-                  pageSize: size,
-                }),
-              );
-            },
-          }}
-        />
-      </section>
-    </>
+      <RecordTable<Issue>
+        rowKey="id"
+        dataSource={listing.data?.items}
+        loading={listing.isPending}
+        error={listing.error}
+        retry={listing.refetch}
+        filtered={Boolean(issueId || Object.values(filters).some(Boolean))}
+        onReset={reset}
+        emptyDescription={scope === 'MINE' ? '暂无待办事项' : '暂无入队事项'}
+        scroll={{ x: 1104 }}
+        columns={[
+          {
+            title: '问题 / 编号',
+            key: 'issue',
+            width: 204,
+            render: (_, row) => (
+              <div className="feedback-table-value">
+                <span className="feedback-table-primary" title={row.summary}>
+                  {row.summary ?? '事项 #' + row.id}
+                </span>
+                <small>
+                  #{row.id}
+                  {row.referenceCount ? ` · ${row.referenceCount} 个关联问数` : ''}
+                </small>
+              </div>
+            ),
+          },
+          {
+            title: '来源',
+            dataIndex: 'origin',
+            width: 120,
+            render: (value: string) => originLabels[value] ?? value,
+          },
+          { title: '数据源', dataIndex: 'sourceName', width: 176, ellipsis: true },
+          {
+            title: '状态',
+            dataIndex: 'status',
+            width: 88,
+            render: (state: string) => <Status value={state} label={statusLabels[state]} />,
+          },
+          {
+            title: '负责人',
+            dataIndex: 'assigneeName',
+            width: 116,
+            ellipsis: true,
+            render: (value: string | null) => value ?? '待分派',
+          },
+          {
+            title: '下一步 / 最近更新',
+            key: 'next',
+            width: 160,
+            render: (_, row) => (
+              <div className="feedback-table-value">
+                <span className="feedback-table-primary">{row.nextAction ?? '查看进度'}</span>
+                <small>{displayTime(row.updatedAt)}</small>
+              </div>
+            ),
+          },
+          {
+            title: '提出时间',
+            dataIndex: 'createdAt',
+            width: 136,
+            className: 'feedback-date-cell',
+            render: displayTime,
+          },
+          {
+            title: '操作',
+            key: 'action',
+            width: 104,
+            fixed: 'right',
+            className: 'record-actions-cell',
+            render: (_, row) => (
+              <Button
+                id={'feedback-issue-' + row.id}
+                type="link"
+                aria-label={'查看事项 #' + row.id}
+                onClick={() => openIssue(row)}
+              >
+                {row.status === 'MERGED'
+                  ? '查看合并'
+                  : closedStatuses.has(row.status)
+                    ? '查看结果'
+                    : '进入办理'}
+              </Button>
+            ),
+          },
+        ]}
+        pagination={{
+          current: listing.data?.pageNum ?? 1,
+          pageSize: listing.data?.pageSize ?? 10,
+          total: listing.data?.total,
+          onChange: (nextPage, size) => {
+            // 切页只改变分页，不覆盖已应用的过滤条件。
+            setParams(
+              queryString({
+                issueId,
+                ...filters,
+                scope,
+                pageNum: nextPage,
+                pageSize: size,
+              }),
+            );
+          },
+        }}
+      />
+    </section>
   );
 }

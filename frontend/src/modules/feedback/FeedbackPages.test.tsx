@@ -121,6 +121,13 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
   });
   const { router } = mount();
   await screen.findByRole('button', { name: '查看事项 #21' });
+  // 先选择范围，随后才读到筛选和表格，三者共用同一队列面板。
+  const queue = screen.getByRole('region', { name: '问题队列与处理' });
+  const scope = within(queue).getByRole('tab', { name: '全部事项', selected: true });
+  const criteria = within(queue).getByRole('region', { name: '查询问题事项' });
+  const [table] = within(queue).getAllByRole('table');
+  expect(scope.compareDocumentPosition(criteria)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(criteria.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(screen.getByText('问数点踩')).toBeVisible();
   expect(screen.getAllByText('待分派')).toHaveLength(2);
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
@@ -956,7 +963,9 @@ it('纠正合并回包未知时保持原命令重试', async () => {
  */
 it('合并态只保留在可用的反馈分组筛选中', async () => {
   vi.mocked(api).mockResolvedValue(page([]));
-  const { router } = mount('/feedback?scope=CLOSED&status=MERGED');
+  const { router } = mount(
+    '/feedback?scope=CLOSED&status=MERGED&keyword=库存&pageNum=2&pageSize=20',
+  );
   const status = await screen.findByRole('combobox', { name: '事项状态' });
   fireEvent.mouseDown(status);
   const merged = await screen.findByRole('option', { name: '已合并' });
@@ -964,8 +973,13 @@ it('合并态只保留在可用的反馈分组筛选中', async () => {
   expect(screen.queryByRole('option', { name: '待补充' })).not.toBeInTheDocument();
   fireEvent.keyDown(status, { key: 'Escape' });
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
-  expect(router.state.location.search).not.toContain('status=MERGED');
-  expect(router.state.location.search).toContain('scope=MINE');
+  // 切组清除不适用的状态并从第一页读，保留已应用关键词和每页条数。
+  const next = new URLSearchParams(router.state.location.search);
+  expect(next.get('status')).toBeNull();
+  expect(next.get('pageNum')).toBeNull();
+  expect(next.get('scope')).toBe('MINE');
+  expect(next.get('keyword')).toBe('库存');
+  expect(next.get('pageSize')).toBe('20');
 });
 
 /**
