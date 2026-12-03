@@ -22,17 +22,54 @@ export function queryTurnOptions(source: string, id: string) {
   });
 }
 
+/** 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。 */
+export function QueryProgress({
+  children,
+  announce = true,
+  animate = false,
+}: {
+  /** 当前可见的提交反馈或实际查询阶段。 */
+  children: string;
+  /** 历史轮次跟随数据更新，当前操作才向辅助技术播报。 */
+  announce?: boolean;
+  /** 本次主动发送后才过渡阶段文字。 */
+  animate?: boolean;
+}) {
+  return (
+    <div className={styles.activity} role={announce ? 'status' : undefined}>
+      {/* 指示器保持原位，文字变化只替换内部标签。 */}
+      <Spin size="small" aria-hidden="true" />
+      <span key={children} className={animate ? styles.progressEntry : undefined}>
+        {children}
+      </span>
+    </div>
+  );
+}
+
 /** 一个轮次按原序展示问题、澄清、补充和当前可查看的答复。 */
 export function QueryTurn({
   row,
   onSelect,
+  animateProgress,
+  pendingStatus,
   ...actions
 }: Omit<ComponentProps<typeof QueryAnswer>, 'historical'> & {
   /** 点选历史问题可把输入框和重查动作定位到该轮。 */
   onSelect?: () => void;
+  /** 本次主动发送后才过渡阶段文字。 */
+  animateProgress?: boolean;
+  /** 原轮收到澄清的新快照前，保留真实的提交反馈。 */
+  pendingStatus?: string;
 }) {
   const waiting = row.state === 'WAITING';
   const running = activeState(row.state);
+  const progress = running
+    ? row.cancelRequested
+      ? '正在核实停止状态'
+      : row.state === 'EXECUTING' && row.executionState === 'UNKNOWN'
+        ? '正在核实查询结果'
+        : statusText[row.state]
+    : pendingStatus;
   const awaitsFeedback =
     row.state === 'KNOWLEDGE_INSUFFICIENT' || row.state === 'TECHNICAL_FAILURE';
   return (
@@ -53,15 +90,10 @@ export function QueryTurn({
       )}
       {row.supplement && <p className={styles.question}>{row.supplement}</p>}
       {/* 动效和实际阶段放在同一行，当前轮次只播报阶段文字。 */}
-      {running && (
-        <div className={styles.activity} role={onSelect ? undefined : 'status'}>
-          <Spin size="small" aria-hidden="true" />
-          {row.cancelRequested
-            ? '正在核实停止状态'
-            : row.state === 'EXECUTING' && row.executionState === 'UNKNOWN'
-              ? '正在核实查询结果'
-              : statusText[row.state]}
-        </div>
+      {progress && (
+        <QueryProgress announce={!onSelect} animate={animateProgress}>
+          {progress}
+        </QueryProgress>
       )}
       {!running && !waiting && (
         <QueryAnswer row={row} {...actions} historical={Boolean(onSelect)} />

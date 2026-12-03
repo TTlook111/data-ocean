@@ -85,6 +85,7 @@ export function QueryAnswer({
   onDownloadChart,
   onExplainAgain,
   onStopExplanation,
+  onResultEntry,
   historical = false,
 }: {
   /** 当前已授权的轮次。 */
@@ -99,6 +100,8 @@ export function QueryAnswer({
   onExplainAgain?: () => void;
   /** 停止当前解释，保留已交付的数据。 */
   onStopExplanation?: () => void;
+  /** 真实结果节点首次出现时由当前工作台标记入场。 */
+  onResultEntry?: (result: HTMLDivElement | null) => void;
   /** 历史答复默认优先展示结果正文。 */
   historical?: boolean;
 }) {
@@ -232,6 +235,7 @@ export function QueryAnswer({
     >
       {/* 只播报结果变化，评价表单在独立的区域处理反馈。 */}
       <div
+        ref={onResultEntry}
         aria-live={historical ? undefined : 'polite'}
         className={metricAnswer && thinking ? styles.pendingMetric : undefined}
       >

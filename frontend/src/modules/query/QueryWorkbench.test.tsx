@@ -7,6 +7,7 @@ import { QueryWorkbench } from './QueryWorkbench';
 import { QueryAnswer } from './QueryAnswer';
 import { downloadChart, downloadResult } from './download';
 import type { Explanation, QueryResult, Snapshot } from './types';
+import { turnKey } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../shared/api')>()),
@@ -1001,6 +1002,63 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
 });
 
+/** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
+it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
+  let accept!: (receipt: { id: string }) => void;
+  let read!: (snapshot: Snapshot) => void;
+  const pendingReceipt = new Promise<{ id: string }>((resolve) => {
+    // 暂停正式提交回执，单独检查发送中的预览。
+    accept = resolve;
+  });
+  const pendingDetails = new Promise<Snapshot>((resolve) => {
+    // 受理后暂缓首个快照，核对真实阶段出现前的等待位置。
+    read = resolve;
+  });
+  let snapshot: Snapshot = { ...ended('fresh'), state: 'RETRIEVING' };
+  let detailsReady = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    // 同一路径先等首个快照，之后按测试推进的阶段取回实际正文。
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations')) return [];
+    if (path === '/query/requests' && options?.method === 'POST') return pendingReceipt;
+    return detailsReady ? snapshot : pendingDetails;
+  });
+  const { client, router } = mount('/query?source=1');
+  await screen.findByText('想查什么数据？');
+  const input = screen.getByRole('textbox', { name: '输入问题' });
+  fireEvent.change(input, { target: { value: snapshot.question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+
+  const preview = within(screen.getByRole('group', { name: '正在提交的问数' }));
+  const previewQuestion = preview.getByText(snapshot.question);
+  expect(preview.getByRole('status')).toHaveTextContent('正在发送');
+  await act(async () => accept({ id: snapshot.id }));
+  await screen.findByText('正在读取查询进度');
+  expect(preview.getByText(snapshot.question)).toBe(previewQuestion);
+  expect(preview.getByRole('status')).toHaveTextContent('正在读取查询进度');
+  expect(screen.queryByText('正在读取对话')).not.toBeInTheDocument();
+
+  detailsReady = true;
+  await act(async () => read(snapshot));
+  const progress = (await screen.findByText('正在理解问题和检索知识')).closest('[role="status"]');
+  expect(screen.queryByRole('group', { name: '正在提交的问数' })).not.toBeInTheDocument();
+  snapshot = { ...snapshot, state: 'EXECUTING' };
+  await act(async () => client.invalidateQueries({ queryKey: turnKey('1', snapshot.id) }));
+  expect((await screen.findByText('正在查询数据')).closest('[role="status"]')).toBe(progress);
+
+  snapshot = { ...snapshot, state: 'RESULT_DELIVERED', result: { ...series, series: null } };
+  await act(async () => client.invalidateQueries({ queryKey: turnKey('1', snapshot.id) }));
+  const result = await screen.findByRole('article', { name: '查询结果' });
+  expect(result.querySelector('[data-result-entry]')).toBeInTheDocument();
+  expect(within(result).getByRole('table')).toBeVisible();
+  await act(async () => router.navigate(-1));
+  await screen.findByText('想查什么数据？');
+  await act(async () => router.navigate(1));
+  const reopened = await screen.findByRole('article', { name: '查询结果' });
+  expect(reopened.querySelector('[data-result-entry]')).not.toBeInTheDocument();
+  expect(within(reopened).getByRole('table')).toBeVisible();
+});
+
 /** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */
 it('旧会话的迟到提交回执不会切走当前对话', async () => {
   let accept!: (value: { id: string }) => void;
@@ -1054,12 +1112,14 @@ it('旧会话的迟到提交回执不会切走当前对话', async () => {
   const composer = screen.getByRole('textbox', { name: '输入问题' });
   fireEvent.change(composer, { target: { value: '请继续查询' } });
   fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+  expect(screen.getByRole('group', { name: '正在提交的问数' })).toHaveTextContent('请继续查询');
   fireEvent.click(await screen.findByRole('button', { name: '第二段' }));
   await screen.findByText('second原问题');
   await act(async () => accept({ id: 'late' }));
 
   expect(router.state.location.search).toContain('request=second');
   expect(screen.getByText('second原问题')).toBeVisible();
+  expect(screen.queryByRole('group', { name: '正在提交的问数' })).not.toBeInTheDocument();
 });
 
 /** 源端状态未知时不能通过结果操作再派发。 */

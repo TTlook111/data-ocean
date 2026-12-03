@@ -244,6 +244,8 @@
 }
 
 .thread {
+  /* 提交首问时，欢迎区在原来的对话区域内淡出。 */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -319,6 +321,16 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 26px;
+}
+
+.askWelcome[data-sending] {
+  /* 离场过程不再参与排版，当前问题从对话上沿开始。 */
+  position: absolute;
+  inset: 0;
+  align-content: center;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .question,
@@ -401,6 +413,44 @@
   gap: 8px;
   margin: 0;
   color: #4d6078;
+}
+
+/* 只在用户允许动效时过渡；提交、进度和结果均随实际状态直接渲染。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 欢迎区短暂离场，提交预览不等待动画结束。 */
+  .askWelcome {
+    transition: opacity 130ms ease-out;
+  }
+
+  /* 发送的原问题轻微上移，回执后的正式问题沿用同一位置。 */
+  .questionEntry {
+    --entry-offset: 4px;
+    animation: queryEntry 160ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+
+  /* 等待指示器固定，实际阶段文字就地显现。 */
+  .progressEntry {
+    animation: queryEntry 125ms ease-out;
+  }
+
+  /* 首次交付时强调结果主体，工具和输入区可立即使用。 */
+  .answer > [data-result-entry] {
+    --entry-offset: 7px;
+    animation: queryEntry 240ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+}
+
+/* 仅改变透明度和视觉偏移，保留元素在阅读区的布局尺寸。 */
+@keyframes queryEntry {
+  from {
+    opacity: 0.35;
+    transform: translateY(var(--entry-offset, 0px));
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* 单轮历史读取停留在该轮位置，弱化视觉层级。 */
