@@ -67,6 +67,9 @@ function mount(
           />
         ),
       },
+      // 空态入口使用真实路由跳转，目标页的业务组件由各自用例覆盖。
+      { path: '/datasources', element: '数据源管理' },
+      { path: '/my-access', element: '我的访问范围' },
     ],
     { initialEntries: [url] },
   );
@@ -141,6 +144,90 @@ afterEach(() => {
   sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+/**
+ * 个人来源为空后按权限和管理列表总数给出唯一去向，普通用户不读取管理数据。
+ */
+it.each([
+  {
+    rights: ['sources.view', 'sources.create', 'my-access.view'],
+    total: 0,
+    check: true,
+    to: '/datasources',
+  },
+  {
+    rights: ['sources.view', 'sources.create', 'my-access.view'],
+    total: 2,
+    check: true,
+    to: '/my-access',
+  },
+  { rights: ['sources.view', 'my-access.view'], total: 0, check: false, to: '/my-access' },
+  { rights: ['my-access.view'], total: 0, check: false, to: '/my-access' },
+  { rights: [], total: 0, check: false, to: '' },
+])('无源空态按 $rights 和接入总数 $total 分流', async ({ rights, total, check, to }) => {
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/datasources?pageSize=1' ? { total } : [],
+  );
+  const { router } = mount('/query', ['query.view', ...rights]);
+  await screen.findByText('当前没有可用的数据源。');
+  const transcript = within(screen.getByRole('region', { name: '当前问数' }));
+  expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+  if (to) {
+    // 可办理时只提供一个入口，点击后进入其已有页面。
+    const name = to === '/datasources' ? '前往数据源管理' : '查看我的访问范围';
+    const button = await transcript.findByRole('button', { name });
+    expect(transcript.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(router.state.location.pathname).toBe(to));
+  } else {
+    // 没有适用入口的用户只看到联系管理员的提示。
+    expect(await transcript.findByText('请联系管理员确认你的数据访问范围。')).toBeVisible();
+    expect(transcript.queryByRole('button')).not.toBeInTheDocument();
+  }
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/datasources?pageSize=1')).toBe(
+    check,
+  );
+});
+
+/**
+ * 核对接入失败不能冒充全站零数据；重试读到管理权限已收回时改用个人入口。
+ */
+it('无源空态允许重试接入核对并尊重服务端拒绝', async () => {
+  const registry = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('连接暂不可用'))
+    .mockRejectedValueOnce(new ApiError(403003, '权限不足'));
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/datasources?pageSize=1' ? registry() : [],
+  );
+  mount('/query', ['query.view', 'sources.view', 'sources.create', 'my-access.view']);
+  fireEvent.click(await screen.findByRole('button', { name: '重试核对接入情况' }));
+  expect(await screen.findByRole('button', { name: '查看我的访问范围' })).toBeVisible();
+  expect(screen.queryByText('前往数据源管理')).not.toBeInTheDocument();
+  expect(registry).toHaveBeenCalledTimes(2);
+});
+
+/**
+ * 来源读取失败时保留重试。空列表随后恢复为可用来源时，在原位恢复提问。
+ */
+it('无源空态只在读取成功且列表为空时收起输入区', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new Error('暂时无法连接')).mockResolvedValue([]);
+  const { client } = mount('/query');
+  const retry = await screen.findByRole('button', { name: '重新读取' });
+  expect(
+    within(screen.getByRole('alert')).getByRole('heading', { name: '暂时无法核对数据源' }),
+  ).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
+  fireEvent.click(retry);
+  await screen.findByText('当前没有可用的数据源。');
+  expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+  act(() => {
+    // 模拟现有来源刷新读回刚取得访问资格的数据源。
+    client.setQueryData(['workbench-sources', '7'], [{ id: '1', name: '库存', askBlockedCode: 0 }]);
+  });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '输入问题' })).toBeEnabled());
 });
 
 /**

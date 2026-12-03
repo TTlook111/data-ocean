@@ -2,7 +2,9 @@ import {
   ArrowUpOutlined,
   DatabaseOutlined,
   EditOutlined,
+  ExclamationCircleFilled,
   LogoutOutlined,
+  ReloadOutlined,
   RightOutlined,
   SearchOutlined,
   StopOutlined,
@@ -12,10 +14,13 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Empty, Input, Select, Spin, type RefSelectProps } from 'antd';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { api, ApiError, queryString } from '../../shared/api';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
-import type { Session } from '../iam/types';
+import { LoadingStatus } from '../../shared/LoadingIndicator';
+import { allowed } from '../../shared/session';
+import type { SourceSummary } from '../datasource/types';
+import type { Page, Session } from '../iam/types';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
@@ -99,6 +104,53 @@ function saveExplanationCommand(storageKey: string, command?: string) {
   } catch {
     // 存储不可用时保留内存中的原编号。
   }
+}
+
+/**
+ * 本人问数来源确认为空后，只展示当前账号能使用的下一步。
+ */
+function EmptySourceAction({
+  session,
+}: {
+  /** 当前登录用户的功能权限，用于选择可办理的入口。 */
+  session: Session;
+}) {
+  const navigate = useNavigate();
+  // 只有能进入管理页且能新增数据源的人，才需要核实全站是否尚未接入。
+  const canRegister = allowed(session, 'sources.view') && allowed(session, 'sources.create');
+  const registry = useQuery({
+    queryKey: ['datasources', 'pageSize=1'],
+    queryFn: ({ signal }) => api<Page<SourceSummary>>('/datasources?pageSize=1', { signal }),
+    select: (page) => page.total,
+    enabled: canRegister,
+    networkMode: 'always',
+    retry: false,
+  });
+  if (canRegister) {
+    // 首次核对期间不先给出个人入口，以免回包后替换用户正要点击的操作。
+    if (registry.isFetching && !registry.isFetchedAfterMount) {
+      return <LoadingStatus>正在核对数据源接入情况</LoadingStatus>;
+    }
+    const accessDenied =
+      registry.error instanceof ApiError && Math.floor(registry.error.code / 1000) === 403;
+    if (registry.isError && !accessDenied) {
+      // 管理列表暂时读不出时允许重试；若管理权限已收回，则继续按个人权限分流。
+      return (
+        <Button loading={registry.isFetching} onClick={() => void registry.refetch()}>
+          重试核对接入情况
+        </Button>
+      );
+    }
+    if (registry.isSuccess && registry.data === 0) {
+      // 未过滤的管理列表确认为零，才引导接入第一个数据源。
+      return <Button onClick={() => navigate('/datasources')}>前往数据源管理</Button>;
+    }
+  }
+  if (allowed(session, 'my-access.view')) {
+    // 沿用个人访问范围页面已有的授权回看和申请入口。
+    return <Button onClick={() => navigate('/my-access')}>查看我的访问范围</Button>;
+  }
+  return <>请联系管理员确认你的数据访问范围。</>;
 }
 
 /**
@@ -547,6 +599,8 @@ export function QueryWorkbench({
     setHistoryWindow({ ...loadedWindow, [side]: loadedWindow[side] + HISTORY_BATCH });
   }
   const noAccess = mayView && !access.isPending && !access.isError && !sourceAvailable;
+  // 仅成功读回空列表时收起输入区；选中的旧来源失效时仍允许改选其他来源。
+  const noSources = noAccess && access.data?.length === 0;
   const unavailableApi = access.error instanceof ApiError && access.error.code === 404001;
   const inaccessible =
     detail.data === null ||
@@ -719,17 +773,28 @@ export function QueryWorkbench({
               </div>
             )}
             {mayView && access.isError && (
-              <Alert
-                className={styles.sourceError}
-                type="error"
-                showIcon
-                title={unavailableApi ? '当前服务尚未接入问数' : '暂时无法核对数据源'}
-                action={
-                  <Button size="small" onClick={() => void access.refetch()}>
-                    重新读取
-                  </Button>
-                }
-              />
+              <div className={styles.welcomePrompt}>
+                {/* 沿用工作台的数据源图标，用角标提示本次读取失败。 */}
+                <span
+                  className={`${styles.welcomeIcon} ${styles.sourceErrorIcon}`}
+                  aria-hidden="true"
+                >
+                  <DatabaseOutlined />
+                  <ExclamationCircleFilled className={styles.sourceErrorBadge} />
+                </span>
+                {/* 单独播报故障标题，按钮保留自己的键盘焦点和名称。 */}
+                <div role="alert">
+                  <h2>{unavailableApi ? '当前服务尚未接入问数' : '暂时无法核对数据源'}</h2>
+                </div>
+                <Button
+                  type="primary"
+                  size="large"
+                  icon={<ReloadOutlined aria-hidden />}
+                  onClick={() => void access.refetch()}
+                >
+                  重新读取
+                </Button>
+              </div>
             )}
             {noAccess && (
               <div className={styles.welcome}>
@@ -740,7 +805,10 @@ export function QueryWorkbench({
                       ? '当前数据源已不可访问，请选择其他数据源。'
                       : '当前没有可用的数据源。'
                   }
-                />
+                >
+                  {/* 在无源原因正下方提供一个与当前身份相符的去向。 */}
+                  {noSources && <EmptySourceAction session={session} />}
+                </Empty>
               </div>
             )}
             {sourceAvailable && !id && !pendingQuestion && (
@@ -817,7 +885,7 @@ export function QueryWorkbench({
             )}
           </div>
         </section>
-        <footer className={styles.footer}>
+        <footer className={styles.footer} hidden={noSources}>
           {/* 操作提示与输入框对齐，独立于输入和历史回答。 */}
           {visibleMessage && (
             <Alert

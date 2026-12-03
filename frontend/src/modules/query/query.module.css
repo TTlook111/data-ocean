@@ -293,10 +293,24 @@
   text-align: center;
 }
 
-.sourceError {
-  /* 服务不可用反馈和正常无来源状态在同一阅读区出现。 */
-  width: min(100%, 540px);
-  margin: auto;
+.sourceErrorIcon {
+  /* 图标与已有问数欢迎态同色，略放大以容纳故障角标。 */
+  position: relative;
+  width: 48px;
+  height: 48px;
+  font-size: 24px;
+}
+
+.sourceErrorBadge {
+  /* 红色只用于标识异常，白色细边使角标与数据源图标分开。 */
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  border: 2px solid var(--do-panel);
+  border-radius: 50%;
+  background: var(--do-panel);
+  color: #b43c3c;
+  font-size: 16px;
 }
 
 .welcomePrompt h2 {
