@@ -25,7 +25,7 @@ public final class GovernanceGenerationWire {
      * @param inputLimits Java 选取阶段触发的裁剪原因
      * @param targetColumn 当前字段的结构，表说明任务为空
      * @param discovery 作用于当前对象的候选发现范围
-     * @param sampleAvailable 当前字段是否开放受控读取入口
+     * @param sampleAvailable 当前任务是否可按需读取当前表的少量字段值
      */
     public record Context(
             String objectName,
@@ -46,6 +46,11 @@ public final class GovernanceGenerationWire {
      * @param comment 原注释
      */
     public record Column(String name, String type, String comment) {}
+
+    /**
+     * @param field 当前表中的确切字段名，放在请求正文避免进入 URL 日志
+     */
+    public record SampleSelection(String field) {}
 
     /**
      * 已授权传输的确切资料输入。
