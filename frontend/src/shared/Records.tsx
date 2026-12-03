@@ -55,11 +55,17 @@ export function readErrorMessage(error: Error) {
 export function ReadFailure({
   error,
   retry,
+  title = '数据暂时无法加载',
+  retryLabel = '重新加载',
 }: {
   /** 当前读取请求的受控失败原因。 */
   error: Error;
   /** 使用同一组条件重新读取，不重放业务写入。 */
   retry?: () => void;
+  /** 当前读取对象的失败标题。 */
+  title?: string;
+  /** 重新发起本次读取的按钮名称。 */
+  retryLabel?: string;
 }) {
   return (
     <div className="read-failure" role="alert">
@@ -67,13 +73,13 @@ export function ReadFailure({
         <DisconnectOutlined />
       </span>
       <div className="read-failure-copy">
-        <h3>数据暂时无法加载</h3>
+        <h3>{title}</h3>
         <p>{readErrorMessage(error)}</p>
       </div>
       {/* 恢复入口只在存在真实可执行的读取回调时显示。 */}
       {retry && (
         <Button icon={<ReloadOutlined aria-hidden="true" />} onClick={retry}>
-          重新加载
+          {retryLabel}
         </Button>
       )}
     </div>

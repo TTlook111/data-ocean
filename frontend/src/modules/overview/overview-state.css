@@ -1,0 +1,47 @@
+/* 状态页由筛选栏和填满余高的结果区组成；正常图表沿用原来的布局与滚动。 */
+.overview-page:has(> .overview-state) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+
+/* 直接进入受限看板时没有筛选栏，状态占用右侧工作区。 */
+.workspace:has(> .overview-state) {
+  background: var(--do-panel);
+}
+
+/* 顶部筛选栏的下外距与工作区底部留白相等，整组内容居中，矮窗口保留滚动。 */
+.overview-state {
+  display: grid;
+  flex: 1 0 auto;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  text-align: center;
+}
+
+/* 读取失败和无权共用后台状态组件，由本页的剩余空间负责垂直定位。 */
+.overview-state > :is(.read-failure, .read-access-denied) {
+  min-height: 0;
+  padding: 0;
+}
+
+/* 选定源失效使用数据源图标，标题说明需重新选择范围。 */
+.overview-source-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  background: var(--do-selected);
+  color: var(--do-primary);
+  font-size: 24px;
+}
+
+/* 无可统计来源的普通说明使用与数据源管理表格相同的辅助文字色。 */
+.overview-empty .ant-empty-description {
+  color: var(--do-muted);
+}

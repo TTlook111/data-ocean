@@ -45,7 +45,8 @@ export function useOverview<
     refetchOnMount: 'always',
   });
   const data = report.isError ? undefined : report.data;
-  const sourceDenied =
+  // 所选源不存在或已不可见共用 404，不能据此断言账号被拒绝访问看板。
+  const sourceUnavailable =
     report.error instanceof ApiError && report.error.code === 404001 && Boolean(sourceId);
 
   /**
@@ -106,7 +107,7 @@ export function useOverview<
     period,
     today,
     params,
-    sourceDenied,
+    sourceUnavailable,
     apply,
     chooseSource,
     openDrill,

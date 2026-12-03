@@ -19,8 +19,8 @@ import { api, ApiError, queryString } from '../../shared/api';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { allowed } from '../../shared/session';
-import type { SourceSummary } from '../datasource/types';
-import type { Page, Session } from '../iam/types';
+import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
+import type { Session } from '../iam/types';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
@@ -116,19 +116,10 @@ function EmptySourceAction({
   session: Session;
 }) {
   const navigate = useNavigate();
-  // 只有能进入管理页且能新增数据源的人，才需要核实全站是否尚未接入。
-  const canRegister = allowed(session, 'sources.view') && allowed(session, 'sources.create');
-  const registry = useQuery({
-    queryKey: ['datasources', 'pageSize=1'],
-    queryFn: ({ signal }) => api<Page<SourceSummary>>('/datasources?pageSize=1', { signal }),
-    select: (page) => page.total,
-    enabled: canRegister,
-    networkMode: 'always',
-    retry: false,
-  });
-  if (canRegister) {
+  const { registry, checking, firstSource } = useFirstSourceRegistration(session);
+  if (registry.isEnabled) {
     // 首次核对期间不先给出个人入口，以免回包后替换用户正要点击的操作。
-    if (registry.isFetching && !registry.isFetchedAfterMount) {
+    if (checking) {
       return <LoadingStatus>正在核对数据源接入情况</LoadingStatus>;
     }
     const accessDenied =
@@ -141,7 +132,7 @@ function EmptySourceAction({
         </Button>
       );
     }
-    if (registry.isSuccess && registry.data === 0) {
+    if (firstSource) {
       // 未过滤的管理列表确认为零，才引导接入第一个数据源。
       return <Button onClick={() => navigate('/datasources')}>前往数据源管理</Button>;
     }
