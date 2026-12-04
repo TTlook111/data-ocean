@@ -96,3 +96,50 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
     draft: { content: { purpose: '我的用途', rowGrain: '他人粒度' } },
   });
 });
+
+/** 确认后读取服务端状态，将焦点交给已有的下一项入口。 */
+it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
+  const path = '/fixture/item';
+  const next = vi.fn();
+  vi.mocked(mutation).mockReset();
+  vi.mocked(mutation).mockResolvedValue({});
+  vi.mocked(api).mockResolvedValue({
+    ...original,
+    version: 2,
+    state: 'CONFIRMED',
+    actions: { ...original.actions, canConfirm: false, canEdit: false },
+  });
+  const router = createMemoryRouter([
+    {
+      path: '/',
+      element: (
+        <GovernanceEditor
+          item={{ ...original, actions: { ...original.actions, canConfirm: true } }}
+          source="7"
+          path={path}
+          name="商品"
+          next={next}
+        />
+      ),
+    },
+  ]);
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={new QueryClient()}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+
+  const confirm = screen.getByRole('button', { name: '确认治理' });
+  confirm.focus();
+  fireEvent.click(confirm);
+  const nextEntry = await screen.findByRole('button', { name: '下一待处理项' });
+  await waitFor(() => expect(nextEntry).toHaveFocus());
+  expect(screen.getByText('已确认')).toBeVisible();
+  expect(next).not.toHaveBeenCalled();
+  fireEvent.click(nextEntry);
+  expect(next).toHaveBeenCalledTimes(1);
+});

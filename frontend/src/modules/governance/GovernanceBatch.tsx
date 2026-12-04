@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Modal, Select, Space, Spin, Tag } from 'antd';
+import { Alert, Button, Checkbox, Modal, Progress, Select, Space, Spin, Tag } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, mutation, queryString } from '../../shared/api';
@@ -6,6 +6,7 @@ import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../iam/types';
 import { modelFailureLabels } from '../models/types';
 import { GenerationNotes, generationTarget, type GenerationPreview } from './GovernanceGeneration';
+import { playGovernanceCue } from './governanceMotion';
 import type { ColumnRow, GenerationTarget, Item } from './types';
 import { useGenerationTask } from './useGenerationTask';
 
@@ -67,6 +68,8 @@ export function GovernanceBatch({
   const [selected, setSelected] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const selectionSummary = useRef<HTMLParagraphElement>(null);
+  const results = useRef<HTMLUListElement>(null);
+  const launchedHere = useRef<string | undefined>(undefined);
   const [command, setCommand] = useState(() => crypto.randomUUID());
   const tableSelected = selected.includes('TABLE');
   const discoveryKinds = selected.filter((value) => value !== 'TABLE');
@@ -110,6 +113,7 @@ export function GovernanceBatch({
       // 请求答复丢失时依旧使用公共命令查询恢复同一批次。
       const request = result.requestId ?? result.targetId;
       if (request) {
+        launchedHere.current = request;
         accepted({
           request,
           fields: Object.fromEntries(fields.map(({ value, label }) => [value, label])),
@@ -121,11 +125,20 @@ export function GovernanceBatch({
   const targets = task.data?.targets ?? [];
   const done = targets.filter(({ state }) => state === 'SUCCEEDED' || state === 'FAILED').length;
   const failed = targets.filter(({ state }) => state === 'FAILED').length;
+  const complete = targets.length > 0 && done === targets.length;
 
   useEffect(() => {
     // 切换到核对阶段时，把键盘阅读位置放在实际选中条目上。
     if (reviewing && !run) selectionSummary.current?.focus({ preventScroll: true });
   }, [reviewing, run]);
+
+  useEffect(() => {
+    // 仅本次实际提交的批次全部结束后强调首个可核对入口，回看旧任务不播放。
+    if (!run || launchedHere.current !== run.request || !complete || task.isError) return;
+    launchedHere.current = undefined;
+    const first = results.current?.querySelector<HTMLElement>('[data-reviewable] button');
+    if (first) playGovernanceCue(first, 'highlight');
+  }, [complete, run, task.isError]);
 
   /**
    * 修改范围会生成新的幂等命令，重复提交相同范围仍使用原编号。
@@ -148,7 +161,7 @@ export function GovernanceBatch({
         /* 页脚操作与当前阶段一致，关闭任务不会改写现有业务定义。 */
         run ? (
           <Space>
-            {done > 0 && done === targets.length && (
+            {complete && (
               <Button
                 onClick={() => {
                   accepted(undefined);
@@ -198,9 +211,12 @@ export function GovernanceBatch({
           <dd aria-live={run ? 'polite' : undefined}>
             {run
               ? targets.length
-                ? done + ' / ' + targets.length + ' 项完成'
+                ? done + ' / ' + targets.length + ' 项已结束'
                 : '正在读取'
               : (preview.data?.result.targets?.length ?? count) + ' 项'}
+            {run && failed > 0 && (
+              <small className="gov-batch-failures"> · {failed} 项生成未完成</small>
+            )}
           </dd>
         </dl>
         {!reviewing && !run && (
@@ -274,7 +290,19 @@ export function GovernanceBatch({
         {run && (
           <>
             {/* 每项独立回看，成功建议仍需进入原编辑器选择差异。 */}
-            {task.isPending && <Spin size="small" />}
+            <div className="gov-batch-progress">
+              {/* 等待目标时不显示预计百分比，到达任一真实终态才计入进度。 */}
+              {targets.length > 0 && !task.isError ? (
+                <Progress
+                  aria-label="批量生成进度"
+                  percent={Math.floor((done / targets.length) * 100)}
+                  showInfo={false}
+                  status="normal"
+                />
+              ) : (
+                task.isPending && <Spin size="small" />
+              )}
+            </div>
             {task.error && (
               <Alert
                 type="error"
@@ -286,18 +314,24 @@ export function GovernanceBatch({
                 }
               />
             )}
-            {failed > 0 && <Alert type="warning" title={failed + ' 项生成未完成'} />}
-            <ul className="gov-batch-results" aria-label="批量生成条目">
+            <ul
+              className="gov-batch-results gov-batch-result-list"
+              aria-label="批量生成条目"
+              ref={results}
+            >
               {targets.map((result) => {
                 // 名称固定来自选择范围，发现结果用所属候选类型识别。
                 const status = states[result.state];
+                const reviewable =
+                  result.state === 'SUCCEEDED' &&
+                  Boolean(result.suggestion || result.discoveryKind);
                 const name = result.discoveryKind
                   ? discoveryNames[result.discoveryKind]
                   : result.target.kind === 'TABLE'
                     ? '表说明'
                     : (run.fields[result.target.targetId] ?? result.target.targetId);
                 return (
-                  <li key={result.requestId}>
+                  <li key={result.requestId} data-reviewable={reviewable || undefined}>
                     <div>
                       <strong>{name}</strong>
                       {result.failureCode && (
@@ -307,12 +341,14 @@ export function GovernanceBatch({
                       )}
                     </div>
                     <Tag color={status?.color}>{status?.label ?? result.state}</Tag>
-                    {result.state === 'SUCCEEDED' &&
-                      (result.suggestion || result.discoveryKind) && (
+                    {/* 为查看入口预留空间，状态变化不挤动名称和标签。 */}
+                    <span className="gov-batch-review-action">
+                      {reviewable && (
                         <Button type="link" onClick={() => onView(result)}>
                           {result.discoveryKind ? '查看候选' : '查看建议'}
                         </Button>
                       )}
+                    </span>
                   </li>
                 );
               })}
