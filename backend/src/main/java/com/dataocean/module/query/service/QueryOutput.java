@@ -66,13 +66,42 @@ final class QueryOutput {
             Pattern.compile("(?i)(?:(?:business|effective|start|end)[ _-]*)?date|(?:业务|生效|开始|结束)?日期");
 
     /**
+     * 电话分隔符按有限长度匹配，格式化后的号码与原串采用同一检查。
+     */
+    private static final String PHONE_SEPARATOR = "[\\p{Zs}\\t().\\p{Pd}]{0,3}";
+
+    /**
+     * 覆盖带国家码的号码、境内手机号及区号座机、常见北美分组号码。
+     */
+    private static final Pattern PHONE_NUMBER =
+            Pattern.compile("(?<![0-9])(?:\\+" + PHONE_SEPARATOR + "[1-9](?:" + PHONE_SEPARATOR + "[0-9]){7,14}"
+                    + "|1" + PHONE_SEPARATOR + "[3-9](?:" + PHONE_SEPARATOR + "[0-9]){9}"
+                    + "|0[0-9]{2,3}(?:" + PHONE_SEPARATOR + "[0-9]){7,8}"
+                    + "|(?:\\([2-9][0-9]{2}\\)\\h{0,2}|[2-9][0-9]{2}[-.\\h])[0-9]{3}[-.\\h][0-9]{4})"
+                    + "(?![0-9])");
+
+    /**
+     * 明示电话语义时也检查没有区号的短号，避免把裸业务编号当作电话。
+     */
+    private static final Pattern LABELED_PHONE_NUMBER =
+            Pattern.compile("(?i)(?:电话|手机号(?:码)?|手机号码|座机|phone(?:[ _-]?number)?|telephone|tel)"
+                    + "\\h*(?:为|是|is\\b)?\\h*[:=]?\\h*[0-9](?:" + PHONE_SEPARATOR + "[0-9]){6,7}(?![0-9])");
+
+    /**
+     * 明确把受限字段用作条件时，仍需后续实际投影及结果核验。
+     */
+    private static final Pattern FILTER_ONLY =
+            Pattern.compile("(?s).*(?:(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)).*");
+
+    /**
      * 明确要求返回的采购金额在读取发布正文之前就拒绝。
      */
     void checkDirectRequest(List<OutputRuleVO> rules, String question) {
         checkSupported(rules);
-        if (!rules.isEmpty()
-                && OutputRuleSupport.procurementValue(question)
-                && !question.matches("(?s).*(?:(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)).*")) {
+        boolean restricted = applies(rules, OutputRuleSupport.PROCUREMENT)
+                        && OutputRuleSupport.procurementValue(question)
+                || applies(rules, OutputRuleSupport.CUSTOMER_PHONE) && OutputRuleSupport.customerPhoneField(question);
+        if (restricted && !FILTER_ONLY.matcher(question).matches()) {
             // 过滤类提问还需通过独立语义检查和实际投影核对。
             throw QueryFailure.denied();
         }
@@ -82,7 +111,7 @@ final class QueryOutput {
      * 在问数的安全边界只处理明确可核验的规则，规则未知时关闭交付。
      */
     void checkSupported(List<OutputRuleVO> rules) {
-        if (rules.stream().anyMatch(rule -> !OutputRuleSupport.queryExecutable(rule.getContent()))) {
+        if (!supported(rules)) {
             // 对当前无法核查的规则关闭结果交付。
             throw QueryFailure.denied();
         }
@@ -93,10 +122,13 @@ final class QueryOutput {
      */
     void checkProjection(List<OutputRuleVO> rules, QueryCorpus.Basis basis, List<Field> fields) {
         checkSupported(rules);
-        if (!rules.isEmpty()
-                && fields.stream()
-                        .anyMatch(field -> OutputRuleSupport.procurementValue(field.table() + "." + field.column() + " "
-                                + basis.labels().get(field)))) {
+        boolean procurement = applies(rules, OutputRuleSupport.PROCUREMENT);
+        boolean contact = applies(rules, OutputRuleSupport.CUSTOMER_PHONE);
+        if (fields.stream()
+                .anyMatch(field -> procurement
+                                && OutputRuleSupport.procurementValue(field.table() + "." + field.column() + " "
+                                        + basis.labels().get(field))
+                        || contact && customerPhoneProjection(basis, field))) {
             // 真实投影的任一字段受限时不执行。
             throw QueryFailure.denied();
         }
@@ -106,7 +138,9 @@ final class QueryOutput {
      * 指标说明与发布标题也属于交付内容，按同一限制核对。
      */
     void checkDisclosure(List<OutputRuleVO> rules, String... texts) {
-        if (!rules.isEmpty() && Arrays.stream(texts).anyMatch(OutputRuleSupport::procurementValue)) {
+        if (applies(rules, OutputRuleSupport.PROCUREMENT)
+                        && Arrays.stream(texts).filter(Objects::nonNull).anyMatch(OutputRuleSupport::procurementValue)
+                || restrictedContactText(rules, texts)) {
             // 查询说明和标题也属于返回给用户的内容。
             throw QueryFailure.denied();
         }
@@ -116,14 +150,33 @@ final class QueryOutput {
      * 使用同一套本地校验保护新结果、历史快照与说明外发。
      */
     void checkResult(List<OutputRuleVO> rules, QueryDataVO data, JsonCodec json) {
-        if (rules.isEmpty() || data.getRows() == null) {
-            // 没有适用限制或没有单元格时，无需检查文本内容。
+        if (rules.isEmpty()) {
+            // 无适用限制时保留原结果。
             return;
         }
-        if (data.getRows().stream()
-                .flatMap(List::stream)
-                .filter(Objects::nonNull)
-                .anyMatch(value -> restrictedCell(value, json))) {
+        if (!supported(rules)) {
+            // 历史快照也只能按当前能够识别的规则交付。
+            throw BizIllegalException.denied();
+        }
+        boolean procurement = applies(rules, OutputRuleSupport.PROCUREMENT);
+        boolean contact = applies(rules, OutputRuleSupport.CUSTOMER_PHONE);
+        if (contact
+                && (phoneNumber(data.getScope())
+                        || phoneNumber(data.getUnit())
+                        || data.getColumns() != null
+                                && data.getColumns().stream()
+                                        .anyMatch(column -> OutputRuleSupport.customerPhoneField(column.getName())
+                                                || OutputRuleSupport.customerPhoneField(column.getLabel())
+                                                || phoneNumber(column.getName())
+                                                || phoneNumber(column.getLabel())))) {
+            // 图表、表格和导出同用的结果元数据也走当前电话限制。
+            throw BizIllegalException.denied();
+        }
+        if (data.getRows() != null
+                && data.getRows().stream()
+                        .flatMap(List::stream)
+                        .filter(Objects::nonNull)
+                        .anyMatch(value -> restrictedCell(value, json, procurement, contact))) {
             // 整份结果不交付，避免删行或删值改变原查询含义。
             throw BizIllegalException.denied();
         }
@@ -132,10 +185,12 @@ final class QueryOutput {
     /**
      * 文本关联金额和 JSON 字段金额都按单元格校验，原值只读。
      */
-    private boolean restrictedCell(String value, JsonCodec json) {
-        if (PROCUREMENT_AMOUNT
-                .matcher(Normalizer.normalize(value, Normalizer.Form.NFKC))
-                .find()) {
+    private boolean restrictedCell(String value, JsonCodec json, boolean procurement, boolean contact) {
+        if (procurement
+                        && PROCUREMENT_AMOUNT
+                                .matcher(Normalizer.normalize(value, Normalizer.Form.NFKC))
+                                .find()
+                || contact && phoneNumber(value)) {
             // 普通文本和包含明确金额句子的 JSON 字符串都受限制。
             return true;
         }
@@ -143,13 +198,102 @@ final class QueryOutput {
         if (content.startsWith("{") || content.startsWith("[")) {
             // 源库 JSON 与普通文本都以 JDBC 字符串交付，键值关系通过解析取得。
             try {
-                return restrictedJson(json.mapper().readTree(content), false);
+                var node = json.mapper().readTree(content);
+                return procurement && restrictedJson(node, false) || contact && restrictedPhoneJson(node);
             } catch (JacksonException invalidJson) {
                 // 以括号开头的普通文本沿用前面的文本校验结果。
                 return false;
             }
         }
         return false;
+    }
+
+    /**
+     * 校验保护字段的真实列名、源端注释和已确认治理语义。
+     */
+    private boolean customerPhoneProjection(QueryCorpus.Basis basis, Field field) {
+        if (OutputRuleSupport.customerPhoneField(field.column())
+                || OutputRuleSupport.customerPhoneField(basis.labels().get(field))) {
+            // 逻辑标签或物理列直接表达电话时无需依赖模型判定。
+            return true;
+        }
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        if (column == null) {
+            // 无该列的当前片段确认时由编译器拒绝使用。
+            return false;
+        }
+        var fact = basis.fact("COLUMN", column.columnId());
+        return OutputRuleSupport.customerPhoneField(column.sourceComment())
+                || fact != null
+                        && (OutputRuleSupport.customerPhoneField(fact.getLabel())
+                                || OutputRuleSupport.customerPhoneField(
+                                        fact.getContent().path("businessName").asText(""))
+                                || OutputRuleSupport.customerPhoneField(
+                                        fact.getContent().path("meaning").asText("")));
+    }
+
+    /**
+     * 回复、澄清、结果范围和说明文本检查真实号码，不依赖外层字段名。
+     */
+    boolean restrictedContactText(List<OutputRuleVO> rules, String... texts) {
+        return applies(rules, OutputRuleSupport.CUSTOMER_PHONE)
+                && Arrays.stream(texts).anyMatch(this::phoneNumber);
+    }
+
+    /**
+     * 澄清出现受限号码时只保留继续询问所需的状态。
+     */
+    String readableClarification(List<OutputRuleVO> rules, String text) {
+        return restrictedContactText(rules, text) ? "请补充想查询的业务范围。" : text;
+    }
+
+    /**
+     * 执行和重新交付共用已验证规则的完整支持判断。
+     */
+    private boolean supported(List<OutputRuleVO> rules) {
+        return rules.stream().allMatch(rule -> OutputRuleSupport.queryExecutable(rule.getContent()));
+    }
+
+    /**
+     * 收口本轮当前真正生效的规则，避免把电话限制当作采购限制执行。
+     */
+    private boolean applies(List<OutputRuleVO> rules, String canonical) {
+        return rules.stream().anyMatch(rule -> OutputRuleSupport.matches(rule.getContent(), canonical));
+    }
+
+    /**
+     * 将常见全角格式还原后按电话格式检查实际文本。
+     */
+    private boolean phoneNumber(String value) {
+        if (value == null) {
+            // 空字段没有可以披露的号码。
+            return false;
+        }
+        var normalized = Normalizer.normalize(value, Normalizer.Form.NFKC);
+        return PHONE_NUMBER.matcher(normalized).find()
+                || LABELED_PHONE_NUMBER.matcher(normalized).find();
+    }
+
+    /**
+     * 已命名为电话号码的复合字段沿用字段级限制，嵌套值不能借普通列交付。
+     */
+    private boolean restrictedPhoneJson(JsonNode node) {
+        if (node.isObject()) {
+            // 读取真正的 JSON 键，处理转义后的名称和嵌套电话字段。
+            return node.properties().stream()
+                    .anyMatch(entry -> OutputRuleSupport.customerPhoneField(entry.getKey())
+                                    && !entry.getValue().isNull()
+                            || restrictedPhoneJson(entry.getValue()));
+        }
+        if (node.isArray()) {
+            // 数组中的对象和已解码字符串继续接受同样的限制。
+            for (var item : node) {
+                if (restrictedPhoneJson(item)) {
+                    return true;
+                }
+            }
+        }
+        return node.isString() && phoneNumber(node.asString());
     }
 
     /**

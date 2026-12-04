@@ -247,7 +247,8 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
         var warnings = new ArrayList<String>();
         if (!executable) {
             // 说明阻断只作用于持有该限制的授权，规则仍可按业务原意保存。
-            warnings.add("授权引用后，适用用户将无法在对应数据源问数。当前支持的限制正文为「" + OutputRuleSupport.PROCUREMENT + "」。");
+            warnings.add("授权引用后，适用用户将无法在对应数据源问数。当前支持的限制正文为「" + String.join("」「", OutputRuleSupport.supportedContents())
+                    + "」。");
         } else if (!uses.isEmpty() && !Objects.equals(row.getContent(), proposed)) {
             // 只有共享正文发生变化且正在被引用时才提示统一生效。
             warnings.add("保存后，当前有效引用统一采用新内容。");

@@ -407,7 +407,7 @@ class QueryWorker {
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
-                waitForAnswer(row, proposed.clarification());
+                waitForAnswer(row, output.readableClarification(rules, proposed.clarification()));
                 return null;
             }
             case "DENIED" -> throw QueryFailure.denied();
