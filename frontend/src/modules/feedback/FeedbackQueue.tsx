@@ -1,12 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
+import { CheckCircleOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Form, Input, Select, Space, Tabs } from 'antd';
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { displayTime, Status } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import type { Page } from '../iam/types';
+import { feedbackQueueReturnKey, type FeedbackQueueChange } from './feedbackQueueReturn';
 import { originLabels, statusLabels, type Issue } from './types';
 import './feedback.css';
 
@@ -42,13 +44,34 @@ type Criteria = {
   assignee?: string;
 };
 
+/** 同次返回只对一个已确认结果强调一次。 */
+type ReturnFeedback = {
+  /** 返回队列的地址位置，变更筛选、页码或重新进入时不复用。 */
+  locationKey: string;
+  /** 状态未改变时强调事项编号。 */
+  highlight?: 'status' | 'issue';
+  /** 当前范围已无此事项时提示办理去向。 */
+  notice?: string;
+};
+
 /** 查找已受理并持久入队的待分派事项。 */
 export function FeedbackQueue() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const focus = (location.state as { feedbackFocus?: string } | null)?.feedbackFocus;
+  const navigationType = useNavigationType();
+  const cache = useQueryClient();
+  const origin = location.state as { feedbackFocus?: string; feedbackDetailKey?: string } | null;
+  const focus = origin?.feedbackFocus;
+  const detailKey = origin?.feedbackDetailKey;
+  // 只有同一登录会话内从详情主动返回时，才读取已确认的办理结果。
+  const change =
+    focus && detailKey && navigationType !== 'POP'
+      ? cache.getQueryData<FeedbackQueueChange>(feedbackQueueReturnKey(detailKey))
+      : undefined;
+  const completed = change?.issueId === focus ? change : undefined;
   const restored = useRef<string | undefined>(undefined);
+  const [returnFeedback, setReturnFeedback] = useState<ReturnFeedback>();
   const [moreOpen, setMoreOpen] = useState(false);
   const issueId = params.get('issueId') ?? '';
   const filters = {
@@ -73,14 +96,55 @@ export function FeedbackQueue() {
     retry: false,
   });
 
+  const assessingReturn = Boolean(completed && returnFeedback?.locationKey !== location.key);
+  const currentPage =
+    assessingReturn && listing.isSuccess && listing.isFetchedAfterMount && !listing.isFetching
+      ? listing.data
+      : undefined;
+  const returnedIssue = currentPage?.items.find((item) => item.id === focus);
+  const excludedByNumber = Boolean(issueId && issueId !== focus);
+  const matchingIssue = queryString({ issueId: focus, ...filters, scope });
+  const membership = useQuery({
+    queryKey: ['feedback-return-membership', location.key, matchingIssue],
+    // 本页没有该行时，沿用当前筛选精确查询一次，区分换页与退出当前结果。
+    enabled: Boolean(currentPage && !returnedIssue && !excludedByNumber),
+    queryFn: ({ signal }) => api<Page<Issue>>('/feedback/issues?' + matchingIssue, { signal }),
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  if (completed && assessingReturn) {
+    // 在首次有效结果到达时记下反馈，后续刷新不重复播放。
+    if (returnedIssue) {
+      setReturnFeedback({
+        locationKey: location.key,
+        highlight: completed.previousStatus === returnedIssue.status ? 'issue' : 'status',
+      });
+    } else if (currentPage && (excludedByNumber || membership.isSuccess)) {
+      const absent = excludedByNumber || membership.data?.total === 0;
+      const notice =
+        closedStatuses.has(completed.status) && scope !== 'CLOSED'
+          ? `事项 #${focus} ${statusLabels[completed.status]}，可在「结案回看」查看`
+          : `事项 #${focus} 已更新，已移出当前筛选结果`;
+      setReturnFeedback({ locationKey: location.key, notice: absent ? notice : undefined });
+    } else if (listing.isError || membership.isError) {
+      // 读取失败时交给原有错误态处理，不显示移出反馈。
+      setReturnFeedback({ locationKey: location.key });
+    }
+  }
+  const activeFeedback =
+    completed && listing.isSuccess && returnFeedback?.locationKey === location.key
+      ? returnFeedback
+      : undefined;
+
   useEffect(() => {
     if (!focus || !listing.data || restored.current === location.key) return;
-    // 返回同一列表时先定位已办理事项，筛选排除时保留查询入口。
+    if (completed && listing.isFetching) return;
+    // 办理后等待列表刷新，再按原规则回到事项入口或查询框。
     restored.current = location.key;
     const trigger = document.getElementById('feedback-issue-' + focus);
     (trigger ?? document.getElementById('feedback-issue-filter'))?.focus({ preventScroll: true });
     trigger?.scrollIntoView?.({ block: 'nearest' });
-  }, [focus, listing.data, location.key]);
+  }, [completed, focus, listing.data, listing.isFetching, location.key]);
 
   /** 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。 */
   function openIssue(row: Issue) {
@@ -101,6 +165,17 @@ export function FeedbackQueue() {
         size="small"
         tabBarGutter={40}
         activeKey={scope}
+        tabBarExtraContent={
+          <div role="status">
+            {/* 事项已不在当前结果时，在队列分组旁给出简短反馈。 */}
+            {activeFeedback?.notice && (
+              <span className="feedback-return-notice">
+                <CheckCircleOutlined aria-hidden="true" />
+                {activeFeedback.notice}
+              </span>
+            )}
+          </div>
+        }
         onChange={(value) => {
           // 切换分组时清除在目标分组不可出现的已应用状态。
           const status =
@@ -228,7 +303,15 @@ export function FeedbackQueue() {
                   {row.summary ?? '事项 #' + row.id}
                 </span>
                 <small>
-                  #{row.id}
+                  <span
+                    className={
+                      activeFeedback?.highlight === 'issue' && row.id === focus
+                        ? 'feedback-return-highlight'
+                        : undefined
+                    }
+                  >
+                    #{row.id}
+                  </span>
                   {row.referenceCount ? ` · ${row.referenceCount} 个关联问数` : ''}
                 </small>
               </div>
@@ -245,7 +328,17 @@ export function FeedbackQueue() {
             title: '状态',
             dataIndex: 'status',
             width: 88,
-            render: (state: string) => <Status value={state} label={statusLabels[state]} />,
+            render: (state: string, row) => (
+              <span
+                className={
+                  activeFeedback?.highlight === 'status' && row.id === focus
+                    ? 'feedback-return-highlight'
+                    : undefined
+                }
+              >
+                <Status value={state} label={statusLabels[state]} />
+              </span>
+            ),
           },
           {
             title: '负责人',

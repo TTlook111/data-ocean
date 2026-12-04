@@ -21,6 +21,66 @@
   margin: 0;
 }
 
+/* 退出提示放在原页签栏右侧，表头和表体不因提示进出重新排版。 */
+.feedback-return-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: min(284px, 26vw);
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+  line-height: 16px;
+}
+
+/* 对应已确认的保存，图标为辅助提示。 */
+.feedback-return-notice > .anticon {
+  flex: none;
+  color: #28714f;
+}
+
+/* 保留原状态标签的颜色，只强调标签或事项编号周围。 */
+.feedback-return-highlight {
+  display: inline-block;
+  border-radius: 4px;
+}
+
+/* 系统允许动效时才播放，内容和焦点不等待过渡。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 当前事项保留在列表时，用一次浅底强调已更新的位置。 */
+  .feedback-return-highlight {
+    animation: feedback-return-highlight 380ms ease-out;
+  }
+
+  /* 当前结果已无事项时，提示直接占用既有分组栏。 */
+  .feedback-return-notice {
+    animation: feedback-return-notice 170ms ease-out;
+  }
+}
+
+/* 强调消退后恢复原有表格外观。 */
+@keyframes feedback-return-highlight {
+  from {
+    background-color: var(--do-selected);
+    box-shadow: 0 0 0 4px var(--do-selected);
+  }
+
+  to {
+    background-color: transparent;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+/* 移出提示只改变透明度。 */
+@keyframes feedback-return-notice {
+  from {
+    opacity: 0.35;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 /* 筛选承接当前分组，窄窗口换行时表格继续独立承接剩余空间。 */
 .feedback-queue-filters {
   padding: 16px 24px;

@@ -1,10 +1,17 @@
 import { Alert, App, Button, Checkbox, Modal, Space, Spin } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, mutation } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { modelFailureLabels } from '../models/types';
-import type { Definition, Item, Suggestion, Target } from './types';
+import { playGovernanceCue } from './governanceMotion';
+import {
+  sameGovernanceTarget,
+  type Definition,
+  type Item,
+  type Suggestion,
+  type Target,
+} from './types';
 import { useGenerationTask } from './useGenerationTask';
 
 /**
@@ -91,6 +98,9 @@ export function GovernanceGeneration({
   const [command] = useState(() => crypto.randomUUID());
   const [request, setRequest] = useState(initialRequest);
   const [selected, setSelected] = useState<(keyof Definition)[]>();
+  const [opened, setOpened] = useState(false);
+  const comparison = useRef<HTMLDivElement>(null);
+  const shown = useRef<string | undefined>(undefined);
   const base = path.split('/items/')[0];
   const subject = item.target.kind === 'COLUMN' ? '字段解释' : '表说明';
   const scope = { targets: [generationTarget(item)] };
@@ -132,7 +142,7 @@ export function GovernanceGeneration({
   });
   const task = useGenerationTask(source, request);
   const individual = task.data?.targets?.find(
-    ({ target, discoveryKind }) => !discoveryKind && sameTarget(target, item.target),
+    ({ target, discoveryKind }) => !discoveryKind && sameGovernanceTarget(target, item.target),
   );
   const suggestion = individual?.suggestion;
   const differences = suggestion
@@ -145,6 +155,33 @@ export function GovernanceGeneration({
   const checked = selected ?? differences.filter(({ key }) => !current[key]).map(({ key }) => key);
   const failed = (individual?.state ?? task.data?.state) === 'FAILED';
   const withheld = individual?.state === 'SUCCEEDED' && !suggestion;
+
+  useEffect(() => {
+    // 等弹窗完成自身焦点交接及实际差异读出，再将核对位置落到正文。
+    const entry = comparison.current;
+    if (
+      !opened ||
+      !initialRequest ||
+      !entry ||
+      !suggestion ||
+      shown.current === suggestion.suggestionId
+    )
+      return;
+    shown.current = suggestion.suggestionId;
+    playGovernanceCue(entry, 'arrival');
+    const active = document.activeElement;
+    if (
+      active === document.body ||
+      (active &&
+        entry.closest('[role="dialog"]')?.contains(active) &&
+        !active.matches(
+          'button:not(.ant-modal-close), input, a[href], textarea, select, [role="checkbox"]',
+        ))
+    ) {
+      // 已主动定位到别的控件时保留用户的阅读位置。
+      entry.focus({ preventScroll: true });
+    }
+  }, [opened, initialRequest, suggestion, differences.length]);
 
   /**
    * 生成和填入是当前弹窗的连续操作，写入仍通过治理草稿。
@@ -168,6 +205,7 @@ export function GovernanceGeneration({
       className="app-dialog"
       width={suggestion ? 900 : 680}
       title={suggestion ? 'AI 建议对比' : '生成 AI 建议'}
+      afterOpenChange={setOpened}
       onCancel={close}
       onOk={advance}
       confirmLoading={launch.isPending}
@@ -229,7 +267,13 @@ export function GovernanceGeneration({
           value={checked}
           onChange={(values) => setSelected(values as (keyof Definition)[])}
         >
-          <div className="gov-ai-differences" role="table" aria-label="AI 建议对比">
+          <div
+            className="gov-ai-differences"
+            role="table"
+            aria-label="AI 建议对比"
+            tabIndex={initialRequest ? -1 : undefined}
+            ref={comparison}
+          >
             {/* 列头固定对照方向，长建议由弹窗正文承接滚动。 */}
             <div className="gov-ai-difference gov-ai-difference-head" role="row">
               <span role="columnheader">内容项</span>
@@ -281,11 +325,4 @@ export function GovernanceGeneration({
       )}
     </Modal>
   );
-}
-
-/**
- * 批次首项回读整批时，只采用与当前编辑器准确匹配的建议。
- */
-function sameTarget(left: Target | undefined, right: Target) {
-  return left?.targetId === right.targetId && left.kind === right.kind;
 }

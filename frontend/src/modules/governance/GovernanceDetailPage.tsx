@@ -2,7 +2,13 @@ import { Alert, Button, Drawer, Input, Segmented, Space, Tabs, Tag } from 'antd'
 import { SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import {
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useParams,
+  useSearchParams,
+} from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -11,9 +17,18 @@ import { allowed, useSession } from '../../shared/session';
 import type { Page } from '../iam/types';
 import { GovernanceBatch, type BatchRun } from './GovernanceBatch';
 import { GovernanceEditor } from './GovernanceEditor';
+import { playGovernanceCue } from './governanceMotion';
 import { GovernanceDiscoveryPanel, type DiscoveryKind } from './GovernanceDiscoveryPanel';
 import { GovernanceStatus } from './GovernanceStatus';
-import type { ColumnRow, GenerationTarget, GovernanceObject, History, Item, Target } from './types';
+import {
+  sameGovernanceTarget,
+  type ColumnRow,
+  type GenerationTarget,
+  type GovernanceObject,
+  type History,
+  type Item,
+  type Target,
+} from './types';
 import './governance.css';
 
 /**
@@ -23,8 +38,12 @@ export function GovernanceDetailPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const { state } = location;
+  const { governanceReviewPath, ...state } = (location.state ?? {}) as {
+    governanceReviewPath?: string;
+    [key: string]: unknown;
+  };
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const session = useSession();
   const parent = workspaceParent('/governance/:id', location, session.permissionCodes);
   const source = params.get('source');
@@ -53,6 +72,8 @@ export function GovernanceDetailPage() {
   const [fieldState, setFieldState] = useState('ALL');
   const [fieldPage, setFieldPage] = useState(1);
   const fieldList = useRef<HTMLDivElement>(null);
+  const editorContent = useRef<HTMLDivElement>(null);
+  const handledReview = useRef<string | undefined>(undefined);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batch, setBatch] = useState<{ base: string; run: BatchRun }>();
   const [batchSuggestion, setBatchSuggestion] = useState<GenerationTarget>();
@@ -93,6 +114,29 @@ export function GovernanceDetailPage() {
     }
   }, [tab, choice, columns.data, object.data?.pendingImpacts]);
 
+  useEffect(() => {
+    // 只有主动前往的下一项真实打开时交接；回退刷新不重播。
+    if (
+      navigationType === 'POP' ||
+      governanceReviewPath !== itemPath ||
+      !item.isSuccess ||
+      handledReview.current === location.key
+    )
+      return;
+    const heading = editorContent.current?.querySelector<HTMLElement>(
+      '[data-governance-review-heading]',
+    );
+    if (!heading) return;
+    const field = fieldList.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+    handledReview.current = location.key;
+    if (field) playGovernanceCue(field, 'highlight');
+    playGovernanceCue(heading.parentElement, 'arrival');
+    if (document.activeElement === document.body) {
+      // 当前筛选不包含这条字段时仍保留筛选，焦点落到真实编辑对象。
+      (field ?? heading).focus({ preventScroll: true });
+    }
+  }, [governanceReviewPath, item.isSuccess, itemPath, location.key, navigationType]);
+
   /**
    * 底部返回与面包屑使用相同的原列表或统计位置。
    */
@@ -103,7 +147,7 @@ export function GovernanceDetailPage() {
   /**
    * 用 URL 保留字段和页签。编辑器的拦截器在切换时保护未保存输入。
    */
-  function choose(target: Target | string, keepTab = false) {
+  function choose(target: Target | string, keepTab = false, reviewNext = false) {
     const next = new URLSearchParams(params);
     const entry =
       typeof target === 'string' ? target : target.kind === 'TABLE' ? 'table' : target.targetId;
@@ -116,7 +160,10 @@ export function GovernanceDetailPage() {
       // 定向目标自动打开对应的表说明或字段区域。
       next.delete('section');
     }
-    setParams(next, { state });
+    const reviewKey = entry === 'table' ? 'TABLE/' + id : 'COLUMN/' + entry;
+    setParams(next, {
+      state: reviewNext ? { ...state, governanceReviewPath: base + '/items/' + reviewKey } : state,
+    });
   }
 
   /**
@@ -125,7 +172,7 @@ export function GovernanceDetailPage() {
   function next() {
     const target = object.data?.nextPendingTarget;
     if (target) {
-      choose(target);
+      choose(target, false, true);
     }
   }
 
@@ -182,7 +229,7 @@ export function GovernanceDetailPage() {
       // 只有切到匹配条目后才显示建议差异。
       setBatchSuggestion(result);
       if (
-        result.target.targetId !== item.data?.target.targetId ||
+        !sameGovernanceTarget(item.data?.target, result.target) ||
         tab === 'basis' ||
         discoveryKind
       ) {
@@ -422,6 +469,7 @@ export function GovernanceDetailPage() {
                     </nav>
                   )}
                   <div
+                    ref={editorContent}
                     className={
                       tab === 'basis'
                         ? 'gov-content gov-history-content'
@@ -451,14 +499,13 @@ export function GovernanceDetailPage() {
                             nativeType={item.data.nativeType ?? undefined}
                             sourceComment={item.data.sourceComment}
                             suggestionRequest={
-                              batchSuggestion?.target.targetId === item.data.target.targetId &&
-                              batchSuggestion.target.kind === item.data.target.kind
-                                ? batchSuggestion.requestId
+                              sameGovernanceTarget(batchSuggestion?.target, item.data.target)
+                                ? batchSuggestion?.requestId
                                 : undefined
                             }
                             onSuggestionClose={() => setBatchSuggestion(undefined)}
                             next={
-                              initial && initial.targetId !== item.data.target.targetId
+                              initial && !sameGovernanceTarget(initial, item.data.target)
                                 ? next
                                 : undefined
                             }
