@@ -238,7 +238,8 @@ public class KnowledgeReleasePreflight {
                 .map(test -> json.read(test.content(), KnowledgeTestVO.Content.class))
                 .toList();
         if (content.stream()
-                .noneMatch(test -> "NUMERIC".equals(test.getMode()) && "CAPABILITY".equals(test.getCoverage()))) {
+                .noneMatch(test -> ("NUMERIC".equals(test.getMode()) || "METRIC".equals(test.getMode()))
+                        && "CAPABILITY".equals(test.getCoverage()))) {
             issues.add("缺少已审核的关键能力数值题");
         }
         if (content.stream()

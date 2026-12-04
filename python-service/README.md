@@ -17,7 +17,7 @@
 | [core/result.py](src/dataocean_ai/core/result.py) | 定义普通 JSON 接口的泛型返回结构 |
 | [governance/queue.py](src/dataocean_ai/governance/queue.py)、[worker.py](src/dataocean_ai/governance/worker.py) | 幂等接收、独立消费和结果交付 |
 | [governance/table_description.py](src/dataocean_ai/governance/table_description.py) | 组织固定来源和输入预算，执行结构化生成并验证建议引用 |
-| [governance/field_agent.py](src/dataocean_ai/governance/field_agent.py) | 使用 LangChain `create_agent` 按需读取当次结构和资料，每轮调用前向 Java 核对权限 |
+| [governance/suggestion_agent.py](src/dataocean_ai/governance/suggestion_agent.py) | 按需取用目录、资料和 Java 提供的少量字段样本，每轮调用前向 Java 核对权限 |
 | [adapters/chat.py](src/dataocean_ai/adapters/chat.py)、[probe.py](src/dataocean_ai/adapters/probe.py) | 双协议模型调用及受认证的合成连接测试 |
 | 向量存储连接 | [adapters/milvus.py](src/dataocean_ai/adapters/milvus.py) 统一读取部署配置并归还客户端，各业务入口自行确定操作超时与证据校验。 |
 | [test_foundation.py](tests/unit/test_foundation.py) | 验证健康接口、追踪标识、错误响应和配置校验 |
@@ -25,7 +25,7 @@
 
 ## 表说明和字段解释
 
-`dataocean_ai.governance` 通过 Redis Streams 接收表说明和单字段解释任务。LangGraph 编排固定目录、模型调用和建议校验，字段说明由 Agent 在当次获准证据内按需取证。API 和 Worker 分别由 `dataocean-ai-api`、`dataocean-ai-worker` 启动，模型回执经 Java 落库复核。
+`dataocean_ai.governance` 通过 Redis Streams 接收表说明、字段解释、关联和指标建议任务。LangGraph 编排固定目录、模型调用和建议校验。现有依据不足时，Agent 可向 Java 请求当前表的少量字段样本。API 和 Worker 分别由 `dataocean-ai-api`、`dataocean-ai-worker` 启动，模型回执经 Java 落库复核。
 
 `dataocean_ai.knowledge` 复用上述队列、租约及内部身份，按 Java 固定的确认片段构建独立索引。Worker 从 `AI_MILVUS_URI` 与 `AI_MILVUS_TOKEN` 读取获准存储连接，按 Strong 回读正文和治理修订后交付结果。模型由候选固定，真实向量配置从 Java 当次领取。
 
@@ -60,7 +60,7 @@ uv --directory python-service run --locked pytest
 uv --directory python-service run --locked --python 3.13 --env-file .env dataocean-ai-worker
 ```
 
-`--directory` 以 Python 工程作为工作目录，密钥相对路径也从这里计算。[Python 配置示例](.env.example)列出 API 与 Worker 的全部启动参数，并示例独立检查点 Redis 和 RAG 的 Milvus 连接。当前表说明使用治理队列，检查点和 RAG 示例随相应工作流启用。Java 侧参照 [application-local.example.yml](../backend/src/main/resources/application-local.example.yml) 配置内部地址、签名与验签文件，以及部署准入的模型主机。根目录模板供 Docker Compose 使用。
+`--directory` 以 Python 工程作为工作目录，密钥相对路径也从这里计算。[Python 配置示例](.env.example)列出 API 与 Worker 的全部启动参数，并示例独立检查点 Redis 和 RAG 的 Milvus 连接。治理建议共用治理队列，检查点和 RAG 示例随相应工作流启用。Java 侧参照 [application-local.example.yml](../backend/src/main/resources/application-local.example.yml) 配置内部地址、签名与验签文件，以及部署准入的模型主机。根目录模板供 Docker Compose 使用。
 
 进程日志默认写标准输出，可用 `AI_LOG_OUTPUT=stderr` 改写。需要本地文件时将进程输出重定向至 `output/dev`。
 

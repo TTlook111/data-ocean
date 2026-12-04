@@ -1,11 +1,10 @@
 import { ExportOutlined } from '@ant-design/icons';
-import { Button, Empty } from 'antd';
 import { Link, useNavigate } from 'react-router';
 import { queryString } from '../../shared/api';
-import { ReadAccessDenied, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { OverviewToolbar } from '../overview/OverviewControls';
 import { OverviewPanel } from '../overview/OverviewPanel';
+import { OverviewState } from '../overview/OverviewState';
 import type {
   DashboardPoint,
   DashboardRange,
@@ -196,7 +195,7 @@ export function DashboardOverview() {
   const session = useSession();
   const navigate = useNavigate();
   const view = useOverview<DashboardPoint<Measure>, Report>('/dashboard/overview');
-  const { data, range, period, report, sourceDenied } = view;
+  const { data, range, period } = view;
   const total = data?.total;
 
   /**
@@ -221,81 +220,68 @@ export function DashboardOverview() {
     <div className="overview-page dashboard-overview-page">
       {/* 五张图共用同一范围和统计截止时间。 */}
       <OverviewToolbar view={view} refreshLabel="刷新总览" />
-      {sourceDenied ? (
-        <ReadAccessDenied title="当前数据源无法查看">
-          <Button onClick={() => view.chooseSource('')}>查看全部数据源</Button>
-        </ReadAccessDenied>
-      ) : (
-        <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
-          {/* 保留主趋势通栏与下方四图的原型结构。 */}
-          {data &&
-            (total ? (
-              <div className="overview-grid dashboard-overview-grid">
-                {charts.map(({ panel, title, unit, series, note, details }) => {
-                  // 模块聚合与业务明细使用各自的当前权限。
-                  const unavailable = !data.panels.includes(panel);
-                  const restricted = details && !allowed(session, details.overviewPermission);
-                  const drill =
-                    details && allowed(session, details.permission) ? details : undefined;
-                  // 问题队列的来源字段沿用自身列表查询契约。
-                  const sourceFilter = queryString({
-                    [panel === 'feedback' ? 'sourceId' : 'source']: range.sourceId,
-                  });
-                  const partial =
-                    !range.sourceId &&
-                    (panel === 'query' || panel === 'feedback') &&
-                    data.authorizedSourceCount < data.sources.length;
-                  if (unavailable) {
-                    // 无权限、无范围与有范围内的真实零值分别呈现。
-                    return (
-                      <section
-                        key={panel}
-                        className={'overview-panel is-' + (panel === 'query' ? 'hero' : 'trend')}
-                        aria-label={title}
-                      >
-                        <h2>{title}</h2>
-                        <div className="dashboard-overview-placeholder">
-                          {restricted ? '无统计权限' : '暂无可统计的数据源'}
-                        </div>
-                      </section>
-                    );
-                  }
-                  return (
-                    <OverviewPanel<Measure>
-                      key={panel}
-                      title={title}
-                      unit={unit}
-                      layout={panel === 'query' ? 'hero' : 'trend'}
-                      points={data.points}
-                      total={total}
-                      series={series}
-                      note={
-                        partial
-                          ? [note, `当前统计覆盖 ${data.authorizedSourceCount} 个授权数据源。`]
-                              .filter(Boolean)
-                              .join('')
-                          : note
-                      }
-                      onDrill={
-                        drill
-                          ? (measure, point) => openDetails(drill.route, measure, point)
-                          : undefined
-                      }
-                      footer={
-                        drill && (
-                          <Link to={drill.workbench + (sourceFilter ? '?' + sourceFilter : '')}>
-                            {drill.label} <ExportOutlined />
-                          </Link>
-                        )
-                      }
-                    />
-                  );
-                })}
-              </div>
-            ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可统计的数据源" />
-            ))}
-        </ReadState>
+      <OverviewState view={view} />
+      {data && total && (
+        <div className="overview-grid dashboard-overview-grid">
+          {charts.map(({ panel, title, unit, series, note, details }) => {
+            // 模块聚合与业务明细使用各自的当前权限。
+            const unavailable = !data.panels.includes(panel);
+            const restricted = details && !allowed(session, details.overviewPermission);
+            const drill = details && allowed(session, details.permission) ? details : undefined;
+            // 问题队列的来源字段沿用自身列表查询契约。
+            const sourceFilter = queryString({
+              [panel === 'feedback' ? 'sourceId' : 'source']: range.sourceId,
+            });
+            const partial =
+              !range.sourceId &&
+              (panel === 'query' || panel === 'feedback') &&
+              data.authorizedSourceCount < data.sources.length;
+            if (unavailable) {
+              // 无权限、无范围与有范围内的真实零值分别呈现。
+              return (
+                <section
+                  key={panel}
+                  className={'overview-panel is-' + (panel === 'query' ? 'hero' : 'trend')}
+                  aria-label={title}
+                >
+                  <h2>{title}</h2>
+                  <div className="dashboard-overview-placeholder">
+                    {restricted ? '无统计权限' : '暂无可统计的数据源'}
+                  </div>
+                </section>
+              );
+            }
+            return (
+              <OverviewPanel<Measure>
+                motion={view.motion}
+                key={panel}
+                title={title}
+                unit={unit}
+                layout={panel === 'query' ? 'hero' : 'trend'}
+                points={data.points}
+                total={total}
+                series={series}
+                note={
+                  partial
+                    ? [note, `当前统计覆盖 ${data.authorizedSourceCount} 个授权数据源。`]
+                        .filter(Boolean)
+                        .join('')
+                    : note
+                }
+                onDrill={
+                  drill ? (measure, point) => openDetails(drill.route, measure, point) : undefined
+                }
+                footer={
+                  drill && (
+                    <Link to={drill.workbench + (sourceFilter ? '?' + sourceFilter : '')}>
+                      {drill.label} <ExportOutlined />
+                    </Link>
+                  )
+                }
+              />
+            );
+          })}
+        </div>
       )}
     </div>
   );

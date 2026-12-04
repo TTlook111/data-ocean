@@ -1,12 +1,11 @@
 import { ExportOutlined } from '@ant-design/icons';
-import { Button } from 'antd';
 import { Link } from 'react-router';
 import { queryString } from '../../shared/api';
-import { ReadAccessDenied, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { OverviewToolbar } from '../overview/OverviewControls';
 import { useOverview } from '../overview/useOverview';
 import { OverviewPanel } from '../overview/OverviewPanel';
+import { OverviewState } from '../overview/OverviewState';
 import { FeedbackContributionDrawer } from './FeedbackContributionDrawer';
 import type { Measure, Point, Series } from './types';
 import './feedback-overview.css';
@@ -47,7 +46,7 @@ const allSeries = [...activity, ...backlog, ...closures, ...duration];
 export function FeedbackOverview() {
   const session = useSession();
   const view = useOverview<Point>('/feedback/overview');
-  const { data, report, range, params, sourceDenied } = view;
+  const { data, range, params } = view;
   const canDrill = allowed(session, 'feedback.view');
   const selected = params.get('metric') as Measure | null;
   const drill = canDrill ? allSeries.find((item) => item.measure === selected) : undefined;
@@ -59,75 +58,69 @@ export function FeedbackOverview() {
       {/* 来源、期间及实际截止时刻沿用统一看板工具栏。 */}
       <OverviewToolbar view={view} refreshLabel="刷新反馈统计" />
       {/* 读取失败时仅展示与当前范围相关的反馈。 */}
-      {sourceDenied ? (
-        <ReadAccessDenied title="当前无权查看该数据源的统计">
-          <Button onClick={() => view.chooseSource('')}>查看全部可见数据源</Button>
-        </ReadAccessDenied>
-      ) : (
-        <ReadState loading={report.isPending} error={report.error} retry={report.refetch}>
-          {data &&
-            (data.total ? (
-              <div className="overview-grid">
-                <OverviewPanel<Measure>
-                  title="新增与解决趋势"
-                  points={data.points}
-                  total={data.total}
-                  series={activity}
-                  layout="hero"
-                  unit="个"
-                  onDrill={onDrill}
-                  footer={
-                    canDrill && (
-                      <Link
-                        to={
-                          '/feedback' +
-                          (range.sourceId ? '?' + queryString({ sourceId: range.sourceId }) : '')
-                        }
-                      >
-                        问题队列 <ExportOutlined />
-                      </Link>
-                    )
+      <OverviewState view={view} />
+      {data?.total && (
+        <div className="overview-grid">
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="新增与解决趋势"
+            points={data.points}
+            total={data.total}
+            series={activity}
+            layout="hero"
+            unit="个"
+            onDrill={onDrill}
+            footer={
+              canDrill && (
+                <Link
+                  to={
+                    '/feedback' +
+                    (range.sourceId ? '?' + queryString({ sourceId: range.sourceId }) : '')
                   }
-                />
-                <OverviewPanel<Measure>
-                  title="积压与等待验证"
-                  points={data.points}
-                  total={data.total}
-                  series={backlog}
-                  layout="backlog"
-                  unit="个"
-                  onDrill={onDrill}
-                  note={historyGap ? '历史待验证状态缺失的时段留空' : undefined}
-                />
-                <OverviewPanel<Measure>
-                  title="结案类型"
-                  points={data.points}
-                  total={data.total}
-                  series={closures}
-                  layout="ring"
-                  unit="个"
-                  ringLabel="个期间结案"
-                  ringSurface="#faf8f3"
-                  onDrill={onDrill}
-                />
-                <OverviewPanel<Measure>
-                  title="解决耗时"
-                  points={data.points}
-                  total={data.total}
-                  series={duration}
-                  layout="duration"
-                  unit="小时"
-                  emptyText="所选期间暂无已解决样本"
-                  onDrill={onDrill}
-                />
-              </div>
-            ) : (
-              <ReadAccessDenied title="当前没有可统计的数据源" />
-            ))}
-        </ReadState>
+                >
+                  问题队列 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="积压与等待验证"
+            points={data.points}
+            total={data.total}
+            series={backlog}
+            layout="backlog"
+            unit="个"
+            onDrill={onDrill}
+            note={historyGap ? '历史待验证状态缺失的时段留空' : undefined}
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="结案类型"
+            points={data.points}
+            total={data.total}
+            series={closures}
+            layout="ring"
+            unit="个"
+            ringLabel="个期间结案"
+            ringSurface="#faf8f3"
+            onDrill={onDrill}
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="解决耗时"
+            points={data.points}
+            total={data.total}
+            series={duration}
+            layout="duration"
+            unit="小时"
+            emptyText="所选期间暂无已解决样本"
+            onDrill={onDrill}
+          />
+        </div>
       )}
       {/* 对账与原反馈事项查看权分别核验。 */}
-      {drill && data && (
+      {drill && data?.total && (
         <FeedbackContributionDrawer
           measure={drill.measure}
           label={drill.label}

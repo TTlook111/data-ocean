@@ -23,14 +23,17 @@ import com.dataocean.module.model.service.ModelRegistry;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class KnowledgeReleasePreflightTest {
 
     /**
      * 新草稿保留原确认，发布准备只核对原确认的题单，并披露实际模型阻断。
      */
-    @Test
-    void keepsConfirmedRevisionWhenANewerDraftExists() {
+    @ParameterizedTest
+    @ValueSource(strings = {"NUMERIC", "METRIC"})
+    void keepsConfirmedRevisionWhenANewerDraftExists(String numericMode) {
         var catalog = mock(GovernanceCatalog.class);
         var documents = mock(KnowledgeDocumentMapper.class);
         var tests = mock(KnowledgeTestMapper.class);
@@ -50,9 +53,11 @@ class KnowledgeReleasePreflightTest {
         when(tests.reviewed(1, 2, 19))
                 .thenReturn(List.of(new ReviewedTest(31, "number"), new ReviewedTest(32, "judgment")));
         when(json.read("number", KnowledgeTestVO.Content.class))
-                .thenReturn(new KnowledgeTestVO.Content("NUMERIC", "CAPABILITY", null, 2L, null, null, null, "19"));
+                .thenReturn(new KnowledgeTestVO.Content(
+                        numericMode, "CAPABILITY", null, 2L, null, null, null, "19", null, null));
         when(json.read("judgment", KnowledgeTestVO.Content.class))
-                .thenReturn(new KnowledgeTestVO.Content("EXPLANATION", "BOUNDARY", null, null, null, null, null, "19"));
+                .thenReturn(new KnowledgeTestVO.Content(
+                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null));
         when(models.requireBinding("rag-embedding")).thenThrow(BizIllegalException.state("缺少模型"));
 
         var result = new KnowledgeReleasePreflight(

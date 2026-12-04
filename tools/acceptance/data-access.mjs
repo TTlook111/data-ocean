@@ -249,9 +249,14 @@ for (const id of [source, second]) {
     expectedVersion: 0, primaryUserId: applicant.id, alternateUserId: approver.id,
   });
 }
-const rule = await write(admin, '/access/rules', {
+// 新规则只对拟保存正文判定问数支持情况，核对尚无任何授权引用。
+const proposedRule = {
   name: `${fixture.prefix} 成本限制`, content: '不得返回合成商品成本',
-});
+};
+const newRulePreview = await admin.ok('/access/rules/impact-preview', { method: 'POST', body: proposedRule });
+assert.equal(newRulePreview.queryExecutable, false);
+assert.deepEqual(newRulePreview.sources, []);
+const rule = await write(admin, '/access/rules', { ...proposedRule, reviewToken: newRulePreview.reviewToken });
 const extra = await write(admin, '/access/rules', {
   name: `${fixture.prefix} 电话限制`, content: '不得返回合成员工电话',
 });
@@ -293,9 +298,22 @@ assert.equal((await current())[0].origins.length, 2);
 assert.equal((await admin.ok(`/access/department-grants?sourceId=${source}`)).total, 1);
 assert.equal((await user.ok('/access/my-grants')).total, 1);
 assert.equal((await user.ok('/access/my-department-grants')).items[0].state, 'EFFECTIVE');
-await configure(admin, `/access/rules/${rule.targetId}`, {
+// 同一源的两种有效引用应各计一次，支持情况读取拟保存的新正文。
+const supportedPreview = await admin.ok(`/access/rules/${rule.targetId}/impact-preview`, {
+  method: 'POST', body: { expectedVersion: rule.version, name: proposedRule.name, content: '不得返回商品采购成本或采购单价。' },
+});
+assert.equal(supportedPreview.queryExecutable, true);
+assert.deepEqual(supportedPreview.sources.map(({ source, personalGrants, departmentConfigurations }) =>
+  [source.id, personalGrants, departmentConfigurations]), [[source, 1, 1]]);
+const updatedRule = await configure(admin, `/access/rules/${rule.targetId}`, {
   expectedVersion: rule.version, name: `${fixture.prefix} 成本限制`, content: '不得返回合成商品成本、采购单价',
 });
+/**
+ * 只核对当前仍在生效的引用，预览本身不写入授权或规则修订。
+ */
+const currentRuleSources = async () => (await admin.ok(`/access/rules/${rule.targetId}/impact-preview`, {
+  method: 'POST', body: { expectedVersion: updatedRule.version, ...proposedRule },
+})).sources;
 assert.equal((await current())[0].rules[0].content, '不得返回合成商品成本、采购单价');
 assert.equal((await receive(row.id)).items[0].rules[0].content, '不得返回合成商品成本');
 const grant = (await admin.ok(`/access/grants?requestId=${row.id}`)).items[0];
@@ -305,11 +323,15 @@ assert.match(preview.warnings.join(''), /保留/);
 await write(admin, `/access/grants/${grant.id}/revoke`, { ...revoke, reviewToken: preview.reviewToken });
 assert.equal((await current())[0].origins.length, 1);
 assert.equal((await current())[0].origins[0].kind, 'DEPARTMENT');
+const departmentOnly = await currentRuleSources();
+assert.deepEqual(departmentOnly.map(ref => [ref.source.id, ref.personalGrants, ref.departmentConfigurations]), [[source, 0, 1]]);
 assert.equal((await admin.ok(`/access/grants?requestId=${row.id}`)).items[0].state, 'ENDED');
 const configured = await admin.ok(`/access/departments/${dept.id}`);
 await configure(admin, `/access/departments/${dept.id}`, { expectedVersion: configured.version, sources: [] });
 assert.equal((await current()).length, 0);
 assert.equal((await user.ok('/access/my-department-grants')).items[0].state, 'ENDED');
+const endedRuleSources = await currentRuleSources();
+assert.deepEqual(endedRuleSources, []);
 checked.push('部门与个人双来源、规则正文实时合并、历史修订保留、撤销后实际失权');
 
 const unknown = await submit('未知源补充', []);
@@ -386,6 +408,8 @@ row = await receive(row.id);
 const first = row.items[0];
 await action(reviewer, row, { action: 'APPROVE', itemId: first.id, ruleIds: [rule.targetId] });
 assert.equal((await current()).length, 0);
+const incompleteJoint = await currentRuleSources();
+assert.deepEqual(incompleteJoint, []);
 row = await receive(row.id);
 assert.equal(row.items[0].state, 'APPROVED');
 const last = { expectedVersion: row.version, action: 'APPROVE', itemId: row.items[1].id, ruleIds: [extra.targetId] };
@@ -399,9 +423,13 @@ assert.equal(race.filter((reply) => reply.status === 409).length, 1);
 assert.equal((await current()).length, 2);
 assert.equal((await lifecycle(admin, second, 'DISABLE_SOURCE')).source.lifecycle, 'DISABLED');
 assert.equal((await current()).length, 0);
+const suspendedJoint = await currentRuleSources();
+assert.deepEqual(suspendedJoint, []);
 assert.equal((await admin.ok(`/access/grants?requestId=${row.id}&state=SUSPENDED`)).total, 2);
 assert.equal((await lifecycle(admin, second, 'RESTORE_SOURCE')).source.lifecycle, 'ENABLED');
 assert.equal((await current()).length, 2);
+const restoredJoint = await currentRuleSources();
+assert.equal(restoredJoint.length, 1);
 const jointGrants = await admin.ok(`/access/grants?requestId=${row.id}`);
 assert.equal(jointGrants.total, 2);
 const one = jointGrants.items[0];
@@ -437,6 +465,19 @@ assert.equal((await auditOnly.request(`/iam/audit-records/${effectiveAudit.id}`)
 assert.equal((await auditOnly.request(`/access/requests/${joint.targetId}/handled`)).status, 403);
 assert.equal((await auditOnly.request(`/access/grant-directory?grantId=${one.id}`)).status, 403);
 checked.push('批准与联合生效审计、撤销来源精确回查、独立查看权');
+
+if (process.argv.includes('--rule-preview')) {
+  // 规则专项至此已核实全部授权场景，完整 B 批入口继续处理附件及退役。
+  const directory = process.env.DATAOCEAN_B_REPORT_DIR ?? 'output/acceptance/data-access';
+  await mkdir(directory, { recursive: true });
+  await writeFile(`${directory}/rule-preview.json`, JSON.stringify({
+    databaseType, syntheticSchema: database.name, newRuleExecutable: newRulePreview.queryExecutable,
+    editedRuleExecutable: supportedPreview.queryExecutable, bothOrigins: supportedPreview.sources,
+    departmentOnly, endedRuleSources, incompleteJoint, suspendedJoint, restoredJoint,
+  }, null, 2) + '\n');
+  console.log('输出限制专项通过：新增、编辑、双重引用、撤销与联合来源暂停及恢复。');
+  process.exit(0);
+}
 
 // 从真实上传入口保存资料和附件，后续只读回当时的具体修订。
 const attachmentText = '合成说明原件\n';

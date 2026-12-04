@@ -8,6 +8,38 @@ import { ApiError } from './api';
  */
 describe('列表结果状态', () => {
   /**
+   * 新条件的结果到达前，在固定的表体里明确等待，响应空数组后才给出无匹配反馈。
+   */
+  it('从等待切换到无匹配时保留表头和分页', () => {
+    const columns = [{ title: '姓名', dataIndex: 'name' }];
+    const pagination = { total: 0 };
+    const reset = vi.fn();
+    const { rerender } = render(
+      <RecordTable columns={columns} filtered loading onReset={reset} pagination={pagination} />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载');
+    expect(screen.queryByText('正在读取记录')).not.toBeInTheDocument();
+    expect(screen.queryByText('没有匹配的记录')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '清空条件' })).not.toBeInTheDocument();
+    const heading = screen.getByRole('columnheader', { name: '姓名' });
+    const footer = screen.getByLabelText('结果分页');
+
+    // 完成的是同一次筛选，表头和页脚沿用各自的位置。
+    rerender(
+      <RecordTable
+        columns={columns}
+        dataSource={[]}
+        filtered
+        onReset={reset}
+        pagination={pagination}
+      />,
+    );
+    expect(screen.getByText('没有匹配的记录')).toBeVisible();
+    expect(screen.getByRole('columnheader', { name: '姓名' })).toBe(heading);
+    expect(screen.getByLabelText('结果分页')).toBe(footer);
+  });
+
+  /**
    * 权限拒绝不能通过列名或零计数冒充普通空结果。
    */
   it('无权时不展示受限列或记录总数', () => {

@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 
@@ -16,7 +17,6 @@ import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -27,16 +27,6 @@ import tools.jackson.databind.JsonNode;
  * 执行前独立核对真实投影及输出规则，旧规则检查不会用于新的交付。
  */
 final class QueryOutput {
-
-    /**
-     * 首条链路可以无歧义编译为业务语义的输出限制。
-     */
-    private static final String PROCUREMENT = "不得返回商品采购成本或采购单价";
-    /**
-     * 实际列名与中文治理标签共同用于拒绝受限血缘。
-     */
-    private static final Pattern PURCHASE_VALUE = Pattern.compile("采购.{0,8}(成本|单价|价格|进价|金额)|进货.{0,8}(成本|单价|价格|金额)|进价|"
-            + "(purchase|procurement|supplier|unit|product)[_ .-]*(cost|price)|(^|[^a-z])cost([^a-z]|$)");
 
     /**
      * 明确表示采购价格的字段语义，供 JSON 键和文本标签共用。
@@ -81,7 +71,7 @@ final class QueryOutput {
     void checkDirectRequest(List<OutputRuleVO> rules, String question) {
         checkSupported(rules);
         if (!rules.isEmpty()
-                && protectedValue(question)
+                && OutputRuleSupport.procurementValue(question)
                 && !question.matches("(?s).*(?:(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)).*")) {
             // 过滤类提问还需通过独立语义检查和实际投影核对。
             throw QueryFailure.denied();
@@ -92,7 +82,7 @@ final class QueryOutput {
      * 在问数的安全边界只处理明确可核验的规则，规则未知时关闭交付。
      */
     void checkSupported(List<OutputRuleVO> rules) {
-        if (rules.stream().anyMatch(rule -> !PROCUREMENT.equals(normal(rule.getContent())))) {
+        if (rules.stream().anyMatch(rule -> !OutputRuleSupport.queryExecutable(rule.getContent()))) {
             // 对当前无法核查的规则关闭结果交付。
             throw QueryFailure.denied();
         }
@@ -105,7 +95,7 @@ final class QueryOutput {
         checkSupported(rules);
         if (!rules.isEmpty()
                 && fields.stream()
-                        .anyMatch(field -> protectedValue(field.table() + "." + field.column() + " "
+                        .anyMatch(field -> OutputRuleSupport.procurementValue(field.table() + "." + field.column() + " "
                                 + basis.labels().get(field)))) {
             // 真实投影的任一字段受限时不执行。
             throw QueryFailure.denied();
@@ -116,7 +106,7 @@ final class QueryOutput {
      * 指标说明与发布标题也属于交付内容，按同一限制核对。
      */
     void checkDisclosure(List<OutputRuleVO> rules, String... texts) {
-        if (!rules.isEmpty() && Arrays.stream(texts).anyMatch(this::protectedValue)) {
+        if (!rules.isEmpty() && Arrays.stream(texts).anyMatch(OutputRuleSupport::procurementValue)) {
             // 查询说明和标题也属于返回给用户的内容。
             throw QueryFailure.denied();
         }
@@ -245,19 +235,5 @@ final class QueryOutput {
             // 此环境缺少固定摘要算法，无法继续使用规则签名。
             throw new IllegalStateException("缺少标准规则摘要算法", impossible);
         }
-    }
-
-    /**
-     * 为安全投影匹配清理大小写和表示空白。
-     */
-    private boolean protectedValue(String value) {
-        return PURCHASE_VALUE.matcher(value.toLowerCase(Locale.ROOT)).find();
-    }
-
-    /**
-     * 规则书写中的末尾句号和空格不改变首条链路支持的意义。
-     */
-    private String normal(String value) {
-        return value.replaceAll("[\\s。．.]", "");
     }
 }

@@ -3,7 +3,6 @@ import { Button, ConfigProvider, Segmented, Select } from 'antd';
 import type { ThemeConfig } from 'antd';
 import dayjs from 'dayjs';
 import { useState } from 'react';
-import { LoadingIndicator } from '../../shared/LoadingIndicator';
 import { QueryDateRange } from '../../shared/QueryDateRange';
 import { displayTime } from '../../shared/Records';
 import type { DashboardRange, DashboardReport, OverviewReport } from './types';
@@ -48,7 +47,7 @@ export function OverviewToolbar<
   /** 在报表重新读取时由页面保持日历是否打开。 */
   datePicker?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const { data, report, range, period, today, apply, chooseSource } = view;
+  const { data, report, refresh, range, period, today, apply, chooseSource } = view;
   const [refreshing, setRefreshing] = useState(false);
 
   /**
@@ -58,7 +57,7 @@ export function OverviewToolbar<
     setRefreshing(true);
     try {
       // 已有读请求时沿用该请求，避免重复打断。
-      await report.refetch({ cancelRefetch: false });
+      await refresh();
     } finally {
       // 读完后恢复刷新入口。
       setRefreshing(false);
@@ -133,10 +132,12 @@ export function OverviewToolbar<
         />
         <Button
           type="text"
-          aria-label={refreshLabel}
+          aria-label={refreshing ? '正在刷新统计' : refreshLabel}
+          aria-busy={refreshing}
           title={refreshLabel}
-          icon={refreshing ? <LoadingIndicator /> : <ReloadOutlined />}
-          disabled={report.isPending || refreshing}
+          icon={<ReloadOutlined aria-hidden />}
+          loading={refreshing}
+          disabled={report.isPending}
           onClick={() => void refreshReport()}
         />
       </div>

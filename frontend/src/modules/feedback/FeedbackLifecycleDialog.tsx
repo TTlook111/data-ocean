@@ -94,7 +94,8 @@ export function FeedbackLifecycleDialog({
   /** 待处置的确切补充请求。 */
   supplementId?: string;
   close: () => void;
-  refresh: () => Promise<IssueDetail | undefined>;
+  /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
+  refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
 }) {
   useReturnFocus();
   const [form] = Form.useForm<Fields>();
@@ -232,7 +233,7 @@ export function FeedbackLifecycleDialog({
         body,
         action.operation,
       );
-      await refresh();
+      await refresh('saved');
       message.success(
         kind === 'supplement'
           ? '已请求补充'

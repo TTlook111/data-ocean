@@ -238,6 +238,16 @@
   overflow: hidden;
 }
 
+/* 绘制中的时间指示线独立于原生读数提示，不拦截悬停或下钻。 */
+.overview-sweep {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  background: var(--do-primary);
+  pointer-events: none;
+  opacity: 0;
+}
+
 /* 环图在标题和图例之间垂直居中，中心读数跟随绘图区。 */
 .overview-ring {
   position: relative;

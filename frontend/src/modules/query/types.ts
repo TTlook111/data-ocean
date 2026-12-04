@@ -64,6 +64,8 @@ export type QueryResult = {
  * 查询实际结果与同版依据。未获权限时服务端省略 SQL。
  */
 export interface Snapshot extends Turn {
+  /** 服务端对当前已核权版本的标识，旧版详情可缺省。 */
+  readVersion?: string;
   /** 持续固定的单一来源。 */
   sourceId: string;
   /** 同一个问题下的缺项补充。 */

@@ -1,8 +1,9 @@
 import { InfoCircleOutlined } from '@ant-design/icons';
 import { Button, Tooltip } from 'antd';
-import { useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { OverviewChart } from './OverviewChart';
+import type { OverviewMotion } from './overviewMotion';
 import { periodLabel, valueText } from './types';
 import type { DashboardPoint, DashboardSeries } from './types';
 import './overview.css';
@@ -12,6 +13,7 @@ import './overview.css';
  */
 export function OverviewPanel<M extends string>({
   title,
+  motion,
   points,
   total,
   series,
@@ -30,6 +32,8 @@ export function OverviewPanel<M extends string>({
 }: {
   /** 图表及数据表标题。 */
   title: string;
+  /** 当前页面共用的刷新节奏和同日读数。 */
+  motion?: OverviewMotion;
   /** 按期间粒度返回的明细统计。 */
   points: DashboardPoint<M>[];
   /** 本期总量和期末数。 */
@@ -74,6 +78,9 @@ export function OverviewPanel<M extends string>({
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
+  const headlines = useRef<HTMLUListElement>(null);
+  const ringReading = useRef<HTMLDivElement>(null);
+  const accents = useRef<Animation[]>([]);
   const ring = layout === 'ring';
   const dots = layout === 'dots';
   const rank = layout === 'rank';
@@ -86,6 +93,30 @@ export function OverviewPanel<M extends string>({
   const noSamples = emptyText && series.every((item) => total[item.measure] === null);
   // 图上突出前六名，展开的表格仍保留完整排名。
   const chartSeries = useMemo(() => (rank ? series.slice(0, 6) : series), [rank, series]);
+
+  /**
+   * 保持原期间读数及入口，只在绘制完成后给一次短促强调。
+   */
+  const settleReading = useCallback(() => {
+    const container = headlines.current ?? ringReading.current;
+    if (!container) return;
+    accents.current.forEach((animation) => animation.cancel());
+    accents.current = Array.from(container.querySelectorAll('strong'), (reading) =>
+      reading.animate(
+        [
+          { backgroundColor: 'transparent' },
+          { backgroundColor: 'var(--do-selected)', offset: 0.3 },
+          { backgroundColor: 'transparent' },
+        ],
+        { duration: 310, easing: 'ease-out' },
+      ),
+    );
+  }, []);
+
+  useEffect(() => {
+    // 新一轮或离开图表时释放上一次收尾动效。
+    return () => accents.current.forEach((animation) => animation.cancel());
+  }, [motion]);
 
   /**
    * 数值为零或无可核对历史时只显示读数。
@@ -156,7 +187,7 @@ export function OverviewPanel<M extends string>({
 
       {/* 重要读数贴近对应图形，日期缺口和无解决样本保留不同语义。 */}
       {!distribution && !noSamples && (
-        <ul className="overview-headlines">
+        <ul className="overview-headlines" ref={headlines}>
           {headlineSeries.map((item) => (
             <li key={item.measure}>
               {reading(item, total, true)}
@@ -171,6 +202,7 @@ export function OverviewPanel<M extends string>({
         <div className={ring ? 'overview-ring' : undefined}>
           <OverviewChart
             title={title}
+            motion={motion}
             points={seriesPoints}
             series={chartSeries}
             ring={ring}
@@ -179,9 +211,10 @@ export function OverviewPanel<M extends string>({
             stacked={stacked}
             ringSurface={ringSurface}
             onDrill={chartDrill ? onDrill : undefined}
+            onSettled={settleReading}
           />
           {ring && (
-            <div className="overview-ring-label">
+            <div className="overview-ring-label" ref={ringReading}>
               <strong>{ringCount.toLocaleString('zh-CN')}</strong>
               <span>{ringLabel}</span>
             </div>

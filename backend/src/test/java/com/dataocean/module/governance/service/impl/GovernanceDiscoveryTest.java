@@ -37,6 +37,7 @@ import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
 import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
 import com.dataocean.module.governance.mapper.GovernanceItemMapper;
+import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
@@ -99,7 +100,9 @@ class GovernanceDiscoveryTest {
             permissions,
             json,
             mock(MutationService.class),
-            mock(AuditService.class));
+            mock(AuditService.class),
+            mock(GovernanceSampleMapper.class),
+            mock(GovernanceSampleAccess.class));
 
     /**
      * 只有同名字段的关系建议不能进入业务记录。
@@ -299,6 +302,7 @@ class GovernanceDiscoveryTest {
                 17L,
                 "fixture-task",
                 2L,
+                1L,
                 "METRIC",
                 4L,
                 json.write(new Basis(List.of(), List.of(), false)),
@@ -306,7 +310,8 @@ class GovernanceDiscoveryTest {
                 "CANDIDATE",
                 json.write(definition),
                 "[]",
-                true);
+                true,
+                false);
         when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC")))
                 .thenReturn(new Page<Candidate>(1, 10, 1).setRecords(List.of(stored)));
 
@@ -365,6 +370,7 @@ class GovernanceDiscoveryTest {
                 17L,
                 "fixture-task",
                 2L,
+                1L,
                 "METRIC",
                 4L,
                 basis,
@@ -375,6 +381,7 @@ class GovernanceDiscoveryTest {
                 [{"object":1,"kind":"TABLE","target":1,"revision":12},
                  {"object":1,"kind":"COLUMN","target":11,"revision":12}]
                 """,
+                false,
                 false);
         var page = new Page<Candidate>(1, 10, 1).setRecords(List.of(stored));
         when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"))).thenReturn(page);
@@ -405,11 +412,11 @@ class GovernanceDiscoveryTest {
         var source = new Source(2L, "示例源", "ENABLED", 10L, 11L, 1, false, null, null, null, null);
         var table = GovernanceTarget.table(2L, 1L);
         var field = GovernanceTarget.column(2L, 1L, 11L);
-        var current = new Entry(
-                1L, 1, false, null, List.of(new Column(11L, 12L, "product_id", "bigint", false, "", 1)));
+        var current =
+                new Entry(1L, 1, false, null, List.of(new Column(11L, 12L, "product_id", "bigint", false, "", 1)));
         when(catalog.current(source, 1L)).thenReturn(current);
-        var reader = new GovernanceEntries(
-                catalog, mock(GovernanceItemMapper.class), mock(GovernanceImpactMapper.class));
+        var reader =
+                new GovernanceEntries(catalog, mock(GovernanceItemMapper.class), mock(GovernanceImpactMapper.class));
 
         var batch = reader.reader(source);
         assertEquals("AVAILABLE", batch.apply(table).availability());

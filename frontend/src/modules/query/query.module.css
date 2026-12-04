@@ -244,6 +244,8 @@
 }
 
 .thread {
+  /* 提交首问时，欢迎区在原来的对话区域内淡出。 */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -293,10 +295,24 @@
   text-align: center;
 }
 
-.sourceError {
-  /* 服务不可用反馈和正常无来源状态在同一阅读区出现。 */
-  width: min(100%, 540px);
-  margin: auto;
+.sourceErrorIcon {
+  /* 图标与已有问数欢迎态同色，略放大以容纳故障角标。 */
+  position: relative;
+  width: 48px;
+  height: 48px;
+  font-size: 24px;
+}
+
+.sourceErrorBadge {
+  /* 红色只用于标识异常，白色细边使角标与数据源图标分开。 */
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  border: 2px solid var(--do-panel);
+  border-radius: 50%;
+  background: var(--do-panel);
+  color: #b43c3c;
+  font-size: 16px;
 }
 
 .welcomePrompt h2 {
@@ -305,6 +321,16 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 26px;
+}
+
+.askWelcome[data-sending] {
+  /* 离场过程不再参与排版，当前问题从对话上沿开始。 */
+  position: absolute;
+  inset: 0;
+  align-content: center;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .question,
@@ -349,7 +375,7 @@
 }
 
 .turn + .turn,
-.turn + .currentTurn,
+.earlierHistory:has(> .turn:last-child) + .currentTurn,
 .currentTurn + .turn {
   /* 用间距分开相邻问答，避免把上一轮解释误读为下一轮答案。 */
   padding-top: 18px;
@@ -360,11 +386,15 @@
   align-self: center;
 }
 
+.metric,
 .explanation {
   /* 完整答复是本轮的主要阅读内容，保留原文换行。 */
   margin: 0;
+  /* 单行说明至少保留等待区按钮的高度，防止在对话底部切换时推动视口。 */
+  min-block-size: 32px;
   color: #182a44;
   font-size: 16px;
+  font-weight: 400;
   line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -385,11 +415,57 @@
   color: #4d6078;
 }
 
+/* 只在用户允许动效时过渡；提交、进度和结果均随实际状态直接渲染。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 欢迎区短暂离场，提交预览不等待动画结束。 */
+  .askWelcome {
+    transition: opacity 130ms ease-out;
+  }
+
+  /* 发送的原问题轻微上移，回执后的正式问题沿用同一位置。 */
+  .questionEntry {
+    --entry-offset: 4px;
+    animation: queryEntry 160ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+
+  /* 等待指示器固定，实际阶段文字就地显现。 */
+  .progressEntry {
+    animation: queryEntry 125ms ease-out;
+  }
+
+  /* 首次交付时强调结果主体，工具和输入区可立即使用。 */
+  .answer > [data-result-entry] {
+    --entry-offset: 7px;
+    animation: queryEntry 240ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+}
+
+/* 仅改变透明度和视觉偏移，保留元素在阅读区的布局尺寸。 */
+@keyframes queryEntry {
+  from {
+    opacity: 0.35;
+    transform: translateY(var(--entry-offset, 0px));
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* 单轮历史读取停留在该轮位置，弱化视觉层级。 */
 .historyLoading {
   align-self: center;
   color: var(--do-muted);
   font-size: var(--do-font-meta);
+}
+
+/* 较早轮次沿用对话的行距，连续阅读时保持原有间隔。 */
+.earlierHistory {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .explanationState {
@@ -417,23 +493,21 @@
   padding-block-start: 4px;
 }
 
-.metric {
-  /* 回退数值沿用答复的阅读尺度，小窗口自然换行。 */
+.pendingMetric {
+  /* 数值和说明进度同排阅读，窗口较窄或答复较长时自然换行。 */
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 1px 7px;
-  margin: 0;
-  color: #182a44;
-  font: inherit;
-  font-size: 16px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
+  align-items: flex-start;
+  column-gap: 12px;
 }
 
-.metric strong {
-  /* 通过字重和等宽数字突出实际查询值。 */
-  font-weight: 600;
+.pendingMetric > .explanationState {
+  /* 状态跟在首答旁，不占用下方明细工具的空间。 */
+  margin-top: 0;
+}
+
+.metric {
+  /* 单值原始精度按等宽数字排布，沿用完整答复的字号。 */
   font-variant-numeric: tabular-nums;
 }
 
@@ -490,17 +564,25 @@
 }
 
 @media (hover: hover) {
-  /* 工具行与评价状态一起隐去，保留位置、键盘顺序及状态播报。 */
-  .answer :is(.answerToolbar, .ratingStatus) {
-    opacity: 0;
-    pointer-events: none;
+  /* 逐项显隐，保留工具栏布局、评价状态位置和原键盘顺序。 */
+  .answer :is(.answerToolbar > :not(.answerActions), .answerActions > button, .ratingStatus) {
+    opacity: var(--answer-tools-opacity, 0);
+    pointer-events: var(--answer-tools-pointer, none);
   }
 
-  /* 悬停、聚焦、查看明细和编辑评价时，两处同步显示。 */
-  .answer:is(:hover, :focus-within, [data-details-open]) :is(.answerToolbar, .ratingStatus),
-  .answer [data-rating-open] :is(.answerToolbar, .ratingStatus) {
-    opacity: 1;
-    pointer-events: auto;
+  /* 当前结果常驻查询依据，其余工具随回答悬停、聚焦、展开或编辑显示。 */
+  .answer:not([data-historical]) .basisButton,
+  .answer:is(:hover, :focus-within, [data-details-open], :has([data-rating-open])) {
+    --answer-tools-opacity: 1;
+    --answer-tools-pointer: auto;
+  }
+}
+
+/* 鼠标经过时做短渐变，键盘聚焦与减少动态效果时立即显示。 */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .answer:not(:focus-within)
+    :is(.answerToolbar > :not(.answerActions), .answerActions > button, .ratingStatus) {
+    transition: opacity 140ms ease;
   }
 }
 

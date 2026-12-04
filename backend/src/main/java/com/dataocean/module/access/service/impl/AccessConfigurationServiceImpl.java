@@ -19,13 +19,16 @@ import com.dataocean.module.access.entity.query.AccessListQuery;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.DepartmentAccessVO;
+import com.dataocean.module.access.entity.vo.OutputRulePreviewVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.entity.vo.ResponsibilityVO;
 import com.dataocean.module.access.mapper.AccessReadMapper;
+import com.dataocean.module.access.mapper.AccessReadMapper.RuleSourceUse;
 import com.dataocean.module.access.mapper.DepartmentSourceMapper;
 import com.dataocean.module.access.mapper.OutputRuleMapper;
 import com.dataocean.module.access.mapper.ResponsibilityMapper;
 import com.dataocean.module.access.service.AccessConfigurationService;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.datasource.entity.po.DatasourcePO;
 import com.dataocean.module.datasource.mapper.DatasourceRecordMapper;
 import com.dataocean.module.iam.entity.po.DepartmentPO;
@@ -39,6 +42,7 @@ import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,6 +54,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import cn.hutool.core.bean.BeanUtil;
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -165,6 +170,10 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                     if (id != null) {
                         // 共享正文修改沿用最新引用影响的核对依据。
                         confirm("OUTPUT_RULE_EDIT", id, row.getVersion(), input, input.getReviewToken());
+                    } else if (input.getReviewToken() != null
+                            && !input.getReviewToken().isBlank()) {
+                        // 经过新增预览的提交须与其提案一致，直接创建仍沿用原接口契约。
+                        reviews.verify("OUTPUT_RULE_CREATE", "new", null, input, input.getReviewToken());
                     }
                     var name = input.getName().trim();
                     var content = input.getContent().trim();
@@ -213,28 +222,53 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     }
 
     /**
-     * 编辑核对保存前后的共享正文及实际引用来源数量。
+     * 新增和编辑按同一执行规则核对正文，从同一快照列出受影响的数据源与两类引用。
      */
     @Override
-    public ImpactPreviewVO previewRule(long id, OutputRuleDTO input) {
-        var row = rules.selectById(id);
+    public OutputRulePreviewVO previewRule(Long id, OutputRuleDTO input) {
+        var row = id == null ? new OutputRulePO() : rules.selectById(id);
         if (row == null) {
             // 不签发未知配置的核对。
             throw BizIllegalException.missing();
         }
         verifyVersion(row.getVersion(), input.getExpectedVersion());
-        var key = Long.toString(id);
-        return reviews.preview(
-                "OUTPUT_RULE_EDIT",
-                key,
+        var proposed = input.getContent().trim();
+        boolean executable = OutputRuleSupport.queryExecutable(proposed);
+        var uses = id == null ? List.<RuleSourceUse>of() : reads.activeRuleSources(id);
+        var affected = List.of(
+                new ImpactCountVO(
+                        "个人授权来源",
+                        uses.stream().mapToInt(RuleSourceUse::personalGrants).sum()),
+                new ImpactCountVO(
+                        "部门初始配置",
+                        uses.stream()
+                                .mapToInt(RuleSourceUse::departmentConfigurations)
+                                .sum()));
+        var warnings = new ArrayList<String>();
+        if (!executable) {
+            // 说明阻断只作用于持有该限制的授权，规则仍可按业务原意保存。
+            warnings.add("授权引用后，适用用户将无法在对应数据源问数。当前支持的限制正文为「" + OutputRuleSupport.PROCUREMENT + "」。");
+        } else if (!uses.isEmpty() && !Objects.equals(row.getContent(), proposed)) {
+            // 只有共享正文发生变化且正在被引用时才提示统一生效。
+            warnings.add("保存后，当前有效引用统一采用新内容。");
+        }
+        var preview = reviews.preview(
+                id == null ? "OUTPUT_RULE_CREATE" : "OUTPUT_RULE_EDIT",
+                id == null ? "new" : Long.toString(id),
                 row.getVersion(),
                 input,
-                List.of(new ChangeVO(
-                        "content", "输出限制", row.getContent(), input.getContent().trim())),
-                List.of(
-                        new ImpactCountVO("个人授权来源", reads.activeRuleGrants(id)),
-                        new ImpactCountVO("部门初始配置", reads.activeRuleDepartments(id))),
-                List.of("保存后，当前有效引用统一采用新内容。"));
+                List.of(new ChangeVO("content", "输出限制", row.getContent(), proposed)),
+                affected,
+                warnings);
+        var result = BeanUtil.copyProperties(preview, OutputRulePreviewVO.class);
+        result.setQueryExecutable(executable);
+        result.setSources(uses.stream()
+                .map(use -> new OutputRulePreviewVO.SourceImpact(
+                        new AccessSourceOptionVO(Long.toString(use.sourceId()), use.sourceName()),
+                        use.personalGrants(),
+                        use.departmentConfigurations()))
+                .toList());
+        return result;
     }
 
     /**
@@ -554,7 +588,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     /**
      * 过期版本不生成新的同目标核对。
      */
-    private void verifyVersion(int version, Integer expected) {
+    private void verifyVersion(Integer version, Integer expected) {
         if (!Objects.equals(version, expected)) {
             // 客户端须回读后重新核对。
             throw BizIllegalException.conflict();

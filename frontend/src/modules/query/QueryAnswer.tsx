@@ -7,7 +7,7 @@ import {
 } from '@ant-design/icons';
 import { Alert, Button, Spin } from 'antd';
 import { useId, useState } from 'react';
-import type { Snapshot } from './types';
+import type { QueryResult, Snapshot } from './types';
 import { TrendPanel } from './TrendChart';
 import { AnswerRating } from './AnswerRating';
 import { QueryIconButton } from './QueryIconButton';
@@ -54,6 +54,28 @@ export function explaining(row?: Snapshot) {
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
 
 /**
+ * 单值首答只使用本轮可见快照的列义、原值和单位，保留源库的数值精度。
+ */
+function formatMetricAnswer({ columns, rows, unit }: QueryResult): string | null {
+  if (
+    columns.length !== 1 ||
+    columns[0].name !== 'value' ||
+    rows.length !== 1 ||
+    rows[0].length !== 1
+  ) {
+    // 明细和时序结果继续由表格或趋势图展示。
+    return null;
+  }
+  const value = rows[0][0];
+  if (value === null) {
+    // 缺少快照时保留空值含义，不能附单位或读作零。
+    return columns[0].label + '暂无数据。';
+  }
+  const suffix = unit?.trim() ? ' ' + unit : '';
+  return `本次查询的${columns[0].label}为 ${value}${suffix}。`;
+}
+
+/**
  * 业务结果先于细节和同版证据，拒绝和取数未知各自说明。
  */
 export function QueryAnswer({
@@ -63,6 +85,7 @@ export function QueryAnswer({
   onDownloadChart,
   onExplainAgain,
   onStopExplanation,
+  onResultEntry,
   historical = false,
 }: {
   /** 当前已授权的轮次。 */
@@ -77,6 +100,8 @@ export function QueryAnswer({
   onExplainAgain?: () => void;
   /** 停止当前解释，保留已交付的数据。 */
   onStopExplanation?: () => void;
+  /** 真实结果节点首次出现时由当前工作台标记入场。 */
+  onResultEntry?: (result: HTMLDivElement | null) => void;
   /** 历史答复默认优先展示结果正文。 */
   historical?: boolean;
 }) {
@@ -108,8 +133,7 @@ export function QueryAnswer({
       />
     );
   }
-  const metric =
-    result.columns.length === 1 && result.columns[0].name === 'value' && result.rows.length === 1;
+  const metricAnswer = formatMetricAnswer(result);
   const trend = trendFromResult(result);
   const explanation = row.explanation?.status === 'COMPLETED' ? row.explanation.text?.trim() : null;
   const thinking = explaining(row);
@@ -120,7 +144,6 @@ export function QueryAnswer({
     (explanationStatus === 'NOT_GENERATED' ||
       explanationStatus === 'FAILED' ||
       explanationStatus === 'STOPPED');
-  const waitingForAnswer = metric && thinking;
   const hasBasis = Boolean(row.evidence || result.scope || row.sql);
   // 历史评价仍只在第一次与对应回答交互时读取。
   const requestHistoryRating =
@@ -155,7 +178,7 @@ export function QueryAnswer({
   );
   const resultActions = (
     <div className={styles.answerActions} role="group" aria-label="结果操作">
-      {metric && (
+      {metricAnswer && (
         <QueryIconButton
           label="数据明细"
           icon={<TableOutlined aria-hidden />}
@@ -167,6 +190,7 @@ export function QueryAnswer({
       {hasBasis && (
         <QueryIconButton
           label="查询依据"
+          className={styles.basisButton}
           icon={<BookOutlined aria-hidden />}
           aria-expanded={panel === 'basis'}
           aria-controls={panelId + '-basis'}
@@ -204,28 +228,32 @@ export function QueryAnswer({
     <article
       className={styles.answer}
       aria-label="查询结果"
+      data-historical={historical || undefined}
       data-details-open={panel !== null || undefined}
       onPointerEnter={requestHistoryRating}
       onFocus={requestHistoryRating}
     >
       {/* 只播报结果变化，评价表单在独立的区域处理反馈。 */}
-      <div aria-live={historical ? undefined : 'polite'}>
-        {/* 单值答复优先显示完整句子，无法生成时仍交付已核验的数值。 */}
-        {metric && !thinking && !explanation && (
-          <h2 className={styles.metric}>
-            <span>{result.columns[0].label}</span>
-            <strong>{result.rows[0][0] ?? '暂无数据'}</strong>
-            {result.unit && result.rows[0][0] !== null && <span>{result.unit}</span>}
-          </h2>
+      <div
+        ref={onResultEntry}
+        aria-live={historical ? undefined : 'polite'}
+        className={metricAnswer && thinking ? styles.pendingMetric : undefined}
+      >
+        {/* 先交付单值，同修订的完整说明到达后在原位更新这一句。 */}
+        {metricAnswer ? (
+          <h2 className={styles.metric}>{explanation || metricAnswer}</h2>
+        ) : (
+          <>
+            {/* 多行结果先显示图表或明细，说明随后在下方补入。 */}
+            {trend ? <TrendPanel trend={trend} /> : table}
+            {explanation && <p className={styles.explanation}>{explanation}</p>}
+          </>
         )}
-        {/* 多行结果继续展示表格或趋势，完整解读随结果交付。 */}
-        {!metric && (trend ? <TrendPanel trend={trend} /> : table)}
-        {explanation && <p className={styles.explanation}>{explanation}</p>}
         {/* 已交付结果的说明等待使用行内动效，停止入口留在原处。 */}
         {thinking && (
-          <div className={styles.explanationState} role="status">
+          <div className={styles.explanationState} role={historical ? undefined : 'status'}>
             <Spin size="small" aria-hidden="true" />
-            思考中
+            {explanationStatus === 'QUEUED' ? '说明排队中' : '正在生成说明'}
             {onStopExplanation && (
               <Button type="text" size="small" onClick={onStopExplanation}>
                 停止说明
@@ -253,7 +281,7 @@ export function QueryAnswer({
         )}
       </div>
       {/* 工具占位固定，鼠标移开或重试说明时保留已有草稿和面板。 */}
-      <div hidden={waitingForAnswer}>
+      <div>
         {row.answerRef ? (
           <AnswerRating
             key={row.answerRef.answerId + ':' + row.answerRef.answerRevision}
@@ -272,7 +300,7 @@ export function QueryAnswer({
           </div>
         )}
         {/* 明细和依据仍在原答复附近展开。 */}
-        {metric && (
+        {metricAnswer && (
           <div id={panelId + '-data'} className={styles.answerPanel} hidden={panel !== 'data'}>
             {table}
           </div>

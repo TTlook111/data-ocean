@@ -81,6 +81,30 @@
   overflow-wrap: anywhere;
 }
 
+.output-rule-impact {
+  /* 核对全文后先读执行后果，再查看逐源引用。 */
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  white-space: normal;
+}
+
+.output-rule-impact h4 {
+  /* 来源表沿用弹窗内的小标题尺度。 */
+  margin: 0 0 8px;
+  font-size: inherit;
+}
+
+.output-rule-impact p {
+  /* 空范围和跨来源合计紧邻所属区块。 */
+  margin: 0;
+}
+
+.output-rule-impact .ant-table-wrapper + p {
+  /* 汇总与最后一行数据保持一个短间距。 */
+  margin-top: 8px;
+}
+
 /* 说明正文使用独立工作区，附件和操作与正文左边缘对齐。 */
 .panel.note-editor {
   flex: 1;

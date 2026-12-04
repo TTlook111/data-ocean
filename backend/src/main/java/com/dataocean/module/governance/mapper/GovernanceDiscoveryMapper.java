@@ -18,10 +18,12 @@ public interface GovernanceDiscoveryMapper {
      */
     String CURRENT =
             """
-            SELECT c.id,c.request_id,c.source_id,c.kind,c.snapshot_id,COALESCE(r.basis,c.evidence) AS evidence,
+            SELECT c.id,c.request_id,c.source_id,c.object_id,c.kind,c.snapshot_id,COALESCE(r.basis,c.evidence) AS evidence,
                    c.version,r.state,r.content,r.dependencies,
                    EXISTS(SELECT 1 FROM gov_generation_input i
-                          WHERE i.request_id=c.request_id AND i.state='USED') AS used_business_notes
+                          WHERE i.request_id=c.request_id AND i.state='USED') AS used_business_notes,
+                   EXISTS(SELECT 1 FROM gov_sample_attempt a
+                          WHERE a.request_id=c.request_id AND a.status='SUCCEEDED' AND a.returned_rows > 0) AS used_samples
             FROM gov_discovery_candidate c JOIN gov_discovery_revision r
               ON r.candidate_id=c.id AND r.version=c.version
             """;
@@ -30,6 +32,7 @@ public interface GovernanceDiscoveryMapper {
      * @param id 稳定候选 ID
      * @param requestId 原发现任务
      * @param sourceId 归属源
+     * @param objectId 原发现使用的表
      * @param kind 关联或指标
      * @param snapshotId 发现所用目录
      * @param evidence 原发现确切依据
@@ -38,11 +41,13 @@ public interface GovernanceDiscoveryMapper {
      * @param content 类型化定义内容
      * @param dependencies 审核时固定的版本
      * @param usedBusinessNotes 原任务是否实际将业务资料送入模型
+     * @param usedSamples 原任务是否把实际样本交给工作者
      */
     record Candidate(
             long id,
             String requestId,
             long sourceId,
+            long objectId,
             String kind,
             long snapshotId,
             String evidence,
@@ -50,7 +55,8 @@ public interface GovernanceDiscoveryMapper {
             String state,
             String content,
             String dependencies,
-            boolean usedBusinessNotes) {}
+            boolean usedBusinessNotes,
+            boolean usedSamples) {}
 
     /**
      * 对同源表的候选作稳定分页，关联两端读取同一条记录。

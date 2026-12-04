@@ -6,7 +6,7 @@ import type { EffectiveVersionOrigin, ReleaseRevisionReturn } from '../modules/k
  */
 export function workspaceParent(
   route: string | undefined,
-  location: { pathname: string; search: string; state: unknown },
+  location: { pathname: string; search: string; state: unknown; key?: string },
   permissions: string[],
 ): { label: string; current: string; url: string; state?: object } | undefined {
   const params = new URLSearchParams(location.search);
@@ -54,7 +54,7 @@ export function workspaceParent(
       label: '问题队列与处理',
       current: '事项 #' + id,
       url: '/feedback' + location.search,
-      state: { feedbackFocus: id },
+      state: { feedbackFocus: id, feedbackDetailKey: location.key },
     };
   }
   if (route === '/governance/:id') {

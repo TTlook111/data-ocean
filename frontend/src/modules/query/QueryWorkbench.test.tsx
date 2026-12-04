@@ -7,6 +7,7 @@ import { QueryWorkbench } from './QueryWorkbench';
 import { QueryAnswer } from './QueryAnswer';
 import { downloadChart, downloadResult } from './download';
 import type { Explanation, QueryResult, Snapshot } from './types';
+import { turnKey } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../shared/api')>()),
@@ -67,6 +68,9 @@ function mount(
           />
         ),
       },
+      // 空态入口使用真实路由跳转，目标页的业务组件由各自用例覆盖。
+      { path: '/datasources', element: '数据源管理' },
+      { path: '/my-access', element: '我的访问范围' },
     ],
     { initialEntries: [url] },
   );
@@ -144,6 +148,90 @@ afterEach(() => {
 });
 
 /**
+ * 个人来源为空后按权限和管理列表总数给出唯一去向，普通用户不读取管理数据。
+ */
+it.each([
+  {
+    rights: ['sources.view', 'sources.create', 'my-access.view'],
+    total: 0,
+    check: true,
+    to: '/datasources',
+  },
+  {
+    rights: ['sources.view', 'sources.create', 'my-access.view'],
+    total: 2,
+    check: true,
+    to: '/my-access',
+  },
+  { rights: ['sources.view', 'my-access.view'], total: 0, check: false, to: '/my-access' },
+  { rights: ['my-access.view'], total: 0, check: false, to: '/my-access' },
+  { rights: [], total: 0, check: false, to: '' },
+])('无源空态按 $rights 和接入总数 $total 分流', async ({ rights, total, check, to }) => {
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/datasources?pageSize=1' ? { total } : [],
+  );
+  const { router } = mount('/query', ['query.view', ...rights]);
+  await screen.findByText('当前没有可用的数据源。');
+  const transcript = within(screen.getByRole('region', { name: '当前问数' }));
+  expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+  if (to) {
+    // 可办理时只提供一个入口，点击后进入其已有页面。
+    const name = to === '/datasources' ? '前往数据源管理' : '查看我的访问范围';
+    const button = await transcript.findByRole('button', { name });
+    expect(transcript.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(router.state.location.pathname).toBe(to));
+  } else {
+    // 没有适用入口的用户只看到联系管理员的提示。
+    expect(await transcript.findByText('请联系管理员确认你的数据访问范围。')).toBeVisible();
+    expect(transcript.queryByRole('button')).not.toBeInTheDocument();
+  }
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/datasources?pageSize=1')).toBe(
+    check,
+  );
+});
+
+/**
+ * 核对接入失败不能冒充全站零数据；重试读到管理权限已收回时改用个人入口。
+ */
+it('无源空态允许重试接入核对并尊重服务端拒绝', async () => {
+  const registry = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('连接暂不可用'))
+    .mockRejectedValueOnce(new ApiError(403003, '权限不足'));
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/datasources?pageSize=1' ? registry() : [],
+  );
+  mount('/query', ['query.view', 'sources.view', 'sources.create', 'my-access.view']);
+  fireEvent.click(await screen.findByRole('button', { name: '重试核对接入情况' }));
+  expect(await screen.findByRole('button', { name: '查看我的访问范围' })).toBeVisible();
+  expect(screen.queryByText('前往数据源管理')).not.toBeInTheDocument();
+  expect(registry).toHaveBeenCalledTimes(2);
+});
+
+/**
+ * 来源读取失败时保留重试。空列表随后恢复为可用来源时，在原位恢复提问。
+ */
+it('无源空态只在读取成功且列表为空时收起输入区', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new Error('暂时无法连接')).mockResolvedValue([]);
+  const { client } = mount('/query');
+  const retry = await screen.findByRole('button', { name: '重新读取' });
+  expect(
+    within(screen.getByRole('alert')).getByRole('heading', { name: '暂时无法核对数据源' }),
+  ).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
+  fireEvent.click(retry);
+  await screen.findByText('当前没有可用的数据源。');
+  expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+  act(() => {
+    // 模拟现有来源刷新读回刚取得访问资格的数据源。
+    client.setQueryData(['workbench-sources', '7'], [{ id: '1', name: '库存', askBlockedCode: 0 }]);
+  });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '输入问题' })).toBeEnabled());
+});
+
+/**
  * 仅回看来源可以打开旧会话，界面在提交前给出原因并保留切换入口。
  */
 it('仅回看来源保留历史并提前关闭提问入口', async () => {
@@ -199,7 +287,9 @@ it('显示实际必需模型阻断原因并保留授权历史', async () => {
   expect(await screen.findByText(reason)).toBeVisible();
   expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
-  expect(vi.mocked(api)).toHaveBeenCalledWith('/query/requests/answer');
+  expect(vi.mocked(api)).toHaveBeenCalledWith('/query/requests/answer', {
+    signal: expect.any(AbortSignal),
+  });
 });
 
 /**
@@ -252,7 +342,7 @@ it('首次选择可问数来源并在资格变化时保留草稿', async () => {
   await act(() => {
     // 模拟该来源的配置变化，页面仍停留在原来的来源。
     client.setQueryData(
-      ['workbench-sources'],
+      ['workbench-sources', '7'],
       [historyOnly, { ...enabled, askBlockedCode: 409405 }],
     );
   });
@@ -451,8 +541,8 @@ it('同一对话按原顺序显示历史问答，并分别处理已过期和失�
   expect(await screen.findByText('当前权限不足，无法读取该轮问数。')).toBeVisible();
   expect(screen.queryByText('受限旧问题')).not.toBeInTheDocument();
   expect(screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)).toEqual([
-    '历史可售库存155箱',
-    '本轮可售库存85箱',
+    '本次查询的历史可售库存为 155 箱。',
+    '本次查询的本轮可售库存为 85 箱。',
   ]);
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
 });
@@ -471,7 +561,7 @@ it('长会话先读取相邻轮次，再把更早记录补到正文上方', asyn
   });
   mount();
   await screen.findByRole('button', { name: 'seven原问题' });
-  expect(vi.mocked(api)).not.toHaveBeenCalledWith('/query/requests/one');
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/one')).toBe(false);
   expect(screen.queryByRole('button', { name: 'one原问题' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '查看更早问答' }));
   await screen.findByRole('button', { name: 'one原问题' });
@@ -603,8 +693,10 @@ it('核实原执行时可以停止问数并关闭事件订阅', async () => {
   expect(event.close).toHaveBeenCalled();
 });
 
-/** 同轮次完成事件直接交付正文，错误修订和等候中的旧结果保持不可见。 */
-it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
+/**
+ * 说明等待期间可读原值、展开明细，只有当前修订的完成事件能更新正文。
+ */
+it('先交付单值和明细，再原位接收当前修订的 SSE 说明', async () => {
   const connections: EventTarget[] = [];
   vi.stubGlobal(
     'EventSource',
@@ -626,13 +718,24 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
     return {
       ...ended('answer'),
       state: 'RESULT_DELIVERED',
-      result: { ...series, columns: [{ name: 'value', label: '商品种数' }], rows: [['4']] },
+      result: {
+        ...series,
+        columns: [{ name: 'value', label: '商品种数' }],
+        rows: [['4']],
+        unit: '种',
+        series: null,
+      },
       explanation: { revision: 2, status: 'GENERATING', text: null },
     };
   });
   mount();
-  expect(await screen.findByText('思考中')).toBeVisible();
-  expect(screen.queryByRole('heading', { name: /商品种数/ })).not.toBeInTheDocument();
+  const answer = await screen.findByRole('heading', { name: '本次查询的商品种数为 4 种。' });
+  expect(answer).toBeVisible();
+  expect(screen.getByText('正在生成说明')).toBeVisible();
+  const details = screen.getByRole('button', { name: '数据明细' });
+  details.focus();
+  fireEvent.click(details);
+  expect(screen.getByRole('cell', { name: '4' })).toBeVisible();
   const events = connections.at(-1)!;
   const message = {
     id: 'answer',
@@ -650,6 +753,7 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
     );
   });
   expect(screen.queryByText(message.explanationText)).not.toBeInTheDocument();
+  expect(answer).toHaveTextContent('本次查询的商品种数为 4 种。');
   act(() => {
     events.dispatchEvent(
       new MessageEvent('query.updated', {
@@ -657,8 +761,11 @@ it('显示思考中并直接采用当前修订的 SSE 答复', async () => {
       }),
     );
   });
-  expect(await screen.findByText(message.explanationText)).toBeVisible();
-  expect(screen.queryByText('思考中')).not.toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: message.explanationText })).toBe(answer);
+  expect(screen.queryByText('正在生成说明')).not.toBeInTheDocument();
+  expect(details).toHaveFocus();
+  expect(details).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('cell', { name: '4' })).toBeVisible();
 });
 
 /**
@@ -706,7 +813,7 @@ it.each([true, false])('恢复丢失的说明重试回执，旧命令已受理 %
 
   fireEvent.click(screen.getByRole('button', { name: '重试说明' }));
 
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted[0]).toBeTruthy();
   expect(submitted[1]).toBe(submitted[0]);
   expect(submitted).toHaveLength(previousAccepted ? 3 : 2);
@@ -751,11 +858,11 @@ it('切到其他轮次重试后仍能核实原轮次的重试回执', async () =
 
   await act(async () => router.navigate('/query?source=1&request=B'));
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
 
   await act(async () => router.navigate('/query?source=1&request=A'));
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted.map(({ id }) => id)).toEqual(['A', 'B', 'A']);
   expect(submitted[0]?.key).toBeTruthy();
   expect(submitted[1]?.key).not.toBe(submitted[0]?.key);
@@ -864,7 +971,7 @@ it('刷新页面后沿用原说明重试编号，确认回执后清理', async (
   mount();
   fireEvent.click(await screen.findByRole('button', { name: '重试说明' }));
 
-  expect(await screen.findByText('思考中')).toBeVisible();
+  expect(await screen.findByText('说明排队中')).toBeVisible();
   expect(submitted).toEqual([submitted[0], submitted[0]]);
   await waitFor(() => expect(sessionStorage.getItem(storageKey)).toBeNull());
 });
@@ -892,7 +999,64 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   expect(option).toBeTruthy();
   fireEvent.click(option!);
   expect(router.state.location.search).toBe('?source=2');
-  expect(vi.mocked(api)).not.toHaveBeenCalledWith('/query/requests/answer');
+  expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
+});
+
+/** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
+it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
+  let accept!: (receipt: { id: string }) => void;
+  let read!: (snapshot: Snapshot) => void;
+  const pendingReceipt = new Promise<{ id: string }>((resolve) => {
+    // 暂停正式提交回执，单独检查发送中的预览。
+    accept = resolve;
+  });
+  const pendingDetails = new Promise<Snapshot>((resolve) => {
+    // 受理后暂缓首个快照，核对真实阶段出现前的等待位置。
+    read = resolve;
+  });
+  let snapshot: Snapshot = { ...ended('fresh'), state: 'RETRIEVING' };
+  let detailsReady = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    // 同一路径先等首个快照，之后按测试推进的阶段取回实际正文。
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations')) return [];
+    if (path === '/query/requests' && options?.method === 'POST') return pendingReceipt;
+    return detailsReady ? snapshot : pendingDetails;
+  });
+  const { client, router } = mount('/query?source=1');
+  await screen.findByText('想查什么数据？');
+  const input = screen.getByRole('textbox', { name: '输入问题' });
+  fireEvent.change(input, { target: { value: snapshot.question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+
+  const preview = within(screen.getByRole('group', { name: '正在提交的问数' }));
+  const previewQuestion = preview.getByText(snapshot.question);
+  expect(preview.getByRole('status')).toHaveTextContent('正在发送');
+  await act(async () => accept({ id: snapshot.id }));
+  await screen.findByText('正在读取查询进度');
+  expect(preview.getByText(snapshot.question)).toBe(previewQuestion);
+  expect(preview.getByRole('status')).toHaveTextContent('正在读取查询进度');
+  expect(screen.queryByText('正在读取对话')).not.toBeInTheDocument();
+
+  detailsReady = true;
+  await act(async () => read(snapshot));
+  const progress = (await screen.findByText('正在理解问题和检索知识')).closest('[role="status"]');
+  expect(screen.queryByRole('group', { name: '正在提交的问数' })).not.toBeInTheDocument();
+  snapshot = { ...snapshot, state: 'EXECUTING' };
+  await act(async () => client.invalidateQueries({ queryKey: turnKey('1', snapshot.id) }));
+  expect((await screen.findByText('正在查询数据')).closest('[role="status"]')).toBe(progress);
+
+  snapshot = { ...snapshot, state: 'RESULT_DELIVERED', result: { ...series, series: null } };
+  await act(async () => client.invalidateQueries({ queryKey: turnKey('1', snapshot.id) }));
+  const result = await screen.findByRole('article', { name: '查询结果' });
+  expect(result.querySelector('[data-result-entry]')).toBeInTheDocument();
+  expect(within(result).getByRole('table')).toBeVisible();
+  await act(async () => router.navigate(-1));
+  await screen.findByText('想查什么数据？');
+  await act(async () => router.navigate(1));
+  const reopened = await screen.findByRole('article', { name: '查询结果' });
+  expect(reopened.querySelector('[data-result-entry]')).not.toBeInTheDocument();
+  expect(within(reopened).getByRole('table')).toBeVisible();
 });
 
 /** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */
@@ -948,12 +1112,14 @@ it('旧会话的迟到提交回执不会切走当前对话', async () => {
   const composer = screen.getByRole('textbox', { name: '输入问题' });
   fireEvent.change(composer, { target: { value: '请继续查询' } });
   fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+  expect(screen.getByRole('group', { name: '正在提交的问数' })).toHaveTextContent('请继续查询');
   fireEvent.click(await screen.findByRole('button', { name: '第二段' }));
   await screen.findByText('second原问题');
   await act(async () => accept({ id: 'late' }));
 
   expect(router.state.location.search).toContain('request=second');
   expect(screen.getByText('second原问题')).toBeVisible();
+  expect(screen.queryByRole('group', { name: '正在提交的问数' })).not.toBeInTheDocument();
 });
 
 /** 源端状态未知时不能通过结果操作再派发。 */
@@ -967,6 +1133,36 @@ it('未知执行保留待核实反馈并隐藏重新查询入口', () => {
   );
   expect(screen.getByText('无法确认源端执行状态。')).toBeVisible();
   expect(screen.queryByRole('button', { name: /重新查询/ })).not.toBeInTheDocument();
+});
+
+/**
+ * 说明尚在排队时，零值、带精度的负值和 SQL 空值按原快照分别呈现。
+ */
+it.each([
+  ['0', '元', '本次查询的余额为 0 元。'],
+  ['-9.250', '', '本次查询的余额为 -9.250。'],
+  [null, '元', '余额暂无数据。'],
+] as const)('单值首答保留原值 %s 和对应单位', (value, unit, expected) => {
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('balance'),
+        state: 'RESULT_DELIVERED',
+        result: {
+          ...series,
+          columns: [{ name: 'value', label: '余额' }],
+          rows: [[value]],
+          unit,
+          series: null,
+        },
+        explanation: { revision: 1, status: 'QUEUED', text: null },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: expected })).toBeVisible();
+  expect(screen.getByText('说明排队中')).toBeVisible();
+  expect(screen.getByRole('button', { name: '数据明细' })).toBeVisible();
 });
 
 /** 解释失败保留原值，原始口径仍可从依据查看。 */
@@ -995,8 +1191,7 @@ it('解释失败仍显示原结果和查询依据，重试只触发解释动作'
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: '重试说明' }));
-  expect(screen.getByText('85', { selector: 'strong' })).toBeVisible();
-  expect(screen.getByText('箱')).toBeVisible();
+  expect(screen.getByRole('heading', { name: '本次查询的可售库存为 85 箱。' })).toBeVisible();
   const scope = screen.getByText('按仓库当前可售数量统计。');
   expect(scope).not.toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '查询依据' }));
@@ -1029,7 +1224,7 @@ it('数据源未启用说明时保留金额和查询依据', () => {
       onExplainAgain={vi.fn()}
     />,
   );
-  expect(screen.getByText('40.00', { selector: 'strong' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: '本次查询的订单金额为 40.00 元。' })).toBeVisible();
   expect(screen.getByText('当前数据源未启用结果说明')).toBeVisible();
   expect(screen.queryByRole('button', { name: '重试说明' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '查询依据' })).toBeVisible();
@@ -1100,8 +1295,8 @@ it('单值结果只显示完整答复，同时保留明细和出处', () => {
       onDownload={vi.fn()}
     />,
   );
-  expect(screen.getByText('实际可售库存 85 箱。')).toBeVisible();
-  expect(screen.queryByRole('heading', { name: /可售库存.*85/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '实际可售库存 85 箱。' })).toBeVisible();
+  expect(screen.queryByText('本次查询的可售库存为 85 箱。')).not.toBeInTheDocument();
   const scope = screen.getByText('源库核对口径。');
   expect(scope).not.toBeVisible();
   const basis = screen.getByRole('button', { name: '查询依据' });

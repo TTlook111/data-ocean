@@ -8,6 +8,8 @@
 
 ## B 批授权、资料与数据源退出
 
+只核对输出限制的可执行性与授权影响时，沿用下方连接参数执行 `node tools/acceptance/data-access.mjs --rule-preview`。该专项覆盖两类引用、已结束的来源、联合授权待生效及暂停恢复，结果保存为 `rule-preview.json`。
+
 从仓库根目录运行，应用应已加载 Flyway V9。脚本复用已核实的本机测试容器，只在带独立前缀的合成业务库创建测试表和专用只读账号。平台测试数据通过正常业务 API 写入并保留，现有源配置仅用于读取连接类型及端点。确认容器归属、宿主机回环端口和目标后设置：
 
 ```powershell
@@ -20,6 +22,17 @@ node tools/acceptance/data-access.mjs
 PostgreSQL 使用 `DATAOCEAN_B_FIXTURE=postgres-loopback` 并设置 `DATAOCEAN_B_POSTGRES_CONTAINER` 和对应的 PostgreSQL 测试源 ID。Docker 在 WSL 上运行时设置 `DATAOCEAN_B_DOCKER_DISTRO`。隔离管理员已改密时，通过当前进程的 `DATAOCEAN_B_ADMIN_PASSWORD` 提供该验收口令。
 
 接口证据默认写入 `output/acceptance/data-access/api-report.json`。双库各跑一轮，通过 `DATAOCEAN_B_REPORT_DIR` 分别保留报告。复验范围与浏览器证据见 [B 批验收](../../docs/backend/access/验收.md)。
+
+## 业务指标发布验算
+
+在已经治理并确认相应文档的合成验收源中，通过「标准题单 → 业务指标（自动）」录入下面的独立期望。指标、筛选字段、文档和修订从当前来源选择。每题分别填写数据依据，由具备该源访问资格的审核人审核，随后在发布任务中构建候选。
+
+| 业务题 | 固定范围和独立预期 |
+| --- | --- |
+| 装配区在 2026-11-20 的净能耗是多少？ | 按业务日期和区域名筛选。源台账为 −4.250 和 13.500 kWh，预期为 9.250 kWh。 |
+| SKU-1001 在 2026-11-16 至 22 日的日末可售库存是多少？ | 按商品编码筛选，每日汇总在库量减锁定量，单位为箱。18、19、20 日依次为 136、155、85，其余四天均为无记录。 |
+
+在隔离候选中把 20 日改成 86 箱，确认该题失败、实测仍为 85 箱，发布和人工改判均被阻断。修正题目、重新审核并构建新候选后，比对原运行与新运行的期望和实测。逐题接口见[标准题单](../../docs/backend/knowledge/接口.md#标准题单)。
 
 ## 平台探针
 

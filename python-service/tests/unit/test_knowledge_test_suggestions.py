@@ -14,7 +14,8 @@ from dataocean_ai.adapters import model_receipts
 from dataocean_ai.knowledge import test_suggestions
 
 
-def test_suggestions_send_confirmed_document_and_bind_own_receipt(monkeypatch):
+@pytest.mark.parametrize("mode", ["EXPLANATION", "METRIC"])
+def test_suggestions_send_confirmed_document_and_bind_own_receipt(monkeypatch, mode):
     """
     内部 API 绑定标准题节点配置和确切任务号，模型只看到获准正文。
     """
@@ -24,7 +25,7 @@ def test_suggestions_send_confirmed_document_and_bind_own_receipt(monkeypatch):
     candidate = {
         "question": "日末库存能跨日累计吗？",
         "coverage": "BOUNDARY",
-        "mode": "EXPLANATION",
+        "mode": mode,
         "validationHint": "确认回答说明跨日限制",
         "sections": [0],
     }
