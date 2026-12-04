@@ -2,6 +2,7 @@ package com.dataocean.module.feedback.controller;
 
 import com.dataocean.common.PageVO;
 import com.dataocean.common.overview.OverviewQuery;
+import com.dataocean.common.overview.OverviewRefresh;
 import com.dataocean.common.result.Result;
 import com.dataocean.module.feedback.entity.vo.FeedbackOverviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackOverviewVO.Detail;
@@ -10,8 +11,10 @@ import com.dataocean.module.iam.security.RequirePermission;
 
 import jakarta.validation.Valid;
 
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -31,12 +34,19 @@ public class FeedbackOverviewController {
     private final FeedbackOverviewService overview;
 
     /**
+     * 根据当前核权结果确认浏览器已读取的快照。
+     */
+    private final OverviewRefresh refresh;
+
+    /**
      * 读取当前账号获准数据源的反馈统计。
      */
     @GetMapping
     @RequirePermission("feedback-dashboard.view")
-    public Result<FeedbackOverviewVO> overview(@Valid @ModelAttribute OverviewQuery query) {
-        return Result.success(overview.overview(query));
+    public ResponseEntity<Result<FeedbackOverviewVO>> overview(
+            @Valid @ModelAttribute OverviewQuery query,
+            @RequestHeader(value = OverviewRefresh.HEADER, required = false) String token) {
+        return refresh.read("feedback.overview", query, token, () -> overview.overview(query));
     }
 
     /**
@@ -44,7 +54,9 @@ public class FeedbackOverviewController {
      */
     @GetMapping("/details")
     @RequirePermission({"feedback-dashboard.view", "feedback.view"})
-    public Result<PageVO<Detail>> details(@Valid @ModelAttribute OverviewQuery query) {
-        return Result.success(overview.details(query));
+    public ResponseEntity<Result<PageVO<Detail>>> details(
+            @Valid @ModelAttribute OverviewQuery query,
+            @RequestHeader(value = OverviewRefresh.HEADER, required = false) String token) {
+        return refresh.read("feedback.details", query, token, () -> overview.details(query));
     }
 }

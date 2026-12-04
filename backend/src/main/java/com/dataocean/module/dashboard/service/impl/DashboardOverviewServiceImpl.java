@@ -82,7 +82,7 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public DashboardOverviewVO overview(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("dashboard.view");
 
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
@@ -103,6 +103,20 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
                 && options.stream().noneMatch(option -> option.getId().equals(source))) {
             // 对不存在的编号和不再可见的编号使用同一反馈。
             throw BizIllegalException.missing();
+        }
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(
+                        period,
+                        authorization.getSecurityVersion(),
+                        List.of(
+                                options,
+                                authorized,
+                                canReadSources,
+                                canReadGovernance,
+                                canReadKnowledge,
+                                canReadFeedback))) {
+            // 全部统计面板的权限和当前来源范围都已核实。
+            return null;
         }
         if (options.isEmpty()) {
             // 无统计范围时不创建样本，也不伪造真实零值。
