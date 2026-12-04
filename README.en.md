@@ -22,7 +22,7 @@ Run read-only queries against data sources you are authorized to access, using p
       <p>Sellable inventory = on-hand stock − reserved stock<br>Stock in transit is excluded.</p>
     </td>
     <td width="58%" valign="middle" align="right">
-      <img src="docs/assets/query-inventory-chart.png" width="540" alt="End-of-day sellable inventory for November 16–22, 2026. Inventory peaked on November 18, fell through November 20, and then recovered over the last two days.">
+      <img src="docs/assets/query-inventory-chart.en.png" width="540" alt="End-of-day sellable inventory for November 16–22, 2026. Inventory peaked on November 18, fell through November 20, and then recovered over the last two days.">
       <br>
       <sub>November 16–22, 2026 · Synthetic retail inventory data</sub>
     </td>
