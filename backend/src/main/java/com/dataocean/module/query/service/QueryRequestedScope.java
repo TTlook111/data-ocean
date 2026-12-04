@@ -33,6 +33,20 @@ record QueryRequestedScope(
         List<RequestedTerm> terms, List<VerifiedCondition> verified, Set<Field> governed, Set<Field> edited) {
 
     /**
+     * 已确认的商品品类维度名称，简称只用于匹配用户原话。
+     */
+    private static final Set<String> PRODUCT_CATEGORY_NAMES = Set.of("商品品类", "品类名称");
+
+    /**
+     * 按已确认字段、规划字面量、明确列出的维度别名依次尝试绑定。
+     */
+    private enum FieldMatch {
+        CONFIRMED,
+        LITERAL_PLAN,
+        PRODUCT_CATEGORY_ALIAS
+    }
+
+    /**
      * 真实列世代和修订须一致，即使另一候选有相同逻辑表列名。
      */
     private record PhysicalField(Field field, long object, long generation, long column, long revision) {}
@@ -88,18 +102,30 @@ record QueryRequestedScope(
             // 优先采用原话和已确认字段，源列等值匹配先于模型的字段建议。
             var matches = new LinkedHashMap<PhysicalField, MatchedField>();
             for (var basis : bases) {
-                locate(compiler, basis, plan, term, matches, null, false);
+                // 字面相同的治理值不需要请求源库比较。
+                locate(compiler, basis, plan, term, matches, null, FieldMatch.CONFIRMED);
             }
             if (matches.isEmpty()) {
                 // 立足相同的 JDBC 类型和源库规则识别已发布编码的字面别名。
                 for (var basis : bases) {
-                    locate(compiler, basis, plan, term, matches, comparison, false);
+                    // 由源库等值规则确认编码变体。
+                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.CONFIRMED);
                 }
             }
             if (matches.isEmpty()) {
                 // 无治理值对应时，仍允许规划为原话字面值建议已获准的列。
                 for (var basis : bases) {
-                    locate(compiler, basis, plan, term, matches, comparison, true);
+                    // 规划仍须遵守原话指定的维度和原值。
+                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.LITERAL_PLAN);
+                }
+            }
+            if (matches.isEmpty()
+                    && term.field() != null
+                    && ("品类".equals(term.field()) || PRODUCT_CATEGORY_NAMES.contains(term.field()))) {
+                // 确切字段名优先。常用说法只回退到已确认的商品品类维度。
+                for (var basis : bases) {
+                    // 收集所有实际列，后续仍要求物理身份唯一。
+                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.PRODUCT_CATEGORY_ALIAS);
                 }
             }
             if (matches.size() != 1) {
@@ -443,7 +469,7 @@ record QueryRequestedScope(
             RequestedTerm term,
             LinkedHashMap<PhysicalField, MatchedField> matches,
             ValueComparison comparison,
-            boolean allowModel) {
+            FieldMatch match) {
         var fixed = compiler.provenFixedFilters(basis, plan);
         // 一整句可包含多个独立条件，商品映射只解读当前条件的值。
         var product = term.value() == null ? null : QueryProductNames.resolve(List.of(basis), term.value());
@@ -454,16 +480,24 @@ record QueryRequestedScope(
                 return;
             }
             var fact = basis.fact("COLUMN", column.columnId());
-            boolean named = term.field() != null
-                    && (term.field().equalsIgnoreCase(field.column())
-                            || term.field().equalsIgnoreCase(label)
-                            || fact != null
-                                    && (term.field().equalsIgnoreCase(fact.getLabel())
-                                            || term.field()
-                                                    .equalsIgnoreCase(fact.getContent()
-                                                            .path("businessName")
-                                                            .asText("")))
-                            || "SKU".equalsIgnoreCase(term.field()) && QuerySql.isProductCode(label));
+            var businessName =
+                    fact == null ? "" : fact.getContent().path("businessName").asText("");
+            var factLabel = fact == null ? "" : Objects.toString(fact.getLabel(), "");
+            boolean categoryAlias = match == FieldMatch.PRODUCT_CATEGORY_ALIAS;
+            boolean named = categoryAlias
+                    ? "商品品类".equals(businessName)
+                            || "商品品类".equals(factLabel)
+                            || ("品类名称".equals(businessName) || "品类名称".equals(factLabel))
+                                    && fact.getContent()
+                                            .path("meaning")
+                                            .asText("")
+                                            .contains("商品")
+                    : term.field() != null
+                            && (term.field().equalsIgnoreCase(field.column())
+                                    || term.field().equalsIgnoreCase(label)
+                                    || term.field().equalsIgnoreCase(factLabel)
+                                    || term.field().equalsIgnoreCase(businessName)
+                                    || "SKU".equalsIgnoreCase(term.field()) && QuerySql.isProductCode(label));
             if (term.field() != null && !named) {
                 // 原话已限定维度时，不向其他同值字段绑定。
                 return;
@@ -496,10 +530,11 @@ record QueryRequestedScope(
                             .anyMatch(filter -> field.equals(filter.field())
                                     && sameLiteral(basis, field, term.value(), filter.value(), comparison))
                     || QuerySql.isProductCode(label) && QueryProductNames.declares(basis, term.value());
-            if (values.isEmpty()
+            if (!categoryAlias
+                    && values.isEmpty()
                     && (named
                             || knownValue
-                            || allowModel
+                            || match == FieldMatch.LITERAL_PLAN
                                     && plan.filters() != null
                                     && plan.filters().stream()
                                             .anyMatch(filter -> filter != null

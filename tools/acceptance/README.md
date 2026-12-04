@@ -34,6 +34,20 @@ PostgreSQL 使用 `DATAOCEAN_B_FIXTURE=postgres-loopback` 并设置 `DATAOCEAN_B
 
 在隔离候选中把 20 日改成 86 箱，确认该题失败、实测仍为 85 箱，发布和人工改判均被阻断。修正题目、重新审核并构建新候选后，比对原运行与新运行的期望和实测。逐题接口见[标准题单](../../docs/backend/knowledge/接口.md#标准题单)。
 
+## 零售销量与销售额
+
+在本机隔离 MySQL 的空白合成业务库执行 [retail-sales-fixture.sql](retail-sales-fixture.sql)，并用该库的专用只读账号执行 [retail-sales-oracle.sql](retail-sales-oracle.sql)，以 UTF-8 保存带列名的批处理 TSV。真值先于知识构建固定。日期按销售和退款的入账业务日，未入账或取消的流水剔除，差价退款只扣金额，同额交易逐笔累计。
+
+将这个库以「零售销量销售额回归库」接入隔离平台，采集后确认销售流水到商品主档的多对一关系，以及商品到标签的一对多关系。确认净销量、净销售额和已入账销售商品种数三个指标，再发布相应知识。主数据品类筛选为「配件」，标签反例使用「促销」。指标按 `business_day` 统计，固定筛选 `posting_state = POSTED`，商品种数另筛 `event_type = SALE`。
+
+通过当前进程的 `DATAOCEAN_RETAIL_ACCEPTANCE_PASSWORD` 提供具备这个来源问数和 SQL 查看权限的验收账号口令，再运行：
+
+```powershell
+node tools/acceptance/retail-sales.mjs http://127.0.0.1:18240 <来源编号> <验收账号> <独立对账.tsv> <逐轮报告.json>
+```
+
+净销量和净销售额的单日题分别使用「品类名称」和「商品品类」，核对首次交付、相同 SQL 模板和同一知识修订。逐轮报告保留实际结果与执行状态。标签反例以源端独立 SQL 证明直接联接会放大流水，并核对正式问数在无法证明粒度时没有派发 SQL。
+
 ## 平台探针
 
 深层场景需要当前机器的真实连接配置。将 `DATAOCEAN_LOCAL_CONFIG` 指向 `application-local.yml` 的绝对路径，配置须包含可直接读取的本机 MySQL/Redis 连接值，不能提交或打印文件内容。`JAVA_HOME` 选择项目 JDK；Maven Wrapper、Node 与版本要求见各端工程入口。
