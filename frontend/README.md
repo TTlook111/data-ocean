@@ -14,6 +14,7 @@
 | --- | --- |
 | [index.html](index.html)、[main.tsx](src/app/main.tsx) | 提供页面挂载点，装配路由、请求缓存和 Ant Design 主题 |
 | [Application.tsx](src/app/Application.tsx) | 管理登录边界、后台外壳、菜单权限和业务路由 |
+| [AdminSidebar.tsx](src/app/AdminSidebar.tsx) | 后台常驻导航、当前项定位和菜单动效 |
 | [StatusPage.tsx](src/app/StatusPage.tsx)、[CurrentScene.tsx](src/app/CurrentScene.tsx)、[StatusPage.module.css](src/app/StatusPage.module.css) | 展示 404 和连接失败页面，提供恢复入口、交互画面及状态页样式 |
 | [theme.ts](src/app/theme.ts)、[styles.css](src/app/styles.css) | 集中维护组件主题、后台布局及共用样式 |
 
