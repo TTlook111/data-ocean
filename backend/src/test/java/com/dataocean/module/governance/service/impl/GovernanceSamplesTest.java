@@ -145,6 +145,11 @@ class GovernanceSamplesTest {
         assertFalse(policy.allowsResult(7L, 2L, 5L, prior));
         when(controls.blocked(2L, 5L, "COLUMN", 11L)).thenReturn(false);
 
+        // 问数新增的电话限制不改变治理采样的准入范围。
+        rule.setContent(OutputRuleSupport.CUSTOMER_PHONE);
+        assertTrue(policy.readableScope(7L, 2L).isEmpty());
+        assertFalse(policy.allowsResult(7L, 2L, 5L, prior));
+
         when(sourceAccess.findSource(7L, 2L))
                 .thenReturn(Optional.of(new AccessScopeVO(null, List.of(new OutputRuleVO()), List.of())));
         assertTrue(policy.readableScope(7L, 2L).isEmpty());
