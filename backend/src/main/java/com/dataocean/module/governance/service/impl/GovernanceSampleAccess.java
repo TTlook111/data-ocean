@@ -98,10 +98,11 @@ class GovernanceSampleAccess {
         }
         boolean restrictProcurement = !scope.get().getRules().isEmpty();
         var entry = catalog.current(catalog.source(source, false), object);
-        return entry != null && fields.stream().allMatch(field -> {
-            // 按实际采样字段复核现行目录和限制。
-            var column = entry.column(field);
-            return column != null && allowsField(source, object, column, restrictProcurement);
-        });
+        return entry != null
+                && fields.stream().allMatch(field -> {
+                    // 按实际采样字段复核现行目录和限制。
+                    var column = entry.column(field);
+                    return column != null && allowsField(source, object, column, restrictProcurement);
+                });
     }
 }

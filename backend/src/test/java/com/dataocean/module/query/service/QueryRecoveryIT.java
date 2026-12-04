@@ -1,13 +1,13 @@
 package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -144,7 +144,8 @@ class QueryRecoveryIT {
                 assertThat(pending.state()).isEqualTo("EXECUTING");
                 assertThat(pending.executionState()).isEqualTo("UNKNOWN");
                 assertThat(pending.cancelRequested()).isEqualTo("CANCEL".equals(mode));
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another")).isTrue();
+                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
+                        .isTrue();
 
                 if ("CANCEL_AFTER_TAKEOVER".equals(mode)) {
                     // 接管已经记录为待核实，停止意图只能在同一原执行上登记。
@@ -160,7 +161,8 @@ class QueryRecoveryIT {
                     process.getOutputStream().write("stop\n".getBytes(StandardCharsets.UTF_8));
                     process.getOutputStream().flush();
                 }
-                assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS)).isTrue();
+                assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS))
+                        .isTrue();
                 assertThat(process.exitValue()).isZero();
 
                 await(() -> noSession(jdbc, original));
@@ -188,7 +190,8 @@ class QueryRecoveryIT {
                     }
                 }
                 assertThat(result.executionId()).isEqualTo(execution);
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another")).isFalse();
+                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
+                        .isFalse();
                 verifyNoInteractions(models);
                 verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
             } finally {
@@ -233,7 +236,8 @@ class QueryRecoveryIT {
             if (cancellation(mode)) {
                 // 主进程确认已接管且仍在等候后，才模拟原进程的取消观察到达。
                 cancellation.submit(() -> {
-                    if (opened.tryAcquire(30, TimeUnit.SECONDS) && System.in.read() == 's'
+                    if (opened.tryAcquire(30, TimeUnit.SECONDS)
+                            && System.in.read() == 's'
                             && actual.get(request).cancelRequested()) {
                         // 使用原进程仍持有的 JDBC 语句执行取消。
                         jdbc.cancel(execution);
@@ -249,7 +253,14 @@ class QueryRecoveryIT {
                         session -> {
                             // 执行编号与源端证据在业务 SQL 之前写入真实平台库。
                             assertThat(requests.permit(new Permit(
-                                            request, 1, execution, 6L, "rules", reasoning(), new byte[32], null,
+                                            request,
+                                            1,
+                                            execution,
+                                            6L,
+                                            "rules",
+                                            reasoning(),
+                                            new byte[32],
+                                            null,
                                             JSON.write(session))))
                                     .isOne();
                             opened.release();
@@ -313,10 +324,12 @@ class QueryRecoveryIT {
         var limits = new RuntimePolicyDTO();
         limits.setQueryTimeoutSeconds(30);
         var sources = mock(DatasourceMapper.class);
-        when(sources.revision(1, CONFIGURATION)).thenReturn(new RevisionRow(CONFIGURATION, 1, 3L, config, limits, null));
+        when(sources.revision(1, CONFIGURATION))
+                .thenReturn(new RevisionRow(CONFIGURATION, 1, 3L, config, limits, null));
         when(sources.credential(1, CONFIGURATION)).thenReturn(new CredentialRow("fixture", new byte[] {1}));
         var cipher = mock(SourceSecretCodec.class);
-        when(cipher.decrypt(any(), anyString(), anyString())).thenReturn(env("DO_QUERY_RECOVERY_" + name + "_PASSWORD"));
+        when(cipher.decrypt(any(), anyString(), anyString()))
+                .thenReturn(env("DO_QUERY_RECOVERY_" + name + "_PASSWORD"));
         var policy = new SourceConnectionProperties();
         policy.setAllowedEndpoints(Set.of("127.0.0.1:" + config.getPort()));
         if (type == Type.MYSQL) {
@@ -359,8 +372,13 @@ class QueryRecoveryIT {
     private static Process launchOriginal(Type type, String mode, String request, String execution) throws Exception {
         return new ProcessBuilder(
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                        QueryRecoveryIT.class.getName(), type.name(), mode, request, execution)
+                        "-cp",
+                        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                        QueryRecoveryIT.class.getName(),
+                        type.name(),
+                        mode,
+                        request,
+                        execution)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                 .start();
@@ -381,8 +399,17 @@ class QueryRecoveryIT {
         String sql = type == Type.MYSQL
                 ? "SELECT IF(SLEEP(" + seconds + ") = 0, '4', 'stopped')"
                 : "SELECT '4' FROM pg_sleep(" + seconds + ")";
-        return new Compiled(sql, List.of(), List.of(new QueryColumnVO("数值", "TEXT")), List.of(),
-                "", "", false, null, new QueryUsage(1, List.of(), List.of(), List.of(), List.of()), Set.of());
+        return new Compiled(
+                sql,
+                List.of(),
+                List.of(new QueryColumnVO("数值", "TEXT")),
+                List.of(),
+                "",
+                "",
+                false,
+                null,
+                new QueryUsage(1, List.of(), List.of(), List.of(), List.of()),
+                Set.of());
     }
 
     /**
@@ -409,7 +436,9 @@ class QueryRecoveryIT {
                     conversation_id,run_version,lease_until)
                 VALUES(?,-77301,1,1,?,'接管验收','CHECKING',?,1,TIMESTAMPADD(SECOND,120,UTC_TIMESTAMP(3)))
                 """,
-                request, request, request);
+                request,
+                request,
+                request);
     }
 
     /**

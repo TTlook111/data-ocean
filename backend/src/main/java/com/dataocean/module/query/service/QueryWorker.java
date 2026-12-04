@@ -965,8 +965,10 @@ class QueryWorker {
             return jdbc.isStopped(row.sourceId(), settings.configuration(), session);
         } catch (SQLException | RuntimeException unavailable) {
             // 原实例变化或探针失败时证据不足，保留防重。
-            log.debug("原查询源会话暂不可核实，requestId={}，异常类={}",
-                    row.id(), unavailable.getClass().getSimpleName());
+            log.debug(
+                    "原查询源会话暂不可核实，requestId={}，异常类={}",
+                    row.id(),
+                    unavailable.getClass().getSimpleName());
             return false;
         }
     }

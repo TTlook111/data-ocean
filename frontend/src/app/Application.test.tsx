@@ -37,6 +37,9 @@ Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
  */
 const service = vi.hoisted(() => ({ unavailable: false, logoutFailure: false }));
 
+// CI 首次导入懒加载页面时，给入口挂载留下独立于后续交互断言的等待时间。
+const pageLoad = { timeout: 4000 };
+
 // 模拟已经认证且只有角色页查看权的会话，不执行任何外部写入。
 vi.mock('../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../shared/api')>()),
@@ -98,7 +101,7 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   fireEvent.click(screen.getByRole('button', { name: '返回首页' }));
   await waitFor(() => expect(router.state.location.pathname).toBe('/query'));
   expect(api).toHaveBeenCalledWith('/auth/me');
-  expect(await screen.findByText('当前账号暂无问数权限。')).toBeVisible();
+  expect(await screen.findByText('当前账号暂无问数权限。', undefined, pageLoad)).toBeVisible();
   expect(api).not.toHaveBeenCalledWith('/query/sources');
   fireEvent.click(await screen.findByRole('button', { name: /用户菜单/ }));
   fireEvent.click(await screen.findByRole('menuitem', { name: '后台管理' }));
@@ -148,7 +151,7 @@ it('普通登录直接进入问数工作台', async () => {
       </App>
     </ConfigProvider>,
   );
-  fireEvent.change(await screen.findByPlaceholderText('请输入登录名'), {
+  fireEvent.change(await screen.findByPlaceholderText('请输入登录名', undefined, pageLoad), {
     target: { value: 'test' },
   });
   fireEvent.change(screen.getByPlaceholderText('请输入密码'), {
