@@ -164,13 +164,12 @@ class QueryServiceTest {
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(access.requireSource(USER, SOURCE)).thenReturn(grant);
         when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId());
-        when(corpus.bases(eq(SOURCE), anyList()))
-                .thenAnswer(call -> {
-                    // 按真实顺序将整批片段交给各场景的模拟治理结果。
-                    return call.<List<Hit>>getArgument(1).stream()
-                            .map(hit -> corpus.basis(SOURCE, hit))
-                            .toList();
-                });
+        when(corpus.bases(eq(SOURCE), anyList())).thenAnswer(call -> {
+            // 按真实顺序将整批片段交给各场景的模拟治理结果。
+            return call.<List<Hit>>getArgument(1).stream()
+                    .map(hit -> corpus.basis(SOURCE, hit))
+                    .toList();
+        });
         when(fingerprints.command(anyString(), anyString(), any())).thenReturn(new byte[] {1});
         row = record("RETRIEVING");
         when(requests.get(id)).thenReturn(row);
@@ -269,10 +268,12 @@ class QueryServiceTest {
                 .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
         when(permissions.has("query.ask")).thenReturn(true);
         when(models.sourceAdmitted(SOURCE)).thenReturn(true);
-                when(models.readiness(false)).thenReturn(
-                new QueryModels.Readiness(null, null),
-                new QueryModels.Readiness(new QueryModels.SubmissionBlock(
-                        ErrorCode.QUERY_INTENT_UNAVAILABLE, "问题理解节点暂无可用模型"), null));
+        when(models.readiness(false))
+                .thenReturn(
+                        new QueryModels.Readiness(null, null),
+                        new QueryModels.Readiness(
+                                new QueryModels.SubmissionBlock(ErrorCode.QUERY_INTENT_UNAVAILABLE, "问题理解节点暂无可用模型"),
+                                null));
 
         var sources = service.sources();
         assertThat(sources).extracting(item -> item.getId()).containsExactly("72", "73");
@@ -305,19 +306,21 @@ class QueryServiceTest {
         when(permissions.has("query.ask")).thenReturn(true);
         when(models.sourceAdmitted(SOURCE)).thenReturn(true);
         when(models.sourceAdmitted(73L)).thenReturn(true);
-        var block = new QueryModels.SubmissionBlock(
-                ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "输出含义识别节点暂无可用模型");
+        var block = new QueryModels.SubmissionBlock(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "输出含义识别节点暂无可用模型");
         when(models.readiness(true)).thenReturn(new QueryModels.Readiness(null, block));
 
         var sources = service.sources();
-        assertThat(sources).extracting(item -> item.getAskBlockedCode())
+        assertThat(sources)
+                .extracting(item -> item.getAskBlockedCode())
                 .containsExactly(0, ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
         assertThat(sources.get(1).getAskBlockedReason()).contains("输出含义识别");
         verify(models).readiness(true);
 
         // 提交入口使用当前授权实际包含的规则，复用与来源列表一致的场景判断。
         when(access.requireSource(USER, SOURCE)).thenReturn(restricted);
-        doThrow(new BizIllegalException(block.code(), block.reason())).when(models).requireReady(SOURCE, true);
+        doThrow(new BizIllegalException(block.code(), block.reason()))
+                .when(models)
+                .requireReady(SOURCE, true);
         assertThatThrownBy(() -> service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command))
                 .hasMessageContaining("输出含义识别");
         verify(requests, never()).insert(any());
@@ -497,7 +500,8 @@ class QueryServiceTest {
     void checksRequiredModelsOnlyForNewCommands() {
         var input = new AskQueryDTO("72", "物流状态", null, null, null);
         doThrow(new BizIllegalException(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "SQL 生成节点暂无可用模型"))
-                .when(models).requireReady(SOURCE, false);
+                .when(models)
+                .requireReady(SOURCE, false);
 
         assertThatThrownBy(() -> service.ask(input, command))
                 .isInstanceOfSatisfying(BizIllegalException.class, error -> {
@@ -822,13 +826,11 @@ class QueryServiceTest {
         ready();
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
                 .thenThrow(QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID"));
-        when(models.retrySemantic(
-                        any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
                 .thenReturn(verdict);
         when(requests.permit(any())).thenReturn(1);
         worker.work();
-        verify(models).retrySemantic(
-                any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models).retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
         verify(requests, times(allowed ? 1 : 0)).permit(any());
     }
 
@@ -843,8 +845,8 @@ class QueryServiceTest {
                 .thenThrow(QueryFailure.step("CHECKING", diagnostic));
         worker.work();
 
-        verify(models, never()).retrySemantic(
-                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models, never())
+                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -862,8 +864,8 @@ class QueryServiceTest {
                 });
         worker.work();
 
-        verify(models, never()).retrySemantic(
-                any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models, never())
+                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -2528,8 +2530,7 @@ class QueryServiceTest {
                     .thenThrow(new IllegalStateException("internal"));
             case "pending" -> when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                     .thenThrow(new QueryFailure("RECOVERY_PENDING"));
-            case "input" -> when(corpus.indexes(eq(SOURCE), anyList()))
-                    .thenReturn(List.of());
+            case "input" -> when(corpus.indexes(eq(SOURCE), anyList())).thenReturn(List.of());
             case "cancel" -> when(row.cancelRequested()).thenReturn(true);
             case "moved" -> when(row.runInput())
                     .thenReturn(json.write(new RunInput(
@@ -2635,7 +2636,9 @@ class QueryServiceTest {
         when(row.sourceSession()).thenReturn(json.write(session));
         when(row.reasoning()).thenReturn(json.write(new Reasoning(null, null, List.of(), List.of(), null, 4L)));
         when(requests.byExecution(id, "known")).thenReturn(row);
-        when(jdbc.isStopped(SOURCE, 4L, session)).thenThrow(new SQLException("observer unavailable")).thenReturn(true);
+        when(jdbc.isStopped(SOURCE, 4L, session))
+                .thenThrow(new SQLException("observer unavailable"))
+                .thenReturn(true);
 
         worker.work();
         verify(requests).verifyExecution(id, 2, "known");
@@ -2688,7 +2691,8 @@ class QueryServiceTest {
         when(context.capture(eq(row), anyString()))
                 .thenReturn(new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()));
         when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
-        when(corpus.indexes(eq(SOURCE), anyList())).thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
+        when(corpus.indexes(eq(SOURCE), anyList()))
+                .thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(any(), eq(31L), anyInt(), anyString(), any()))

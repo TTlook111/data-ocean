@@ -2,9 +2,30 @@
 
 本目录验证已运行的正式 Java 应用、平台 MySQL 和会话 Redis。它不会创建容器或重置数据库。先阅读[本地运行](../../docs/backend/运行与验收.md)及 `.dataocean/local-environment.md`（若存在），确认新平台开发库可以保留合成验收数据。
 
+## 组合部署验收
+
+先运行 `./tools/check.ps1 -Install`。启动 `backend/target` 的 JAR、安装 `python-service/dist` 的 wheel 后启动 Python API 和 Worker，再以 `frontend/dist` 提供页面和 `/api` 代理。核对独立平台库、业务只读账号、会话和任务前缀、检查点和向量索引前缀。验收只访问传入的回环地址。普通 IAM 用例会改变隔离管理员会话。
+
+```powershell
+node tools/acceptance/deployment.mjs --java-url http://127.0.0.1:18240 `
+  --python-url http://127.0.0.1:18241 --web-url http://127.0.0.1:15240 `
+  --report-dir output/acceptance/isolated-deployment
+```
+
+默认检查两个后端的健康接口、前端生产页面与 API 代理，并执行普通 IAM 真接口。按隔离环境已准备的能力添加以下选项。
+
+| 验收选项 | 环境与范围 |
+| --- | --- |
+| `--data-access rules` | 使用下述 B 批连接参数，只跑授权与输出限制预览。 |
+| `--data-access full` | 执行完整 B 批。附件场景需要可读写的隔离 OSS 前缀。 |
+| `--retail-source`、`--retail-user`、`--retail-oracle` | 三项一起提供，分别使用已发布合成来源的 ID、验收用户名和独立 SQL TSV 路径。通过 `DATAOCEAN_RETAIL_ACCEPTANCE_PASSWORD` 提供验收口令。该项通过可验证 Worker 消费及问数交付。 |
+| `--redis-checkpoint redis://127.0.0.1:6380/0` | 指向已核实的本机独立检查点 Redis，启用 Python 当前问数日志测试中的真实 Redis 用例。 |
+
+`deployment.json` 逐项记录 `passed`、`failed`、`blocked` 或 `not_run`，已有业务报告保存在同一证据目录内。执行失败或已选场景缺少前置条件时退出非零。未选择的可选项记录为 `not_run`。浏览器交互、数据库迁移和未选的服务验收有各自的证据。
+
 ## 普通接口
 
-应用启动后从仓库根目录执行 `node tools/acceptance/iam-api.mjs`。默认地址为 `http://127.0.0.1:18080`，可用 `DATAOCEAN_ACCEPTANCE_URL` 覆盖。脚本使用项目内开发账号约定，每次创建独立前缀的数据，保留真实审计，不清空已有人员、部门和角色。
+应用启动后从仓库根目录执行 `node tools/acceptance/iam-api.mjs`。默认地址为 `http://127.0.0.1:18080`，可用 `DATAOCEAN_ACCEPTANCE_URL` 覆盖，也可用 `DATAOCEAN_IAM_REPORT_DIR` 独立保留证据。脚本使用项目内开发账号约定，每次创建独立前缀的数据，保留真实审计，不清空已有人员、部门和角色。
 
 ## B 批授权、资料与数据源退出
 
