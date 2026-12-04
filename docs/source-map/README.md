@@ -26,6 +26,8 @@
 
 ## 数据访问授权
 
+输出限制配置预览与问数执行共用 [OutputRuleSupport](../../backend/src/main/java/com/dataocean/module/access/service/OutputRuleSupport.java) 判断拟提交的正文，逐源引用来自[授权读取](../../backend/src/main/java/com/dataocean/module/access/mapper/AccessReadMapper.java)。
+
 | 范围 | 入口 |
 | --- | --- |
 | 审批责任、输出限制、部门初始配置、申请审批及访问范围 | [React 页面](../../frontend/README.md#数据访问授权)、[Java 业务及接口入口](../../backend/README.md#数据访问授权)、[授权设计与接口](../backend/access/设计与接口.md) |
@@ -34,11 +36,15 @@
 
 ## 模块定位专题
 
+发布前核对业务指标的题单编辑及逐日结果回看见[前端知识模块](../../frontend/README.md#知识文档与发布准备)，候选编译、只读实测与独立预期比较见[知识发布验证](../../backend/README.md#知识文档与发布验证)。
+
 表说明与字段治理已接入正式 [React 工作台](../../frontend/README.md#表说明与字段治理)与 [Java 治理模块](../../backend/README.md#表说明与字段治理)。Python 生成入口见[表说明和字段解释](../../python-service/README.md#表说明和字段解释)。当前实测范围见[C 批验收](../backend/governance/验收.md)。
 
 首个知识事项已接入正式 [React 知识页面](../../frontend/README.md#知识文档与发布准备)及 [Java 知识模块](../../backend/README.md#知识文档与发布准备)。正式版本的隔离恢复与解除限制由 [KnowledgeRecoveryService](../../backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeRecoveryService.java) 编排，并沿用候选验证的执行事实与证据校验。实际范围见[D 批验收](../backend/knowledge/验收.md)。
 
 正式问数首条链路由 [React 问数工作台](../../frontend/src/modules/query/QueryWorkbench.tsx)、[Java 问数接口](../../backend/src/main/java/com/dataocean/module/query/controller/QueryController.java)和 [Python 检索与模型入口](../../python-service/src/dataocean_ai/query/api.py)组成。Java 的请求和回看由 [QueryService](../../backend/src/main/java/com/dataocean/module/query/service/QueryService.java) 处理，后台领任务、执行和交付由 [QueryWorker](../../backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java) 负责，两者通过 [QueryRunAccess](../../backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java) 核对原发起人权限。[QueryJoinPath](../../backend/src/main/java/com/dataocean/module/query/service/QueryJoinPath.java) 核对关联适用期和聚合粒度，[QueryCandidate](../../backend/src/main/java/com/dataocean/module/query/service/QueryCandidate.java) 比较候选的实际执行口径。当前覆盖见[问数首条链路验收](../backend/query/设计与验收.md)。
+
+工作台的来源和可见轮次由同一次读取核对，当前问题的进度订阅负责触发回读和断线恢复。 [窗口核权](../../frontend/src/modules/query/workbenchRefresh.ts) · [进度订阅](../../frontend/src/modules/query/workbenchStream.ts)
 
 F 批评价、入队和分派由 [React 回答评价](../../frontend/src/modules/query/AnswerRating.tsx)、[问题队列](../../frontend/src/modules/feedback/FeedbackQueue.tsx)、[事项详情](../../frontend/src/modules/feedback/FeedbackIssuePage.tsx)和 [Java 反馈接口](../../backend/src/main/java/com/dataocean/module/feedback/controller/FeedbackController.java)组成。问数的实际引用由 [QueryUsage](../../backend/src/main/java/com/dataocean/module/query/service/QueryUsage.java)生成，表结构见 [V38 入队迁移](../../backend/src/main/resources/db/migration/V38__feedback_rating_intake.sql)和 [V39 核查迁移](../../backend/src/main/resources/db/migration/V39__feedback_issue_triage.sql)。
 

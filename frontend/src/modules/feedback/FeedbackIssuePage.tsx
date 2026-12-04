@@ -9,6 +9,7 @@ import { displayTime, ReadState, Status } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
 import { FeedbackActionDialog, type FeedbackAction } from './FeedbackActionDialog';
 import { FeedbackLifecycleDialog, type LifecycleAction } from './FeedbackLifecycleDialog';
+import { feedbackQueueReturnKey, type FeedbackQueueChange } from './feedbackQueueReturn';
 import {
   FeedbackResolutionDialog,
   impactLabels,
@@ -791,10 +792,24 @@ export function FeedbackIssuePage() {
   }
 
   /** 保存或因权限变化重读时同步后台列表的实际状态。 */
-  async function refresh() {
+  async function refresh(reason?: 'saved') {
     await cache.invalidateQueries({ queryKey: ['feedback-issues'] });
     const current = await detail.refetch();
-    return current.isSuccess ? current.data : undefined;
+    const updated = current.isSuccess ? current.data : undefined;
+    if (
+      reason === 'saved' &&
+      backLabel === '返回队列' &&
+      row &&
+      updated?.issue.id === row.issue.id
+    ) {
+      // 回执只用于这次详情返回，普通查阅、冲突重读和返回概览不写入。
+      cache.setQueryData<FeedbackQueueChange>(feedbackQueueReturnKey(location.key), (previous) => ({
+        issueId: updated.issue.id,
+        previousStatus: previous?.previousStatus ?? row.issue.status,
+        status: updated.issue.status,
+      }));
+    }
+    return updated;
   }
 
   if (!row) {

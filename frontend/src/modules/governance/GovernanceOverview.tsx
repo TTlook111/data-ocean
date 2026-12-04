@@ -1,11 +1,10 @@
 import { ExportOutlined } from '@ant-design/icons';
-import { Button, Empty } from 'antd';
 import { Link } from 'react-router';
 import { queryString } from '../../shared/api';
-import { ReadAccessDenied, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { OverviewToolbar } from '../overview/OverviewControls';
 import { OverviewPanel } from '../overview/OverviewPanel';
+import { OverviewState } from '../overview/OverviewState';
 import type { DashboardPoint, DashboardSeries } from '../overview/types';
 import { useOverview } from '../overview/useOverview';
 import { GovernanceOverviewDrawer } from './GovernanceOverviewDrawer';
@@ -69,7 +68,7 @@ const allSeries = [...confirmations, ...progress, ...rechecks, ...discovery];
 export function GovernanceOverview() {
   const session = useSession();
   const view = useOverview<Point>('/governance/overview');
-  const { data, report, range, params, sourceDenied } = view;
+  const { data, range, params } = view;
   const canDrill = allowed(session, 'governance.view');
   const onDrill = canDrill ? view.openDrill : undefined;
   const selection = canDrill
@@ -81,70 +80,64 @@ export function GovernanceOverview() {
     <div className="overview-page governance-overview">
       {/* 侧栏保持常驻，工作区使用独立的统计筛选。 */}
       <OverviewToolbar view={view} refreshLabel="刷新治理统计" />
-      {sourceDenied ? (
-        <ReadAccessDenied title="当前数据源无法查看">
-          <Button onClick={() => view.chooseSource('')}>查看全部数据源</Button>
-        </ReadAccessDenied>
-      ) : (
-        <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
-          {data &&
-            (data.total ? (
-              <div className="overview-grid">
-                {/* 高主图在左，进度与待核对在右。 */}
-                <OverviewPanel<Measure>
-                  title="表字段确认趋势"
-                  unit="项"
-                  layout="hero"
-                  points={data.points}
-                  total={data.total}
-                  series={confirmations}
-                  onDrill={onDrill}
-                  footer={
-                    canDrill && (
-                      <Link to={'/governance' + sourceSearch}>
-                        治理工作台 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-                <OverviewPanel<Measure>
-                  title="期末治理进度"
-                  unit="个"
-                  layout="ring"
-                  ringLabel="个表与视图"
-                  points={data.points}
-                  total={data.total}
-                  series={progress}
-                  onDrill={onDrill}
-                />
-                <OverviewPanel<Measure>
-                  title="变更后待核对"
-                  unit="项"
-                  layout="pending"
-                  points={data.points}
-                  total={data.total}
-                  series={rechecks}
-                  note="同一业务条目的多个未结复核只计一次"
-                  onDrill={onDrill}
-                />
-                {/* 下方通栏承接关联和指标的独立审核。 */}
-                <OverviewPanel<Measure>
-                  title="关联与指标审核"
-                  unit="项"
-                  layout="relations"
-                  points={data.points}
-                  total={data.total}
-                  series={discovery}
-                  onDrill={onDrill}
-                />
-              </div>
-            ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可统计的数据源" />
-            ))}
-        </ReadState>
+      <OverviewState view={view} />
+      {data?.total && (
+        <div className="overview-grid">
+          {/* 高主图在左，进度与待核对在右。 */}
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="表字段确认趋势"
+            unit="项"
+            layout="hero"
+            points={data.points}
+            total={data.total}
+            series={confirmations}
+            onDrill={onDrill}
+            footer={
+              canDrill && (
+                <Link to={'/governance' + sourceSearch}>
+                  治理工作台 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="期末治理进度"
+            unit="个"
+            layout="ring"
+            ringLabel="个表与视图"
+            points={data.points}
+            total={data.total}
+            series={progress}
+            onDrill={onDrill}
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="变更后待核对"
+            unit="项"
+            layout="pending"
+            points={data.points}
+            total={data.total}
+            series={rechecks}
+            note="同一业务条目的多个未结复核只计一次"
+            onDrill={onDrill}
+          />
+          {/* 下方通栏承接关联和指标的独立审核。 */}
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="关联与指标审核"
+            unit="项"
+            layout="relations"
+            points={data.points}
+            total={data.total}
+            series={discovery}
+            onDrill={onDrill}
+          />
+        </div>
       )}
       {/* 明细仍受当前治理查看权限保护。 */}
-      {selection && data && (
+      {selection && data?.total && (
         <GovernanceOverviewDrawer
           title={selection.label}
           metric={metrics[selection.measure]}

@@ -2,6 +2,7 @@ package com.dataocean.module.governance.controller;
 
 import com.dataocean.common.result.Result;
 import com.dataocean.module.governance.service.GovernanceGenerationWire.Context;
+import com.dataocean.module.governance.service.GovernanceGenerationWire.SampleSelection;
 import com.dataocean.module.governance.service.impl.GovernanceGenerationTasks;
 import com.dataocean.module.governance.service.impl.GovernanceSamples;
 import com.dataocean.module.governance.service.impl.GovernanceSamples.Sample;
@@ -14,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -60,7 +62,7 @@ public class GovernanceWorkerController {
     }
 
     /**
-     * 每次外发前复核字段 Agent 的当前任务资格。
+     * 每次外发前复核实际生成任务的当前资格。
      */
     @PostMapping("/{requestId}/model/recheck")
     @RequirePermission(access = RequirePermission.Access.SERVICE)
@@ -78,9 +80,11 @@ public class GovernanceWorkerController {
             @PathVariable String requestId,
             @RequestParam int runVersion,
             @RequestParam int round,
-            @RequestParam String reason) {
+            @RequestParam String reason,
+            @RequestBody(required = false) SampleSelection selection) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .body(Result.success(samples.read(requestId, runVersion, round, reason)));
+                .body(Result.success(samples.read(
+                        requestId, runVersion, round, reason, selection == null ? null : selection.field())));
     }
 }

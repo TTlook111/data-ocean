@@ -119,11 +119,12 @@ export function ModelOverview() {
     <div className="overview-page model-usage-overview">
       {/* 请求失败时仍可调整原期间或重新读取。 */}
       {!total && controls}
-      <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
+      <ReadState error={report.error} loading={report.isPending} retry={view.refresh}>
         {data && total && (
           <div className="overview-grid">
             {/* 通栏主图直接呈现总量、输入与输出以及期间峰值。 */}
             <OverviewPanel<UsageMeasure>
+              motion={view.motion}
               title="Token 消耗趋势"
               layout="hero"
               unit=""
@@ -136,6 +137,7 @@ export function ModelOverview() {
             />
             {/* 用量排行与调用结果并排，窄桌面按阅读顺序往下排列。 */}
             <OverviewPanel<RankMeasure>
+              motion={view.motion}
               title="模型用量排行"
               layout="rank"
               unit="Token"
@@ -145,6 +147,7 @@ export function ModelOverview() {
               emptyText="所选期间暂无已记录的 Token 用量"
             />
             <OverviewPanel<OutcomeMeasure>
+              motion={view.motion}
               title="调用结果趋势"
               layout="trend"
               unit="次"

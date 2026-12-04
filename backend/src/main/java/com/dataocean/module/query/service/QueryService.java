@@ -26,10 +26,13 @@ import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QuerySnapshotVO;
 import com.dataocean.module.query.entity.vo.QueryTurnVO;
+import com.dataocean.module.query.entity.vo.QueryWorkbenchCheckVO;
 import com.dataocean.module.query.entity.vo.QueryWorkbenchSourceVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
+import com.dataocean.module.query.mapper.QueryExplanationMapper.Explanation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
+import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.RatingAnswer;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
@@ -38,6 +41,10 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -99,18 +106,26 @@ public class QueryService {
      */
     public List<QueryWorkbenchSourceVO> sources() {
         permissions.require("query.view");
-        long user = UserContext.getUser();
-        var sources = access.current(user).stream()
+        return workbenchSources(access.current(UserContext.getUser()), permissions.has("query.ask"));
+    }
+
+    /**
+     * 首次进入和后续核对使用同一份来源准入及必需节点判断。
+     */
+    private List<QueryWorkbenchSourceVO> workbenchSources(List<AccessScopeVO> scopes, boolean mayAsk) {
+        var sources = scopes.stream()
                 .filter(scope -> "ENABLED"
-                        .equals(catalog.source(Ids.parse(scope.getSource().getId()), false).lifecycle()))
+                        .equals(catalog.source(Ids.parse(scope.getSource().getId()), false)
+                                .lifecycle()))
                 .toList();
-        boolean mayAsk = permissions.has("query.ask");
         var admitted = sources.stream()
-                .filter(scope -> mayAsk && models.sourceAdmitted(Ids.parse(scope.getSource().getId())))
+                .filter(scope -> mayAsk
+                        && models.sourceAdmitted(Ids.parse(scope.getSource().getId())))
                 .toList();
         var readiness = admitted.isEmpty()
                 ? null
-                : models.readiness(admitted.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
+                : models.readiness(
+                        admitted.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
 
         return sources.stream()
                 .map(scope -> {
@@ -118,18 +133,112 @@ public class QueryService {
                     var row = scope.getSource();
                     if (!mayAsk) {
                         // 缺少提问功能时仍允许回看授权历史。
-                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.PERMISSION_DENIED.getCode(), null);
+                        return new QueryWorkbenchSourceVO(
+                                row.getId(), row.getName(), ErrorCode.PERMISSION_DENIED.getCode(), null);
                     }
                     if (!models.sourceAdmitted(Ids.parse(row.getId()))) {
                         // 来源准入先于模型检查。
-                        return new QueryWorkbenchSourceVO(row.getId(), row.getName(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode(), null);
+                        return new QueryWorkbenchSourceVO(
+                                row.getId(), row.getName(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode(), null);
                     }
                     var block = readiness.block(!scope.getRules().isEmpty());
                     return new QueryWorkbenchSourceVO(
-                            row.getId(), row.getName(), block == null ? 0 : block.code().getCode(),
+                            row.getId(),
+                            row.getName(),
+                            block == null ? 0 : block.code().getCode(),
                             block == null ? null : block.reason());
                 })
                 .toList();
+    }
+
+    /**
+     * 核对本人同源可见轮次。只有当前仍可查看的轮次才返回版本，任何缺项均不披露原因或正文。
+     */
+    public QueryWorkbenchCheckVO refresh(
+            long source, String conversation, List<String> ids, List<String> knownVersions) {
+        if (ids == null || ids.isEmpty() || ids.size() > 40 || conversation == null && ids.size() != 1) {
+            // 窗口沿用会话导航的四十轮范围，尚未取得会话时只核对当前轮。
+            throw BizIllegalException.invalid("请指定当前会话中待核对的轮次");
+        }
+        var requestsInView = ids.stream().map(this::uuid).distinct().toList();
+        var conversationId = conversation == null ? null : uuid(conversation);
+        if (knownVersions != null && knownVersions.size() > 40) {
+            throw BizIllegalException.invalid("已读版本超过当前会话窗口");
+        }
+        Set<String> known = knownVersions == null ? Set.of() : new HashSet<>(knownVersions);
+        return tx.execute(status -> {
+            guard.shared();
+            permissions.require("query.view");
+            long user = UserContext.getUser();
+            var codes = permissions.effective(user);
+            boolean mayAsk = permissions.has("query.ask");
+            var scopes = access.current(user);
+            var sources = workbenchSources(scopes, mayAsk);
+            var sourceId = Ids.text(source);
+            if (sources.stream().noneMatch(option -> sourceId.equals(option.getId()))) {
+                // 已撤销或停用的源只更新来源列表，不读取轮次。
+                return new QueryWorkbenchCheckVO(sources, List.of());
+            }
+            var scope = scopes.stream()
+                    .filter(item -> sourceId.equals(item.getSource().getId()))
+                    .findFirst()
+                    .orElseThrow();
+            String signature = output.signature(scope.getRules());
+            var cutoff = LocalDateTime.now(ZoneOffset.UTC).minusDays(1);
+            var checkedBindings = new HashMap<Long, Boolean>();
+            var turns = new ArrayList<QueryWorkbenchCheckVO.Turn>();
+            var inspect = new ArrayList<String>();
+            for (var head : requests.readHeads(user, source, conversationId, requestsInView)) {
+                // 同一次事务中，同一固定绑定的治理、暂停和依赖只核对一次。
+                boolean live = liveResult(head.state(), head.hasResult(), head.executedAt(), cutoff);
+                if (live
+                        && (!mayAsk
+                                || !signature.equals(head.ruleSignature())
+                                || head.bindingId() == null
+                                || !checkedBindings.computeIfAbsent(
+                                        head.bindingId(), binding -> readableBinding(source, binding)))) {
+                    continue;
+                }
+                boolean sql = live && codes.contains("query.sql");
+                String version = readVersion(head, live, sql);
+                if (live && !scope.getRules().isEmpty() && !known.contains(version)) {
+                    // 未见过的受限快照须检查实际单元格，旧数据也可能含有当前禁止的内容。
+                    inspect.add(head.id());
+                }
+                turns.add(new QueryWorkbenchCheckVO.Turn(head.id(), version, live, sql));
+            }
+            if (!inspect.isEmpty()) {
+                var readable = new HashSet<String>();
+                for (var saved : requests.readResultContents(user, source, signature, inspect)) {
+                    try {
+                        output.checkResult(scope.getRules(), json.read(saved.result(), QueryDataVO.class), json);
+                        readable.add(saved.id());
+                    } catch (BizIllegalException denied) {
+                        // 单轮含受限内容只撤下该轮，其余异常交由整次核对处理。
+                        if (denied.getCode() != ErrorCode.PERMISSION_DENIED.getCode()) {
+                            throw denied;
+                        }
+                    }
+                }
+                turns.removeIf(turn -> inspect.contains(turn.getId()) && !readable.contains(turn.getId()));
+            }
+            return new QueryWorkbenchCheckVO(sources, turns);
+        });
+    }
+
+    /**
+     * 生效范围变化只撤下对应轮次，依赖服务不可用则让整次读取失败。
+     */
+    private boolean readableBinding(long source, long binding) {
+        try {
+            versions.requirePinnedForQuery(source, binding);
+            return true;
+        } catch (BizIllegalException denied) {
+            if (denied.getStatus() >= 500) {
+                throw denied;
+            }
+            return false;
+        }
     }
 
     /** 历史仅返回当前用户的实际同源问题摘要。 */
@@ -409,8 +518,8 @@ public class QueryService {
                 data = requireReadableResult(row, scope);
                 reasoning = json.read(row.reasoning(), Reasoning.class);
             }
-            boolean sql =
-                    reasoning != null && permissions.effective(row.userId()).contains("query.sql");
+            boolean sql = data != null && permissions.effective(row.userId()).contains("query.sql");
+            var latest = data == null ? null : explanations.latest(row.id());
             return new QuerySnapshotVO(
                     row.id(),
                     Ids.text(row.sourceId()),
@@ -423,14 +532,15 @@ public class QueryService {
                     row.clarification(),
                     data,
                     reasoning == null ? null : reasoning.evidence(),
-                    sql ? reasoning.sql() : null,
+                    sql && reasoning != null ? reasoning.sql() : null,
                     instant(row.createdAt()),
                     instant(row.executedAt()),
                     instant(row.updatedAt()),
                     row.conversationId(),
                     row.runVersion(),
-                    data == null ? null : explanations.snapshot(row, data),
-                    data == null ? null : new QueryAnswerRefVO(row.id(), 1));
+                    data == null ? null : explanations.snapshot(row, data, latest),
+                    data == null ? null : new QueryAnswerRefVO(row.id(), 1),
+                    readVersion(readHead(row, latest), data != null, sql));
         });
     }
 
@@ -587,10 +697,61 @@ public class QueryService {
 
     /** 与结果回看共用交付状态和到期边界。 */
     private boolean hasLiveResult(Request row) {
-        return "RESULT_DELIVERED".equals(row.state())
-                && row.result() != null
-                && row.executedAt() != null
-                && row.executedAt().isAfter(LocalDateTime.now(ZoneOffset.UTC).minusDays(1));
+        return liveResult(
+                row.state(),
+                row.result() != null,
+                row.executedAt(),
+                LocalDateTime.now(ZoneOffset.UTC).minusDays(1));
+    }
+
+    /**
+     * 详情和轻量核权使用相同的实际交付状态及 24 小时边界。
+     */
+    private boolean liveResult(String state, boolean present, LocalDateTime executed, LocalDateTime cutoff) {
+        return "RESULT_DELIVERED".equals(state) && present && executed != null && executed.isAfter(cutoff);
+    }
+
+    /**
+     * 从刚刚实际披露的同一份请求、说明修订生成版本，不再查询平台库。
+     */
+    static ReadHead readHead(Request row, Explanation latest) {
+        return new ReadHead(
+                row.id(),
+                row.sourceId(),
+                row.state(),
+                row.executionState(),
+                row.cancelRequested(),
+                row.runVersion(),
+                row.updatedAt(),
+                row.executedAt(),
+                row.executionId(),
+                row.result() != null,
+                row.bindingId(),
+                row.ruleSignature(),
+                row.remainingMillis(),
+                latest == null ? null : latest.revision(),
+                latest == null ? null : latest.status(),
+                latest == null ? null : latest.updatedAt(),
+                latest == null ? null : latest.modelRevisionId(),
+                latest == null ? null : latest.failureCode(),
+                latest == null ? null : latest.text());
+    }
+
+    /**
+     * 版本标识覆盖不可变交付所在代次、进度及当前可见性。它只用于比较，不能授权读取。
+     */
+    private String readVersion(ReadHead row, boolean live, boolean sql) {
+        String result = live
+                ? row.executionId() + "/" + row.executedAt() + "/" + row.bindingId() + "/" + row.ruleSignature()
+                        + "/" + row.remainingMillis() + "/" + sql + "/"
+                        + models.explanationSourceAdmitted(row.sourceId())
+                        + "/" + row.explanationRevision() + "/" + row.explanationStatus() + "/"
+                        + row.explanationUpdatedAt() + "/" + row.explanationModelRevisionId() + "/"
+                        + row.explanationFailureCode()
+                : "";
+        String version = row.runVersion() + "/" + row.updatedAt() + "/" + row.state() + "/" + row.executionState() + "/"
+                + row.cancelRequested() + "/" + result;
+        return HexFormat.of().formatHex(fingerprints.command("query.read-version", row.id(), version));
     }
 
     /**
@@ -612,22 +773,34 @@ public class QueryService {
     public Progress progress(String id, long user) {
         return tx.execute(status -> {
             guard.shared();
-            var row = owned(id, user);
-            var scope = access.requireSource(user, row.sourceId());
-            var explanation = hasLiveResult(row) ? explanations.view(row.id(), row.sourceId()) : null;
+            var head = requests.readHeads(user, null, null, List.of(uuid(id))).stream()
+                    .findFirst()
+                    .orElseThrow(BizIllegalException::missing);
+            var scope = access.requireSource(user, head.sourceId());
+            boolean live = liveResult(
+                    head.state(),
+                    head.hasResult(),
+                    head.executedAt(),
+                    LocalDateTime.now(ZoneOffset.UTC).minusDays(1));
+            var explanation = live && head.explanationRevision() != null ? explanations.view(head) : null;
             String text = null;
             if (explanation != null && "COMPLETED".equals(explanation.getStatus())) {
-                // 只发送已核过事实、未过期且当前绑定和输出规则仍允许的正文。
-                requireReadableResult(row, scope);
-                text = explanation.getText();
+                // 只有真正发送完成说明才读取结果正文，并按详情的当前资格复核。
+                var row = owned(id, user);
+                if (hasLiveResult(row)) {
+                    requireReadableResult(row, scope);
+                    text = explanation.getText();
+                } else {
+                    explanation = null;
+                }
             }
             return new Progress(
-                    row.id(),
-                    row.state(),
-                    row.executionState(),
-                    row.cancelRequested(),
-                    instant(row.updatedAt()),
-                    row.runVersion(),
+                    head.id(),
+                    head.state(),
+                    head.executionState(),
+                    head.cancelRequested(),
+                    instant(head.updatedAt()),
+                    head.runVersion(),
                     explanation == null ? null : explanation.getRevision(),
                     explanation == null ? null : explanation.getStatus(),
                     text);

@@ -173,6 +173,11 @@
   pointer-events: none;
 }
 
+/* 断线时先读原因和恢复入口，进入水面后再显示互动提示。 */
+.page[data-variant='connection'] .scene:not(:hover, :focus-within) .hint {
+  opacity: 0;
+}
+
 /* 设备键沿用提示字号，保持连续的阅读节奏。 */
 .hint kbd {
   padding: 2px 6px;

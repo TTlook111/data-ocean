@@ -489,6 +489,29 @@
   overflow-wrap: anywhere;
 }
 
+/* 等待和实测进度使用同一块空间，状态更新不推动底栏。 */
+.gov-batch-progress {
+  min-block-size: 22px;
+}
+
+/* 已结束数量旁明确区分失败，提示出现时结果列表保持原位。 */
+.gov-generation .gov-batch-failures {
+  color: #a24f15;
+}
+
+/* 等成功结果产生查看入口时，名称、状态及错误信息仍沿用原有列轴。 */
+.gov-batch-review-action {
+  display: inline-flex;
+  flex: 0 0 96px;
+  justify-content: flex-end;
+}
+
+/* 已确认标签的强调只覆盖标签本身。 */
+.gov-confirmation-status {
+  display: inline-flex;
+  border-radius: 4px;
+}
+
 /* 执行结果共享一条读轴，长字段和原因可以在左列换行。 */
 .gov-batch-results {
   padding: 0;
@@ -505,6 +528,11 @@
   min-height: 46px;
   padding: 7px 0;
   border-bottom: 1px solid var(--do-line);
+}
+
+/* 固定批内行的基本高度，为查看动作和一行失败原因预留空间。 */
+.gov-batch-result-list li {
+  min-block-size: 56px;
 }
 
 /* 把错误原因留在负责该项的名称下方。 */

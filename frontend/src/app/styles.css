@@ -68,7 +68,7 @@ h3 {
   min-height: 0;
   overflow: hidden;
 }
-/* 品牌、面包屑、问数入口和账号保持原型中的横向顺序。 */
+/* 左侧品牌和面包屑让出右侧账号区，问数入口在账号菜单内。 */
 .topbar {
   height: 64px;
   flex: 0 0 64px;
@@ -128,12 +128,6 @@ h3 {
   color: var(--do-ink);
   font-weight: 500;
 }
-/* 问数入口保留原位置，未接入时不伪造可用业务。 */
-.workbench-link {
-  flex: none;
-  white-space: nowrap;
-  margin-left: auto;
-}
 /* 头像和两行身份信息采用原型的紧凑结构。 */
 .admin-identity {
   height: 48px;
@@ -178,6 +172,10 @@ h3 {
 }
 /* 菜单维持 216px 宽度和相同内距。 */
 .admin-sidebar {
+  --sidebar-open-duration: 380ms;
+  --sidebar-close-duration: 260ms;
+  --sidebar-ease: cubic-bezier(0.26, 0.64, 0.32, 1);
+
   padding: 16px 12px 24px;
   border-right: 1px solid #e5e7eb;
   overflow: auto;
@@ -186,6 +184,7 @@ h3 {
 .admin-sidebar .ant-menu {
   border-inline-end: 0 !important;
   background: transparent;
+  isolation: isolate;
 }
 /* 子菜单白底保持原型的层级关系。 */
 .admin-sidebar .ant-menu-sub {
@@ -200,10 +199,6 @@ h3 {
   width: 100%;
   border-radius: 6px;
 }
-/* 导航当前项与可用项遵循主题，禁用入口不被普通文字颜色覆盖。 */
-.admin-sidebar .ant-menu-item-selected {
-  font-weight: 500;
-}
 /* 当前分组保留中性文字，页面高亮只出现在实际选中项目上。 */
 .admin-sidebar .ant-menu-submenu-selected > .ant-menu-submenu-title {
   color: var(--do-muted);
@@ -212,12 +207,143 @@ h3 {
 .admin-sidebar .ant-menu-sub .ant-menu-item {
   padding-inline-start: 38px !important;
 }
-/* 当前菜单使用原型选中颜色。 */
-.admin-sidebar .ant-menu-item-selected {
-  background: var(--do-selected);
-  color: var(--do-primary);
-  box-shadow: inset 2px 0 0 var(--do-primary);
+/* 高亮随行移动时可以经过相邻菜单项，长文字仍在自己的行内省略。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item {
+  overflow: visible;
 }
+
+/* 当前行文字即时变色，由独立底块承接浅蓝选中背景。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item-selected {
+  color: var(--do-primary);
+  background: transparent;
+  font-weight: 500;
+}
+
+/* 高亮铺满菜单行，在图标和文字的下方滑动。 */
+.admin-sidebar-highlight {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 6px;
+  background: var(--do-selected);
+  box-shadow: inset 3px 0 0 var(--do-primary);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 实际路由所在的菜单行保持高亮。 */
+.admin-sidebar [aria-current='page'] .admin-sidebar-highlight {
+  opacity: 1;
+}
+
+/* 子项文字可单独滑入，文字宽度和省略方式由菜单承接。 */
+.admin-sidebar-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 分组箭头靠右垂直居中，展开时随分组方向转动。 */
+.admin-sidebar .ant-menu-submenu-title > .ant-menu-submenu-expand-icon {
+  position: absolute;
+  inset-inline-end: 16px;
+  top: 50%;
+  font-size: 12px;
+  transform: translateY(-50%);
+}
+
+/* 打开的分组以向下的箭头表示可收起。 */
+.admin-sidebar .ant-menu-submenu-open > .ant-menu-submenu-title > .ant-menu-submenu-expand-icon {
+  transform: translateY(-50%) rotate(90deg);
+}
+
+/* 分组分为标题行和子菜单行，开合时只改变第二行的高度。 */
+.admin-sidebar .ant-menu-submenu-inline {
+  display: grid;
+  grid-template-rows: auto 0fr;
+}
+
+/* 展开时子菜单行按内容取高。 */
+.admin-sidebar .ant-menu-submenu-inline.ant-menu-submenu-open {
+  grid-template-rows: auto 1fr;
+}
+
+/* 裁掉未展开的部分，并让收起中的列表随行高缩小。 */
+.admin-sidebar .ant-menu-submenu-inline > .ant-menu-sub {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 箭头与网格行响应同一个展开状态，反向操作从当前尺寸接续。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 网格过渡直接响应展开状态，组件库的动画步骤不会延后高度变化。 */
+  .admin-sidebar .ant-menu-submenu-inline {
+    transition: grid-template-rows var(--sidebar-close-duration) var(--sidebar-ease);
+  }
+
+  /* 展开稍慢，给逐项滑入留出时间。 */
+  .admin-sidebar .ant-menu-submenu-inline.ant-menu-submenu-open {
+    transition-duration: var(--sidebar-open-duration);
+  }
+
+  /* 收起到末帧隐藏列表，并通知组件库完成其隐藏流程。 */
+  .admin-sidebar .ant-menu-submenu-inline > .ant-menu-sub {
+    visibility: hidden;
+    transition: visibility var(--sidebar-close-duration);
+  }
+
+  /* 重新展开时立即恢复子项可见，外层网格继续裁切内容。 */
+  .admin-sidebar .ant-menu-submenu-open > .ant-menu-sub {
+    visibility: visible;
+    transition-duration: 0s;
+  }
+
+  /* 箭头转向与对应的开合时长保持同步。 */
+  .admin-sidebar .ant-menu-submenu-title > .ant-menu-submenu-expand-icon {
+    transition: transform var(--sidebar-close-duration) var(--sidebar-ease);
+  }
+
+  /* 展开方向与分组高度使用同一时长。 */
+  .admin-sidebar .ant-menu-submenu-open > .ant-menu-submenu-title > .ant-menu-submenu-expand-icon {
+    transition-duration: var(--sidebar-open-duration);
+  }
+
+  /* 收起中的文字从实时位置退出，反向展开时可接续当前样式。 */
+  .admin-sidebar .ant-menu-sub .admin-sidebar-label {
+    opacity: 0;
+    transform: translate(-14px, -7px);
+    transition:
+      opacity 160ms ease-out,
+      transform 235ms var(--sidebar-ease);
+  }
+
+  /* 展开时各行按排列顺序从当前位置滑入。 */
+  .admin-sidebar .ant-menu-submenu-open > .ant-menu-sub .admin-sidebar-label {
+    opacity: 1;
+    transform: translate(0, 0);
+    transition-duration: 235ms;
+    transition-delay: var(--sidebar-item-delay);
+  }
+
+  /* 从彻底隐藏状态展开时，为刚显示的文字提供过渡起点。 */
+  @starting-style {
+    /* 只在此前没有布局的子项上建立入场样式。 */
+    .admin-sidebar .ant-menu-submenu-open > .ant-menu-sub .admin-sidebar-label {
+      opacity: 0;
+      transform: translate(-14px, -7px);
+    }
+  }
+}
+
+/* 减少动态效果时立即隐藏已收起的子项和键盘落点。 */
+@media (prefers-reduced-motion: reduce) {
+  /* 组件库完成隐藏前，已收起的子项也不参与焦点导航。 */
+  .admin-sidebar .ant-menu-submenu-inline:not(.ant-menu-submenu-open) > .ant-menu-sub {
+    display: none;
+  }
+}
+
 /* 工作区四周留白和区块间距保持 24px。 */
 .workspace {
   padding: 24px;

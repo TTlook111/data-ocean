@@ -11,6 +11,7 @@ import com.dataocean.module.query.entity.vo.QueryConversationVO;
 import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.entity.vo.QuerySnapshotVO;
 import com.dataocean.module.query.entity.vo.QueryTurnVO;
+import com.dataocean.module.query.entity.vo.QueryWorkbenchCheckVO;
 import com.dataocean.module.query.entity.vo.QueryWorkbenchSourceVO;
 import com.dataocean.module.query.service.QueryExplanations;
 import com.dataocean.module.query.service.QueryService;
@@ -57,6 +58,19 @@ public class QueryController {
     @RequirePermission("query.view")
     public Result<List<QueryWorkbenchSourceVO>> sources() {
         return Result.success(queries.sources());
+    }
+
+    /**
+     * 只读核对当前窗口，用同一请求更新来源资格及已展示轮次的版本。
+     */
+    @GetMapping("/workbench/refresh")
+    @RequirePermission("query.view")
+    public Result<QueryWorkbenchCheckVO> refresh(
+            @RequestParam String sourceId,
+            @RequestParam(required = false) String conversationId,
+            @RequestParam List<String> ids,
+            @RequestHeader(value = "X-Query-Read-Versions", required = false) List<String> knownVersions) {
+        return Result.success(queries.refresh(Ids.parse(sourceId), conversationId, ids, knownVersions));
     }
 
     /** 列出当前源的本人查询轮次。 */

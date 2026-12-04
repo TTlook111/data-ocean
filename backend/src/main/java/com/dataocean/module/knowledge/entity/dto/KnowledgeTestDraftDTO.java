@@ -44,7 +44,7 @@ public class KnowledgeTestDraftDTO {
      * 数值自动比较或按证据人工裁定。
      */
     @NotBlank
-    @Pattern(regexp = "NUMERIC|EXPLANATION")
+    @Pattern(regexp = "NUMERIC|METRIC|EXPLANATION")
     private String mode;
 
     /**
@@ -70,6 +70,18 @@ public class KnowledgeTestDraftDTO {
      */
     @Valid
     private CountRule countRule;
+
+    /**
+     * 业务指标题固定的范围，与独立期望分开保存。
+     */
+    @Valid
+    private KnowledgeMetricRuleDTO metricRule;
+
+    /**
+     * 人工依据样例台账确认的逐日结果及单位。
+     */
+    @Valid
+    private KnowledgeMetricValuesDTO expectedMetric;
 
     /**
      * 只支持服务端可验证的既有治理身份，浏览器不提交 SQL。

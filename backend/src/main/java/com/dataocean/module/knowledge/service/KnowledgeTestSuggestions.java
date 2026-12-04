@@ -89,7 +89,7 @@ public class KnowledgeTestSuggestions {
     /**
      * 正式题单现有判定方式。
      */
-    private static final Set<String> MODES = Set.of("EXPLANATION", "NUMERIC");
+    private static final Set<String> MODES = Set.of("EXPLANATION", "NUMERIC", "METRIC");
 
     /**
      * 共用的任务状态和已采纳结果。

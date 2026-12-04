@@ -5,7 +5,6 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
-import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
@@ -113,6 +112,11 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     private static final int TASK_SECONDS = 180;
 
     /**
+     * 各类治理建议共用的渐进采样额度，接收时固定到任务。
+     */
+    private static final List<Integer> SAMPLE_ROW_LIMITS = List.of(4, 8, 12);
+
+    /**
      * 工作者可提交的业务与模型故障类型。
      */
     private static final Set<String> FAILURES = Set.of(
@@ -128,7 +132,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             "MODEL_RECORD_UNAVAILABLE");
 
     /**
-     * 部署侧模型开关和获准传输的数据源。
+     * Java 和 Python 的内部模型调用通道状态。
      */
     private final GovernanceAiProperties properties;
 
@@ -215,7 +219,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     /**
      * 样本外发同时受当前业务源访问和治理权限限制。
      */
-    private final AccessScopeService access;
+    private final GovernanceSampleAccess sampleAccess;
 
     /**
      * 样本事实决定后续阶段是否仍需要同一来源访问权限。
@@ -293,7 +297,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         MutationVO saved = commands.execute(
                 "governance.suggest", command, target.commandTarget() + "/" + kind, kind, null, false, false, () -> {
                     // 接收时锁定同一来源的目录与有权读取的资料。
-                    requireModelSource(sourceId);
+                    requireAi();
                     var scope = catalog.source(sourceId, true);
                     var context = entries.get(scope, target);
                     if (!"AVAILABLE".equals(context.availability())) {
@@ -315,7 +319,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     public GenerationDetailVO detail(long source, String requestId) {
         permissions.require("governance.view");
         var task = require(requestId, source);
-        requireReader(task, UserContext.getUser(), permissions.effective(UserContext.getUser()));
+        long actor = UserContext.getUser();
+        requireReader(task, actor, permissions.effective(actor));
         boolean showNotes = permissions.has("business-notes.view");
         boolean diagnostics = permissions.has("diagnostics.view");
         var members = members(task);
@@ -326,10 +331,14 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             var target = records.target(member.getRequestId());
             var input = records.inputs(member.getRequestId());
             var rounds = sampleAttempts.attempts(member.getRequestId());
-            boolean viewSamples = !rounds.isEmpty() && canSample(UserContext.getUser(), source);
+            boolean sampled = rounds.stream().anyMatch(GovernanceSampleMapper.Attempt::delivered);
+            boolean viewSamples = !rounds.isEmpty()
+                    && (sampled
+                            ? sampleAccess.allowsResult(actor, source, member.getObjectId(), rounds)
+                            : sampleAccess.readableScope(actor, source).isPresent());
             GenerationSuggestionVO suggestion = null;
             if ((showNotes || input.stream().noneMatch(row -> "USED".equals(row.state())))
-                    && (viewSamples || rounds.stream().noneMatch(round -> round.returnedRows() > 0))) {
+                    && (viewSamples || !sampled)) {
                 suggestion = results.view(member.getRequestId(), diagnostics);
             }
             targets.add(new GenerationTargetVO(
@@ -476,10 +485,13 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                 targetColumn,
                 discoveryScope,
                 task.getSampleRowLimits() != null
-                        && current.field() != null
-                        && properties.allowsSample(
-                                task.getSourceId(), origin, current.field().name())
-                        && canSample(task.getRequestedBy(), task.getSourceId()));
+                        && sampleAccess.readableScope(task.getRequestedBy(), source.id())
+                                .filter(scope -> field == null
+                                        ? !current.entry().columns().isEmpty()
+                                        : sampleAccess.allowsField(
+                                                source.id(), current.target().object(), field,
+                                                !scope.getRules().isEmpty()))
+                                .isPresent());
     }
 
     /**
@@ -510,19 +522,17 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     }
 
     /**
-     * 字段解释每轮外发前复核原任务、来源、当前资格和原模型修订。
+     * 建议每轮外发前复核原任务、来源、当前资格和原模型修订。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public void verifyContinuation(String requestId, int runVersion) {
         var task = require(requestId, null);
-        var target = records.target(task.getRequestId());
-        if (!"COLUMN".equals(target.kind())
-                || task.getRunVersion() != runVersion
+        if (task.getRunVersion() != runVersion
                 || task.getModelStartedAt() == null
                 || task.getModelRevisionId() == null
                 || terminal(task.getState())
                 || secondsRemaining(task) <= 0) {
-            // 只有当次已取得外发凭据的字段任务才可继续核验。
+            // 只有当次已取得外发凭据的任务才可继续核验。
             throw stale();
         }
         eligible(task, catalog.source(task.getSourceId(), false));
@@ -608,6 +618,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         }
         var task = require(suggestion.getRequestId(), current.target().source());
         eligible(task, catalog.source(current.target().source(), false));
+        requireSampleResultAccess(task, UserContext.getUser());
         var inputs = inputs(task);
         if (!inputs.isEmpty()) {
             permissions.require("business-notes.view");
@@ -662,18 +673,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         task.setObjectId(object);
         task.setSnapshotId(context.entry().observation().snapshotId());
         task.setDiscoveryKind(kind);
-        if (kind == null
-                && context.field() != null
-                && properties.allowsSample(
-                        sourceId,
-                        context.entry().observation().structure().object(),
-                        context.field().name())) {
-            // 接收时固定有效预算，配置热更新不能追加旧任务额度。
-            var limits = properties.sampleLimits(sourceId);
-            if (!limits.isEmpty()) {
-                task.setSampleRowLimits(json.write(limits));
-            }
-        }
+        task.setSampleRowLimits(json.write(SAMPLE_ROW_LIMITS));
         task.setModelRevisionId(scope.modelRevision());
         task.setRequestedBy(UserContext.getUser());
         task.setAuthenticationVersion(UserContext.current().authenticationVersion());
@@ -718,7 +718,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * 权限、源、结构及人工内容原版本需持续满足。
      */
     private GovernanceEntries.Context eligible(GovernanceGenerationPO task, GovernanceCatalog.Source source) {
-        requireModelSource(source.id());
+        requireAi();
         if (task.getDiscoveryKind() != null && !Objects.equals(task.getSnapshotId(), source.snapshotId())) {
             // 多表发现只允许在接收时固定的整个成功目录上执行。
             throw stale();
@@ -738,23 +738,14 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                 || !Objects.equals(current.columnRevision(), destination.columnRevisionId())) {
             throw stale();
         }
-        if (sampleAttempts.used(task.getRequestId())
-                && (current.field() == null
-                        || !canSample(task.getRequestedBy(), source.id())
-                        || !properties.allowsSample(
-                                source.id(),
-                                current.entry().observation().structure().object(),
-                                current.field().name()))) {
-            // 已读取数据的任务在模型续轮、建议落库和回填时仍须具备授权。
-            throw BizIllegalException.denied();
-        }
+        requireSampleResultAccess(task, task.getRequestedBy());
         return current;
     }
 
     /**
      * 读取样本前持久化额度时绑定同一来源、当前代次和目标字段。
      */
-    SampleContext sampleContext(String requestId, int runVersion) {
+    SampleContext sampleContext(String requestId, int runVersion, String fieldName) {
         var initial = require(requestId, null);
         var source = catalog.source(initial.getSourceId(), true);
         var task = records.lock(initial.getRequestId());
@@ -766,40 +757,65 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             throw stale();
         }
         var context = eligible(task, source);
-        if (task.getSampleRowLimits() == null
-                || context.field() == null
-                || !properties.allowsSampleRules(
-                        source.id(),
-                        access.requireSource(task.getRequestedBy(), source.id()).getRules())) {
-            // 缺少业务源授权时仍可用结构及资料。
+        if (task.getSampleRowLimits() == null) {
+            // 未固定取样预算的旧任务仍可用结构及资料起草。
+            throw BizIllegalException.denied();
+        }
+        var scope = sampleAccess.readableScope(task.getRequestedBy(), source.id())
+                .orElseThrow(BizIllegalException::denied);
+        boolean restrictProcurement = !scope.getRules().isEmpty();
+        var field = sampleField(context, fieldName);
+        if (!sampleAccess.allowsField(source.id(), context.target().object(), field, restrictProcurement)) {
+            // 禁止使用或疑似敏感的字段不会交给业务库执行。
             throw BizIllegalException.denied();
         }
         inputs(task);
         models.verifyActive(task.getModelRevisionId());
         return new SampleContext(
                 source,
-                context.field(),
+                field,
                 context.entry().observation().structure().object(),
-                List.of(json.read(task.getSampleRowLimits(), Integer[].class)));
+                List.of(json.read(task.getSampleRowLimits(), Integer[].class)),
+                restrictProcurement);
     }
 
     /**
-     * 业务源授权或当前输出限制变化后停止自动处理样本。
+     * 字段建议只能读取目标字段；其他建议在当前表内选一个已采集的实际字段。
      */
-    private boolean canSample(long user, long source) {
-        // 可选授权查询不抛出业务拒绝，当前生成事务仍能使用目录及资料。
-        return access.findSource(user, source)
-                .filter(scope -> properties.allowsSampleRules(source, scope.getRules()))
-                .isPresent();
+    private Column sampleField(GovernanceEntries.Context context, String fieldName) {
+        if (context.field() != null
+                && (fieldName == null || context.field().name().equals(fieldName))) {
+            // 旧工作者省略字段名时，仍只允许固定的字段目标。
+            return context.field();
+        }
+        if (context.field() != null || fieldName == null) {
+            // 拒绝改换目标字段或未指定取证范围的表级请求。
+            throw BizIllegalException.denied();
+        }
+        return context.entry().columns().stream()
+                .filter(column -> column.name().equals(fieldName))
+                .findFirst()
+                .orElseThrow(BizIllegalException::denied);
     }
 
     /**
-     * 凭据、模型目的地和可传数据源完全由服务端受控配置。
+     * 用过样本的任务在续轮、落库及采用时持续核对可读权限。
      */
-    private void requireModelSource(long source) {
-        String reason = properties.sourceUnavailableReason(source);
+    private void requireSampleResultAccess(GovernanceGenerationPO task, long user) {
+        if (!sampleAccess.allowsResult(
+                user, task.getSourceId(), task.getObjectId(), sampleAttempts.attempts(task.getRequestId()))) {
+            // 当前权限不足以继续处理已经交付给工作者的样本。
+            throw BizIllegalException.denied();
+        }
+    }
+
+    /**
+     * 未部署内部调用通道时仍可人工治理。
+     */
+    private void requireAi() {
+        String reason = properties.unavailableReason();
         if (reason != null) {
-            // 当前源未授权对指定模型发送目录和企业说明。
+            // 在受理任务前反馈运行状态。
             throw BizIllegalException.state(reason);
         }
     }
@@ -824,7 +840,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * 固定本批所有目标和同一时刻选定的有效资料。
      */
     private List<Scope> scopes(GovernanceCatalog.Source source, long object, GenerateScopeDTO input) {
-        requireModelSource(source.id());
+        requireAi();
         var inputs = availableNotes(source.id());
         var scopes = new ArrayList<Scope>();
         for (var target : input.getTargets()) {
@@ -1039,6 +1055,9 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * @param field 任务绑定的实际字段
      * @param object 已采集到的表和限定名
      * @param rowLimits 接收时固定的每轮行数
+     * @param restrictProcurement 当前源授权是否携带采购成本输出限制
      */
-    record SampleContext(GovernanceCatalog.Source source, Column field, ObjectRef object, List<Integer> rowLimits) {}
+    record SampleContext(
+            GovernanceCatalog.Source source, Column field, ObjectRef object,
+            List<Integer> rowLimits, boolean restrictProcurement) {}
 }

@@ -120,7 +120,14 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
     return page([issue], Number(params.get('pageNum') ?? 1), 22);
   });
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看事项 #21' });
+  await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  // 先选择范围，随后才读到筛选和表格，三者共用同一队列面板。
+  const queue = screen.getByRole('region', { name: '问题队列与处理' });
+  const scope = within(queue).getByRole('tab', { name: '全部事项', selected: true });
+  const criteria = within(queue).getByRole('region', { name: '查询问题事项' });
+  const [table] = within(queue).getAllByRole('table');
+  expect(scope.compareDocumentPosition(criteria)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(criteria.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(screen.getByText('问数点踩')).toBeVisible();
   expect(screen.getAllByText('待分派')).toHaveLength(2);
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
@@ -139,11 +146,129 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
       '/feedback/issues?sourceId=17&scope=MINE&pageNum=2&pageSize=10',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toHaveFocus();
   fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
   expect(router.state.location.search).toContain('pageNum=2');
-  await waitFor(() => expect(screen.getByRole('button', { name: '查看事项 #21' })).toHaveFocus());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: '查看详情，事项 #21' })).toHaveFocus(),
+  );
+  expect(
+    screen
+      .getByRole('region', { name: '问题队列与处理' })
+      .querySelector('.feedback-return-highlight'),
+  ).not.toBeInTheDocument();
+});
+
+/** 确认结案后按当前筛选的真实结果决定反馈，返回不改变原页码。 */
+it.each([
+  ['仍在第二页', 'ALL', 'same-page'],
+  ['移出我负责的', 'OWNED', 'removed'],
+  ['仍匹配筛选但移到另一页', 'ALL', 'different-page'],
+] as const)('结案返回队列时事项%s', async (_, scope, placement) => {
+  let detail: IssueDetail = {
+    ...assigned,
+    issue: { ...assigned.issue, status: 'PENDING_VERIFICATION' },
+    resolution: {
+      canSubmitResult: false,
+      canVerify: false,
+      canResolve: true,
+      canCloseOther: false,
+      result: null,
+      verification: null,
+      notice: null,
+    },
+  };
+  const keyword = encodeURIComponent('库存');
+  const search = `?keyword=${keyword}&sourceId=17&scope=${scope}&pageNum=2&pageSize=10`;
+  const membership = `/feedback/issues?issueId=21&keyword=${keyword}&sourceId=17&scope=${scope}`;
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 详情、结案预览、列表与定向核对分别返回各自实际能读取的结果。
+    if (path === '/feedback/issues/21') return detail;
+    if (path.startsWith('/feedback/issues/21/closure-preview?')) {
+      return {
+        version: detail.version,
+        recipientId: '5',
+        recipientName: '提问人',
+        template: 'RESOLVED',
+      };
+    }
+    if (path === membership) return page(placement === 'removed' ? [] : [detail.issue]);
+    const stillHere = detail.issue.status !== 'RESOLVED' || placement === 'same-page';
+    return page(stillHere ? [detail.issue] : [{ ...assigned.issue, id: '22' }], 2, 13);
+  });
+  vi.mocked(mutation).mockImplementation(async <T,>() => {
+    // 只有确认写入后，服务端才将该事项切换为结案状态。
+    detail = { ...detail, version: 3, issue: { ...detail.issue, status: 'RESOLVED' } };
+    return { targetId: '21', version: 3 } as T;
+  });
+  const { router } = mount('/feedback' + search);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '验证结案并回告' }));
+  fireEvent.change(screen.getByLabelText('结案结论'), { target: { value: '库存已复验' } });
+  fireEvent.change(screen.getByLabelText('结案依据'), { target: { value: '库存台账' } });
+  fireEvent.click(screen.getByRole('button', { name: '核对结案与回告' }));
+  fireEvent.click(await screen.findByRole('button', { name: '结案并确认回告' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
+  expect(router.state.location.search).toBe(search);
+
+  if (placement === 'same-page') {
+    // 保留事项入口焦点，强调真实回读的已解决标签。
+    const trigger = await screen.findByRole('button', { name: '查看结果，事项 #21' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger.closest('tr')?.querySelector('.feedback-return-highlight')).toHaveTextContent(
+      '已解决',
+    );
+    expect(api).not.toHaveBeenCalledWith(membership, expect.anything());
+    return;
+  }
+  await waitFor(() => expect(screen.getByLabelText('问题摘要或编号')).toHaveFocus());
+  await waitFor(() => expect(api).toHaveBeenCalledWith(membership, expect.anything()));
+  if (placement === 'removed') {
+    // 排除该事项后给出实际结案去向，保留原分组。
+    expect(await screen.findByText('事项 #21 已解决，可在「结案回看」查看')).toBeVisible();
+    expect(screen.getByRole('tab', { name: '我负责的', selected: true })).toBeVisible();
+  } else {
+    // 同样不在当前页的事项若仍符合条件，不能误报为移出分组。
+    expect(screen.queryByText(/事项 #21 已解决，可在/)).not.toBeInTheDocument();
+  }
+});
+
+/**
+ * 两个时间共用一列，下一步和操作分别显示在相邻列。
+ */
+it('在队列同行展示时间、下一步与对应入口', async () => {
+  vi.mocked(api).mockResolvedValue(
+    page([
+      {
+        ...issue,
+        createdAt: '2026-11-21T11:00:00Z',
+        nextAction: '分派负责人',
+      },
+      { ...issue, id: '22', status: 'PENDING_SUPPLEMENT', nextAction: '等待用户补充' },
+      { ...issue, id: '23', status: 'RESOLVED', nextAction: '查看结果' },
+      { ...issue, id: '24', status: 'MERGED', nextAction: '查看主事项' },
+    ]),
+  );
+  mount();
+  const action = await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  const actionCell = action.closest('td')!;
+  const nextCell = actionCell.previousElementSibling!;
+  const timeCell = nextCell.previousElementSibling!;
+  expect(timeCell).toHaveTextContent('更新 2026-11-22 18:00');
+  expect(timeCell).toHaveTextContent('提出 2026-11-21 19:00');
+  expect(nextCell).toHaveTextContent(/^分派负责人$/);
+  expect(actionCell).toHaveTextContent(/^查看详情$/);
+  const waiting = screen.getByRole('button', { name: '查看进度，事项 #22' });
+  const waitingNext = waiting.closest('td')?.previousElementSibling;
+  expect(waitingNext).toHaveTextContent(/^等待用户补充$/);
+  expect(waitingNext?.previousElementSibling).toHaveTextContent('提出 —');
+  const resolved = screen.getByRole('button', { name: '查看结果，事项 #23' });
+  expect(resolved.closest('td')).toHaveTextContent(/^查看结果$/);
+  expect(resolved.closest('td')?.previousElementSibling).toHaveTextContent(/^—$/);
+  const merged = screen.getByRole('button', { name: '查看合并，事项 #24' });
+  expect(merged.closest('td')?.previousElementSibling).toHaveTextContent(/^查看主事项$/);
 });
 
 /** 返回时事项已移出筛选范围则回查询输入，已用条件可以整体清空。 */
@@ -313,7 +438,7 @@ it('完成详情中的核查并反映新记录', async () => {
     return { targetId: '21', version: 3 } as T;
   });
   mount('/feedback');
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByText('技术问题')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重新分派' }));
   expect(await screen.findByRole('dialog', { name: '重新分派' })).toBeInTheDocument();
@@ -456,7 +581,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
         : page([gap]),
   );
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看事项 #21' });
+  await screen.findByRole('button', { name: '查看详情，事项 #21' });
   fireEvent.click(screen.getByRole('button', { name: '更多筛选' }));
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: '事项来源' }));
   fireEvent.click(await screen.findByRole('option', { name: '问数知识缺口' }));
@@ -466,7 +591,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
   );
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
   await waitFor(() => expect(router.state.location.search).toContain('origin=QUERY_KNOWLEDGE_GAP'));
-  fireEvent.click(await screen.findByRole('button', { name: '查看事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
   expect(await screen.findByText('业务知识')).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
   expect(screen.getByText('数据源暂无生效知识')).toBeVisible();
@@ -956,7 +1081,9 @@ it('纠正合并回包未知时保持原命令重试', async () => {
  */
 it('合并态只保留在可用的反馈分组筛选中', async () => {
   vi.mocked(api).mockResolvedValue(page([]));
-  const { router } = mount('/feedback?scope=CLOSED&status=MERGED');
+  const { router } = mount(
+    '/feedback?scope=CLOSED&status=MERGED&keyword=库存&pageNum=2&pageSize=20',
+  );
   const status = await screen.findByRole('combobox', { name: '事项状态' });
   fireEvent.mouseDown(status);
   const merged = await screen.findByRole('option', { name: '已合并' });
@@ -964,8 +1091,13 @@ it('合并态只保留在可用的反馈分组筛选中', async () => {
   expect(screen.queryByRole('option', { name: '待补充' })).not.toBeInTheDocument();
   fireEvent.keyDown(status, { key: 'Escape' });
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
-  expect(router.state.location.search).not.toContain('status=MERGED');
-  expect(router.state.location.search).toContain('scope=MINE');
+  // 切组清除不适用的状态并从第一页读，保留已应用关键词和每页条数。
+  const next = new URLSearchParams(router.state.location.search);
+  expect(next.get('status')).toBeNull();
+  expect(next.get('pageNum')).toBeNull();
+  expect(next.get('scope')).toBe('MINE');
+  expect(next.get('keyword')).toBe('库存');
+  expect(next.get('pageSize')).toBe('20');
 });
 
 /**

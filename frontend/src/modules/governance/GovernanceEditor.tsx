@@ -2,6 +2,7 @@ import { Alert, App, Button, Form, Input, Modal, Select, Space, Tag } from 'antd
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
 import { api, ApiError, mutation } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
@@ -10,6 +11,7 @@ import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
 import type { Preview } from '../iam/types';
 import { GovernanceGeneration } from './GovernanceGeneration';
+import { playGovernanceCue } from './governanceMotion';
 import {
   attachmentLocation,
   GovernanceNotePicker,
@@ -207,6 +209,10 @@ export function GovernanceEditor({
   const [gapQuestion, setGapQuestion] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [confirmationCue, setConfirmationCue] = useState<{ origin: Element | null }>();
+  const playedConfirmation = useRef<typeof confirmationCue>(undefined);
+  const confirmationStatus = useRef<HTMLSpanElement>(null);
+  const nextAction = useRef<ComponentRef<typeof Button>>(null);
   const command = useRef<string | undefined>(undefined);
   const dirty = touched || noteChanged || Boolean(selected) || Object.values(answers).some(Boolean);
   const blocker = useBlocker(dirty || busy);
@@ -244,10 +250,30 @@ export function GovernanceEditor({
     return () => dialog.destroy();
   }, [blocker, busy, message, modal]);
 
+  useEffect(() => {
+    // 只在确认后已重读实际状态时反馈，普通保存、校验失败和历史读取不抢焦点。
+    if (
+      busy ||
+      !confirmationCue ||
+      playedConfirmation.current === confirmationCue ||
+      base.state !== 'CONFIRMED'
+    )
+      return;
+    playedConfirmation.current = confirmationCue;
+    playGovernanceCue(confirmationStatus.current, 'highlight');
+    const active = document.activeElement;
+    if (active === confirmationCue.origin || active === document.body) {
+      // 下一步仍由用户触发，焦点只递交给已有的入口。
+      nextAction.current?.focus({ preventScroll: true });
+      playGovernanceCue(nextAction.current, 'highlight');
+    }
+  }, [base.state, busy, confirmationCue]);
+
   /**
    * 稳定命令随相同内容保留，成功后重读真实条目和表进度。
    */
   async function submit(action: 'save' | 'confirm' | 'remove' | 'supplement') {
+    const origin = document.activeElement;
     command.current ??= crypto.randomUUID();
     const precondition = {
       expectedVersion: base.version,
@@ -299,7 +325,11 @@ export function GovernanceEditor({
       }
       command.current = undefined;
       // 请求补充可与未保存正文并存，其余写入均已处理当前表单。
-      await reload(action !== 'supplement');
+      const fresh = await reload(action !== 'supplement');
+      if (action === 'confirm' && fresh?.state === 'CONFIRMED') {
+        // 确认后的真实版本才触发状态提示和下一步焦点。
+        setConfirmationCue({ origin });
+      }
       void message.success(
         {
           save: '草稿已保存',
@@ -367,7 +397,7 @@ export function GovernanceEditor({
         });
         if (!keep) {
           // 本次合并取消，原输入和原并发版本仍有效。
-          return false;
+          return undefined;
         }
       }
       if (fresh.version !== base.version || structureChanged) {
@@ -395,11 +425,11 @@ export function GovernanceEditor({
         setAnswers({});
       }
       await cache.invalidateQueries({ queryKey: ['governance', source] });
-      return true;
+      return fresh;
     } catch (failure) {
       // 已知提交的结果仍通过后续回读核实。
       handleError(failure);
-      return false;
+      return undefined;
     }
   }
 
@@ -549,8 +579,12 @@ export function GovernanceEditor({
     <article className="gov-editor" aria-label={name + '治理编辑'}>
       {/* 条目名与状态先交代当前编辑对象。 */}
       <div className="gov-entry-title">
-        <h2>{name}</h2>
-        <Tag color={base.state === 'CONFIRMED' ? 'green' : undefined}>{statuses[base.state]}</Tag>
+        <h2 tabIndex={-1} data-governance-review-heading>
+          {name}
+        </h2>
+        <span ref={confirmationStatus} className="gov-confirmation-status">
+          <Tag color={base.state === 'CONFIRMED' ? 'green' : undefined}>{statuses[base.state]}</Tag>
+        </span>
         {base.pendingReview && <Tag color="orange">变更待核对</Tag>}
         {base.blocked && <Tag color="red">禁止使用</Tag>}
         {/* 窄窗的依据移至表单后，待复核时可以直接定位。 */}
@@ -772,7 +806,7 @@ export function GovernanceEditor({
             </Button>
           )}
           {next && base.state === 'CONFIRMED' && (
-            <Button type="link" onClick={next}>
+            <Button type="link" onClick={next} ref={nextAction} disabled={busy}>
               下一待处理项
             </Button>
           )}

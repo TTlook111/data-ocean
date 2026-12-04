@@ -61,6 +61,8 @@
 
 ## 数据访问授权
 
+输出限制的[正文判定](src/main/java/com/dataocean/module/access/service/OutputRuleSupport.java)由规则预览与问数执行共用。新增、编辑的核对会返回有效引用的数据源和两类授权计数，见[授权接口](../docs/backend/access/设计与接口.md)。
+
 [access](src/main/java/com/dataocean/module/access/) 管理审批责任、输出限制、部门初始配置、访问申请及生效授权。权限与状态规则见[授权设计与接口](../docs/backend/access/设计与接口.md)。
 
 | 文件 | 职责 |
@@ -74,9 +76,11 @@
 
 治理工作台由 `module/governance` 承接，B 批成功目录及资料读取通过 `GovernanceCatalog` 和 `GovernanceNotes` 提供。来源事务同步投影治理影响，Flyway V10 建立条目、修订、证据与复核，V11 建立表说明生成任务和实际调用记录。接口及验收见[C 批详细设计](../docs/backend/governance/设计.md)。
 
-表说明生成通过 `dataocean.governance-ai.enabled` 独立开启。配置 Python 服务地址 `python-url`、Java 签名文件 `java-private-key-file`、Java 和 Python 的可信公钥文件 `java-public-key-file`、`python-public-key-file`，以及已核准发送结构和资料的 `model-source-ids`。实际文件和端点按机器配置保存。治理草稿、确认和来源复核可独立运行。
+通过 `dataocean.governance-ai.enabled` 启用内部模型调用通道。配置 Python 服务地址 `python-url`、Java 签名文件 `java-private-key-file`、Java 和 Python 的可信公钥文件 `java-public-key-file`。实际文件和端点按机器配置保存。治理建议按人员的治理、资料及数据访问权限取用相应依据。治理草稿、确认和来源复核可独立运行。
 
 ## 知识文档与发布验证
+
+业务指标题由 [KnowledgeMetricComparison](src/main/java/com/dataocean/module/knowledge/service/KnowledgeMetricComparison.java) 核对独立期望，[CandidateMetricExecutor](src/main/java/com/dataocean/module/query/service/CandidateMetricExecutor.java) 使用实际命中的候选章节复用受控编译与只读 JDBC。V61 保存逐日实测，接口见[标准题单](../docs/backend/knowledge/接口.md#标准题单)。
 
 [module/knowledge](src/main/java/com/dataocean/module/knowledge) 维护确认的知识文档、标准题、发布任务和生效版本。V24 至 V30 建立文档、题目、候选、构建和逐题验证。V31 至 V34 持久化生效绑定、暂停、撤下及整批发布与回退记录。构建、验证和发布读回复用内部 AI 服务身份，`dataocean.knowledge-index.model-source-ids` 限定已准入的确认知识来源，`collection-prefix` 区分 Milvus 部署，`validation-allowed-rule-revisions` 指定可兼容验证结果的规则修订。治理交接走 [GovernanceKnowledgeService](src/main/java/com/dataocean/module/governance/service/GovernanceKnowledgeService.java)。接口和当前覆盖见[首个事项](../docs/backend/knowledge/接口.md)。
 

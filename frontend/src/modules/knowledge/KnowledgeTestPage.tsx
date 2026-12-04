@@ -23,6 +23,8 @@ import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasour
 import type { Page } from '../iam/types';
 import type { ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
+import { MetricTestFields } from './MetricTestFields';
+import { metricExpected, metricNeeds, type MetricRule, type MetricValues } from './metricTest';
 import { useKnowledgeDraft } from './useKnowledgeDraft';
 import './knowledge.css';
 
@@ -34,7 +36,10 @@ type TestInput = {
   /** 题目与判定类型。 */
   question: string;
   coverage: 'CAPABILITY' | 'BOUNDARY';
-  mode: 'NUMERIC' | 'EXPLANATION';
+  mode: 'NUMERIC' | 'METRIC' | 'EXPLANATION';
+  /** 业务指标的固定窗口与人工独立预期。 */
+  metricRule?: MetricRule;
+  expectedMetric?: MetricValues;
   /** 独立预期和来源。 */
   expectedCount?: number;
   expectedExplanation?: string;
@@ -511,7 +516,7 @@ function TestForm({
   const reviewing = allowed(session, 'test-cases.review');
   const basis = useQuery({
     queryKey: ['knowledge-test-basis', source, doc?.id, revisionId],
-    enabled: Boolean(doc && revisionId && mode === 'NUMERIC' && !outdated),
+    enabled: Boolean(doc && revisionId && mode !== 'EXPLANATION' && !outdated),
     queryFn: () =>
       api<{ id: string; kind: string; label: string }[]>(
         path + '/document-options/' + doc?.id + '/facts?' + queryString({ revisionId }),
@@ -525,7 +530,16 @@ function TestForm({
         ? { expectedVersion: current?.test.version, revisionId: current?.test.revisionId }
         : {
             ...input.values,
+            expectedCount:
+              input.values?.mode === 'NUMERIC' ? input.values.expectedCount : undefined,
+            expectedExplanation:
+              input.values?.mode === 'EXPLANATION' ? input.values.expectedExplanation : undefined,
             countRule: input.values?.mode === 'NUMERIC' ? input.values?.countRule : undefined,
+            metricRule: input.values?.mode === 'METRIC' ? input.values.metricRule : undefined,
+            expectedMetric:
+              input.values?.mode === 'METRIC'
+                ? metricExpected(input.values.metricRule, input.values.expectedMetric)
+                : undefined,
             documentRevisionId: revisionId,
             expectedVersion: current?.test.version,
           };
@@ -559,7 +573,7 @@ function TestForm({
     onError: (failure, input) => {
       draft.finishWrite(false);
       // 审核拒绝时把计算条件和库内依据留在同一页签。
-      if (input.action === 'review' && current?.content.mode === 'NUMERIC') setStep('expected');
+      if (input.action === 'review' && current?.content.mode !== 'EXPLANATION') setStep('expected');
       setError(failure);
     },
   });
@@ -587,6 +601,8 @@ function TestForm({
   function useCurrentRevision() {
     form.setFieldValue('documentRevisionId', doc?.revisionId);
     form.setFieldValue('countRule', undefined);
+    form.setFieldValue('metricRule', undefined);
+    form.setFieldValue('expectedMetric', undefined);
     draft.change(true);
     setError(undefined);
   }
@@ -674,6 +690,12 @@ function TestForm({
                   >
                     <Select
                       disabled={Boolean(current) || !editing}
+                      onChange={() => {
+                        // 新文档的字段身份和独立样例必须重新选取。
+                        form.setFieldValue('countRule', undefined);
+                        form.setFieldValue('metricRule', undefined);
+                        form.setFieldValue('expectedMetric', undefined);
+                      }}
                       options={documents.map((item) => ({ value: item.id, label: item.title }))}
                     />
                   </Form.Item>
@@ -703,6 +725,7 @@ function TestForm({
                         disabled={!editing}
                         options={[
                           { value: 'NUMERIC', label: '去重计数（自动）' },
+                          { value: 'METRIC', label: '业务指标（自动）' },
                           { value: 'EXPLANATION', label: '按依据人工裁定' },
                         ]}
                       />
@@ -719,7 +742,13 @@ function TestForm({
                 <>
                   <div className="knowledge-test-judgment">
                     <section aria-label="判定条件">
-                      {mode === 'NUMERIC' ? (
+                      {mode === 'METRIC' ? (
+                        <MetricTestFields
+                          metrics={options('METRIC')}
+                          columns={options('COLUMN')}
+                          disabled={!editing}
+                        />
+                      ) : mode === 'NUMERIC' ? (
                         <>
                           <Form.Item name="expectedCount" label="期望去重数">
                             <InputNumber min={0} precision={0} disabled={!editing} />
@@ -816,6 +845,8 @@ function reviewNeeds(content: Omit<TestInput, 'documentId'>) {
   if (!content.evidence?.trim()) missing.push('数据与判定依据');
   if (content.mode === 'EXPLANATION') {
     if (!content.expectedExplanation?.trim()) missing.push('判定要点');
+  } else if (content.mode === 'METRIC') {
+    missing.push(...metricNeeds(content.metricRule, content.expectedMetric));
   } else {
     if (content.expectedCount == null) missing.push('期望去重数');
     const rule = content.countRule;
@@ -843,6 +874,8 @@ function testDraftKey(input: Partial<TestInput>) {
           rule?.categoryId,
           rule?.categoryValue,
         ]
-      : (input.expectedExplanation ?? ''),
+      : input.mode === 'METRIC'
+        ? [input.metricRule, metricExpected(input.metricRule, input.expectedMetric)]
+        : (input.expectedExplanation ?? ''),
   ]);
 }

@@ -1,6 +1,6 @@
 import { workspaceParent } from './workspaceParent';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
-import { App, Avatar, Breadcrumb, Button, Layout, Menu, Spin } from 'antd';
+import { App, Avatar, Breadcrumb, Button, Layout, Spin } from 'antd';
 import {
   ApartmentOutlined,
   AuditOutlined,
@@ -29,7 +29,9 @@ import { SessionContext } from '../shared/session';
 import { ReadAccessDenied, readErrorMessage } from '../shared/Records';
 import { ActionMenuButton } from '../shared/ActionMenuButton';
 import { LoadingStatus } from '../shared/LoadingIndicator';
+import { OverviewAccessDenied } from '../modules/overview/OverviewState';
 import type { Person, Session } from '../modules/iam/types';
+import { AdminSidebar } from './AdminSidebar';
 import { ConnectionFailure, NotFoundPage } from './StatusPage';
 import '../modules/datasource/datasource.css';
 import '../modules/access/access.css';
@@ -264,6 +266,15 @@ const workspaceRoutes = [
  */
 const entryPaths = ['/', '/login', '/password/initial'];
 
+/** 按来源统计的五个看板共用刷新范围与路由拒绝提示。 */
+const sourceOverviewPaths = [
+  '/dashboard',
+  '/feedback-dashboard',
+  '/sources-dashboard',
+  '/governance-dashboard',
+  '/knowledge-dashboard',
+];
+
 /**
  * 身份核验和首次加载登录表单使用相同的全屏加载反馈。
  */
@@ -293,6 +304,7 @@ export function Application() {
 
   // 只根据真实注册路由识别未知地址，独立 404 无需等待或发起身份核验。
   const activePath = matchRoutes(workspaceRoutes, location)?.at(-1)?.route.path;
+  const isSourceOverview = sourceOverviewPaths.includes(activePath ?? '');
   const missing =
     !activePath &&
     !matchPath('/account', location.pathname) &&
@@ -302,13 +314,7 @@ export function Application() {
 
   // 显式刷新概览恢复默认期间，应用内来回导航仍使用页面上下文。
   const resetOverview = useRef(
-    [
-      '/dashboard',
-      '/feedback-dashboard',
-      '/sources-dashboard',
-      '/governance-dashboard',
-      '/knowledge-dashboard',
-    ].includes(location.pathname) &&
+    isSourceOverview &&
       Boolean(location.search) &&
       (performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)
         ?.type === 'reload'
@@ -337,9 +343,6 @@ export function Application() {
         pageContexts.current[location.pathname] = location.search;
       }
     }
-    document
-      .querySelector('.admin-sidebar .ant-menu-item-selected')
-      ?.scrollIntoView({ block: 'nearest' });
   }, [location.pathname, location.search]);
 
   /**
@@ -740,9 +743,6 @@ export function Application() {
                 : []),
             ]}
           />
-          <Button type="text" className="workbench-link" onClick={() => navigate('/query')}>
-            问数工作台
-          </Button>
           <ActionMenuButton
             placement="bottomRight"
             type="text"
@@ -750,6 +750,7 @@ export function Application() {
             label={`${session.displayName}，${account.data?.primaryDepartment?.name ?? ''}，用户菜单`}
             menu={{
               items: [
+                { key: 'workbench', label: '问数工作台' },
                 { key: 'account', label: '账号信息' },
                 {
                   key: 'logout',
@@ -759,7 +760,8 @@ export function Application() {
               ],
               onClick: ({ key }) => {
                 if (key === 'logout') void logout();
-                else navigate('/account');
+                else if (key === 'workbench') navigate('/query');
+                else if (key === 'account') navigate('/account');
               },
             }}
           >
@@ -772,23 +774,22 @@ export function Application() {
           </ActionMenuButton>
         </Layout.Header>
         <Layout className="admin-body">
-          <Layout.Sider width={216} theme="light" className="admin-sidebar">
-            <Menu
-              mode="inline"
-              inlineIndent={12}
-              aria-label="后台管理菜单"
-              openKeys={menuExpansion.keys}
-              onOpenChange={(keys) => setMenuExpansion({ path: location.pathname, keys })}
-              selectedKeys={activeMenuKey ? [activeMenuKey] : []}
-              onClick={({ key }) => openPage(key)}
-              items={menus}
-            />
-          </Layout.Sider>
+          {/* 侧栏根据已生效的路由绘制选中状态，沿用原有导航入口。 */}
+          <AdminSidebar
+            items={menus}
+            routeKey={location.key}
+            selectedKey={activeMenuKey}
+            openKeys={menuExpansion.keys}
+            onOpenChange={(keys) => setMenuExpansion({ path: location.pathname, keys })}
+            onNavigate={openPage}
+          />
           <Layout.Content
             className="workspace"
             aria-label={creatingRole ? '新增角色' : editingRole ? '角色功能配置' : pageLabel}
           >
-            {!granted ? (
+            {!granted && isSourceOverview ? (
+              <OverviewAccessDenied />
+            ) : !granted ? (
               <ReadAccessDenied title="当前无权查看此页面">
                 <Button onClick={() => navigate('/account')}>返回账号信息</Button>
               </ReadAccessDenied>

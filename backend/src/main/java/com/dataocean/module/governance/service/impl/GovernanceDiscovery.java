@@ -24,6 +24,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definitio
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
+import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.NoteRef;
@@ -99,6 +100,16 @@ public class GovernanceDiscovery {
 
     /** 在创建事务内记录操作和稳定候选身份。 */
     private final AuditService audit;
+
+    /**
+     * 候选实际使用的样本字段回执。
+     */
+    private final GovernanceSampleMapper sampleAttempts;
+
+    /**
+     * 查看和审核时重新检查实际样本的权限。
+     */
+    private final GovernanceSampleAccess sampleAccess;
 
     /**
      * 将外部类型转换为已接入的实际业务节点。
@@ -402,6 +413,10 @@ public class GovernanceDiscovery {
             // 模型漏标引用时，仍按实际发送的资料核对工作人员资格。
             permissions.require("business-notes.view");
         }
+        if (!canViewSamples(row)) {
+            // 样本使用资格撤回后也不能从审核入口取得候选内容。
+            throw BizIllegalException.denied();
+        }
         var before = json.read(row.content(), Definition.class);
         boolean reject = "REJECT".equals(input.getAction());
         boolean confirm = "CONFIRM".equals(input.getAction());
@@ -448,6 +463,7 @@ public class GovernanceDiscovery {
                         id,
                         row.requestId(),
                         source,
+                        row.objectId(),
                         row.kind(),
                         row.snapshotId(),
                         evidence,
@@ -455,7 +471,8 @@ public class GovernanceDiscovery {
                         state,
                         content,
                         versions,
-                        row.usedBusinessNotes()),
+                        row.usedBusinessNotes(),
+                        row.usedSamples()),
                 origin);
     }
 
@@ -924,7 +941,9 @@ public class GovernanceDiscovery {
     private GovernanceCandidateVO view(
             Candidate row, Source source, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var basis = json.read(row.evidence(), Basis.class);
-        boolean visible = !row.usedBusinessNotes() && basis.notes().isEmpty() || permissions.has("business-notes.view");
+        boolean visible =
+                (!row.usedBusinessNotes() && basis.notes().isEmpty() || permissions.has("business-notes.view"))
+                        && canViewSamples(row);
         var result = new GovernanceCandidateVO();
         result.setId(Long.toString(row.id()));
         result.setKind(row.kind());
@@ -950,6 +969,18 @@ public class GovernanceDiscovery {
         result.setDefinition(visible ? json.read(row.content(), Definition.class) : null);
         result.setBasis(visible ? basis : new Basis(basis.structures(), List.of(), basis.foreignKey()));
         return result;
+    }
+
+    /**
+     * 原发现可能从关联的另一端进入回看，样本仍按原任务所在表核权。
+     */
+    private boolean canViewSamples(Candidate row) {
+        return !row.usedSamples()
+                || sampleAccess.allowsResult(
+                        UserContext.getUser(),
+                        row.sourceId(),
+                        row.objectId(),
+                        sampleAttempts.attempts(row.requestId()));
     }
 
     /**

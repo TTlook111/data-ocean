@@ -14,6 +14,7 @@
 | --- | --- |
 | [index.html](index.html)、[main.tsx](src/app/main.tsx) | 提供页面挂载点，装配路由、请求缓存和 Ant Design 主题 |
 | [Application.tsx](src/app/Application.tsx) | 管理登录边界、后台外壳、菜单权限和业务路由 |
+| [AdminSidebar.tsx](src/app/AdminSidebar.tsx) | 后台常驻导航、当前项定位和菜单动效 |
 | [StatusPage.tsx](src/app/StatusPage.tsx)、[CurrentScene.tsx](src/app/CurrentScene.tsx)、[StatusPage.module.css](src/app/StatusPage.module.css) | 展示 404 和连接失败页面，提供恢复入口、交互画面及状态页样式 |
 | [theme.ts](src/app/theme.ts)、[styles.css](src/app/styles.css) | 集中维护组件主题、后台布局及共用样式 |
 
@@ -60,6 +61,8 @@
 `/governance` 和 `/governance/:id` 分别进入成功目录工作台和稳定对象详情。页面在 `src/modules/governance`，复用来源选择、筛选分页、原命令回读与危险操作核对。表说明生成按实际任务状态读取结果，建议可逐项填入草稿。验收边界见[C 批验收](../docs/backend/governance/验收.md)。
 
 ### 知识文档与发布准备
+
+[MetricTestFields](src/modules/knowledge/MetricTestFields.tsx) 维护固定日期、筛选和逐日独立期望。[ReleaseValidationPanel](src/modules/knowledge/ReleaseValidationPanel.tsx) 回看期望和实际结果。
 
 [modules/knowledge](src/modules/knowledge) 提供知识文档、标准题、发布准备和任务详情。任务详情沿用原型的阶段轨道、本批文档与修订、处理记录和底部操作，支持开始构建、回读、重试和取消。当前验收见[D 批首个事项](../docs/backend/knowledge/验收.md)。
 

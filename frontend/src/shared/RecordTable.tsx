@@ -3,6 +3,7 @@ import type { TableProps } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from './api';
+import { LoadingStatus } from './LoadingIndicator';
 import { ReadAccessDenied, ReadFailure } from './Records';
 
 /**
@@ -65,9 +66,11 @@ export function RecordTable<T extends object>({
   const pages = Math.max(1, Math.ceil(total / pageSize));
 
   const busy =
-    typeof props.loading === 'object' ? Boolean(props.loading.spinning) : Boolean(props.loading);
+    typeof props.loading === 'object' ? (props.loading.spinning ?? true) : Boolean(props.loading);
 
   const hasError = Boolean(error);
+  // 没有可展示的行时将等待反馈放在表体，已有记录的更新继续使用表格遮挡。
+  const waitingForRows = busy && !hasError && !props.dataSource?.length;
 
   useLayoutEffect(() => {
     /**
@@ -147,10 +150,12 @@ export function RecordTable<T extends object>({
     <div className="record-body-state">
       {error ? (
         <ReadFailure error={error} retry={retry} />
+      ) : waitingForRows ? (
+        <LoadingStatus>正在加载</LoadingStatus>
       ) : (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={busy ? '正在加载' : filtered ? '没有匹配的记录' : emptyDescription}
+          description={filtered ? '没有匹配的记录' : emptyDescription}
         >
           {!busy && filtered && onReset && <Button onClick={onReset}>清空条件</Button>}
         </Empty>
@@ -174,6 +179,7 @@ export function RecordTable<T extends object>({
         {...props}
         columns={columns}
         dataSource={error ? [] : props.dataSource}
+        loading={waitingForRows ? false : props.loading}
         tableLayout="fixed"
         locale={{ ...props.locale, emptyText: empty }}
         scroll={scroll}
@@ -185,6 +191,7 @@ export function RecordTable<T extends object>({
           pageSize={pageSize}
           total={total}
           busy={busy}
+          loadingInBody={waitingForRows}
           error={Boolean(error)}
           onChange={config.onChange}
         />
@@ -201,6 +208,7 @@ export function RecordPagination({
   pageSize,
   total,
   busy,
+  loadingInBody = false,
   error,
   onChange,
 }: {
@@ -208,11 +216,15 @@ export function RecordPagination({
   pageSize: number;
   total: number;
   busy?: boolean;
+  /** 表体已有等待提示时，页脚只保留分页控件。 */
+  loadingInBody?: boolean;
   error?: boolean;
   onChange?: (page: number, size: number) => void;
 }) {
   const footer = useRef<HTMLElement>(null);
   const [compact, setCompact] = useState(false);
+  // 页脚只在没有表体提示时显示等待，读取结束后再给出总数。
+  const totalText = busy ? '正在读取记录' : `共 ${total} 条`;
 
   useLayoutEffect(() => {
     // 分页按自己的容器决定样式，表格和独立审批队列遵循同一阈值。
@@ -238,7 +250,8 @@ export function RecordPagination({
       aria-label="结果分页"
       aria-busy={busy}
     >
-      <span>{error ? '记录暂不可用' : busy ? '正在读取记录' : `共 ${total} 条`}</span>
+      {/* 保留左侧占位，避免表体已提示时再显示一次等待或提前显示总数。 */}
+      <span>{error ? '记录暂不可用' : !loadingInBody && totalText}</span>
       <div className="record-pagination-controls">
         <Select
           aria-label="每页条数"

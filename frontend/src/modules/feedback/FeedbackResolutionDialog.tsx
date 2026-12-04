@@ -158,7 +158,8 @@ export function FeedbackResolutionDialog({
   kind: ResolutionAction;
   detail: IssueDetail;
   task?: FeedbackTask;
-  refresh: () => Promise<IssueDetail | undefined>;
+  /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
+  refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
   close: () => void;
 }) {
   useReturnFocus();
@@ -286,7 +287,7 @@ export function FeedbackResolutionDialog({
         };
       }
       const submittedPath = await send(target, body, action.permission);
-      await refresh();
+      await refresh('saved');
       message.success(
         closing
           ? '已结案，回告已接收'

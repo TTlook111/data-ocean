@@ -1,11 +1,10 @@
 import { ExportOutlined } from '@ant-design/icons';
-import { Button, Empty } from 'antd';
 import { Link } from 'react-router';
 import { queryString } from '../../shared/api';
-import { ReadAccessDenied, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { OverviewToolbar } from '../overview/OverviewControls';
 import { OverviewPanel } from '../overview/OverviewPanel';
+import { OverviewState } from '../overview/OverviewState';
 import type { DashboardPoint, DashboardSeries } from '../overview/types';
 import { useOverview } from '../overview/useOverview';
 import { KnowledgeOverviewDrawer } from './KnowledgeOverviewDrawer';
@@ -68,7 +67,7 @@ const all = [...available, ...publication, ...validation, ...attention];
 export function KnowledgeOverview() {
   const session = useSession();
   const view = useOverview<DashboardPoint<Measure>>('/knowledge/overview');
-  const { data, report, range, params, sourceDenied } = view;
+  const { data, range, params } = view;
   const documents = allowed(session, 'knowledge.view');
   const releases = allowed(session, 'releases.view');
   const documentDrill = documents ? view.openDrill : undefined;
@@ -83,84 +82,78 @@ export function KnowledgeOverview() {
     <div className="overview-page knowledge-overview">
       {/* 保留统一看板工具栏和各自来源选择。 */}
       <OverviewToolbar view={view} refreshLabel="刷新知识统计" />
-      {sourceDenied ? (
-        <ReadAccessDenied title="当前数据源无法查看">
-          <Button onClick={() => view.chooseSource('')}>查看全部数据源</Button>
-        </ReadAccessDenied>
-      ) : (
-        <ReadState error={report.error} loading={report.isPending} retry={report.refetch}>
-          {data &&
-            (data.total ? (
-              <div className="overview-grid">
-                {/* 正式可用存量采用通栏阶梯趋势。 */}
-                <OverviewPanel<Measure>
-                  title="正式知识可用变化"
-                  unit="篇"
-                  layout="hero"
-                  points={data.points}
-                  total={data.total}
-                  series={available}
-                  note={incomplete ? '部分历史期末缺少来源或模型状态证据，曲线留空' : undefined}
-                  onDrill={documentDrill}
-                  footer={
-                    documents && (
-                      <Link to={'/knowledge' + sourceSearch}>
-                        知识文档 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-                {/* 三列分别承接批次、逐题验证与维护。 */}
-                <OverviewPanel<Measure>
-                  title="发布动态"
-                  unit="批"
-                  layout="publishing"
-                  points={data.points}
-                  total={data.total}
-                  series={publication}
-                  onDrill={releaseDrill}
-                  footer={
-                    releases && (
-                      <Link to={'/releases' + sourceSearch}>
-                        发布任务 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-                <OverviewPanel<Measure>
-                  title="验证异常"
-                  unit="题次"
-                  layout="validation"
-                  points={data.points}
-                  total={data.total}
-                  series={validation}
-                  onDrill={releaseDrill}
-                  footer={
-                    allowed(session, 'test-cases.view') && (
-                      <Link to={'/test-cases' + sourceSearch}>
-                        标准题单 <ExportOutlined />
-                      </Link>
-                    )
-                  }
-                />
-                <OverviewPanel<Measure>
-                  title="期末维护关注"
-                  unit="篇"
-                  layout="dots"
-                  points={data.points}
-                  total={data.total}
-                  series={attention}
-                  note="同一文档的多个维护状态分别计数"
-                  onDrill={documentDrill}
-                />
-              </div>
-            ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可统计的数据源" />
-            ))}
-        </ReadState>
+      <OverviewState view={view} />
+      {data?.total && (
+        <div className="overview-grid">
+          {/* 正式可用存量采用通栏阶梯趋势。 */}
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="正式知识可用变化"
+            unit="篇"
+            layout="hero"
+            points={data.points}
+            total={data.total}
+            series={available}
+            note={incomplete ? '部分历史期末缺少来源或模型状态证据，曲线留空' : undefined}
+            onDrill={documentDrill}
+            footer={
+              documents && (
+                <Link to={'/knowledge' + sourceSearch}>
+                  知识文档 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          {/* 三列分别承接批次、逐题验证与维护。 */}
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="发布动态"
+            unit="批"
+            layout="publishing"
+            points={data.points}
+            total={data.total}
+            series={publication}
+            onDrill={releaseDrill}
+            footer={
+              releases && (
+                <Link to={'/releases' + sourceSearch}>
+                  发布任务 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="验证异常"
+            unit="题次"
+            layout="validation"
+            points={data.points}
+            total={data.total}
+            series={validation}
+            onDrill={releaseDrill}
+            footer={
+              allowed(session, 'test-cases.view') && (
+                <Link to={'/test-cases' + sourceSearch}>
+                  标准题单 <ExportOutlined />
+                </Link>
+              )
+            }
+          />
+          <OverviewPanel<Measure>
+            motion={view.motion}
+            title="期末维护关注"
+            unit="篇"
+            layout="dots"
+            points={data.points}
+            total={data.total}
+            series={attention}
+            note="同一文档的多个维护状态分别计数"
+            onDrill={documentDrill}
+          />
+        </div>
       )}
       {/* 跳转原业务前仍核对当前页面权限。 */}
-      {drill && data && (
+      {drill && data?.total && (
         <KnowledgeOverviewDrawer title={drill.label} metric={metrics[drill.measure]} view={view} />
       )}
     </div>

@@ -592,7 +592,7 @@ export function AccessSelect({
 /**
  * 受控编辑动作保持输入、核对及同一次提交的命令编号。
  */
-export function AccessEditor<T extends object>({
+export function AccessEditor<T extends object, P extends Preview = Preview>({
   title,
   reviewTitle,
   successMessage,
@@ -608,6 +608,7 @@ export function AccessEditor<T extends object>({
   extra,
   prepare,
   preview,
+  renderImpact,
 }: {
   title: string;
   reviewTitle?: string;
@@ -617,21 +618,21 @@ export function AccessEditor<T extends object>({
   form: FormInstance<T>;
   initialValues?: Partial<T>;
   children: ReactNode;
-  confirm: (values: T, preview?: Preview) => ReactNode;
+  confirm: (values: T, preview?: P) => ReactNode;
   save: (values: T, command: string, reviewToken?: string) => Promise<unknown>;
   close: () => void;
   done?: () => void;
   danger?: boolean;
   extra?: ReactNode;
   prepare?: () => void;
-  preview?: (values: T) => Promise<Preview>;
+  preview?: (values: T) => Promise<P>;
+  /** 有逐源明细的操作可自行展示同次核对的引用及后果。 */
+  renderImpact?: (preview: P) => ReactNode;
 }) {
   useReturnFocus();
   const cache = useQueryClient();
   const { message } = App.useApp();
-  const [review, setReview] = useState<{ values: T; command: string; preview?: Preview } | null>(
-    null,
-  );
+  const [review, setReview] = useState<{ values: T; command: string; preview?: P } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requestClose = useFormClose(form, close, busy);
@@ -662,6 +663,8 @@ export function AccessEditor<T extends object>({
    * 后端核对完成后展示实际规则及提交依据。
    */
   async function prepareSubmission(values: T) {
+    // 同一表单以当前在途提案为准，避免多份回包交叉替换核对结果。
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -725,6 +728,7 @@ export function AccessEditor<T extends object>({
         form={form}
         initialValues={initialValues}
         layout="vertical"
+        disabled={busy}
         hidden={Boolean(review)}
         onFinish={(values) => void prepareSubmission(values)}
         onFinishFailed={({ errorFields }) => {
@@ -737,14 +741,24 @@ export function AccessEditor<T extends object>({
       {review && (
         <div className="access-review">
           {confirm(review.values, review.preview)}
-          {Boolean(review.preview?.affected.length) && (
-            <p>
-              {review.preview?.affected.map(({ kind, count }) => `${kind} ${count}`).join('，')}
-            </p>
-          )}
-          {review.preview?.warnings.map((warning) => (
-            <Alert key={warning} type="warning" title={warning} />
-          ))}
+          {review.preview &&
+            (renderImpact ? (
+              renderImpact(review.preview)
+            ) : (
+              <>
+                {/* 通用配置继续回看签名预览的汇总与后果。 */}
+                {review.preview.affected.length > 0 && (
+                  <p>
+                    {review.preview.affected
+                      .map(({ kind, count }) => `${kind} ${count}`)
+                      .join('，')}
+                  </p>
+                )}
+                {review.preview.warnings.map((warning) => (
+                  <Alert key={warning} type="warning" title={warning} />
+                ))}
+              </>
+            ))}
         </div>
       )}
     </Modal>
@@ -767,8 +781,8 @@ export function saveAccess(
 /**
  * 从配置接口获取当前系统核对结果。
  */
-export function previewAccess(path: string, body: object) {
-  return api<Preview>(`${accessPath}${path}/impact-preview`, { method: 'POST', body });
+export function previewAccess<P extends Preview = Preview>(path: string, body: object) {
+  return api<P>(`${accessPath}${path}/impact-preview`, { method: 'POST', body });
 }
 
 /**

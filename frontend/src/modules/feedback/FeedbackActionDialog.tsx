@@ -42,7 +42,8 @@ export function FeedbackActionDialog({
   kind: FeedbackAction;
   detail: IssueDetail;
   task?: FeedbackTask;
-  refresh: () => Promise<IssueDetail | undefined>;
+  /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
+  refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
   close: () => void;
 }) {
   useReturnFocus();
@@ -148,7 +149,7 @@ export function FeedbackActionDialog({
     setError(null);
     try {
       await send(path, body, authority);
-      await refresh();
+      await refresh('saved');
       message.success(
         disposition
           ? restoring

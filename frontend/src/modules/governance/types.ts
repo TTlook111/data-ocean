@@ -102,6 +102,11 @@ export interface Target {
   targetId: string;
 }
 
+/** 同一表内的表说明与字段可能同号，按目标种类和编号定位。 */
+export function sameGovernanceTarget(left: Target | undefined, right: Target) {
+  return left?.targetId === right.targetId && left.kind === right.kind;
+}
+
 /**
  * 当前业务编辑引用的确切采集修订。
  */

@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
@@ -101,6 +102,82 @@ public interface QueryRequestMapper {
     /** 使用同一业务主键回读，调用方核验来源和本人。 */
     @Select("SELECT * FROM qry_request WHERE id=#{id}")
     Request get(String id);
+
+    /**
+     * 批量核权与进度订阅所需的最小投影。结果仅取是否存在，正文留在单轮详情。
+     */
+    record ReadHead(
+            String id,
+            long sourceId,
+            String state,
+            String executionState,
+            boolean cancelRequested,
+            int runVersion,
+            LocalDateTime updatedAt,
+            LocalDateTime executedAt,
+            String executionId,
+            boolean hasResult,
+            Long bindingId,
+            String ruleSignature,
+            int remainingMillis,
+            Integer explanationRevision,
+            String explanationStatus,
+            LocalDateTime explanationUpdatedAt,
+            Long explanationModelRevisionId,
+            String explanationFailureCode,
+            String explanationText) {}
+
+    /**
+     * 一次定位本人可见窗口的状态及最新说明修订。来源与会话用于工作台，单轮订阅按本人及原编号限制。
+     */
+    @Select(
+            """
+            <script>
+            SELECT q.id,q.source_id,q.state,q.execution_state,q.cancel_requested,q.run_version,q.updated_at,
+                   q.executed_at,q.execution_id,(q.result IS NOT NULL) AS has_result,q.binding_id,q.rule_signature,q.remaining_millis,
+                   e.revision AS explanation_revision,e.status AS explanation_status,e.updated_at AS explanation_updated_at,
+                   e.model_revision_id AS explanation_model_revision_id,e.failure_code AS explanation_failure_code,
+                   <choose><when test="source == null">CASE WHEN e.status='COMPLETED' THEN e.text END</when>
+                   <otherwise>NULL</otherwise></choose> AS explanation_text
+            FROM qry_request q
+            <if test="conversation != null">
+                JOIN qry_conversation c ON c.id=q.conversation_id AND c.user_id=q.user_id AND c.source_id=q.source_id
+            </if>
+            LEFT JOIN qry_explanation e ON e.request_id=q.id AND e.revision=(
+                SELECT MAX(x.revision) FROM qry_explanation x WHERE x.request_id=q.id)
+            WHERE q.user_id=#{user}
+            <if test="source != null"> AND q.source_id=#{source}</if>
+            <if test="conversation != null"> AND q.conversation_id=#{conversation}</if>
+            AND q.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </script>
+            """)
+    List<ReadHead> readHeads(
+            @Param("user") long user,
+            @Param("source") Long source,
+            @Param("conversation") String conversation,
+            @Param("ids") List<String> ids);
+
+    /**
+     * 仅在受限输出尚无当前已核验版本时，批量取回实际结果做单元格检查。
+     */
+    @Select(
+            """
+            <script>
+            SELECT id,result FROM qry_request WHERE user_id=#{user} AND source_id=#{source}
+                AND state='RESULT_DELIVERED' AND rule_signature=#{signature} AND result IS NOT NULL
+                AND id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </script>
+            """)
+    List<SavedResult> readResultContents(
+            @Param("user") long user,
+            @Param("source") long source,
+            @Param("signature") String signature,
+            @Param("ids") List<String> ids);
+
+    /**
+     * 平台库内的原始快照只用于服务端内容校验，不进入工作台核对响应。
+     */
+    record SavedResult(String id, String result) {}
 
     /** 解释幂等命令在原请求锁内串行提交。 */
     @Select("SELECT * FROM qry_request WHERE id=#{id} FOR UPDATE")

@@ -19,6 +19,7 @@ import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.DepartmentAccessVO;
 import com.dataocean.module.access.entity.vo.DepartmentGrantVO;
 import com.dataocean.module.access.entity.vo.GrantDirectoryVO;
+import com.dataocean.module.access.entity.vo.OutputRulePreviewVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.entity.vo.RequestActivityVO;
 import com.dataocean.module.access.entity.vo.ResponsibilityVO;
@@ -111,11 +112,20 @@ public class AccessController {
     }
 
     /**
-     * 读取编辑规则后实际受影响的来源。
+     * 新增前按拟保存的正文核对问数支持情况，新规则还没有授权引用。
+     */
+    @PostMapping("/rules/impact-preview")
+    @RequirePermission("output-rules.create")
+    public Result<OutputRulePreviewVO> previewNewRule(@Valid @RequestBody OutputRuleDTO input) {
+        return Result.success(configuration.previewRule(null, input));
+    }
+
+    /**
+     * 编辑前按当前有效授权核对逐源引用及拟保存正文的可执行性。
      */
     @PostMapping("/rules/{id}/impact-preview")
     @RequirePermission("output-rules.edit")
-    public Result<ImpactPreviewVO> previewRule(@PathVariable String id, @Valid @RequestBody OutputRuleDTO input) {
+    public Result<OutputRulePreviewVO> previewRule(@PathVariable String id, @Valid @RequestBody OutputRuleDTO input) {
         return Result.success(configuration.previewRule(Ids.parse(id), input));
     }
 
