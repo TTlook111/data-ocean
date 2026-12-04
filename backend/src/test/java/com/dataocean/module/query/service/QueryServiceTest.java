@@ -196,7 +196,19 @@ class QueryServiceTest {
                 json,
                 fingerprints);
         worker = new QueryWorker(
-                guard, requests, users, context, explanations, runAccess, corpus, models, jdbc, tx, json, fingerprints);
+                guard,
+                requests,
+                users,
+                context,
+                explanations,
+                runAccess,
+                corpus,
+                models,
+                new QueryReviews(Runnable::run),
+                jdbc,
+                tx,
+                json,
+                fingerprints);
     }
 
     /**
@@ -853,6 +865,29 @@ class QueryServiceTest {
         verify(models, never()).retrySemantic(
                 any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
         verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 任一必需节点未通过时，另一节点的允许不能发放源端许可。
+     */
+    @ParameterizedTest
+    @CsvSource({"ALLOW, DENY, PERMISSION_DENIED", "INSUFFICIENT, ALLOW, KNOWLEDGE_INSUFFICIENT"})
+    void requiresBothReviewVerdictsBeforeSourceExecution(String semantic, String output, String expected)
+            throws SQLException {
+        ready();
+        grant.setRules(List.of(new OutputRuleVO("1", "采购限制", "不得返回商品采购成本或采购单价", 1, null)));
+        when(models.revision("output-meaning")).thenReturn(35L);
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenReturn(semantic);
+        when(models.check(any(), eq("output"), eq(35L), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenReturn(output);
+
+        // 两项各自进入节点调用，最终仍保持原错误分类。
+        worker.work();
+
+        verify(models).check(any(), eq("output"), eq(35L), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(requests).stop(eq(id), eq(2), eq(expected), eq("NOT_SUBMITTED"), any(), anyString(), any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 
     /**
