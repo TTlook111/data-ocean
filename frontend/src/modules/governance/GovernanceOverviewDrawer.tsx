@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { Drawer } from 'antd';
 import { Link } from 'react-router';
-import { api, ApiError, queryString } from '../../shared/api';
+import { ApiError, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadAccessDenied } from '../../shared/Records';
 import type { Page } from '../iam/types';
+import { useOverviewRead } from '../overview/useOverviewRead';
 import type { DashboardRange } from '../overview/types';
 import type { useOverview } from '../overview/useOverview';
 
@@ -68,14 +68,10 @@ export function GovernanceOverviewDrawer({
     pageNum: params.get('detailPage'),
     pageSize: params.get('detailPageSize'),
   });
-  const rows = useQuery({
-    queryKey: ['governance-overview-details', query],
-    queryFn: () => api<Page<Contribution>>('/governance/overview/details?' + query),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 4500,
-    refetchOnWindowFocus: 'always',
-  });
+  const { query: rows } = useOverviewRead<Page<Contribution>>(
+    '/governance/overview/details',
+    query,
+  );
   const denied = rows.error instanceof ApiError && [403003, 404001].includes(rows.error.code);
   const sourceName =
     data?.sources.find((source) => source.id === range.sourceId)?.name ?? '全部数据源';

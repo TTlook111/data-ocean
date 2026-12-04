@@ -16,6 +16,7 @@ import com.dataocean.module.model.mapper.ModelCallOverviewMapper;
 import com.dataocean.module.model.mapper.ModelMapper;
 import com.dataocean.module.model.service.ModelCallOverviewService;
 
+import java.util.List;
 import java.util.Set;
 
 import org.springframework.stereotype.Service;
@@ -62,9 +63,14 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ModelCallOverviewVO overview(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("diagnostics.view");
         var period = OverviewPeriod.resolve(query, overview.now(), true);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), List.of())) {
+            // 模型运行总览使用当前已核实的全站诊断范围。
+            return null;
+        }
         var windows = period.windowsWithTotal();
         var points = overview.usage(windows).stream()
                 .map(row -> {

@@ -70,6 +70,11 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
     public FeedbackOverviewVO overview(OverviewQuery query) {
         var scope = scope(query, false);
         var period = scope.period();
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, scope.securityVersion(), List.of(scope.options(), scope.ids()))) {
+            // 每次核对实时授权来源，未变化时才复用已读统计。
+            return null;
+        }
         String grain = period.grain();
         if (scope.ids().isEmpty()) {
             // 有页面权限但没有可统计来源时，客户端显示范围状态。
@@ -98,6 +103,12 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
             // 错误分类应得到明确的校验反馈。
             throw BizIllegalException.invalid("无效的反馈统计指标");
         }
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(
+                        scope.period(), scope.securityVersion(), List.of(scope.options(), scope.ids()))) {
+            // 明细访问权和实际来源已重新校验。
+            return null;
+        }
         var page = query.<DetailRow>toFixedOrderMpPage();
         if (scope.ids().isEmpty()) {
             // 空授权直接返回空页，不进入可能缺少来源条件的查询。
@@ -113,7 +124,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
      * 不论汇总还是点选来源，都以当前有权范围为准。
      */
     private Scope scope(OverviewQuery query, boolean details) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("feedback-dashboard.view");
         if (details) {
             // 概览权限单独授予时仍可看汇总。
@@ -135,7 +146,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
             }
             ids = List.of(source);
         }
-        return new Scope(options, ids, period);
+        return new Scope(options, ids, period, query.usesRefreshValidation() ? authorization.getSecurityVersion() : 0L);
     }
 
     /**
@@ -178,5 +189,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
             /** 本次实际参与统计的来源编号。 */
             List<Long> ids,
             /** 请求使用的实际期间及数据库截止时刻。 */
-            OverviewPeriod period) {}
+            OverviewPeriod period,
+            /** 当前条件回读使用的共享授权版本。 */
+            long securityVersion) {}
 }

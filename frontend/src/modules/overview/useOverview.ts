@@ -1,11 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { api, ApiError, queryString } from '../../shared/api';
-import { useSession } from '../../shared/session';
+import { ApiError, queryString } from '../../shared/api';
 import { useOverviewMotion } from './overviewMotion';
 import type { DashboardRange, DashboardReport, OverviewReport } from './types';
+import { useOverviewRead } from './useOverviewRead';
 
 // 下钻条件与主图时间范围独立，关闭详情只删除这些条件。
 const drillKeys = [
@@ -24,7 +23,6 @@ export function useOverview<
   P extends DashboardRange,
   R extends OverviewReport<P> = DashboardReport<P>,
 >(endpoint: string, defaultPeriod: '7' | '30' = '30') {
-  const session = useSession();
   const [params, setParams] = useSearchParams();
   const sourceId = params.get('sourceId') ?? '';
   const period = params.get('period') ?? defaultPeriod;
@@ -45,15 +43,7 @@ export function useOverview<
   }, [scope]);
   // 下钻期间沿用原统计截止时刻，关闭后恢复最新统计。
   const query = queryString({ ...range, asOf: params.get('asOf') });
-  const report = useQuery({
-    queryKey: ['overview', endpoint, session.userId, query],
-    queryFn: () => api<R>(endpoint + '?' + query),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 4500,
-    refetchOnWindowFocus: 'always',
-    refetchOnMount: 'always',
-  });
+  const { query: report, refresh: reload } = useOverviewRead<R>(endpoint, query);
   const data = report.isError ? undefined : report.data;
   // 所选源不存在或已不可见共用 404，不能据此断言账号被拒绝访问看板。
   const sourceUnavailable =
@@ -61,7 +51,7 @@ export function useOverview<
 
   /** 真实统计回包后重播当前范围，即使数据和上次相同。 */
   async function refresh() {
-    const result = await report.refetch({ cancelRefetch: false });
+    const result = await reload();
     if (result.isSuccess && visibleScope.current === scope) {
       // 旧范围的迟到刷新不会驱动新范围的图表。
       setRefreshed((previous) => ({ scope, sequence: (previous?.sequence ?? 0) + 1 }));

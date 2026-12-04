@@ -63,6 +63,7 @@ export async function api<T>(
     command?: string;
     signal?: AbortSignal;
     headers?: Record<string, string>;
+    onHeaders?: (headers: Headers) => void;
   } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -120,6 +121,7 @@ export async function api<T>(
       ?.fieldErrors;
     throw new ApiError(result.code, result.message, fields);
   }
+  options.onHeaders?.(response.headers);
   return result.data;
 }
 

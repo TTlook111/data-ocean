@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { Drawer } from 'antd';
 import { Link } from 'react-router';
-import { api, ApiError, queryString } from '../../shared/api';
+import { ApiError, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadAccessDenied } from '../../shared/Records';
 import type { Page } from '../iam/types';
+import { useOverviewRead } from '../overview/useOverviewRead';
 import type { useOverview } from '../overview/useOverview';
 import { valueText } from '../overview/types';
 import type { DashboardRange } from '../overview/types';
@@ -57,14 +57,10 @@ export function SourceOverviewDrawer({
     pageNum: params.get('detailPage'),
     pageSize: params.get('detailPageSize'),
   });
-  const rows = useQuery({
-    queryKey: ['source-overview-details', query],
-    queryFn: () => api<Page<Contribution>>('/datasources/overview/details?' + query),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 4500,
-    refetchOnWindowFocus: 'always',
-  });
+  const { query: rows } = useOverviewRead<Page<Contribution>>(
+    '/datasources/overview/details',
+    query,
+  );
   const sourceName =
     data?.sources.find((source) => source.id === range.sourceId)?.name ?? '全部数据源';
   const pending = metric === 'PENDING';
