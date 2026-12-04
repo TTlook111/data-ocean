@@ -280,11 +280,22 @@ class QueryRecoveryIT {
     private static QueryWorker worker(
             DriverManagerDataSource platform, QueryRequestMapper requests, QueryJdbc jdbc, QueryModels models) {
         var authorizer = mock(QueryRunAccess.class);
-        when(authorizer.verifyBinding(any(), anyLong(), anyString(), eq(CONFIGURATION))).thenReturn(List.of());
+        when(authorizer.verifyBinding(any(), anyLong(), anyString(), eq(CONFIGURATION)))
+                .thenReturn(List.of());
         return new QueryWorker(
-                mock(GuardMapper.class), requests, mock(UserMapper.class), mock(QueryContext.class),
-                mock(QueryExplanations.class), authorizer, mock(QueryCorpus.class), models, jdbc,
-                new TransactionTemplate(new JdbcTransactionManager(platform)), JSON, mock(Fingerprints.class));
+                mock(GuardMapper.class),
+                requests,
+                mock(UserMapper.class),
+                mock(QueryContext.class),
+                mock(QueryExplanations.class),
+                authorizer,
+                mock(QueryCorpus.class),
+                models,
+                new QueryReviews(Runnable::run),
+                jdbc,
+                new TransactionTemplate(new JdbcTransactionManager(platform)),
+                JSON,
+                mock(Fingerprints.class));
     }
 
     /**

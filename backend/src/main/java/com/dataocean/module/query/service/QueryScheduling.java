@@ -7,7 +7,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.util.Assert;
 
@@ -55,6 +57,28 @@ class QueryScheduling {
         scheduler.setPoolSize(EXPLANATION_CONCURRENCY);
         scheduler.setThreadNamePrefix("query-explanation-");
         return scheduler;
+    }
+
+    /**
+     * 每个主轮最多并行一项输出复核，使用同等容量和有界队列。
+     */
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskExecutor queryOutputReviewExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(concurrency);
+        executor.setMaxPoolSize(concurrency);
+        executor.setQueueCapacity(concurrency);
+        executor.setThreadNamePrefix("query-output-review-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        return executor;
+    }
+
+    /**
+     * 为两项审核提供独立执行器，保留其他调度线程的容量。
+     */
+    @Bean
+    QueryReviews queryReviews(@Qualifier("queryOutputReviewExecutor") TaskExecutor executor) {
+        return new QueryReviews(executor);
     }
 
     /**
