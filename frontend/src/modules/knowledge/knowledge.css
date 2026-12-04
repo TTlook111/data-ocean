@@ -279,6 +279,37 @@
   border-bottom: 1px solid var(--do-line);
 }
 
+/* 阶段标签在等待和可操作之间保持尺寸与右侧对齐。 */
+.knowledge-build-header-actions > .knowledge-build-stage-status {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-inline-size: 80px;
+  min-block-size: 26px;
+  margin-inline-end: 0;
+  padding-inline: 8px;
+  border-radius: 4px;
+  line-height: var(--do-line-meta);
+  white-space: nowrap;
+}
+
+/* 构建与验证共用浅蓝等待态，文字与装饰图形分开对齐。 */
+.knowledge-build-header-actions
+  > .knowledge-build-stage-status:has(.knowledge-build-stage-spinner) {
+  background: var(--do-selected);
+  color: var(--do-primary-hover);
+}
+
+/* 小号环形指示器保留统一的等待形态，文字旁留出稳定间距。 */
+.knowledge-build-stage-status > .knowledge-build-stage-spinner {
+  flex: 0 0 11px;
+  inline-size: 11px;
+  block-size: 11px;
+  color: var(--do-primary);
+}
+
 /* 正式版本的标题和来源分行，长标题留在当前工作区。 */
 .knowledge-build-identity {
   display: grid;

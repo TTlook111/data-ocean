@@ -1,6 +1,6 @@
 import { Alert, Button, Collapse, Form, Grid, Input, Modal, Steps, Table, Tag } from 'antd';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api, queryString } from '../../shared/api';
@@ -238,6 +238,7 @@ export function KnowledgeReleaseBuildPage() {
               focus={focus}
               initialRun={params.get('runId') ?? undefined}
               checking={detail.isFetching}
+              hasReadDetail={detail.isFetchedAfterMount}
               refresh={async () => {
                 // 只有实际回读成功，范围核对才可以采纳新的任务版本。
                 const result = await detail.refetch();
@@ -261,6 +262,7 @@ function BuildWorkspace({
   focus,
   initialRun,
   checking,
+  hasReadDetail,
   refresh,
 }: {
   /** 当前任务已经核对的来源。 */
@@ -279,6 +281,8 @@ function BuildWorkspace({
   initialRun?: string;
   /** 正在重新检查首建输入，避免从缓存直接提交。 */
   checking: boolean;
+  /** 本次进入后已有实际回读，可以从当前快照开始观察阶段变化。 */
+  hasReadDetail: boolean;
   /** 回读候选并返回实际任务版本，失败时保留原版本。 */
   refresh: () => Promise<number | undefined>;
 }) {
@@ -287,8 +291,10 @@ function BuildWorkspace({
   const cache = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const workspace = useRef<HTMLElement>(null);
   const workspaceContent = useRef<HTMLDivElement>(null);
   const shownResult = useRef<ReleaseTask['status']>(undefined);
+  const previousStatus = useRef<ReleaseTask['status']>(undefined);
   const row = data.task;
   const latest = data.builds[0];
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -384,6 +390,94 @@ function BuildWorkspace({
       'VALIDATION_ERROR',
       'READY_TO_PUBLISH',
     ].includes(row.status);
+  const readyToStartValidation =
+    row.status === 'READY_FOR_VALIDATION' && !failedAnswer && !pendingAnswers.length;
+
+  useLayoutEffect(() => {
+    // 本次进入的首次回读只建立基线，避免从旧缓存打开已完成任务时重播。
+    if (!hasReadDetail) return;
+    const previous = previousStatus.current;
+    previousStatus.current = row.status;
+    if (
+      previous !== 'BUILDING' ||
+      row.status !== 'READY_FOR_VALIDATION' ||
+      latest?.state !== 'SUCCEEDED'
+    ) {
+      return;
+    }
+
+    // 构建回读完成后强调真实阶段，减少动态效果时保留即时状态更新。
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (motion.matches) return;
+    const panel = workspace.current;
+    const rail = panel?.querySelector<HTMLElement>('.knowledge-build-handoff-rail');
+    const icon = panel?.querySelector<HTMLElement>('.knowledge-build-handoff-icon');
+    const action = panel?.querySelector<HTMLButtonElement>(
+      '.knowledge-build-validation-action:enabled',
+    );
+    const easing = 'cubic-bezier(.18, .75, .25, 1)';
+    const animations: Animation[] = [];
+    if (rail?.animate) {
+      // 沿组件的实际轨道方向交接，沿用步骤条自身的最终样式。
+      const { width, height } = rail.getBoundingClientRect();
+      const horizontal = width > height;
+      const axis = horizontal ? 'scaleX' : 'scaleY';
+      const transformOrigin = horizontal ? 'left' : 'top';
+      animations.push(
+        rail.animate(
+          [
+            { transform: `${axis}(0)`, transformOrigin, borderColor: 'var(--do-primary)' },
+            { transform: `${axis}(1)`, transformOrigin, borderColor: 'var(--do-primary)' },
+          ],
+          { duration: 240, easing },
+        ),
+      );
+    }
+
+    // 只强调已经可用的下一步；只读用户仍可看见步骤交接。
+    const fadeOut = { boxShadow: '0 0 0 5px transparent' };
+    if (icon?.animate) {
+      // 一次短暂的外圈引导视线落在当前阶段。
+      animations.push(
+        icon.animate(
+          [
+            { boxShadow: '0 0 0 0 color-mix(in srgb, var(--do-primary) 30%, transparent)' },
+            fadeOut,
+          ],
+          { duration: 340, easing },
+        ),
+      );
+    }
+    if (action?.animate) {
+      // 底栏轻亮一次，按钮从渲染时即可操作。
+      animations.push(
+        action.animate(
+          [
+            { boxShadow: '0 0 0 0 transparent' },
+            {
+              boxShadow: '0 0 0 3px color-mix(in srgb, var(--do-primary) 25%, transparent)',
+              offset: 0.35,
+            },
+            fadeOut,
+          ],
+          { duration: 440, delay: 100, easing },
+        ),
+      );
+    }
+
+    /**
+     * 切换动态效果偏好、离开当前阶段或页面时收起本次提示。
+     */
+    function cancelHandoff() {
+      for (const animation of animations) animation.cancel();
+    }
+    motion.addEventListener('change', cancelHandoff, { once: true });
+    return () => {
+      // 清理浏览器订阅和本页启动的动画。
+      motion.removeEventListener('change', cancelHandoff);
+      cancelHandoff();
+    };
+  }, [hasReadDetail, latest?.state, row.status]);
 
   /**
    * 验证写入后同步回读任务版本、逐题结果及原列表。
@@ -514,7 +608,7 @@ function BuildWorkspace({
   }
 
   return (
-    <article className="panel knowledge-build-workspace" aria-label="发布任务">
+    <article ref={workspace} className="panel knowledge-build-workspace" aria-label="发布任务">
       {/* 用业务文档识别发布任务，编号和来源放在标题下方供追溯。 */}
       <header className="knowledge-build-heading">
         <div className="knowledge-release-task-identity">
@@ -526,10 +620,15 @@ function BuildWorkspace({
           </small>
         </div>
         {/* 构建和逐题验证在任务详情标题处展示在途状态。 */}
-        <div className="knowledge-build-header-actions">
+        <div className="knowledge-build-header-actions" role="status">
           <Tag
+            className="knowledge-build-stage-status"
             color={failed ? 'error' : row.status === 'BUILDING' ? 'processing' : undefined}
-            icon={building || testing ? <LoadingIndicator /> : undefined}
+            icon={
+              building || testing ? (
+                <LoadingIndicator className="knowledge-build-stage-spinner" />
+              ) : undefined
+            }
           >
             {stage}
           </Tag>
@@ -606,9 +705,13 @@ function BuildWorkspace({
                 ? 'error'
                 : undefined
             }
-            items={['范围核对', '候选构建', '相关验证', '发布检查', '切换完成'].map((title) => ({
-              title,
-            }))}
+            items={[
+              { title: '范围核对' },
+              { title: '候选构建', classNames: { rail: 'knowledge-build-handoff-rail' } },
+              { title: '相关验证', classNames: { icon: 'knowledge-build-handoff-icon' } },
+              { title: '发布检查' },
+              { title: '切换完成' },
+            ]}
           />
           {!publicationPhase && report && actingOnCurrent && <ValidationSummary data={report} />}
           {!currentRun && !publicationPhase && (
@@ -872,10 +975,11 @@ function BuildWorkspace({
             )}
             {canTest && (testCommand.pending || canRestart) && (
               <Button
-                type={
-                  !failedAnswer && !pendingAnswers.length && row.status === 'READY_FOR_VALIDATION'
-                    ? 'primary'
-                    : 'default'
+                type={readyToStartValidation ? 'primary' : 'default'}
+                className={
+                  readyToStartValidation && !testCommand.pending
+                    ? 'knowledge-build-validation-action'
+                    : undefined
                 }
                 loading={testCommand.busy}
                 disabled={!testCommand.pending && checking}
