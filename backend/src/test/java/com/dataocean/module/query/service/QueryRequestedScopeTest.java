@@ -272,6 +272,87 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 正式字段名和商品业务说法都应落到已发布的同一物理字段和原编码。
+     */
+    @Test
+    void resolvesProductCategoryWordingToTheConfirmedCode() {
+        var category = new Field("retail_product", "category_name");
+        var basis = categoryBasis(category, 21L, "品类名称", "商品所属业务品类");
+        var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of());
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+
+        for (var label : List.of("品类名称", "商品品类", "品类")) {
+            // 规划没有给出筛选，仍应由原话与确认的映射独立绑定。
+            var question = "只统计" + label + "为配件的销售额";
+            var term = new RequestedTerm(question, "配件", label, "INCLUDE");
+            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
+                    .isNotNull()
+                    .satisfies(scope ->
+                            assertThat(scope.conditions()).containsExactly(new Condition(category, "ACCESSORIES")));
+        }
+    }
+
+    /**
+     * 维度别名只补齐唯一的已确认映射，不能由模型替代字段确认或推断原值。
+     */
+    @Test
+    void keepsCategoryAliasesBoundToUnambiguousGovernedFields() {
+        var category = new Field("retail_product", "category_name");
+        var inventoryCategory = new Field("inventory_product", "category_name");
+        var basis = categoryBasis(category, 21L, "品类名称", "商品所属业务品类");
+        var inventory = categoryBasis(inventoryCategory, 22L, "品类名称", "库存商品所属业务品类");
+        var plan = new Plan(
+                "READY", null, "1", "VALUES", null, null, List.of(category), List.of(new Condition(category, "配件")));
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+
+        var alias = new RequestedTerm("商品品类为配件", "配件", "商品品类", "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis, inventory), plan, List.of(alias), alias.phrase(), null, exact))
+                .isNull();
+
+        var different = new RequestedTerm("供应商品类为配件", "配件", "供应商品类", "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis), plan, List.of(different), different.phrase(), null, exact))
+                .isNull();
+
+        var unmapped = new RequestedTerm("商品品类为办公", "办公", "商品品类", "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(unmapped), unmapped.phrase(), null, exact))
+                .isNull();
+
+        // 有唯一的精确业务名称时，不用其他来源片段的别名争抢它。
+        var actual = categoryBasis(category, 21L, "商品品类", "商品所属业务品类");
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(actual, inventory), plan, List.of(alias), alias.phrase(), null, exact))
+                .isNotNull()
+                .satisfies(scope ->
+                        assertThat(scope.conditions()).containsExactly(new Condition(category, "ACCESSORIES")));
+
+        // 同名的泛用品类字段如果没有商品含义，不能由商品别名选中。
+        var supplier = categoryBasis(category, 21L, "品类名称", "供应商所属采购品类");
+        assertThat(QueryRequestedScope.resolve(List.of(supplier), plan, List.of(alias), alias.phrase(), null, exact))
+                .isNull();
+    }
+
+    /**
+     * 以不同物理列构造同一种业务词的治理映射。
+     */
+    private Basis categoryBasis(Field field, long id, String name, String meaning) {
+        var basis = mock(Basis.class);
+        var entry = new Entry(id, 1, false, null, List.of(new Column(id, id, field.column(), "varchar", false, "", 1)));
+        var target = Long.toString(id);
+        var content = JsonMapper.builder().build().createObjectNode();
+        content.put("meaning", meaning);
+        content.putArray("valueMappings").addObject().put("code", "ACCESSORIES").put("meaning", "配件");
+        var column = new GovernanceFactVO(
+                new GovernanceTargetVO(target, "COLUMN", target), target, 1, target, name, content, List.of());
+
+        when(basis.tables()).thenReturn(Map.of(field.table(), new Table(entry, Map.of(field.column(), name))));
+        when(basis.labels()).thenReturn(Map.of(field, name));
+        when(basis.fact("COLUMN", id)).thenReturn(column);
+        return basis;
+    }
+
+    /**
      * 使用正式字段映射形状提供明确物理身份和数据库原值。
      */
     private Basis orderStatus() {
