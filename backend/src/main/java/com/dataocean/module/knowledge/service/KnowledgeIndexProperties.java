@@ -13,18 +13,13 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 部署侧明确准入的知识外发范围和代次名称前缀。
+ * 知识索引代次命名和标准题校验的输出规则配置。
  */
 @Getter
 @Setter
 @Component
 @ConfigurationProperties("dataocean.knowledge-index")
 public class KnowledgeIndexProperties {
-
-    /**
-     * 允许向已分配模型发送确认知识正文的源编号。
-     */
-    private Set<Long> modelSourceIds = Set.of();
 
     /**
      * 同一 Milvus 中区分不同部署及验收的代次名称前缀。

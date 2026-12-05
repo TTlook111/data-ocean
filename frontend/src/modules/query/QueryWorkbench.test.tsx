@@ -237,9 +237,14 @@ it('无源空态只在读取成功且列表为空时收起输入区', async () =
 it('仅回看来源保留历史并提前关闭提问入口', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === '/query/sources') {
-      // 两个来源都可回看，库存来源暂未准入问数。
+      // 库存来源有输出规则，缺少该规则需要的模型。
       return [
-        { id: '1', name: '库存', askBlockedCode: 409404 },
+        {
+          id: '1',
+          name: '库存',
+          askBlockedCode: 409406,
+          askBlockedReason: '输出含义识别节点暂无可用模型',
+        },
         { id: '2', name: '物流', askBlockedCode: 0 },
       ];
     }
@@ -253,7 +258,7 @@ it('仅回看来源保留历史并提前关闭提问入口', async () => {
 
   const transcript = screen.getByRole('region', { name: '当前问数' });
   expect(await within(transcript).findByText('answer原问题')).toBeVisible();
-  expect(screen.getByText('当前数据源未开通智能问数')).toBeVisible();
+  expect(screen.getByText('输出含义识别节点暂无可用模型')).toBeVisible();
   expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '新建问数' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: '重新查询' })).not.toBeInTheDocument();
@@ -266,7 +271,7 @@ it('仅回看来源保留历史并提前关闭提问入口', async () => {
   expect(screen.getByText('仅回看历史')).toBeInTheDocument();
   fireEvent.click(screen.getByText('物流'));
   await waitFor(() => expect(router.state.location.search).toBe('?source=2'));
-  expect(screen.queryByText('当前数据源未开通智能问数')).not.toBeInTheDocument();
+  expect(screen.queryByText('输出含义识别节点暂无可用模型')).not.toBeInTheDocument();
   expect(screen.getByRole('textbox', { name: '输入问题' })).toBeEnabled();
 });
 
@@ -329,7 +334,7 @@ it('新问题模型配置变化后仍能提交原轮澄清', async () => {
  * 首次优先选择可问数来源，刷新资格时保留已选上下文。
  */
 it('首次选择可问数来源并在资格变化时保留草稿', async () => {
-  const historyOnly = { id: '1', name: '库存', askBlockedCode: 409404 };
+  const historyOnly = { id: '1', name: '库存', askBlockedCode: 409406 };
   const enabled = { id: '2', name: '物流', askBlockedCode: 0 };
   vi.mocked(api).mockImplementation(async (path) => {
     // 后端可先返回仅回看来源，默认入口仍优先可问数项。
@@ -356,7 +361,7 @@ it('首次选择可问数来源并在资格变化时保留草稿', async () => {
  * 提交反馈说明实际阻断原因，来源操作只在对应配置拒绝时出现。
  */
 it.each([
-  [409404, '当前数据源未开通智能问数', '如需使用此数据源，请联系管理员开通。'],
+  [409406, '输出含义识别节点暂无可用模型', '请联系管理员检查问数服务与模型配置。'],
   [409405, '问数服务暂不可用', '请联系管理员检查问数服务与模型配置。'],
 ])('输入框旁按业务码 %s 显示原因并保留草稿', async (code, title, description) => {
   vi.mocked(api).mockImplementation(async (path) => {
@@ -385,7 +390,7 @@ it.each([
   expect(input).toHaveValue('查实时库存');
   expect(input).toHaveAccessibleDescription(expect.stringContaining(title));
   const switchSource = within(alert).queryByRole('button', { name: '切换数据源' });
-  if (code === 409404) {
+  if (code === 409406) {
     // 打开既有选择器时，由用户决定下一来源，原问题仍在当前上下文。
     expect(switchSource).toBeVisible();
     fireEvent.click(switchSource!);

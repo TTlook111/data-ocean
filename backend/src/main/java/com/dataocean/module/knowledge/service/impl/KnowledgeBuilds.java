@@ -78,9 +78,9 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     private static final String REVISION_CHANGED = "文档确认修订已变化，请调整发布范围";
 
     /**
-     * 详情与实际构建共用模型传输范围的阻断原因。
+     * 详情与实际构建共用内部服务不可用提示。
      */
-    private static final String TRANSPORT_UNAVAILABLE = "当前数据源未配置知识模型传输范围";
+    private static final String TRANSPORT_UNAVAILABLE = "知识索引构建服务暂不可用";
 
     /**
      * 排队与构建共享的单次活动时限，失败后由用户开启另一代次。
@@ -324,7 +324,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
             // 防止预览后变化的题单、向量配置或基础绑定被悄悄使用。
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "发布依据已变化，请重新核对后构建");
         }
-        verifyTransport(origin);
+        verifyTransport();
 
         var scope = candidates.scope(origin.id(), task.documentId());
         var frozen = new Frozen(
@@ -390,8 +390,8 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                 reviewedTests = checked.testRevisions().size();
                 inputFingerprint = checked.inputFingerprint();
                 issues = checked.issues();
-                if (inputFingerprint != null && !hasModelTransport(origin)) {
-                    // 题单和模型齐全时，仍需确认来源已获准传输。
+                if (inputFingerprint != null && !transport.isEnabled()) {
+                    // 题单和模型齐全时仍需可用的内部构建服务。
                     inputFingerprint = null;
                     issues = List.of(TRANSPORT_UNAVAILABLE);
                 }
@@ -627,25 +627,18 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
      * 当前治理、题单、模型或基础绑定变化时要求重新准备候选。
      */
     private void verifyFrozen(Source source, long document, KnowledgeReleaseCandidatePO candidate) {
-        verifyTransport(source);
+        verifyTransport();
         preflight.verifyFrozen(source, document, candidate, builds.testRevisions(candidate.getId()));
     }
 
     /**
-     * 仅在已许可的数据源发起和执行真实构建。
+     * 发起和执行真实构建前检查内部构建服务。
      */
-    private void verifyTransport(Source source) {
-        if (!hasModelTransport(source)) {
-            // 保留准备任务，等待管理员配置传输范围。
+    private void verifyTransport() {
+        if (!transport.isEnabled()) {
+            // 内部构建服务可用后可继续原准备任务。
             throw BizIllegalException.state(TRANSPORT_UNAVAILABLE);
         }
-    }
-
-    /**
-     * 核对构建服务已启用且来源已列入模型传输范围。
-     */
-    private boolean hasModelTransport(Source source) {
-        return transport.isEnabled() && index.getModelSourceIds().contains(source.id());
     }
 
     /**

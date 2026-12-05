@@ -53,6 +53,11 @@ import lombok.RequiredArgsConstructor;
 public class QueryCorpus {
 
     /**
+     * 一轮问数最多冻结八个实际可用的发布版本。
+     */
+    private static final int MAX_QUERY_BINDINGS = 8;
+
+    /**
      * 规划模型最多接收八份片段。
      */
     private static final int MAX_PLAN_EVIDENCE = 8;
@@ -72,23 +77,38 @@ public class QueryCorpus {
     /** 已持久化的治理证据。 */
     private final JsonCodec json;
 
-    /** 内部检索只选择当前可用白名单，超过搜索预算时明确失败。 */
+    /**
+     * 按发布编号扫描当前绑定，可用版本才计入本轮检索上限。
+     */
     public List<Long> bindings(long source) {
-        var rows = publications.current(new Page<>(1, 9, false), source, null, "", "", null);
-        if (rows.getRecords().size() > 8) {
-            throw QueryFailure.resource();
-        }
         var allowed = new ArrayList<Long>();
-        for (var row : rows.getRecords()) {
-            // 暂停、撤下、待核实和禁止的版本不进入外发及召回语料。
-            try {
-                versions.requireForQuery(source, row.id());
+        Long before = null;
+        int pageSize = MAX_QUERY_BINDINGS + 1;
+        while (true) {
+            // 只按已读取的最小编号推进，跳过不可用版本后仍可读取更早的有效发布。
+            var rows = publications
+                    .current(new Page<>(1, pageSize, false), source, null, "", "", before)
+                    .getRecords();
+            for (var row : rows) {
+                try {
+                    // 暂停、撤下、待核实和禁止的版本不进入外发及召回语料。
+                    versions.requireForQuery(source, row.id());
+                } catch (BizIllegalException unavailable) {
+                    // 保留已收集的其他可用版本。
+                    continue;
+                }
+                if (allowed.size() == MAX_QUERY_BINDINGS) {
+                    // 发现第九个可用发布时明确失败，避免悄悄舍弃证据。
+                    throw QueryFailure.resource();
+                }
                 allowed.add(row.id());
-            } catch (BizIllegalException unavailable) {
-                continue;
             }
+            if (rows.size() < pageSize) {
+                // 最后一页也已核完，可固定当次的有效版本。
+                return allowed;
+            }
+            before = rows.get(rows.size() - 1).id();
         }
-        return allowed;
     }
 
     /** 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。 */

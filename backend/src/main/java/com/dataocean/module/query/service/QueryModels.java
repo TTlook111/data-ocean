@@ -33,7 +33,6 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -43,7 +42,7 @@ import org.springframework.web.client.RestClientResponseException;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 经过部署准入和节点修订的问数外发，仅通过已有内部机器身份。
+ * 问数使用固定的模型节点修订，并通过内部服务身份调用。
  */
 @Service
 @Slf4j
@@ -75,28 +74,20 @@ class QueryModels {
     private final ModelRegistry models;
     /** 已发出的外部动作在正式库留痕，恢复时只查询回执。 */
     private final QueryAiStepMapper steps;
-    /** 部署允许发送查询内容的来源。 */
-    private final Set<Long> allowedSources;
-    /** 部署另外授权发送限量查询结果的来源。 */
-    private final Set<Long> explanationSources;
     /** 各次内部调用复用本机 HTTP 连接与固定有界预算。 */
     private final JdkClientHttpRequestFactory factory;
 
     /** 可选模型不可用时应及时回退。 */
     private final JdkClientHttpRequestFactory optionalFactory;
 
-    /** 复用内部模型客户端与独立结果外发约束。 */
+    /** 复用内部模型客户端及各类调用的有界预算。 */
     QueryModels(
             @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> worker,
             ModelRegistry models,
-            QueryAiStepMapper steps,
-            @Value("${dataocean.query.model-source-ids:}") Set<Long> allowedSources,
-            @Value("${dataocean.query.explanation-source-ids:}") Set<Long> explanationSources) {
+            QueryAiStepMapper steps) {
         this.worker = worker;
         this.models = models;
         this.steps = steps;
-        this.allowedSources = allowedSources;
-        this.explanationSources = explanationSources;
         var client = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(3))
@@ -115,18 +106,14 @@ class QueryModels {
         }
     }
 
-    /** 问数是否可以在当前部署把已获准的内容发送给分配模型。 */
-    void requireScope(long source) {
-        if (!sourceAdmitted(source) || worker.getIfAvailable() == null) {
+    /**
+     * 异步执行前确认内部模型服务客户端仍可用。
+     */
+    void requireWorker() {
+        if (worker.getIfAvailable() == null) {
+            // 客户端缺失时结束模型步骤，由任务层结算失败。
             throw QueryFailure.modelUnavailable();
         }
-    }
-
-    /**
-     * 当前部署是否允许把该来源的问数内容交给模型。
-     */
-    boolean sourceAdmitted(long source) {
-        return allowedSources.contains(source);
     }
 
     /**
@@ -154,13 +141,9 @@ class QueryModels {
     }
 
     /**
-     * 提交新轮次前检查部署范围及该来源实际需要的模型配置。
+     * 提交新轮次前检查来源按现有输出规则实际需要的模型配置。
      */
-    void requireReady(long source, boolean hasOutputRules) {
-        if (!sourceAdmitted(source)) {
-            // 未获准的来源仍可回看历史，不读取模型配置。
-            throw new BizIllegalException(ErrorCode.QUERY_SOURCE_NOT_ADMITTED, "当前数据源未开通智能问数");
-        }
+    void requireReady(boolean hasOutputRules) {
         var block = readiness(hasOutputRules).block(hasOutputRules);
         if (block != null) {
             // 只返回固定原因，配置中的地址和凭据不进入接口。
@@ -213,21 +196,6 @@ class QueryModels {
      * @param blockCode 节点不可用时的问数业务码
      */
     private record RequiredNode(String code, String title, ErrorCode blockCode) {}
-
-    /**
-     * 查询和结果说明均须在部署允许的数据源范围内。
-     */
-    boolean explanationSourceAdmitted(long source) {
-        return sourceAdmitted(source) && explanationSources.contains(source);
-    }
-
-    /** 未显式批准业务结果外发时停止解释，已交付结果仍保持可用。 */
-    void requireExplanationScope(long source) {
-        requireScope(source);
-        if (!explanationSourceAdmitted(source)) {
-            throw QueryFailure.denied();
-        }
-    }
 
     /** 取稳定节点快照，任务内不换提供方重试。 */
     long revision(String node) {
@@ -335,10 +303,17 @@ class QueryModels {
                 .distinct()
                 .collect(Collectors.toMap(
                         reference -> reference,
-                        reference -> invocation(Long.parseLong(reference.revisionId()), Math.min(16, seconds), "/retrieve")));
+                        reference -> invocation(
+                                Long.parseLong(reference.revisionId()), Math.min(16, seconds), "/retrieve")));
         var invocationIndexes = indexes.stream()
-                .map(index -> new Index<>(index.binding(), index.candidate(), index.revision(), index.fingerprint(),
-                        index.collection(), index.fragments(), configurations.get(index.embedding())))
+                .map(index -> new Index<>(
+                        index.binding(),
+                        index.candidate(),
+                        index.revision(),
+                        index.fingerprint(),
+                        index.collection(),
+                        index.fragments(),
+                        configurations.get(index.embedding())))
                 .toList();
         var input = Map.of("question", question, "indexes", invocationIndexes, "remainingSeconds", seconds);
         return List.of(callFirst(run, step, "/retrieve", input, receipt, Hit[].class));
@@ -522,7 +497,13 @@ class QueryModels {
         }
         var input = new QueryModelInputDTO<>(
                 invocation(revision, Math.min(28, seconds), "/model/" + kind),
-                question, evidence, ruleText, plan, memory, terms, selection);
+                question,
+                evidence,
+                ruleText,
+                plan,
+                memory,
+                terms,
+                selection);
         return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 
@@ -641,8 +622,13 @@ class QueryModels {
         return switch (detail) {
             case "TIMEOUT" -> "QUERY_STEP_TIMEOUT";
             case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
-            case "MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN", "MODEL_SEMANTIC_RESPONSE_INVALID",
-                    "MODEL_RECORD_UNAVAILABLE", "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
+            case "MODEL_AUTH",
+                    "MODEL_RATE_LIMIT",
+                    "MODEL_FORMAT",
+                    "MODEL_RESULT_UNKNOWN",
+                    "MODEL_SEMANTIC_RESPONSE_INVALID",
+                    "MODEL_RECORD_UNAVAILABLE",
+                    "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
             default -> "QUERY_STEP_FAILED";
         };
     }

@@ -102,7 +102,7 @@ public class QueryService {
      */
     private final QueryOutput output = new QueryOutput();
     /**
-     * 列出可回看的有效来源，并按当前权限及模型准入返回提交资格。
+     * 列出可回看的有效来源，并按当前权限和模型配置返回提交资格。
      */
     public List<QueryWorkbenchSourceVO> sources() {
         permissions.require("query.view");
@@ -110,7 +110,7 @@ public class QueryService {
     }
 
     /**
-     * 首次进入和后续核对使用同一份来源准入及必需节点判断。
+     * 首次进入和后续核对使用同一份访问权限和必需节点判断。
      */
     private List<QueryWorkbenchSourceVO> workbenchSources(List<AccessScopeVO> scopes, boolean mayAsk) {
         var sources = scopes.stream()
@@ -118,28 +118,19 @@ public class QueryService {
                         .equals(catalog.source(Ids.parse(scope.getSource().getId()), false)
                                 .lifecycle()))
                 .toList();
-        var admitted = sources.stream()
-                .filter(scope -> mayAsk
-                        && models.sourceAdmitted(Ids.parse(scope.getSource().getId())))
-                .toList();
-        var readiness = admitted.isEmpty()
+        var readiness = !mayAsk || sources.isEmpty()
                 ? null
                 : models.readiness(
-                        admitted.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
+                        sources.stream().anyMatch(scope -> !scope.getRules().isEmpty()));
 
         return sources.stream()
                 .map(scope -> {
-                    // 只向当前可提问且已准入的来源展示模型配置阻断原因。
+                    // 只向具有提问权限的账号展示模型配置阻断原因。
                     var row = scope.getSource();
                     if (!mayAsk) {
                         // 缺少提问功能时仍允许回看授权历史。
                         return new QueryWorkbenchSourceVO(
                                 row.getId(), row.getName(), ErrorCode.PERMISSION_DENIED.getCode(), null);
-                    }
-                    if (!models.sourceAdmitted(Ids.parse(row.getId()))) {
-                        // 来源准入先于模型检查。
-                        return new QueryWorkbenchSourceVO(
-                                row.getId(), row.getName(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode(), null);
                     }
                     var block = readiness.block(!scope.getRules().isEmpty());
                     return new QueryWorkbenchSourceVO(
@@ -443,7 +434,7 @@ public class QueryService {
                 parentId = parent == null ? conversation.latestRequestId() : parent.id();
             }
             // 在新轮次写入任何状态前确认配置，重放已有命令仍取原收据。
-            models.requireReady(source, !scope.getRules().isEmpty());
+            models.requireReady(!scope.getRules().isEmpty());
             if (id.equals(conversationId)) {
                 conversations.insert(id, actor.userId(), source, question, id);
             } else {
@@ -749,8 +740,7 @@ public class QueryService {
         String result = live
                 ? row.executionId() + "/" + row.executedAt() + "/" + row.bindingId() + "/" + row.ruleSignature()
                         + "/" + row.remainingMillis() + "/" + sql + "/"
-                        + models.explanationSourceAdmitted(row.sourceId())
-                        + "/" + row.explanationRevision() + "/" + row.explanationStatus() + "/"
+                        + row.explanationRevision() + "/" + row.explanationStatus() + "/"
                         + row.explanationUpdatedAt() + "/" + row.explanationModelRevisionId() + "/"
                         + row.explanationFailureCode()
                 : "";

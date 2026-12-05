@@ -41,6 +41,7 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -118,7 +119,8 @@ class QueryCorpusTest {
                 new Reference(1, SOURCE, 11, 1, "TABLE", 11, 102, 11, true, "妥投线路"),
                 new GovernanceFactVO(table.view(), "102", 1, "11", "妥投线路", mapper.readTree("{}"), List.of()),
                 new Reference(1, SOURCE, 11, 1, "COLUMN", 12, 103, 12, true, "线路"),
-                new GovernanceFactVO(column.view(), "103", 1, "12", "线路", mapper.readTree("{\"meaning\":\"线路\"}"), List.of()),
+                new GovernanceFactVO(
+                        column.view(), "103", 1, "12", "线路", mapper.readTree("{\"meaning\":\"线路\"}"), List.of()),
                 new Reference(1, SOURCE, 21, 1, "TABLE", 21, 101, 21, true, "异表"),
                 new GovernanceFactVO(other.view(), "101", 1, "21", "异表", mapper.readTree("{}"), List.of()));
         when(versions.readPinnedEvidenceForQuery(SOURCE, BINDING))
@@ -161,6 +163,31 @@ class QueryCorpusTest {
         assertThatThrownBy(() -> corpus.bindings(SOURCE))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RESOURCE_EXCEEDED");
+    }
+
+    /**
+     * 首批暂停的发布不占上限，后续页的有效发布仍进入原轮次。
+     */
+    @Test
+    void countsOnlyUsablePublicationsAcrossPages() {
+        var latest = LongStream.iterate(16, id -> id >= 8, id -> id - 1)
+                .mapToObj(id -> {
+                    // 模拟仓库按发布编号倒序返回当前指针。
+                    var binding = mock(Binding.class);
+                    when(binding.id()).thenReturn(id);
+                    return binding;
+                })
+                .toList();
+        when(versions.requireForQuery(SOURCE, 16L)).thenThrow(BizIllegalException.state("已暂停"));
+        when(versions.requireForQuery(SOURCE, 15L)).thenThrow(BizIllegalException.state("已暂停"));
+        var older = mock(Binding.class);
+        when(older.id()).thenReturn(7L);
+        when(publications.current(any(), eq(SOURCE), isNull(), eq(""), eq(""), isNull()))
+                .thenReturn(new Page<Binding>(1, 9, false).setRecords(latest));
+        when(publications.current(any(), eq(SOURCE), isNull(), eq(""), eq(""), eq(8L)))
+                .thenReturn(new Page<Binding>(1, 9, false).setRecords(List.of(older)));
+
+        assertThat(corpus.bindings(SOURCE)).containsExactly(14L, 13L, 12L, 11L, 10L, 9L, 8L, 7L);
     }
 
     /**
@@ -210,7 +237,8 @@ class QueryCorpusTest {
     void readsTheVerifiedPublicationOncePerCandidatePass() {
         var hits = List.of(new Hit("6", 1, "a"), new Hit("6", 0, "b"));
 
-        assertThat(corpus.bases(SOURCE, hits)).extracting(QueryCorpus.Basis::text)
+        assertThat(corpus.bases(SOURCE, hits))
+                .extracting(QueryCorpus.Basis::text)
                 .containsExactly("原表正文", "异表正文");
         verify(versions).readPinnedEvidenceForQuery(SOURCE, BINDING);
         verify(builds).chunks("verified-build");

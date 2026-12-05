@@ -1,10 +1,8 @@
 package com.dataocean.module.knowledge.mapper;
 
 import java.util.List;
-import java.util.Set;
 
 import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
@@ -80,7 +78,8 @@ public interface KnowledgePlanMapper {
     /**
      * 优先返回已经采纳的文档，否则回看当前建议最近的正文任务。
      */
-    @Select("""
+    @Select(
+            """
             SELECT * FROM kn_document_plan WHERE parent_plan_id=#{plan} AND suggestion_index=#{suggestion}
             ORDER BY (applied_document_id IS NOT NULL) DESC,id DESC LIMIT 1 FOR UPDATE
             """)
@@ -89,7 +88,8 @@ public interface KnowledgePlanMapper {
     /**
      * 回看规划时一次定位全部已提交的正文任务。
      */
-    @Select("""
+    @Select(
+            """
             SELECT suggestion_index, id FROM (
                 SELECT suggestion_index, id, ROW_NUMBER() OVER (
                     PARTITION BY suggestion_index ORDER BY (applied_document_id IS NOT NULL) DESC, id DESC
@@ -102,18 +102,27 @@ public interface KnowledgePlanMapper {
     /**
      * 正文任务冻结原规划建议和实际文档修订。
      */
-    @Insert("""
+    @Insert(
+            """
             INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
                 snapshot,operation,parent_plan_id,suggestion_index)
             VALUES(#{id},#{source},#{actor},#{authentication},#{revision},#{snapshot},'WRITE',#{plan},#{suggestion})
             """)
-    void insertDraft(long id, long source, long actor, long authentication, long revision, String snapshot,
-            long plan, int suggestion);
+    void insertDraft(
+            long id,
+            long source,
+            long actor,
+            long authentication,
+            long revision,
+            String snapshot,
+            long plan,
+            int suggestion);
 
     /**
      * 采纳与实际文档写入在同一事务完成。
      */
-    @Update("""
+    @Update(
+            """
             UPDATE kn_document_plan SET applied_document_id=#{document}
             WHERE id=#{id} AND operation='WRITE' AND state='SUCCEEDED' AND applied_document_id IS NULL
             """)
@@ -122,18 +131,27 @@ public interface KnowledgePlanMapper {
     /**
      * 记录标准题生成固定的确切文档确认与节点配置。
      */
-    @Insert("""
+    @Insert(
+            """
             INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
                 snapshot,operation,question_document_id,question_revision_id)
             VALUES(#{id},#{source},#{actor},#{authentication},#{model},#{snapshot},'QUESTION',#{document},#{revision})
             """)
-    void insertQuestions(long id, long source, long actor, long authentication, long model, String snapshot,
-            long document, long revision);
+    void insertQuestions(
+            long id,
+            long source,
+            long actor,
+            long authentication,
+            long model,
+            String snapshot,
+            long document,
+            long revision);
 
     /**
      * 读回本人在当前确认版本的原任务，受理时在源锁内读取最新提交。
      */
-    @Select("""
+    @Select(
+            """
             <script>
             SELECT * FROM kn_document_plan WHERE source_id=#{source} AND requested_by=#{actor}
                 AND question_document_id=#{document} AND question_revision_id=#{revision}
@@ -146,24 +164,18 @@ public interface KnowledgePlanMapper {
     /**
      * 采纳状态随已保存的建议结果一并写入同一事务。
      */
-    @Update("""
+    @Update(
+            """
             UPDATE kn_document_plan SET result=#{result}
             WHERE id=#{id} AND operation='QUESTION' AND state='SUCCEEDED'
             """)
     int recordQuestionAdoption(long id, String result);
 
     /**
-     * 仅领取本部署明确允许发给知识模型的来源。
+     * 按入队顺序选择待处理任务，领取后再按发起人和固定输入核验。
      */
-    @Select(
-            """
-            <script>
-            SELECT id FROM kn_document_plan WHERE state='QUEUED' AND source_id IN
-            <foreach collection="sources" item="source" open="(" close=")" separator=",">#{source}</foreach>
-            ORDER BY id LIMIT 1
-            </script>
-            """)
-    Long next(@Param("sources") Set<Long> sources);
+    @Select("SELECT id FROM kn_document_plan WHERE state='QUEUED' ORDER BY id LIMIT 1")
+    Long next();
 
     /**
      * 并行实例只能有一个成功领取，领取后的外发不自动重放。
