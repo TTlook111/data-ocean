@@ -177,21 +177,27 @@ class QueryWorker {
     /**
      * 领取一个队列轮次，真实查询不阻塞其他模块的后台调度。
      */
-    void work() {
+    boolean work() {
         try {
-            // 一个工作线程只领取一轮，处理完再回到平台队列。
-            processNext();
+            var row = claimNext();
+            if (row == null) {
+                // 无可领取轮次时由调度器继续按固定间隔观察。
+                return false;
+            }
+            process(row);
+            return true;
         } catch (DataAccessException | TransactionException unavailable) {
             // 平台库读写结论未知，由原记录和下一次领取继续核实。
             log.warn("问数台账暂不可确认，异常类={}", unavailable.getClass().getSimpleName());
+            return false;
         }
     }
 
     /**
-     * 单轮处理绑定本次调度代次，异常不能改写已确认的执行事实。
+     * 在独立事务里领取一轮，仍核对当前租约和执行代次。
      */
-    private void processNext() {
-        var row = tx.execute(status -> {
+    private Request claimNext() {
+        return tx.execute(status -> {
             // 先读取候选编号，只有加锁复核成功的当前轮次才能领取。
             for (String id : requests.candidates()) {
                 var next = requests.next(id);
@@ -202,10 +208,12 @@ class QueryWorker {
             }
             return null;
         });
-        if (row == null) {
-            // 空队列或领取竞争无需建立本机租约。
-            return;
-        }
+    }
+
+    /**
+     * 单轮处理绑定本次调度代次，异常不能改写已确认的执行事实。
+     */
+    private void process(Request row) {
         // 本机旧线程晚于接管线程登记时，继续续租当前代次。
         leases.merge(row.id(), row.runVersion(), Math::max);
         String execution = row.executionState();

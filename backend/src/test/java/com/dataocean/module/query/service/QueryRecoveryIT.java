@@ -56,7 +56,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.dao.TransientDataAccessResourceException;
@@ -105,15 +105,24 @@ class QueryRecoveryIT {
      * 原进程唯一派发，接管进程观察原会话并按成功捕获、停止或已结束无结果结算。
      */
     @ParameterizedTest
-    @CsvSource({
-        "MYSQL, CAPTURE",
-        "MYSQL, CANCEL",
-        "MYSQL, MISSING",
-        "POSTGRESQL, CAPTURE",
-        "POSTGRESQL, CANCEL",
-        "POSTGRESQL, MISSING"
-    })
-    void takesOverWithoutSendingAnotherBusinessStatement(Type type, String mode) throws Exception {
+    @ValueSource(strings = {"CAPTURE", "CANCEL", "MISSING", "KILL"})
+    void takesOverMysqlWithoutRedispatch(String mode) throws Exception {
+        takesOverWithoutSendingAnotherBusinessStatement(Type.MYSQL, mode);
+    }
+
+    /**
+     * PostgreSQL 套件可按独立源端环境执行，沿用同一套接管断言。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"CAPTURE", "CANCEL", "MISSING"})
+    void takesOverPostgresWithoutRedispatch(String mode) throws Exception {
+        takesOverWithoutSendingAnotherBusinessStatement(Type.POSTGRESQL, mode);
+    }
+
+    /**
+     * MySQL 和 PostgreSQL 分别作为真实只读源验证原执行编号。
+     */
+    private void takesOverWithoutSendingAnotherBusinessStatement(Type type, String mode) throws Exception {
         String request = UUID.randomUUID().toString();
         String execution = UUID.randomUUID().toString();
         var platform = platform();
@@ -161,9 +170,13 @@ class QueryRecoveryIT {
                     process.getOutputStream().write("stop\n".getBytes(StandardCharsets.UTF_8));
                     process.getOutputStream().flush();
                 }
+                if ("KILL".equals(mode)) {
+                    // 接管者已核实源查询仍在运行，此时直接中断原执行 JVM。
+                    process.destroyForcibly();
+                }
                 assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS))
                         .isTrue();
-                assertThat(process.exitValue()).isZero();
+                assertThat(process.exitValue() != 0).as("仅强停时原子进程非正常退出").isEqualTo("KILL".equals(mode));
 
                 await(() -> noSession(jdbc, original));
                 expireLease(sql, request);
@@ -395,7 +408,7 @@ class QueryRecoveryIT {
      * 测试源返回固定行并留出实际会话核实窗口。
      */
     private static Compiled compiled(Type type, String mode) {
-        int seconds = cancellation(mode) ? 25 : 9;
+        int seconds = cancellation(mode) || "KILL".equals(mode) ? 25 : 9;
         String sql = type == Type.MYSQL
                 ? "SELECT IF(SLEEP(" + seconds + ") = 0, '4', 'stopped')"
                 : "SELECT '4' FROM pg_sleep(" + seconds + ")";

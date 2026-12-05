@@ -82,14 +82,21 @@ class QueryScheduling {
     }
 
     /**
-     * 每个固定延迟任务一次领取一轮，待处理轮次留在平台库。
+     * 空队列按固定间隔观察，已有工作时每次调度可再领取一轮。
      */
     @Bean
     ApplicationRunner queryConsumers(@Qualifier("queryScheduler") TaskScheduler scheduler, QueryWorker worker) {
         return args -> {
-            // 每个消费者在上一轮处理完成后才再次领取。
+            // 每个消费者始终只处理一轮，积压时复用刚释放的名额。
             for (int lane = 0; lane < concurrency; lane++) {
-                scheduler.scheduleWithFixedDelay(worker::work, Duration.ofMillis(600));
+                scheduler.scheduleWithFixedDelay(
+                        () -> {
+                            // 每次最多续领一轮，平台库异常、空队列或线程中断时保留等待。
+                            if (worker.work() && !Thread.currentThread().isInterrupted()) {
+                                worker.work();
+                            }
+                        },
+                        Duration.ofMillis(600));
             }
         };
     }

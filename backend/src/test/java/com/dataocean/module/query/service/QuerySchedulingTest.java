@@ -1,17 +1,23 @@
 package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.scheduling.TaskScheduler;
 
 /**
  * 验证实际线程调度能同时处理有限数量的轮次，并保留后台任务容量。
@@ -37,7 +43,7 @@ class QuerySchedulingTest {
                     // 模拟已经领取轮次，等待真实模型或 JDBC 返回。
                     processing.countDown();
                     awaitRelease(release);
-                    return null;
+                    return false;
                 })
                 .when(worker)
                 .work();
@@ -61,8 +67,7 @@ class QuerySchedulingTest {
             // 走正式应用启动调用，验证固定延迟任务可以真正重叠。
             scheduling.queryConsumers(scheduler, worker).run(new DefaultApplicationArguments());
             assertThat(processing.await(5, TimeUnit.SECONDS)).isTrue();
-            scheduling.explanationConsumers(explanationScheduler, explanations)
-                    .run(new DefaultApplicationArguments());
+            scheduling.explanationConsumers(explanationScheduler, explanations).run(new DefaultApplicationArguments());
             assertThat(explaining.await(5, TimeUnit.SECONDS)).isTrue();
             scheduler.execute(background);
             assertThat(maintenance.await(5, TimeUnit.SECONDS)).isTrue();
@@ -74,6 +79,25 @@ class QuerySchedulingTest {
             explanationScheduler.destroy();
             scheduler.destroy();
         }
+    }
+
+    /**
+     * 完成后可立即探查积压，空队列只查一次，单次调度续领有上限。
+     */
+    @Test
+    void immediatelyChecksForOneMoreRowOnlyWhenWorkWasHandled() throws Exception {
+        var scheduler = mock(TaskScheduler.class);
+        var worker = mock(QueryWorker.class);
+        when(worker.work()).thenReturn(true, true, false);
+        new QueryScheduling(1).queryConsumers(scheduler, worker).run(new DefaultApplicationArguments());
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(task.capture(), eq(Duration.ofMillis(600)));
+
+        // 忙时最多两轮，下一次空闲只做一次探查。
+        task.getValue().run();
+        verify(worker, times(2)).work();
+        task.getValue().run();
+        verify(worker, times(3)).work();
     }
 
     /**
