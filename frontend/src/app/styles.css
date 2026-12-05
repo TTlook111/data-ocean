@@ -1410,6 +1410,23 @@ h3 {
   background: var(--do-subtle);
 }
 
+/* 首次读取保留部门双栏的可用高度，矮窗口仍可在工作区内滚动。 */
+.workspace
+  > .departments-workspace:has(:is(.department-tree, .department-content) > .read-loading) {
+  flex: 1 0 auto;
+}
+
+/* 组织树在标题和搜索框下方为等待反馈分配剩余空间。 */
+.department-tree:has(> .read-loading) {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 树与部门详情各自在本栏内居中显示读取状态。 */
+:is(.department-tree, .department-content) > .read-loading {
+  flex: 1 0 auto;
+}
+
 /* 树的透明底延续组织区色面，不在根节点外围留下独立色块。 */
 .department-tree .ant-tree {
   background: transparent;

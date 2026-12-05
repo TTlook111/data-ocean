@@ -354,6 +354,16 @@
   overflow: auto;
 }
 
+/* 恢复验证等独立阅读面首次读取时，等待区占满阶段页头下的余高。 */
+.knowledge-build-workspace:has(> .knowledge-build-content > .read-loading:only-child) {
+  flex: 1 0 auto;
+}
+
+/* 等待区在验证正文内居中，结果到达后按原阅读轴展开。 */
+.knowledge-build-content:has(> .read-loading:only-child) {
+  align-content: stretch;
+}
+
 /* 步骤使用原型的浅色轨道；服务状态更新不会更换步骤序列。 */
 .knowledge-build-stages {
   padding: 12px 16px;
@@ -657,6 +667,17 @@
   min-inline-size: 0;
   padding: 12px;
   border-inline-end: 1px solid var(--do-line);
+}
+
+/* 题目队列在等待时保留标题，列表区域承接剩余高度。 */
+.knowledge-test-queue:has(> .read-loading) {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 队列和编辑器可分别到达，等待反馈在各自可见区域内居中。 */
+:is(.knowledge-test-queue, .knowledge-test-editor) > .read-loading {
+  flex: 1 0 auto;
 }
 
 /* 编辑区延续大面板，长题的表单仍采用固定阅读预算。 */
@@ -1196,6 +1217,11 @@
   min-height: 0;
   overflow: auto;
   padding: 24px;
+}
+
+/* 规划读取、排队与生成在整张建议面板中居中。 */
+.knowledge-plan-surface:has(> .read-loading) {
+  display: grid;
 }
 
 /* 短填写区保持桌面可读宽度，提交错误与入口按标准间距排列。 */

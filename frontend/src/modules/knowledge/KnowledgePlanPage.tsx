@@ -3,7 +3,6 @@ import { Alert, Button, Descriptions, Form, Input, Space } from 'antd';
 import { useRef } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
-import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
@@ -111,6 +110,13 @@ export function KnowledgePlanPage() {
   }
 
   const report = plan.data;
+  // 读取、排队和生成共用规划正文中央的等待位置。
+  const waitingText =
+    report?.state === 'QUEUED'
+      ? '等待规划'
+      : report?.state === 'RUNNING'
+        ? '正在规划知识文档'
+        : undefined;
   const factNames = new Map(report?.facts.map((fact) => [fact.number, fact.label]));
   const documents = new Map(
     report?.existingDocuments.map((document) => [document.id, document.title]),
@@ -179,15 +185,12 @@ export function KnowledgePlanPage() {
           <section className="panel knowledge-plan-surface" aria-label="生成前确认">
             {/* 等待或失败时保留原轮次，只有真实建议可以回看。 */}
             <ReadState
-              loading={plan.isPending}
+              loading={plan.isPending || Boolean(waitingText)}
+              loadingText={waitingText}
               error={plan.error}
               retry={() => void plan.refetch()}
             >
-              {report?.state === 'QUEUED' || report?.state === 'RUNNING' ? (
-                <LoadingStatus>
-                  {report.state === 'QUEUED' ? '等待规划' : '正在规划知识文档'}
-                </LoadingStatus>
-              ) : report?.state === 'FAILED' ? (
+              {report?.state === 'FAILED' ? (
                 <Alert
                   type="error"
                   showIcon
