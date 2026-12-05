@@ -154,6 +154,22 @@
   container-type: inline-size;
 }
 
+/* 表、字段和候选首次读取时，页签下方的正文也在矮窗口承接余高。 */
+:is(.gov-detail-panel, .gov-detail-area, .gov-single):has(
+  :is(.gov-content, .gov-discovery) > .read-loading
+),
+.gov-detail-area :is(.gov-content, .gov-discovery):has(> .read-loading) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+/* 双栏用网格保留字段列表，等待提示在它所属的正文区域内居中。 */
+.gov-detail-area > .gov-split:has(> .gov-content > .read-loading),
+.gov-detail-area :is(.gov-content, .gov-discovery) > .read-loading {
+  flex: 1 0 auto;
+}
+
 /* 导航和编辑正文之间保留连续的阅读分隔线。 */
 .gov-split > .gov-content {
   border-inline-start: 1px solid var(--do-line);

@@ -312,6 +312,11 @@ function ApprovalInbox() {
           <div className="approval-unavailable">
             <ReadFailure error={read.error} retry={() => void read.refetch()} />
           </div>
+        ) : read.isPending ? (
+          <div className="approval-document-empty muted">
+            {/* 收件箱初次读取占用整个结果区，单据和队列一起到达。 */}
+            <LoadingStatus>正在加载单据</LoadingStatus>
+          </div>
         ) : (
           <div className="approval-workspace" aria-busy={read.isFetching}>
             <nav className="approval-queue" aria-label="访问申请队列">
@@ -355,10 +360,6 @@ function ApprovalInbox() {
                   });
                 }}
               />
-            ) : read.isPending ? (
-              <div className="approval-document-empty muted">
-                <LoadingStatus>正在加载单据</LoadingStatus>
-              </div>
             ) : (
               <div className="approval-document-empty">
                 <Empty
@@ -369,7 +370,13 @@ function ApprovalInbox() {
             )}
           </div>
         )}
-        <RecordPagination {...pagination} busy={read.isFetching} error={Boolean(read.error)} />
+        {/* 首次读取由结果区播报，页脚继续承接分页与回读状态。 */}
+        <RecordPagination
+          {...pagination}
+          busy={read.isFetching}
+          loadingInBody={read.isPending}
+          error={Boolean(read.error)}
+        />
       </section>
       {showResult && lastDecision && (
         <RequestDrawer id={lastDecision.id} historyOnly close={() => setShowResult(false)} />
