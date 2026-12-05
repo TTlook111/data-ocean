@@ -44,6 +44,16 @@ PostgreSQL 使用 `DATAOCEAN_B_FIXTURE=postgres-loopback` 并设置 `DATAOCEAN_B
 
 接口证据默认写入 `output/acceptance/data-access/api-report.json`。双库各跑一轮，通过 `DATAOCEAN_B_REPORT_DIR` 分别保留报告。复验范围与浏览器证据见 [B 批验收](../../docs/backend/access/验收.md)。
 
+### 附件永久删除验收
+
+完整 B 批会留下本轮合成说明及第一版历史附件。确认应用连接本轮隔离平台库、OSS 测试前缀，Bucket 未启用版本控制后，使用同一次的 `api-report.json` 继续验收。
+
+```powershell
+node tools/acceptance/business-note-deletion.mjs output/acceptance/data-access/api-report.json output/acceptance/data-access/attachment-deletion.json
+```
+
+脚本核对当前服务、独立合成来源和资料标题，先将实际下载的原件摘要写入新的报告文件，再执行删除并检查当前详情、旧修订及旧下载地址均失效。验证对象实际删除时，用隔离平台库的附件行定位本轮对象，在操作前后独立调用 OSS 读取，确认原件摘要一致以及删除后的 `NoSuchKey`。附件元数据和后台清理任务也应清空。对象键、会话及签名凭据留在验收进程。
+
 ## 业务指标发布验算
 
 在已经治理并确认相应文档的合成验收源中，通过「标准题单 → 业务指标（自动）」录入下面的独立期望。指标、筛选字段、文档和修订从当前来源选择。每题分别填写数据依据，由具备该源访问资格的审核人审核，随后在发布任务中构建候选。
@@ -68,6 +78,12 @@ node tools/acceptance/retail-sales.mjs http://127.0.0.1:18240 <来源编号> <�
 ```
 
 净销量和净销售额的单日题分别使用「品类名称」和「商品品类」，核对首次交付、相同 SQL 模板和同一知识修订。逐轮报告保留实际结果与执行状态。标签反例以源端独立 SQL 证明直接联接会放大流水，并核对正式问数在无法证明粒度时没有派发 SQL。
+
+双源对照在独立 PostgreSQL Schema 执行同一份零售夹具，再执行 [PostgreSQL 对照流水](retail-sales-postgresql-difference.sql)。该笔只在 PostgreSQL 存在。同样用专用只读账号在两侧分别取得 SQL TSV，核对两源 11 月 20 日的独立真值分别为 MySQL 的 8 件、195.00 元和 PostgreSQL 的 10 件、245.00 元。按实际发布的 PostgreSQL 来源名称追加第六个参数，使用独立来源编号、已授权验收账号和报告路径。
+
+```powershell
+node tools/acceptance/retail-sales.mjs http://127.0.0.1:18240 <PostgreSQL来源编号> <验收账号> <PostgreSQL独立对账.tsv> <PostgreSQL报告.json> '零售销量销售额回归库（PostgreSQL）'
+```
 
 ## 平台探针
 
