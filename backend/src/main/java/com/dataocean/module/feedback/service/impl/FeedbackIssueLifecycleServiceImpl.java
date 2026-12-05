@@ -37,12 +37,12 @@ import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
 import com.dataocean.module.feedback.service.FeedbackIssueLifecycleService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
-import com.dataocean.module.feedback.service.FeedbackQueryIssueIntake;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.iam.service.PermissionService;
+import com.dataocean.module.query.service.QueryFailureEvents;
 import com.dataocean.module.query.service.QueryService;
 
 import java.util.ArrayList;
@@ -314,7 +314,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
         var entries = lifecycle.forRequest(origin.requestId());
         var main = original.mergedInto() == null ? original : requireIssue(feedback.issue(original.mergedInto()));
         boolean canSubmit = assignable(main)
-                && (FeedbackQueryIssueIntake.KNOWLEDGE_GAP.equals(origin.origin())
+                && (QueryFailureEvents.KNOWLEDGE_GAP.equals(origin.origin())
                         || entries.stream().anyMatch(Supplement::pending));
         return new FeedbackSupplementVO(
                 original.version(),
@@ -373,7 +373,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
                     } else {
                         // 开放主动补充的知识缺口可保存独立说明。
                         if (normalized.getSupplementId() != null
-                                || !FeedbackQueryIssueIntake.KNOWLEDGE_GAP.equals(origin.origin())) {
+                                || !QueryFailureEvents.KNOWLEDGE_GAP.equals(origin.origin())) {
                             // 拒绝过期请求的再次回复以及其他来源的主动补充。
                             throw BizIllegalException.state("当前原问题没有可补充的请求");
                         }

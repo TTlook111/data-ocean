@@ -22,6 +22,7 @@ import static org.mockito.Mockito.when;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
+import com.dataocean.infrastructure.CredentialProtection.FailureCode;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
@@ -32,9 +33,11 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
+import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.iam.mapper.GuardMapper;
@@ -94,10 +97,13 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -2511,7 +2517,7 @@ class QueryServiceTest {
      * 回执未知、SQL 响应未知和模型坏输入保留不同状态。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"sql", "runtime", "pending", "input", "cancel", "moved"})
+    @ValueSource(strings = {"sql", "runtime", "credential", "pending", "input", "cancel", "moved"})
     void keepsRecoveryAndSourceFailureBoundaries(String mode) throws SQLException {
         ready();
         switch (mode) {
@@ -2525,6 +2531,12 @@ class QueryServiceTest {
                     .execute(any(), anyString(), any(), any(), any());
             case "runtime" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
                     .thenThrow(new IllegalStateException("internal"));
+            case "credential" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                    .thenAnswer(call -> {
+                        // 使用真实凭据保护组件复现原模型密钥版本缺失。
+                        return new SourceSecretCodec(new SourceConnectionProperties())
+                                .decrypt(new byte[28], "fixture", "1");
+                    });
             case "pending" -> when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                     .thenThrow(new QueryFailure("RECOVERY_PENDING"));
             case "input" -> when(corpus.indexes(eq(SOURCE), anyList())).thenReturn(List.of());
@@ -2571,7 +2583,9 @@ class QueryServiceTest {
                             2,
                             expected,
                             "NOT_SUBMITTED",
-                            diagnostic(expected),
+                            "credential".equals(mode)
+                                    ? FailureCode.CREDENTIAL_KEY_NOT_CONFIGURED.name()
+                                    : diagnostic(expected),
                             "cancel".equals(mode) ? null : new QueryOutput().signature(List.of()),
                             null);
         }
@@ -2664,6 +2678,33 @@ class QueryServiceTest {
                         new QueryOutput().signature(List.of()),
                         null);
         verify(models, never()).retrieve(any(), anyString(), anyList(), anyInt());
+    }
+
+    /**
+     * 读不到故障发生时的台账仍保留原诊断，且不能靠旧快照结算。
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void logsOriginalFailureWhenLedgerReadAlsoFails(CapturedOutput output) throws SQLException {
+        ready();
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenAnswer(call -> {
+                    // 模型步骤先失败，故障处理回读台账时再遇到平台库故障。
+                    when(requests.get(id)).thenThrow(new TransientDataAccessResourceException("fixture-ledger-detail"));
+                    throw new IllegalStateException("fixture-provider-detail");
+                });
+
+        assertThat(worker.work()).isFalse();
+
+        assertThat(output.getAll())
+                .contains(
+                        "requestId=" + id,
+                        "phase=UNCONFIRMED",
+                        "executionState=UNCONFIRMED",
+                        "diagnostic=QUERY_RUNTIME_FAILURE",
+                        "errorType=IllegalStateException")
+                .doesNotContain("fixture-ledger-detail", "fixture-provider-detail");
+        verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any(), any());
     }
 
     /** 校验自动事项的允许范围，其他终态保持空诊断。 */
