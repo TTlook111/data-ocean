@@ -26,7 +26,7 @@ public class QueryWorkbenchSourceVO {
     private int askBlockedCode;
 
     /**
-     * 已准入来源当前的固定模型配置阻断提示，其他来源可省略。
+     * 当前模型配置的固定阻断提示，没有模型配置问题时省略。
      */
     private String askBlockedReason;
 }

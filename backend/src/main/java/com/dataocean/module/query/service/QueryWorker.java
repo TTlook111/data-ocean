@@ -311,7 +311,7 @@ class QueryWorker {
      * 固定请求输入、验算检索与计划并核对投影。需要澄清时回到同一轮，交由提问人继续。
      */
     private PreparedPlan preparePlan(Request row, String signature, String question, List<OutputRuleVO> rules) {
-        models.requireScope(row.sourceId());
+        models.requireWorker();
         var frozen = prepare(row, signature, rules.isEmpty());
         var run = new QueryModels.Run(row.id(), row.runVersion(), row.clarificationCommand() != null);
         var history = history(row, signature, frozen, run);

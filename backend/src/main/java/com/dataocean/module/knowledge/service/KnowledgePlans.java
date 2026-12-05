@@ -86,11 +86,6 @@ public class KnowledgePlans {
     private final GovernanceKnowledgeService governance;
 
     /**
-     * 复用已部署的知识外发来源。
-     */
-    private final KnowledgeIndexProperties settings;
-
-    /**
      * 使用本节点的固定模型和内部服务。
      */
     private final ModelRegistry models;
@@ -143,7 +138,6 @@ public class KnowledgePlans {
             KnowledgeDocumentMapper documents,
             GovernanceCatalog catalog,
             GovernanceKnowledgeService governance,
-            KnowledgeIndexProperties settings,
             ModelRegistry models,
             @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker,
             ServiceActorPermission actors,
@@ -157,7 +151,6 @@ public class KnowledgePlans {
         this.documents = documents;
         this.catalog = catalog;
         this.governance = governance;
-        this.settings = settings;
         this.models = models;
         this.worker = worker;
         this.actors = actors;
@@ -200,15 +193,17 @@ public class KnowledgePlans {
     public KnowledgePlanVO detail(long sourceId, long id) {
         permissions.require("knowledge.view");
         var row = plans.get(id);
-        if (row == null || !"PLAN".equals(row.operation()) || row.sourceId() != sourceId
+        if (row == null
+                || !"PLAN".equals(row.operation())
+                || row.sourceId() != sourceId
                 || row.requestedBy() != UserContext.getUser()) {
             // 同一任务不可通过其他数据源或后台账号访问。
             throw BizIllegalException.missing();
         }
         if (row.result() == null) {
             // 失败或执行过程只给出状态，未完成输入不进入界面。
-            return new KnowledgePlanVO(Ids.text(id), row.state(), row.failureCode(),
-                    List.of(), List.of(), List.of(), List.of());
+            return new KnowledgePlanVO(
+                    Ids.text(id), row.state(), row.failureCode(), List.of(), List.of(), List.of(), List.of());
         }
         var snapshot = json.read(row.snapshot(), Snapshot.class);
         var facts = snapshot.facts().stream()
@@ -243,12 +238,11 @@ public class KnowledgePlans {
     public void dispatch() {
         plans.expire();
         var client = worker.getIfAvailable();
-        var allowed = settings.getModelSourceIds();
-        if (client == null || allowed.isEmpty()) {
-            // 当前部署未启用知识模型外发时不领取。
+        if (client == null) {
+            // 内部模型服务不可用时保留等待中的任务。
             return;
         }
-        Long id = plans.next(allowed);
+        Long id = plans.next();
         if (id == null || plans.claim(id) != 1) {
             // 并行实例的活跃任务已由实际领取者负责。
             return;
@@ -304,7 +298,7 @@ public class KnowledgePlans {
     }
 
     /**
-     * 后台知识权限之外，持续使用既有确认知识的部署外发边界。
+     * 确认知识规划已有可用目录和内部模型服务。
      */
     private Source eligibleSource(long sourceId) {
         var source = catalog.source(sourceId, false);
@@ -312,9 +306,9 @@ public class KnowledgePlans {
             // 暂停或待核对目录不能成为正式规划输入。
             throw BizIllegalException.state("当前数据源尚无可用的已采集治理目录");
         }
-        if (!settings.getModelSourceIds().contains(sourceId) || worker.getIfAvailable() == null) {
-            // 禁止客户端自行提供外发地址或越过部署批准来源。
-            throw BizIllegalException.state("当前数据源未启用知识模型调用");
+        if (worker.getIfAvailable() == null) {
+            // 内部模型服务缺失时无法受理新的规划任务。
+            throw BizIllegalException.state("知识模型服务暂不可用");
         }
         return source;
     }

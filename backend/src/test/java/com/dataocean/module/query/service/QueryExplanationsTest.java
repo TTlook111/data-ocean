@@ -103,7 +103,6 @@ class QueryExplanationsTest {
         when(queries.get(id)).thenReturn(row);
         when(queries.reserveExplanation(id, 22000)).thenReturn(1);
         when(models.revision("result-explanation")).thenReturn(5L);
-        when(models.explanationSourceAdmitted(71L)).thenReturn(true);
         service = new QueryExplanations(
                 queries,
                 revisions,
@@ -427,26 +426,10 @@ class QueryExplanationsTest {
     }
 
     /**
-     * 未准入的历史和新查数都显示不可用，重试在入队前阻断。
+     * 旧版在调用前终止的说明可以在当前额度内重新生成。
      */
     @Test
-    void unadmittedSourceShowsUnavailableAndRejectsRetryBeforeEnqueueing() {
-        when(models.explanationSourceAdmitted(71L)).thenReturn(false);
-        when(revisions.latest(id)).thenReturn(revision("FAILED", 2));
-
-        assertThat(service.view(QueryService.readHead(row, service.latest(id))).getStatus())
-                .isEqualTo("UNAVAILABLE");
-        assertThatThrownBy(() -> service.retry(id, command))
-                .isInstanceOf(BizIllegalException.class)
-                .hasMessage("当前数据源未启用结果说明");
-        verify(revisions, never()).add(anyString(), anyInt(), anyString(), anyString());
-        verify(queries, never()).reserveExplanation(anyString(), anyInt());
-
-        service.initial(row);
-        verify(revisions).add(id, 1, id, "UNAVAILABLE");
-
-        // 来源重新获准后，原修订可以在额度内重试。
-        when(models.explanationSourceAdmitted(71L)).thenReturn(true);
+    void retriesLegacyExplanationThatStoppedBeforeCallingTheModel() {
         when(revisions.latest(id)).thenReturn(revision("UNAVAILABLE", 1));
         assertThat(service.view(QueryService.readHead(row, service.latest(id))).getStatus())
                 .isEqualTo("NOT_GENERATED");

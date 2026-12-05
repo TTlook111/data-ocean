@@ -24,11 +24,9 @@ import com.dataocean.module.query.service.QueryService;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
@@ -84,12 +82,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     private final TransactionTemplate transactions;
 
     /**
-     * 部署批准向相似模型发送原问的数据源编号。
-     */
-    private final Set<Long> allowedSources;
-
-    /**
-     * 使用现有模型传输与事务设施，并独立约束反馈外发来源。
+     * 使用现有模型传输与事务设施核验反馈证据。
      */
     public FeedbackSimilarityServiceImpl(
             FeedbackMapper issues,
@@ -99,8 +92,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
             GuardMapper guard,
             ModelRegistry models,
             @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> clients,
-            TransactionTemplate transactions,
-            @Value("${dataocean.feedback.similarity-source-ids:}") Set<Long> allowedSources) {
+            TransactionTemplate transactions) {
         this.issues = issues;
         this.permissions = permissions;
         this.access = access;
@@ -109,7 +101,6 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
         this.models = models;
         this.clients = clients;
         this.transactions = transactions;
-        this.allowedSources = allowedSources;
     }
 
     /**
@@ -185,10 +176,6 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
         if (question == null) {
             // 缺少原问的完整证据或资格时不能调用模型。
             throw BizIllegalException.denied();
-        }
-        if (!allowedSources.contains(origin.sourceId())) {
-            // 来源模型外发需独立准入。
-            throw BizIllegalException.state("该数据源未启用相似候选");
         }
         var eligible = issues.similarityCandidates(origin.sourceId(), id).stream()
                 .map(row -> candidate(row, scope))
