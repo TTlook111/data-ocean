@@ -1164,11 +1164,26 @@ h3 {
 .read-failure > .ant-btn {
   min-width: 112px;
 }
-/* 首次详情读取不展示空白资料，加载入口保持可识别。 */
+/* 抽屉、弹窗和内嵌详情为等待提示保留紧凑占位。 */
 .read-loading {
   display: grid;
   place-items: center;
   min-height: 160px;
+}
+/* 页面包裹层在整页资料到达前就参与工作区的余高分配。 */
+.workspace > :has(> .read-loading) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+/* 路由模块和页面数据共用工作区可用内容区域的中心。 */
+.workspace > .read-loading,
+.workspace > * > .read-loading {
+  flex: 1 0 auto;
+}
+/* 等待详情时，面板底部的返回按钮继续按文字确定宽度。 */
+.workspace > .panel:has(> .read-loading) > .ant-btn {
+  align-self: flex-start;
 }
 /* 短配置的角色选项直接列出，数量增加时在弹窗正文中滚动。 */
 .role-assignment-body {
