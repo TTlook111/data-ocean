@@ -7,6 +7,7 @@ import { useBeforeUnload, useBlocker } from 'react-router';
 import { api, ApiError, mutation } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { ReviewDialog } from '../../shared/ReviewDialog';
+import { leaveUnsavedChangesOptions } from '../../shared/discardChangesDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
 import type { Preview } from '../iam/types';
@@ -238,12 +239,7 @@ export function GovernanceEditor({
       return;
     }
     const dialog = modal.confirm({
-      centered: true,
-      title: '有未保存的修改',
-      content: '离开会丢弃本次修改。',
-      okText: '放弃修改并离开',
-      cancelText: '继续编辑',
-      focusable: { autoFocusButton: 'cancel' },
+      ...leaveUnsavedChangesOptions,
       onOk: () => blocker.proceed(),
       onCancel: () => blocker.reset(),
     });

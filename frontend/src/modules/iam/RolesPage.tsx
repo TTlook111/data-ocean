@@ -25,6 +25,7 @@ import { api, queryString } from '../../shared/api';
 import { useSession, allowed } from '../../shared/session';
 import { displayTime, readErrorMessage, ReadState, Status } from '../../shared/Records';
 import { ReviewDialog } from '../../shared/ReviewDialog';
+import { leaveUnsavedChangesOptions } from '../../shared/discardChangesDialog';
 import { useFormClose } from '../../shared/useFormClose';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { applyFormError } from '../../shared/formErrors';
@@ -637,13 +638,7 @@ export function RoleEditor() {
     // 菜单、返回和浏览器历史导航都走同一个未保存确认。
     if (blocker.state !== 'blocked') return;
     const dialog = modal.confirm({
-      centered: true,
-      title: '有未保存的修改',
-      content: '离开会丢弃本次修改。',
-      okText: '放弃修改并离开',
-      cancelText: '继续编辑',
-      focusable: { autoFocusButton: 'cancel' },
-      keyboard: true,
+      ...leaveUnsavedChangesOptions,
       onOk: () => blocker.proceed(),
       onCancel: () => blocker.reset(),
     });
