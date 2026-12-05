@@ -375,6 +375,24 @@
   max-width: 100%;
 }
 
+/* 正文和附件各占一行，长文件名仍能在窄窗口内完整阅读。 */
+.gov-note-choices.ant-checkbox-group {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--do-line);
+  border-radius: 6px;
+  background: var(--do-subtle);
+  overflow-wrap: anywhere;
+}
+
+/* 加宽每项的点击范围，复选框与多行文件名的首行对齐。 */
+.gov-note-choices .ant-checkbox-wrapper {
+  align-items: flex-start;
+  min-height: 32px;
+  padding-block: 5px;
+}
+
 /* 长来源标题可以换行，按钮保持可完整点击。 */
 .gov-evidence .ant-btn-link {
   max-width: 100%;
