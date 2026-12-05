@@ -1,6 +1,7 @@
 import { App } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
 
 /** 文档与题单的编辑入口共用离开保护，提交期间保留实际办理位置。 */
 export function useKnowledgeDraft() {
@@ -25,7 +26,7 @@ export function useKnowledgeDraft() {
     }
     let accepted = false;
     const dialog = modal.confirm({
-      ...discardOptions,
+      ...discardChangesOptions,
       onOk: () => {
         accepted = true;
       },
@@ -64,7 +65,7 @@ export function useKnowledgeDraft() {
     if (dirty.current) {
       confirming.current = true;
       try {
-        if (!(await modal.confirm(discardOptions))) return;
+        if (!(await modal.confirm(discardChangesOptions))) return;
       } finally {
         confirming.current = false;
       }
@@ -75,13 +76,3 @@ export function useKnowledgeDraft() {
 
   return { changed, change, startWrite, finishWrite, cancel };
 }
-
-/** 默认动作保留编辑内容，Esc 沿用继续编辑。 */
-const discardOptions = {
-  centered: true,
-  title: '有未保存的修改',
-  content: '放弃本次修改？',
-  okText: '放弃修改',
-  cancelText: '继续编辑',
-  focusable: { autoFocusButton: 'cancel' as const },
-};

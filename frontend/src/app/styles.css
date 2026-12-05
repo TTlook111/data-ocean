@@ -2111,6 +2111,53 @@ h3 {
 .app-dialog .ant-modal-footer .ant-btn {
   min-width: 88px;
 }
+/* 未保存确认在正文内提供独立的提示区和操作带。 */
+.discard-changes-dialog .ant-modal-confirm-body {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px;
+}
+/* 警示图标与文字形成一组，浅色底衬出警示符号。 */
+.discard-changes-dialog.ant-modal-confirm .ant-modal-confirm-body > .anticon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  place-items: center;
+  border-radius: 8px;
+  background: #fff4e5;
+  color: #92540b;
+  font-size: 18px;
+}
+/* 主标题和修改后果上下对齐，窄窗口可在提示区内换行。 */
+.discard-changes-dialog .ant-modal-confirm-paragraph {
+  min-width: 0;
+  row-gap: 4px;
+}
+/* 标题采用后台区块标题尺度。 */
+.discard-changes-dialog .ant-modal-confirm-title {
+  font-size: 16px;
+  line-height: 24px;
+}
+/* 后果说明放在标题下方，使用可读的辅助色。 */
+.discard-changes-dialog .ant-modal-confirm-content {
+  color: var(--do-muted);
+}
+/* 操作带与正文共享阅读轴，按钮在窄窗口内完整换行。 */
+.discard-changes-dialog .ant-modal-confirm-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 24px;
+  border-top: 1px solid var(--do-line);
+  background: var(--do-subtle);
+}
+/* 相邻按钮间距由操作带统一管理。 */
+.discard-changes-dialog .ant-modal-confirm-btns .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
 /* 短任务标题表达动作，完整对象名称由下方摘要承接，减少重复分隔。 */
 .operation-dialog .ant-modal-header {
   padding-bottom: 12px;
