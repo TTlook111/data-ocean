@@ -122,11 +122,6 @@ public class KnowledgeTestSuggestions {
     private final KnowledgeReferences references;
 
     /**
-     * 沿用知识模型的部署准入范围。
-     */
-    private final KnowledgeIndexProperties settings;
-
-    /**
      * 从独立节点获取并冻结真实模型配置。
      */
     private final ModelRegistry models;
@@ -165,18 +160,25 @@ public class KnowledgeTestSuggestions {
      * 与另外两个知识节点共用受认证内网连接和实际派发预算。
      */
     public KnowledgeTestSuggestions(
-            KnowledgePlanMapper tasks, KnowledgeDocumentMapper documents, KnowledgeTestMapper questions,
-            KnowledgeTests tests, GovernanceCatalog catalog, KnowledgeReferences references,
-            KnowledgeIndexProperties settings, ModelRegistry models,
-            @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker, ServiceActorPermission actors,
-            PermissionService permissions, MutationService commands, AuditService audit, JsonCodec json) {
+            KnowledgePlanMapper tasks,
+            KnowledgeDocumentMapper documents,
+            KnowledgeTestMapper questions,
+            KnowledgeTests tests,
+            GovernanceCatalog catalog,
+            KnowledgeReferences references,
+            ModelRegistry models,
+            @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker,
+            ServiceActorPermission actors,
+            PermissionService permissions,
+            MutationService commands,
+            AuditService audit,
+            JsonCodec json) {
         this.tasks = tasks;
         this.documents = documents;
         this.questions = questions;
         this.tests = tests;
         this.catalog = catalog;
         this.references = references;
-        this.settings = settings;
         this.models = models;
         this.worker = worker;
         this.actors = actors;
@@ -193,7 +195,7 @@ public class KnowledgeTestSuggestions {
         return commands.execute(EDIT, command, "question-suggestion:" + sourceId, input, null, false, false, () -> {
             requireRights();
             var source = catalog.source(sourceId, true);
-            requireModelSource(sourceId);
+            requireWorker();
             long document = Ids.parse(input.documentId());
             long revision = Ids.parse(input.documentRevisionId());
             var content = confirmed(source, document, revision);
@@ -205,16 +207,23 @@ public class KnowledgeTestSuggestions {
             }
             long model = models.requireBinding(ModelRegistry.QUESTION_SUGGESTION);
             models.verifyActive(model);
-            var snapshot = new Snapshot(source.configurationId(),
-                    new Input(content, questions.recentQuestions(sourceId, document)));
+            var snapshot = new Snapshot(
+                    source.configurationId(), new Input(content, questions.recentQuestions(sourceId, document)));
             var jsonSnapshot = json.write(snapshot);
             if (jsonSnapshot.length() > MAX_INPUT_LENGTH) {
                 // 省略原正文会丢失使用边界，超过预算时完整拒绝。
                 throw new BizIllegalException(ErrorCode.CAPACITY_EXCEEDED, "确认文档超过单次标准题建议容量");
             }
             long id = IdWorker.getId();
-            tasks.insertQuestions(id, sourceId, actor.userId(), actor.authenticationVersion(), model, jsonSnapshot,
-                    document, revision);
+            tasks.insertQuestions(
+                    id,
+                    sourceId,
+                    actor.userId(),
+                    actor.authenticationVersion(),
+                    model,
+                    jsonSnapshot,
+                    document,
+                    revision);
             return accepted(command, id, content.getTitle());
         });
     }
@@ -289,27 +298,37 @@ public class KnowledgeTestSuggestions {
         long id = row.id();
         try {
             var snapshot = snapshot(row);
-            var invocation = actors.asActor(row.requestedBy(), row.authenticationVersion(), () -> {
-                // 只在实际外发前解开仍可用的固定模型修订。
-                requireModelSource(row.sourceId());
-                verify(catalog.source(row.sourceId(), false), row, snapshot);
-                return models.invocation(row.modelRevisionId(), 55);
-            }, RIGHTS);
-            var response = client.post().uri("/internal/v1/knowledge/test-suggestions")
+            var invocation = actors.asActor(
+                    row.requestedBy(),
+                    row.authenticationVersion(),
+                    () -> {
+                        // 只在实际外发前解开仍可用的固定模型修订。
+                        requireWorker();
+                        verify(catalog.source(row.sourceId(), false), row, snapshot);
+                        return models.invocation(row.modelRevisionId(), 55);
+                    },
+                    RIGHTS);
+            var response = client.post()
+                    .uri("/internal/v1/knowledge/test-suggestions")
                     .body(new Request(Ids.text(id), invocation, snapshot.input()))
-                    .retrieve().body(Response.class);
+                    .retrieve()
+                    .body(Response.class);
             if (!valid(response, snapshot.input().document().getSections().size())) {
                 // 模型不能捏造文档章节或正式题单不认识的取值。
                 tasks.fail(id, "INVALID_TEST_SUGGESTIONS");
                 return;
             }
-            actors.asActor(row.requestedBy(), row.authenticationVersion(), () -> {
-                // 外发期间可能撤权、改确认或停用模型，交付之前再次检查。
-                requireModelSource(row.sourceId());
-                verify(catalog.source(row.sourceId(), false), row, snapshot);
-                models.verifyActive(row.modelRevisionId());
-                return null;
-            }, RIGHTS);
+            actors.asActor(
+                    row.requestedBy(),
+                    row.authenticationVersion(),
+                    () -> {
+                        // 外发期间可能撤权、改确认或停用模型，交付之前再次检查。
+                        requireWorker();
+                        verify(catalog.source(row.sourceId(), false), row, snapshot);
+                        models.verifyActive(row.modelRevisionId());
+                        return null;
+                    },
+                    RIGHTS);
             tasks.complete(id, json.write(new Report(unique(response, snapshot.input()), Map.of())));
         } catch (ResourceAccessException unknown) {
             // 已外发但响应未知，保留原任务待查调用。
@@ -336,7 +355,9 @@ public class KnowledgeTestSuggestions {
             // 不能通过其他数据源定位文档。
             throw BizIllegalException.missing();
         }
-        if (!"ENABLED".equals(source.lifecycle()) || source.scopePending() || source.snapshotId() == null
+        if (!"ENABLED".equals(source.lifecycle())
+                || source.scopePending()
+                || source.snapshotId() == null
                 || !Objects.equals(current.confirmedRevisionId(), revision)) {
             // 新草稿可以编辑，但模型只使用当前确切确认修订。
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "请重新核对当前数据源和文档确认修订");
@@ -362,12 +383,12 @@ public class KnowledgeTestSuggestions {
     }
 
     /**
-     * 只对部署已准入来源开放真实模型调用。
+     * 生成标准题建议需要可用的内部模型服务。
      */
-    private void requireModelSource(long source) {
-        if (!settings.getModelSourceIds().contains(source) || worker.getIfAvailable() == null) {
+    private void requireWorker() {
+        if (worker.getIfAvailable() == null) {
             // 只读回看和已生成结果的本地采纳不依赖该调用地址。
-            throw BizIllegalException.state("当前数据源未启用知识模型调用");
+            throw BizIllegalException.state("知识模型服务暂不可用");
         }
     }
 
@@ -375,13 +396,21 @@ public class KnowledgeTestSuggestions {
      * 正确回包最多八道，每道都能用原正文实际章节追溯。
      */
     static boolean valid(Response response, int sections) {
-        return response != null && response.candidates() != null && response.candidates().size() <= MAX_CANDIDATES
-                && response.candidates().stream().allMatch(candidate -> candidate != null
-                        && hasText(candidate.question(), 300) && hasText(candidate.validationHint(), 800)
-                        && candidate.coverage() != null && COVERAGES.contains(candidate.coverage())
-                        && candidate.mode() != null && MODES.contains(candidate.mode())
-                        && candidate.sections() != null && !candidate.sections().isEmpty()
-                        && candidate.sections().stream().allMatch(index -> index != null && index >= 0 && index < sections));
+        return response != null
+                && response.candidates() != null
+                && response.candidates().size() <= MAX_CANDIDATES
+                && response.candidates().stream()
+                        .allMatch(candidate -> candidate != null
+                                && hasText(candidate.question(), 300)
+                                && hasText(candidate.validationHint(), 800)
+                                && candidate.coverage() != null
+                                && COVERAGES.contains(candidate.coverage())
+                                && candidate.mode() != null
+                                && MODES.contains(candidate.mode())
+                                && candidate.sections() != null
+                                && !candidate.sections().isEmpty()
+                                && candidate.sections().stream()
+                                        .allMatch(index -> index != null && index >= 0 && index < sections));
     }
 
     /**
@@ -399,8 +428,12 @@ public class KnowledgeTestSuggestions {
         input.existingQuestions().forEach(question -> seen.add(question.strip().toLowerCase(Locale.ROOT)));
         return response.candidates().stream()
                 .filter(candidate -> seen.add(candidate.question().strip().toLowerCase(Locale.ROOT)))
-                .map(candidate -> new Suggestion(candidate.question().strip(), candidate.coverage(), candidate.mode(),
-                        candidate.validationHint().strip(), candidate.sections().stream().distinct().toList()))
+                .map(candidate -> new Suggestion(
+                        candidate.question().strip(),
+                        candidate.coverage(),
+                        candidate.mode(),
+                        candidate.validationHint().strip(),
+                        candidate.sections().stream().distinct().toList()))
                 .toList();
     }
 
@@ -413,22 +446,37 @@ public class KnowledgeTestSuggestions {
             // 解开原任务章节，模型回包中的序号已在交付前校验。
             var sections = snapshot(row).input().document().getSections();
             var report = json.read(row.result(), Report.class);
-            candidates = IntStream.range(0, report.candidates().size()).mapToObj(index -> {
-                var item = report.candidates().get(index);
-                return new KnowledgeTestSuggestionVO.Candidate(item.question(), item.coverage(), item.mode(),
-                        item.validationHint(), item.sections().stream().map(i -> sections.get(i).getTitle()).toList(),
-                        report.adoptions().get(index));
-            }).toList();
+            candidates = IntStream.range(0, report.candidates().size())
+                    .mapToObj(index -> {
+                        var item = report.candidates().get(index);
+                        return new KnowledgeTestSuggestionVO.Candidate(
+                                item.question(),
+                                item.coverage(),
+                                item.mode(),
+                                item.validationHint(),
+                                item.sections().stream()
+                                        .map(i -> sections.get(i).getTitle())
+                                        .toList(),
+                                report.adoptions().get(index));
+                    })
+                    .toList();
         }
-        return new KnowledgeTestSuggestionVO(Ids.text(row.id()), Ids.text(row.questionDocumentId()),
-                Ids.text(row.questionRevisionId()), row.state(), row.failureCode(), candidates);
+        return new KnowledgeTestSuggestionVO(
+                Ids.text(row.id()),
+                Ids.text(row.questionDocumentId()),
+                Ids.text(row.questionRevisionId()),
+                row.state(),
+                row.failureCode(),
+                candidates);
     }
 
     /**
      * 精确核验任务类别、来源和发起人。
      */
     private Row owned(Row row, long source) {
-        if (row == null || !OPERATION.equals(row.operation()) || row.sourceId() != source
+        if (row == null
+                || !OPERATION.equals(row.operation())
+                || row.sourceId() != source
                 || row.requestedBy() != UserContext.getUser()) {
             // 规划、正文与其他作者的建议不会通过本接口展示。
             throw BizIllegalException.missing();
@@ -457,9 +505,14 @@ public class KnowledgeTestSuggestions {
      * 实际受理与同事务的操作审计使用原任务编号。
      */
     private MutationVO accepted(String command, long id, String title) {
-        audit.record(AuditWriteDTO.builder().actionCode(EDIT).targetType("knowledge_test_suggestion")
-                .targetId(Ids.text(id)).targetName(title).securityVersion(commands.auditSecurityVersion(false))
-                .commandId(command).build());
+        audit.record(AuditWriteDTO.builder()
+                .actionCode(EDIT)
+                .targetType("knowledge_test_suggestion")
+                .targetId(Ids.text(id))
+                .targetName(title)
+                .securityVersion(commands.auditSecurityVersion(false))
+                .commandId(command)
+                .build());
         return new MutationVO(command, "knowledge_test_suggestion", Ids.text(id), 1);
     }
 }

@@ -256,7 +256,7 @@ class QueryServiceTest {
     }
 
     /**
-     * 同一数据源列表可保留历史来源，并单独反馈来源、模型和功能权限对提问的限制。
+     * 多个已授权来源直接使用节点配置，功能权限和模型状态仍可限制提交。
      */
     @Test
     void distinguishesHistoryAccessFromPermissionToAsk() {
@@ -267,7 +267,6 @@ class QueryServiceTest {
         when(catalog.source(73L, false))
                 .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
         when(permissions.has("query.ask")).thenReturn(true);
-        when(models.sourceAdmitted(SOURCE)).thenReturn(true);
         when(models.readiness(false))
                 .thenReturn(
                         new QueryModels.Readiness(null, null),
@@ -277,13 +276,11 @@ class QueryServiceTest {
 
         var sources = service.sources();
         assertThat(sources).extracting(item -> item.getId()).containsExactly("72", "73");
-        assertThat(sources)
-                .extracting(item -> item.getAskBlockedCode())
-                .containsExactly(0, ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
+        assertThat(sources).extracting(item -> item.getAskBlockedCode()).containsExactly(0, 0);
         assertThat(service.sources())
                 .extracting(item -> item.getAskBlockedCode())
                 .containsExactly(
-                        ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode(), ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
+                        ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode(), ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
 
         when(permissions.has("query.ask")).thenReturn(false);
         assertThat(service.sources())
@@ -304,8 +301,6 @@ class QueryServiceTest {
         when(catalog.source(73L, false))
                 .thenReturn(new Source(73L, "库存", "ENABLED", 4L, 3L, 1, false, null, null, null, null));
         when(permissions.has("query.ask")).thenReturn(true);
-        when(models.sourceAdmitted(SOURCE)).thenReturn(true);
-        when(models.sourceAdmitted(73L)).thenReturn(true);
         var block = new QueryModels.SubmissionBlock(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "输出含义识别节点暂无可用模型");
         when(models.readiness(true)).thenReturn(new QueryModels.Readiness(null, block));
 
@@ -320,7 +315,7 @@ class QueryServiceTest {
         when(access.requireSource(USER, SOURCE)).thenReturn(restricted);
         doThrow(new BizIllegalException(block.code(), block.reason()))
                 .when(models)
-                .requireReady(SOURCE, true);
+                .requireReady(true);
         assertThatThrownBy(() -> service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command))
                 .hasMessageContaining("输出含义识别");
         verify(requests, never()).insert(any());
@@ -501,7 +496,7 @@ class QueryServiceTest {
         var input = new AskQueryDTO("72", "物流状态", null, null, null);
         doThrow(new BizIllegalException(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE, "SQL 生成节点暂无可用模型"))
                 .when(models)
-                .requireReady(SOURCE, false);
+                .requireReady(false);
 
         assertThatThrownBy(() -> service.ask(input, command))
                 .isInstanceOfSatisfying(BizIllegalException.class, error -> {
@@ -605,6 +600,7 @@ class QueryServiceTest {
         when(access.current(USER)).thenReturn(List.of(grant));
         when(catalog.source(SOURCE, false)).thenReturn(source);
         when(permissions.has("query.ask")).thenReturn(true);
+        when(models.readiness(true)).thenReturn(new QueryModels.Readiness(null, null));
         when(fingerprints.command(eq("query.read-version"), anyString(), any()))
                 .thenAnswer(call -> call.<String>getArgument(1).getBytes(StandardCharsets.UTF_8));
         var allowed = QueryService.readHead(row, null);
@@ -667,6 +663,7 @@ class QueryServiceTest {
         delivered(row);
         var scope = new AccessScopeVO(new AccessSourceOptionVO(Long.toString(SOURCE), "物流"), List.of(), List.of());
         when(permissions.has("query.ask")).thenReturn(true);
+        when(models.readiness(false)).thenReturn(new QueryModels.Readiness(null, null));
         when(access.current(USER)).thenReturn(List.of(scope));
         when(catalog.source(SOURCE, false)).thenReturn(source);
         when(permissions.effective(USER)).thenReturn(Set.of("query.view", "query.ask", "query.sql"));

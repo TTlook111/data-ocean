@@ -84,11 +84,6 @@ public class QueryExplanations {
     private static final int MAX_REVISION = 4;
 
     /**
-     * 说明外发未准入时的业务反馈。
-     */
-    private static final String SOURCE_BLOCK = "当前数据源未启用结果说明";
-
-    /**
      * 已结束且可继续申请生成的持久化状态。
      */
     private static final Set<String> REVISABLE = Set.of("FAILED", "STOPPED", "UNAVAILABLE");
@@ -119,8 +114,7 @@ public class QueryExplanations {
                 head.explanationStatus(),
                 head.explanationText(),
                 head.explanationModelRevisionId(),
-                head.explanationFailureCode(),
-                head.sourceId());
+                head.explanationFailureCode());
     }
 
     /**
@@ -148,16 +142,14 @@ public class QueryExplanations {
      * 在业务详情区分当前限制、已生成和待生成的说明。
      */
     private QueryExplanationVO snapshotRevision(Explanation row, Request query, QueryDataVO data) {
-        var view = viewRevision(row, query.sourceId());
+        var view = viewRevision(row);
         if ("COMPLETED".equals(view.getStatus())) {
             // 原已交付说明仍由读结果权限保护。
             return view;
         }
-        var block = "QUEUED".equals(row.status())
-                ? generationBlock(query, data, row.revision())
-                : resultBlock(query.sourceId(), data);
+        var block = "QUEUED".equals(row.status()) ? generationBlock(query, data, row.revision()) : resultBlock(data);
         if (block != null) {
-            // 旧排队修订也按当前资格展示，用户不用等待后台拒绝才看到金额。
+            // 旧排队修订也按当前资格展示，工作台直接展示当前限制。
             view.setStatus("UNAVAILABLE");
             view.setBlockedReason(block);
         } else if (REVISABLE.contains(row.status())) {
@@ -170,21 +162,16 @@ public class QueryExplanations {
     /**
      * 只有已交付说明保留正文，未调用过模型的修订按真实状态展示。
      */
-    private QueryExplanationVO viewRevision(Explanation row, long source) {
-        return viewStatus(row.revision(), row.status(), row.text(), row.modelRevisionId(), row.failureCode(), source);
+    private QueryExplanationVO viewRevision(Explanation row) {
+        return viewStatus(row.revision(), row.status(), row.text(), row.modelRevisionId(), row.failureCode());
     }
 
     /**
      * 进度投影与完整台账共用启停和未生成状态的解释，订阅无需再读一遍台账。
      */
-    private QueryExplanationVO viewStatus(
-            int revision, String state, String text, Long model, String failure, long source) {
+    private QueryExplanationVO viewStatus(int revision, String state, String text, Long model, String failure) {
         if ("COMPLETED".equals(state)) {
             return new QueryExplanationVO(revision, state, text, null);
-        }
-        if (!models.explanationSourceAdmitted(source)) {
-            // 即使历史说明曾失败，当前准入仍是新生成的先决条件。
-            return new QueryExplanationVO(revision, "UNAVAILABLE", null, SOURCE_BLOCK);
         }
         if ("UNAVAILABLE".equals(state) || "FAILED".equals(state) && model == null && "NOT_AVAILABLE".equals(failure)) {
             // 新旧记录只要在调用前停止，就没有一次生成结果。
@@ -196,11 +183,7 @@ public class QueryExplanations {
     /**
      * 说明只使用获准且能完整交付的结果事实。
      */
-    private String resultBlock(long source, QueryDataVO data) {
-        if (!models.explanationSourceAdmitted(source)) {
-            // 来源准入限制适用于任何结果形态。
-            return SOURCE_BLOCK;
-        }
+    private String resultBlock(QueryDataVO data) {
         if (data.getRows().size() > MAX_RESULT_ROWS) {
             // 超出行数上限的结果不构造模型候选。
             return "结果超过 20 行，无法生成说明";
@@ -212,7 +195,7 @@ public class QueryExplanations {
      * 前置调度、手动请求与工作台复用同一套说明限制。
      */
     private String generationBlock(Request query, QueryDataVO data, int revision) {
-        var resultBlock = resultBlock(query.sourceId(), data);
+        var resultBlock = resultBlock(data);
         if (resultBlock != null) {
             // 已知无法说明的结果不占用本次请求预算。
             return resultBlock;
@@ -251,7 +234,7 @@ public class QueryExplanations {
             var block = retryBlock(row, data, latest);
             if (replay != null) {
                 // 幂等回执保留原修订，新的操作资格来自当前请求。
-                var receipt = viewRevision(replay, row.sourceId());
+                var receipt = viewRevision(replay);
                 receipt.setBlockedReason(block);
                 return receipt;
             }
@@ -328,7 +311,7 @@ public class QueryExplanations {
                     finishWithoutModel(job, "UNAVAILABLE");
                     return null;
                 }
-                models.requireExplanationScope(query.sourceId());
+                models.requireWorker();
                 long model = models.revision("result-explanation");
                 int budget = Math.min(22000, query.remainingMillis());
                 if (queries.reserveExplanation(query.id(), budget) != 1) {
