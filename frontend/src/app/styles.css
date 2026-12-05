@@ -1164,11 +1164,26 @@ h3 {
 .read-failure > .ant-btn {
   min-width: 112px;
 }
-/* 首次详情读取不展示空白资料，加载入口保持可识别。 */
+/* 抽屉、弹窗和内嵌详情为等待提示保留紧凑占位。 */
 .read-loading {
   display: grid;
   place-items: center;
   min-height: 160px;
+}
+/* 页面包裹层在整页资料到达前就参与工作区的余高分配。 */
+.workspace > :has(> .read-loading) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+/* 路由模块和页面数据共用工作区可用内容区域的中心。 */
+.workspace > .read-loading,
+.workspace > * > .read-loading {
+  flex: 1 0 auto;
+}
+/* 等待详情时，面板底部的返回按钮继续按文字确定宽度。 */
+.workspace > .panel:has(> .read-loading) > .ant-btn {
+  align-self: flex-start;
 }
 /* 短配置的角色选项直接列出，数量增加时在弹窗正文中滚动。 */
 .role-assignment-body {
@@ -1393,6 +1408,23 @@ h3 {
   overflow: auto;
   padding: 20px 12px 16px;
   background: var(--do-subtle);
+}
+
+/* 首次读取保留部门双栏的可用高度，矮窗口仍可在工作区内滚动。 */
+.workspace
+  > .departments-workspace:has(:is(.department-tree, .department-content) > .read-loading) {
+  flex: 1 0 auto;
+}
+
+/* 组织树在标题和搜索框下方为等待反馈分配剩余空间。 */
+.department-tree:has(> .read-loading) {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 树与部门详情各自在本栏内居中显示读取状态。 */
+:is(.department-tree, .department-content) > .read-loading {
+  flex: 1 0 auto;
 }
 
 /* 树的透明底延续组织区色面，不在根节点外围留下独立色块。 */
@@ -2110,6 +2142,53 @@ h3 {
 /* 弹窗主次操作具备稳定的点击宽度。 */
 .app-dialog .ant-modal-footer .ant-btn {
   min-width: 88px;
+}
+/* 未保存确认在正文内提供独立的提示区和操作带。 */
+.discard-changes-dialog .ant-modal-confirm-body {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px;
+}
+/* 警示图标与文字形成一组，浅色底衬出警示符号。 */
+.discard-changes-dialog.ant-modal-confirm .ant-modal-confirm-body > .anticon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  place-items: center;
+  border-radius: 8px;
+  background: #fff4e5;
+  color: #92540b;
+  font-size: 18px;
+}
+/* 主标题和修改后果上下对齐，窄窗口可在提示区内换行。 */
+.discard-changes-dialog .ant-modal-confirm-paragraph {
+  min-width: 0;
+  row-gap: 4px;
+}
+/* 标题采用后台区块标题尺度。 */
+.discard-changes-dialog .ant-modal-confirm-title {
+  font-size: 16px;
+  line-height: 24px;
+}
+/* 后果说明放在标题下方，使用可读的辅助色。 */
+.discard-changes-dialog .ant-modal-confirm-content {
+  color: var(--do-muted);
+}
+/* 操作带与正文共享阅读轴，按钮在窄窗口内完整换行。 */
+.discard-changes-dialog .ant-modal-confirm-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 24px;
+  border-top: 1px solid var(--do-line);
+  background: var(--do-subtle);
+}
+/* 相邻按钮间距由操作带统一管理。 */
+.discard-changes-dialog .ant-modal-confirm-btns .ant-btn + .ant-btn {
+  margin-inline-start: 0;
 }
 /* 短任务标题表达动作，完整对象名称由下方摘要承接，减少重复分隔。 */
 .operation-dialog .ant-modal-header {

@@ -7,6 +7,7 @@ import { useBeforeUnload, useBlocker } from 'react-router';
 import { api, ApiError, mutation } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { ReviewDialog } from '../../shared/ReviewDialog';
+import { leaveUnsavedChangesOptions } from '../../shared/discardChangesDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
 import type { Preview } from '../iam/types';
@@ -162,6 +163,21 @@ type NoteLink = {
 };
 
 /**
+ * 按实际保存的内容、资料修订和出处识别重复引用。
+ */
+function sameNoteReference(left: NoteReference, right: NoteReference) {
+  return (
+    left.contentPath === right.contentPath &&
+    left.noteId === right.noteId &&
+    left.revisionId === right.revisionId &&
+    (left.attachmentId ?? null) === (right.attachmentId ?? null) &&
+    left.location.section === right.location.section &&
+    (left.location.start ?? null) === (right.location.start ?? null) &&
+    (left.location.end ?? null) === (right.location.end ?? null)
+  );
+}
+
+/**
  * 编辑区锁定打开时的版本，背景读取不会覆盖正在输入的业务内容。
  */
 export function GovernanceEditor({
@@ -238,12 +254,7 @@ export function GovernanceEditor({
       return;
     }
     const dialog = modal.confirm({
-      centered: true,
-      title: '有未保存的修改',
-      content: '离开会丢弃本次修改。',
-      okText: '放弃修改并离开',
-      cancelText: '继续编辑',
-      focusable: { autoFocusButton: 'cancel' },
+      ...leaveUnsavedChangesOptions,
       onOk: () => blocker.proceed(),
       onCancel: () => blocker.reset(),
     });
@@ -740,9 +751,9 @@ export function GovernanceEditor({
                       });
                     }}
                   >
-                    {link.title} · 第 {link.revision} 版
-                    {attachmentLocation(link.reference.location.section) &&
-                      ' · ' + attachmentLocation(link.reference.location.section)}
+                    {link.title} · 第 {link.revision} 版 ·{' '}
+                    {attachmentLocation(link.reference.location.section) ??
+                      (link.reference.attachmentId ? '附件' : '正文')}
                   </Button>
                   {base.actions.canEdit && (
                     <Button
@@ -825,11 +836,20 @@ export function GovernanceEditor({
           source={source}
           fields={fields}
           close={() => setNotePicker(false)}
-          apply={(reference, title, revision) => {
-            // 把确切修订作为待保存业务引用，保持原编辑流程。
-            setLinks([...links, { reference, title, revision }]);
-            setNoteChanged(true);
-            command.current = undefined;
+          apply={(references, title, revision) => {
+            // 只暂存新增引用，重复勾选时不产生重复证据或草稿改动。
+            const additions = references.filter(
+              (reference) => !links.some((link) => sameNoteReference(link.reference, reference)),
+            );
+            if (additions.length) {
+              // 一次写入所有新引用，正文和附件共用本次选定的资料修订。
+              setLinks([
+                ...links,
+                ...additions.map((reference) => ({ reference, title, revision })),
+              ]);
+              setNoteChanged(true);
+              command.current = undefined;
+            }
             setNotePicker(false);
           }}
         />
