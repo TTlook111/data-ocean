@@ -952,11 +952,10 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         versionUse.requireBasis(source, binding);
         var build = builds.get(binding.buildId());
         if (!transport.isEnabled()
-                || !index.getModelSourceIds().contains(source.id())
                 || build == null
                 || !"SUCCEEDED".equals(build.state())
                 || build.candidateId() != binding.candidateId()) {
-            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "当前正式索引或来源执行资格已失效");
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "当前正式索引不可用");
         }
         return build;
     }
@@ -1014,12 +1013,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     private void verifyBasis(Source source, Build build, long candidateId) {
         var candidate = builds.candidate(source.id(), candidateId);
         if (!transport.isEnabled()
-                || !index.getModelSourceIds().contains(source.id())
                 || build == null
                 || candidate == null
                 || !"SUCCEEDED".equals(build.state())
                 || !build.id().equals(candidate.getCurrentBuildId())) {
-            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "候选索引或来源执行资格已失效");
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "当前候选索引不可用");
         }
         preflight.verifyFrozen(source, build.documentId(), candidate, builds.testRevisions(candidateId));
     }

@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.CredentialProtection;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
@@ -292,12 +293,36 @@ class QueryWorker {
             // 交由调度边界释放租约，结果以原编号下次再读。
             throw unavailable;
         } catch (RuntimeException failure) {
-            // 操作原话、SQL 参数、凭据及提供方响应都不进入日志。
-            log.warn("问数轮次中止，requestId={}，异常类={}", row.id(), failure.getClass().getSimpleName());
-            var latest = requests.get(row.id());
+            String diagnostic = failure instanceof CredentialProtection.Failure credential
+                    ? credential.getCode().name()
+                    : "QUERY_RUNTIME_FAILURE";
+            Request latest = null;
+            boolean sameRun = false;
+            try {
+                // 只采用仍属于本工作代次的台账阶段。
+                latest = requests.get(row.id());
+                sameRun = latest != null && latest.runVersion() == row.runVersion();
+            } finally {
+                // 台账读取也失败时保留原异常诊断。记录代码位置，不写异常正文。
+                var stack = failure.getStackTrace();
+                log.warn(
+                        "问数轮次中止，requestId={}，sourceId={}，runVersion={}，phase={}，executionState={}，diagnostic={}，errorType={}，site={}",
+                        row.id(),
+                        row.sourceId(),
+                        row.runVersion(),
+                        sameRun ? latest.state() : "UNCONFIRMED",
+                        sameRun ? latest.executionState() : "UNCONFIRMED",
+                        diagnostic,
+                        failure.getClass().getSimpleName(),
+                        stack.length == 0 ? "unknown" : stack[0]);
+            }
+            if (!sameRun) {
+                // 台账已移除或轮次已被接管时，由持有当前代次的工作者负责结算。
+                return;
+            }
             if (latest.executionId() == null) {
                 // 本轮尚未取得源端许可时可以按程序失败结束。
-                stop(row, "TECHNICAL_FAILURE", execution, null, evidenceSignature, null);
+                stop(row, "TECHNICAL_FAILURE", execution, diagnostic, evidenceSignature, null);
             } else if ("EXECUTING".equals(latest.state())) {
                 // 程序异常不能覆盖已派发事实，继续核实原执行。
                 deferExecution(latest, row.runVersion());
@@ -311,7 +336,7 @@ class QueryWorker {
      * 固定请求输入、验算检索与计划并核对投影。需要澄清时回到同一轮，交由提问人继续。
      */
     private PreparedPlan preparePlan(Request row, String signature, String question, List<OutputRuleVO> rules) {
-        models.requireScope(row.sourceId());
+        models.requireWorker();
         var frozen = prepare(row, signature, rules.isEmpty());
         var run = new QueryModels.Run(row.id(), row.runVersion(), row.clarificationCommand() != null);
         var history = history(row, signature, frozen, run);

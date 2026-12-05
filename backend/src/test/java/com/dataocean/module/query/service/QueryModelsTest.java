@@ -17,15 +17,14 @@ import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.service.QueryModels.Run;
-import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Index;
+import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
@@ -80,14 +79,7 @@ class QueryModelsTest {
         when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
         when(steps.canLookup("query-a", 3, "repair-parameter-clarified")).thenReturn(true);
         when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
-        models.requireScope(10);
-        models.requireExplanationScope(10);
-        assertThatThrownBy(() -> models.requireScope(12))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("TECHNICAL_FAILURE");
-        assertThatThrownBy(() -> models.requireExplanationScope(11))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("PERMISSION_DENIED");
+        models.requireWorker();
         assertThat(models.revision("sql-generate")).isEqualTo(9);
         assertThat(models.retrieve(run, "净能耗", List.of(), 10).get(0).binding()).isEqualTo("6");
         Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory);
@@ -161,7 +153,8 @@ class QueryModelsTest {
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         verify(steps).releaseUnstarted("query-a", 3, "intent");
-        assertThat(models.understand(resumed, 31, 12, "库存", memory).retrievalQuery()).isEqualTo("库存");
+        assertThat(models.understand(resumed, 31, 12, "库存", memory).retrievalQuery())
+                .isEqualTo("库存");
         assertThat(lookups).containsExactly("false", "false");
     }
 
@@ -300,29 +293,24 @@ class QueryModelsTest {
     }
 
     /**
-     * 首次提问检验模型准入，缺少可选节点时使用已设计的回退决定。
+     * 首次提问检查必需节点，缺少可选节点时按既定规则回退。
      */
     @Test
     void checksRequiredAndOptionalNodesBeforeDispatch() {
         var models = client((request, bytes, execution) -> {
-            // 准入或读取分配时只访问模型配置，不能外发业务问题。
+            // 前置检查只读取模型配置。
             throw new AssertionError("前置检查不得发起模型调用");
         });
         when(registry.requireBinding("intent")).thenReturn(31L);
         when(registry.requireBinding("sql-generate")).thenReturn(31L);
         when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
-        models.requireReady(10L, false);
+        models.requireReady(false);
         verify(registry).verifyActive(31L);
-        assertThatThrownBy(() -> models.requireReady(12L, false))
-                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
-                    // 来源未准入和模型未配置使用不同的业务码。
-                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_SOURCE_NOT_ADMITTED.getCode());
-                });
         verify(registry).requireBinding("intent");
         when(registry.requireBinding("intent")).thenThrow(BizIllegalException.state("未配置"));
-        assertThatThrownBy(() -> models.requireReady(10L, false))
+        assertThatThrownBy(() -> models.requireReady(false))
                 .isInstanceOfSatisfying(BizIllegalException.class, error -> {
-                    // 已准入来源才提示检查问题理解配置。
+                    // 问题理解节点缺失使用独立的业务码。
                     assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
                 });
         when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
@@ -345,7 +333,7 @@ class QueryModelsTest {
             throw new AssertionError("资格核验不得外发模型");
         });
 
-        assertThatThrownBy(() -> models.requireReady(10L, false))
+        assertThatThrownBy(() -> models.requireReady(false))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("SQL 生成");
     }
@@ -364,16 +352,15 @@ class QueryModelsTest {
             throw new AssertionError("配置检查不可调用模型");
         });
 
-        models.requireReady(10L, false);
+        models.requireReady(false);
         verify(registry, never()).requireBinding("output-meaning");
-        assertThatThrownBy(() -> models.requireReady(10L, true))
-                .isInstanceOfSatisfying(BizIllegalException.class, error -> {
-                    // 受规则约束的来源收到专用业务码。
-                    assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
-                    assertThat(error.getMessage()).contains("输出含义识别");
-                });
+        assertThatThrownBy(() -> models.requireReady(true)).isInstanceOfSatisfying(BizIllegalException.class, error -> {
+            // 受规则约束的来源收到专用业务码。
+            assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE.getCode());
+            assertThat(error.getMessage()).contains("输出含义识别");
+        });
         when(registry.requireBinding("sql-semantic-check")).thenThrow(BizIllegalException.state("已停用"));
-        assertThatThrownBy(() -> models.requireReady(10L, false)).hasMessageContaining("SQL 意图语义核对");
+        assertThatThrownBy(() -> models.requireReady(false)).hasMessageContaining("SQL 意图语义核对");
     }
 
     /**
@@ -408,11 +395,10 @@ class QueryModelsTest {
                 "{\"detail\":{\"message\":\"MODEL_RATE_LIMIT\"}}", "QUERY_STEP_FAILED");
         for (var entry : bodies.entrySet()) {
             // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
-            var models = client((request, bytes, execution) ->
-                    response(HttpStatus.FAILED_DEPENDENCY, entry.getKey()));
+            var models = client((request, bytes, execution) -> response(HttpStatus.FAILED_DEPENDENCY, entry.getKey()));
             assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
-                    .isInstanceOfSatisfying(QueryFailure.class,
-                            error -> assertThat(error.diagnostic()).isEqualTo(entry.getValue()));
+                    .isInstanceOfSatisfying(QueryFailure.class, error -> assertThat(error.diagnostic())
+                            .isEqualTo(entry.getValue()));
         }
     }
 
@@ -488,8 +474,8 @@ class QueryModelsTest {
         });
 
         assertThatThrownBy(() -> models.retrieve(run, "库存", List.of(index), 10))
-                .isInstanceOfSatisfying(QueryFailure.class, failure ->
-                        assertThat(failure.diagnostic()).isEqualTo("MODEL_CONFIGURATION_UNAVAILABLE"));
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.diagnostic())
+                        .isEqualTo("MODEL_CONFIGURATION_UNAVAILABLE"));
     }
 
     /**
@@ -526,7 +512,8 @@ class QueryModelsTest {
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         offline.set(false);
-        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision()).isEqualTo("READY");
+        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision())
+                .isEqualTo("READY");
         assertThat(models.check(run, "semantic", 31, 10, "库存", List.of(), List.of(), null, memory))
                 .isEqualTo("ALLOW");
         assertThat(models.retrieve(run, "库存", List.of(index), 10)).isEmpty();
@@ -539,8 +526,8 @@ class QueryModelsTest {
     @Test
     void endsAtOriginalPhaseOnlyAfterConfirmedUnrecoverableReceipt() {
         when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
-        var models = client((request, bytes, execution) ->
-                response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
+        var models = client(
+                (request, bytes, execution) -> response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
         assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> {
                     // 台账使用原规划阶段而不是接管前推进到的阶段。
@@ -610,8 +597,7 @@ class QueryModelsTest {
     void rejectedOrMalformedResponseFailsClosed() {
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
         List<ClientHttpRequestInterceptor> failures = List.of(
-                (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}"),
-                (request, bytes, execution) -> {
+                (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}"), (request, bytes, execution) -> {
                     if ("false".equals(request.getHeaders().getFirst("X-Query-Lookup"))) {
                         throw new ResourceAccessException("lost reply");
                     }
@@ -635,7 +621,7 @@ class QueryModelsTest {
                         .baseUrl("http://127.0.0.1")
                         .requestInterceptor(handler)
                         .build());
-        return new QueryModels(beans.getBeanProvider(RestClient.class), registry, steps, Set.of(10L, 11L), Set.of(10L));
+        return new QueryModels(beans.getBeanProvider(RestClient.class), registry, steps);
     }
 
     /**

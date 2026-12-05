@@ -40,10 +40,6 @@ public enum ErrorCode {
     STALE_RUN(409402, 409),
     EXECUTION_UNCERTAIN(409403, 409),
     /**
-     * 当前来源未获准调用问数模型。
-     */
-    QUERY_SOURCE_NOT_ADMITTED(409404, 409),
-    /**
      * 问数所需的问题理解模型或内部服务配置不可用。
      */
     QUERY_INTENT_UNAVAILABLE(409405, 409),

@@ -8,7 +8,6 @@ import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Fragment;
-import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
 
 import java.util.List;
 
@@ -40,22 +39,15 @@ public class KnowledgeIndexReadback {
     private final JsonCodec json;
 
     /**
-     * 当前部署准许传输确认证据的来源。
-     */
-    private final KnowledgeIndexProperties config;
-
-    /**
      * 核验复用现有内部通信，凭据不借浏览器转发。
      */
     public KnowledgeIndexReadback(
             @Qualifier("governancePythonClient") ObjectProvider<RestClient> worker,
             KnowledgeBuildMapper builds,
-            JsonCodec json,
-            KnowledgeIndexProperties config) {
+            JsonCodec json) {
         this.worker = worker;
         this.builds = builds;
         this.json = json;
-        this.config = config;
     }
 
     /**
@@ -63,7 +55,7 @@ public class KnowledgeIndexReadback {
      */
     public int verify(Build build, long revision, long embedding, String fingerprint) {
         var client = worker.getIfAvailable();
-        if (client == null || !config.getModelSourceIds().contains(build.sourceId())) {
+        if (client == null) {
             // 无法按当前部署核对时，不给出已就绪确认。
             throw unavailable();
         }

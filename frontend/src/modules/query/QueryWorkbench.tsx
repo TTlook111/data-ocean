@@ -35,11 +35,6 @@ import styles from './query.module.css';
 const HISTORY_BATCH = 5;
 
 /**
- * 提问前区分数据源准入与必需模型配置。
- */
-const QUERY_SOURCE_NOT_ADMITTED = 409404;
-
-/**
  * 原有问题理解节点或内部问数客户端不可用。
  */
 const QUERY_INTENT_UNAVAILABLE = 409405;
@@ -341,16 +336,13 @@ export function QueryWorkbench({
     canAskSource ||
     (waiting && mayAsk && sourceAvailable && isModelConfigurationBlock(blockedCode));
   const sourceMessage =
-    blockedCode === QUERY_SOURCE_NOT_ADMITTED
-      ? { text: '当前数据源未开通智能问数', code: blockedCode }
-      : isModelConfigurationBlock(blockedCode) && !waiting && !isActive
-        ? { text: selectedSource?.askBlockedReason || '问数服务暂不可用', code: blockedCode }
-        : undefined;
+    isModelConfigurationBlock(blockedCode) && !waiting && !isActive
+      ? { text: selectedSource?.askBlockedReason || '问数服务暂不可用', code: blockedCode }
+      : undefined;
   const visibleMessage = message?.context === context ? message : sourceMessage;
-  const sourceNotAdmitted = visibleMessage?.code === QUERY_SOURCE_NOT_ADMITTED;
   const modelConfigurationBlocked = isModelConfigurationBlock(visibleMessage?.code);
   const canSwitchSource =
-    (sourceNotAdmitted || visibleMessage?.code === QUERY_REQUIRED_NODE_UNAVAILABLE) &&
+    visibleMessage?.code === QUERY_REQUIRED_NODE_UNAVAILABLE &&
     sourceAvailable &&
     askSources.some((item) => item.id !== source);
 
@@ -976,15 +968,11 @@ export function QueryWorkbench({
             <Alert
               id={messageId}
               className={styles.composerNotice}
-              type={sourceNotAdmitted || modelConfigurationBlocked ? 'warning' : 'error'}
+              type={modelConfigurationBlocked ? 'warning' : 'error'}
               showIcon
               title={visibleMessage.text}
               description={
-                sourceNotAdmitted
-                  ? '如需使用此数据源，请联系管理员开通。'
-                  : modelConfigurationBlocked
-                    ? '请联系管理员检查问数服务与模型配置。'
-                    : undefined
+                modelConfigurationBlocked ? '请联系管理员检查问数服务与模型配置。' : undefined
               }
               action={
                 canSwitchSource && !sending && !isActive ? (
