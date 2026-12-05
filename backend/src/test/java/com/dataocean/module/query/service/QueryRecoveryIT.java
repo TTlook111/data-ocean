@@ -1,13 +1,13 @@
 package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -56,7 +56,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.dao.TransientDataAccessResourceException;
@@ -105,15 +105,24 @@ class QueryRecoveryIT {
      * 原进程唯一派发，接管进程观察原会话并按成功捕获、停止或已结束无结果结算。
      */
     @ParameterizedTest
-    @CsvSource({
-        "MYSQL, CAPTURE",
-        "MYSQL, CANCEL",
-        "MYSQL, MISSING",
-        "POSTGRESQL, CAPTURE",
-        "POSTGRESQL, CANCEL",
-        "POSTGRESQL, MISSING"
-    })
-    void takesOverWithoutSendingAnotherBusinessStatement(Type type, String mode) throws Exception {
+    @ValueSource(strings = {"CAPTURE", "CANCEL", "MISSING", "KILL"})
+    void takesOverMysqlWithoutRedispatch(String mode) throws Exception {
+        takesOverWithoutSendingAnotherBusinessStatement(Type.MYSQL, mode);
+    }
+
+    /**
+     * PostgreSQL 套件可按独立源端环境执行，沿用同一套接管断言。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"CAPTURE", "CANCEL", "MISSING"})
+    void takesOverPostgresWithoutRedispatch(String mode) throws Exception {
+        takesOverWithoutSendingAnotherBusinessStatement(Type.POSTGRESQL, mode);
+    }
+
+    /**
+     * MySQL 和 PostgreSQL 分别作为真实只读源验证原执行编号。
+     */
+    private void takesOverWithoutSendingAnotherBusinessStatement(Type type, String mode) throws Exception {
         String request = UUID.randomUUID().toString();
         String execution = UUID.randomUUID().toString();
         var platform = platform();
@@ -144,7 +153,8 @@ class QueryRecoveryIT {
                 assertThat(pending.state()).isEqualTo("EXECUTING");
                 assertThat(pending.executionState()).isEqualTo("UNKNOWN");
                 assertThat(pending.cancelRequested()).isEqualTo("CANCEL".equals(mode));
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another")).isTrue();
+                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
+                        .isTrue();
 
                 if ("CANCEL_AFTER_TAKEOVER".equals(mode)) {
                     // 接管已经记录为待核实，停止意图只能在同一原执行上登记。
@@ -160,8 +170,13 @@ class QueryRecoveryIT {
                     process.getOutputStream().write("stop\n".getBytes(StandardCharsets.UTF_8));
                     process.getOutputStream().flush();
                 }
-                assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS)).isTrue();
-                assertThat(process.exitValue()).isZero();
+                if ("KILL".equals(mode)) {
+                    // 接管者已核实源查询仍在运行，此时直接中断原执行 JVM。
+                    process.destroyForcibly();
+                }
+                assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(process.exitValue() != 0).as("仅强停时原子进程非正常退出").isEqualTo("KILL".equals(mode));
 
                 await(() -> noSession(jdbc, original));
                 expireLease(sql, request);
@@ -188,7 +203,8 @@ class QueryRecoveryIT {
                     }
                 }
                 assertThat(result.executionId()).isEqualTo(execution);
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another")).isFalse();
+                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
+                        .isFalse();
                 verifyNoInteractions(models);
                 verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
             } finally {
@@ -233,7 +249,8 @@ class QueryRecoveryIT {
             if (cancellation(mode)) {
                 // 主进程确认已接管且仍在等候后，才模拟原进程的取消观察到达。
                 cancellation.submit(() -> {
-                    if (opened.tryAcquire(30, TimeUnit.SECONDS) && System.in.read() == 's'
+                    if (opened.tryAcquire(30, TimeUnit.SECONDS)
+                            && System.in.read() == 's'
                             && actual.get(request).cancelRequested()) {
                         // 使用原进程仍持有的 JDBC 语句执行取消。
                         jdbc.cancel(execution);
@@ -249,7 +266,14 @@ class QueryRecoveryIT {
                         session -> {
                             // 执行编号与源端证据在业务 SQL 之前写入真实平台库。
                             assertThat(requests.permit(new Permit(
-                                            request, 1, execution, 6L, "rules", reasoning(), new byte[32], null,
+                                            request,
+                                            1,
+                                            execution,
+                                            6L,
+                                            "rules",
+                                            reasoning(),
+                                            new byte[32],
+                                            null,
                                             JSON.write(session))))
                                     .isOne();
                             opened.release();
@@ -280,11 +304,22 @@ class QueryRecoveryIT {
     private static QueryWorker worker(
             DriverManagerDataSource platform, QueryRequestMapper requests, QueryJdbc jdbc, QueryModels models) {
         var authorizer = mock(QueryRunAccess.class);
-        when(authorizer.verifyBinding(any(), anyLong(), anyString(), eq(CONFIGURATION))).thenReturn(List.of());
+        when(authorizer.verifyBinding(any(), anyLong(), anyString(), eq(CONFIGURATION)))
+                .thenReturn(List.of());
         return new QueryWorker(
-                mock(GuardMapper.class), requests, mock(UserMapper.class), mock(QueryContext.class),
-                mock(QueryExplanations.class), authorizer, mock(QueryCorpus.class), models, jdbc,
-                new TransactionTemplate(new JdbcTransactionManager(platform)), JSON, mock(Fingerprints.class));
+                mock(GuardMapper.class),
+                requests,
+                mock(UserMapper.class),
+                mock(QueryContext.class),
+                mock(QueryExplanations.class),
+                authorizer,
+                mock(QueryCorpus.class),
+                models,
+                new QueryReviews(Runnable::run),
+                jdbc,
+                new TransactionTemplate(new JdbcTransactionManager(platform)),
+                JSON,
+                mock(Fingerprints.class));
     }
 
     /**
@@ -302,10 +337,12 @@ class QueryRecoveryIT {
         var limits = new RuntimePolicyDTO();
         limits.setQueryTimeoutSeconds(30);
         var sources = mock(DatasourceMapper.class);
-        when(sources.revision(1, CONFIGURATION)).thenReturn(new RevisionRow(CONFIGURATION, 1, 3L, config, limits, null));
+        when(sources.revision(1, CONFIGURATION))
+                .thenReturn(new RevisionRow(CONFIGURATION, 1, 3L, config, limits, null));
         when(sources.credential(1, CONFIGURATION)).thenReturn(new CredentialRow("fixture", new byte[] {1}));
         var cipher = mock(SourceSecretCodec.class);
-        when(cipher.decrypt(any(), anyString(), anyString())).thenReturn(env("DO_QUERY_RECOVERY_" + name + "_PASSWORD"));
+        when(cipher.decrypt(any(), anyString(), anyString()))
+                .thenReturn(env("DO_QUERY_RECOVERY_" + name + "_PASSWORD"));
         var policy = new SourceConnectionProperties();
         policy.setAllowedEndpoints(Set.of("127.0.0.1:" + config.getPort()));
         if (type == Type.MYSQL) {
@@ -348,8 +385,13 @@ class QueryRecoveryIT {
     private static Process launchOriginal(Type type, String mode, String request, String execution) throws Exception {
         return new ProcessBuilder(
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                        QueryRecoveryIT.class.getName(), type.name(), mode, request, execution)
+                        "-cp",
+                        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                        QueryRecoveryIT.class.getName(),
+                        type.name(),
+                        mode,
+                        request,
+                        execution)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                 .start();
@@ -366,12 +408,21 @@ class QueryRecoveryIT {
      * 测试源返回固定行并留出实际会话核实窗口。
      */
     private static Compiled compiled(Type type, String mode) {
-        int seconds = cancellation(mode) ? 25 : 9;
+        int seconds = cancellation(mode) || "KILL".equals(mode) ? 25 : 9;
         String sql = type == Type.MYSQL
                 ? "SELECT IF(SLEEP(" + seconds + ") = 0, '4', 'stopped')"
                 : "SELECT '4' FROM pg_sleep(" + seconds + ")";
-        return new Compiled(sql, List.of(), List.of(new QueryColumnVO("数值", "TEXT")), List.of(),
-                "", "", false, null, new QueryUsage(1, List.of(), List.of(), List.of(), List.of()), Set.of());
+        return new Compiled(
+                sql,
+                List.of(),
+                List.of(new QueryColumnVO("数值", "TEXT")),
+                List.of(),
+                "",
+                "",
+                false,
+                null,
+                new QueryUsage(1, List.of(), List.of(), List.of(), List.of()),
+                Set.of());
     }
 
     /**
@@ -398,7 +449,9 @@ class QueryRecoveryIT {
                     conversation_id,run_version,lease_until)
                 VALUES(?,-77301,1,1,?,'接管验收','CHECKING',?,1,TIMESTAMPADD(SECOND,120,UTC_TIMESTAMP(3)))
                 """,
-                request, request, request);
+                request,
+                request,
+                request);
     }
 
     /**

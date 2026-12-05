@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { Layout, Menu, type MenuProps } from 'antd';
+import { ConfigProvider, Layout, Menu, type MenuProps, type ThemeConfig } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
 
 /**
@@ -34,6 +34,17 @@ const groupMotion: MenuProps['motion'] = {
   motionDeadline: 380,
 };
 
+/** 侧栏各交互态使用透明菜单行，其他菜单继续读取原主题。 */
+const sidebarTheme: ThemeConfig = {
+  components: {
+    Menu: {
+      itemHoverBg: 'transparent',
+      itemActiveBg: 'transparent',
+      itemSelectedBg: 'transparent',
+    },
+  },
+};
+
 /**
  * 目标行完成布局后按最近边缘定位，已可见时保留侧栏位置。
  */
@@ -59,23 +70,23 @@ export function AdminSidebar({
   onNavigate,
 }: AdminSidebarProps) {
   const sidebar = useRef<HTMLDivElement>(null);
-  const previousHighlight = useRef<HTMLElement | null>(null);
-  const highlightAnimations = useRef<Animation[]>([]);
+  const previousMarker = useRef<HTMLElement | null>(null);
+  const markerAnimations = useRef<Animation[]>([]);
   const pendingReveal = useRef<ResizeObserver | null>(null);
 
   useLayoutEffect(() => {
-    // 在绘制前读取上一次高亮的实时位置，连续切换时从当前画面接续。
+    // 在绘制前读取上一个定位点的实时位置，连续切换时接续当前画面。
     const next = sidebar.current?.querySelector<HTMLElement>(
-      '[aria-current="page"] .admin-sidebar-highlight',
+      '[aria-current="page"] .admin-sidebar-marker',
     );
-    const previous = previousHighlight.current;
-    previousHighlight.current = next ?? null;
+    const previous = previousMarker.current;
+    previousMarker.current = next ?? null;
     if (previous === next) return;
 
     const sameGroup = Boolean(previous && next && previous.closest('ul') === next.closest('ul'));
     const previousTop = previous?.getBoundingClientRect().top ?? 0;
-    highlightAnimations.current.forEach((animation) => animation.cancel());
-    highlightAnimations.current = [];
+    markerAnimations.current.forEach((animation) => animation.cancel());
+    markerAnimations.current = [];
 
     if (
       !previous?.isConnected ||
@@ -87,11 +98,11 @@ export function AdminSidebar({
     }
 
     if (sameGroup) {
-      // 同组高亮从旧位置滑到新行，菜单名称与实际路由先更新。
+      // 同组定位点沿右侧对齐线移动，菜单文字与实际路由先更新。
       const distance = previousTop - next.getBoundingClientRect().top;
-      highlightAnimations.current = [
+      markerAnimations.current = [
         next.animate([{ transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }], {
-          duration: 340,
+          duration: 230,
           easing: 'cubic-bezier(.22, .72, .32, 1)',
           fill: 'backwards',
         }),
@@ -99,13 +110,10 @@ export function AdminSidebar({
       return;
     }
 
-    // 跨组时在目标行横向展开，让视线直接落到当前页面。
-    highlightAnimations.current = [
-      previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 170, fill: 'backwards' }),
-      next.animate(
-        [{ clipPath: 'inset(0 92% 0 0 round 6px)' }, { clipPath: 'inset(0 0 0 0 round 6px)' }],
-        { duration: 320, easing: 'cubic-bezier(.24, .69, .32, 1)', fill: 'backwards' },
-      ),
+    // 跨组时交替淡出和淡入，定位点不会经过无关页面。
+    markerAnimations.current = [
+      previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, fill: 'backwards' }),
+      next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, fill: 'backwards' }),
     ];
   }, [selectedKey]);
 
@@ -138,12 +146,12 @@ export function AdminSidebar({
   useEffect(() => {
     // 离开后台时取消未完成的动画，避免保留已经卸载的菜单节点。
     return () => {
-      highlightAnimations.current.forEach((animation) => animation.cancel());
+      markerAnimations.current.forEach((animation) => animation.cancel());
     };
   }, []);
 
   /**
-   * 为页面入口标注当前状态，并提供独立的高亮层与文字运动层。
+   * 为页面入口标注当前状态，并保留独立的定位点与文字运动层。
    */
   function renderItem(item: AdminSidebarProps['items'][number], index: number) {
     if (!item || !('label' in item) || 'children' in item) return item;
@@ -153,8 +161,8 @@ export function AdminSidebar({
       'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
       label: (
         <>
-          {/* 浅蓝底块在菜单文字下移动，交互区域仍由 Ant Design 管理。 */}
-          <span className="admin-sidebar-highlight" aria-hidden="true" />
+          {/* 右侧定位点只表达当前页，点击区域仍由 Ant Design 管理。 */}
+          <span className="admin-sidebar-marker" aria-hidden="true" />
           <span
             className="admin-sidebar-label"
             style={{ '--sidebar-item-delay': `${Math.min(index, 4) * 36}ms` } as CSSProperties}
@@ -166,38 +174,47 @@ export function AdminSidebar({
     };
   }
 
-  // 保持正式菜单的两层结构、原分组顺序和权限过滤结果。
+  // 业务和管理功能以间距分隔，分组顺序与权限过滤结果保持一致。
   const menuItems = items.map((item, index) =>
     item && 'children' in item && item.children
-      ? { ...item, children: item.children.map(renderItem) }
+      ? {
+          ...item,
+          className:
+            item.key === 'people-group'
+              ? [item.className, 'admin-sidebar-operations-start'].filter(Boolean).join(' ')
+              : item.className,
+          children: item.children.map(renderItem),
+        }
       : renderItem(item, index),
   );
 
   return (
     <Layout.Sider ref={sidebar} width={216} theme="light" className="admin-sidebar">
       {/* 分组与菜单项继续使用组件库的键盘处理和可访问名称。 */}
-      <Menu
-        mode="inline"
-        inlineIndent={12}
-        aria-label="后台管理菜单"
-        expandIcon={
-          <span aria-hidden="true">
-            <RightOutlined />
-          </span>
-        }
-        forceSubMenuRender
-        motion={groupMotion}
-        openKeys={openKeys}
-        onOpenChange={(keys) => {
-          // 手动操作分组时以用户所处的位置为准，取消尚未生效的自动定位。
-          pendingReveal.current?.disconnect();
-          pendingReveal.current = null;
-          onOpenChange(keys);
-        }}
-        selectedKeys={selectedKey ? [selectedKey] : []}
-        onClick={({ key }) => onNavigate(key)}
-        items={menuItems}
-      />
+      <ConfigProvider theme={sidebarTheme}>
+        <Menu
+          mode="inline"
+          inlineIndent={12}
+          aria-label="后台管理菜单"
+          expandIcon={
+            <span aria-hidden="true">
+              <RightOutlined />
+            </span>
+          }
+          forceSubMenuRender
+          motion={groupMotion}
+          openKeys={openKeys}
+          onOpenChange={(keys) => {
+            // 手动操作分组时以用户所处的位置为准，取消尚未生效的自动定位。
+            pendingReveal.current?.disconnect();
+            pendingReveal.current = null;
+            onOpenChange(keys);
+          }}
+          selectedKeys={selectedKey ? [selectedKey] : []}
+          onClick={({ key }) => onNavigate(key)}
+          items={menuItems}
+        />
+      </ConfigProvider>
     </Layout.Sider>
   );
 }

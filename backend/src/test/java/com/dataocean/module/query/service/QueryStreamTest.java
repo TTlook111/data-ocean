@@ -24,8 +24,10 @@ import java.time.Instant;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -99,5 +101,30 @@ class QueryStreamTest {
         verify(query, times(revoked ? 2 : 3)).progress("request", 7);
         verify(access).require(session.getId(), actor, "query.view");
         verify(access, times(2)).readAsActor(eq(session.getId()), eq(actor), any(), eq("query.view"));
+    }
+
+    /**
+     * 客户端只接收流时，失去结果权限仍返回明确拒绝，且响应体为空。
+     */
+    @Test
+    void rejectsDisallowedHistoryWithoutNegotiatingAJsonBody() throws Exception {
+        var query = mock(QueryService.class);
+        var access = mock(StreamSessionPermission.class);
+        var session = new MockHttpSession();
+        var actor = new IamPrincipal(7L, 1L, "review", "测试会话");
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor, null));
+        when(query.progress("request", 7)).thenThrow(BizIllegalException.denied());
+        var route = MockMvcBuilders.standaloneSetup(
+                        new QueryController(query, mock(QueryExplanations.class), new QueryStream(query, access)))
+                .build();
+
+        var response = route.perform(get("/api/v1/query/requests/request/events")
+                        .session(session)
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isForbidden())
+                .andReturn()
+                .getResponse();
+        // 响应不得携带原答案、说明或错误正文。
+        assertThat(response.getContentAsByteArray()).isEmpty();
     }
 }

@@ -26,29 +26,27 @@ public interface DashboardOverviewMapper {
     List<OverviewSourceVO> sources();
 
     /**
-     * 按首次提交窗口统计正式问数，后续解释、复验和内部重试不增加请求数。
+     * 按授权来源和固定期间扫描一次，首次提交按互不重叠的趋势窗口归组。
      */
     @Select(
             """
             <script>
-            WITH windows AS (
-                <foreach collection="windows" item="w" separator=" UNION ALL ">
-                    SELECT #{w.index} AS ordinal, #{w.start} AS from_at, #{w.end} AS to_at
+            SELECT CASE
+                <foreach collection="windows" item="w">
+                    WHEN q.created_at &lt; #{w.end} THEN #{w.index}
                 </foreach>
-            )
-            SELECT w.ordinal,COUNT(q.id) AS requests,
+                END AS ordinal, COUNT(*) AS requests,
                 COUNT(CASE WHEN q.delivered_at &lt; #{asOf} THEN 1 END) AS delivered
-            FROM windows w LEFT JOIN qry_request q
-                ON q.created_at &gt;= w.from_at AND q.created_at &lt; w.to_at
-                AND q.recheck_origin_id IS NULL
-                AND q.source_id IN
+            FROM qry_request q
+            WHERE q.created_at &gt;= #{bounds.start} AND q.created_at &lt; #{bounds.end}
+                AND q.recheck_origin_id IS NULL AND q.source_id IN
                 <foreach collection="sources" item="source" open="(" separator="," close=")">
                     #{source}
                 </foreach>
-            GROUP BY w.ordinal ORDER BY w.ordinal
+            GROUP BY ordinal
             </script>
             """)
-    List<Usage> usage(List<Long> sources, List<Window> windows, LocalDateTime asOf);
+    List<Usage> usage(List<Long> sources, List<Window> windows, Window bounds, LocalDateTime asOf);
 
     /**
      * 同一个提交窗口内的请求及截至本次快照已交付的次数。

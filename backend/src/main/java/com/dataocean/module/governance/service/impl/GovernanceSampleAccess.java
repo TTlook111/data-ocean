@@ -57,9 +57,9 @@ class GovernanceSampleAccess {
      * 读取业务行需要数据源授权；无法执行当次输出限制时只使用结构和说明。
      */
     Optional<AccessScopeVO> readableScope(long user, long source) {
-        return access.findSource(user, source)
-                .filter(scope -> scope.getRules().stream()
-                        .allMatch(rule -> OutputRuleSupport.queryExecutable(rule.getContent())));
+        return access.findSource(user, source).filter(scope -> scope.getRules().stream()
+                // 采样继续使用原有的采购遮盖能力，问数支持的规则不自动开放样本。
+                .allMatch(rule -> OutputRuleSupport.matches(rule.getContent(), OutputRuleSupport.PROCUREMENT)));
     }
 
     /**
@@ -98,10 +98,11 @@ class GovernanceSampleAccess {
         }
         boolean restrictProcurement = !scope.get().getRules().isEmpty();
         var entry = catalog.current(catalog.source(source, false), object);
-        return entry != null && fields.stream().allMatch(field -> {
-            // 按实际采样字段复核现行目录和限制。
-            var column = entry.column(field);
-            return column != null && allowsField(source, object, column, restrictProcurement);
-        });
+        return entry != null
+                && fields.stream().allMatch(field -> {
+                    // 按实际采样字段复核现行目录和限制。
+                    var column = entry.column(field);
+                    return column != null && allowsField(source, object, column, restrictProcurement);
+                });
     }
 }

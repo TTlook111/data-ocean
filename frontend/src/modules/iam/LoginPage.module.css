@@ -59,24 +59,16 @@
   color: #929aa6;
 }
 
-/* 次级入口与表单主轴对齐。 */
+/* 找回说明位于密码字段下方的右侧。 */
 .actions {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
   margin: -2px 0 14px;
 }
 
-/* 只有真正存在的开发示例入口才占用左侧位置。 */
-.actions .example,
+/* 链接文字与右侧输入边缘对齐。 */
 .actions .forgot {
   padding-inline: 0;
-}
-
-/* 找回说明位于密码字段下方的右侧。 */
-.actions .forgot {
-  margin-left: auto;
   color: var(--do-muted);
 }
 

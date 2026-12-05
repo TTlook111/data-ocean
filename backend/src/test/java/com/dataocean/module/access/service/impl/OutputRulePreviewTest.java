@@ -15,6 +15,7 @@ import com.dataocean.module.access.entity.po.OutputRulePO;
 import com.dataocean.module.access.mapper.AccessReadMapper;
 import com.dataocean.module.access.mapper.AccessReadMapper.RuleSourceUse;
 import com.dataocean.module.access.mapper.OutputRuleMapper;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.service.ReviewService;
@@ -81,7 +82,7 @@ class OutputRulePreviewTest {
         signPreview();
         var input = new OutputRuleDTO();
         input.setName("采购成本");
-        input.setContent("不得返回客户联系电话");
+        input.setContent("不得返回客户收货地址");
 
         var result = configuration.previewRule(null, input);
 
@@ -90,6 +91,13 @@ class OutputRulePreviewTest {
         assertThat(result.getReviewToken()).isEqualTo("test-review");
         assertThat(result.getSources()).isEmpty();
         assertThat(result.getWarnings()).anyMatch(warning -> warning.contains("无法在对应数据源问数"));
+        assertThat(result.getWarnings()).anyMatch(warning -> warning.contains(OutputRuleSupport.CUSTOMER_PHONE));
+
+        // 客户电话正文进入执行能力后，预览和问数共用同一个判定。
+        input.setContent(OutputRuleSupport.CUSTOMER_PHONE);
+        var supported = configuration.previewRule(null, input);
+        assertThat(supported.isQueryExecutable()).isTrue();
+        assertThat(supported.getWarnings()).isEmpty();
         verifyNoInteractions(rules, reads);
     }
 

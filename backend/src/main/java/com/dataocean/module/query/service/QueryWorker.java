@@ -135,6 +135,11 @@ class QueryWorker {
     private final QueryModels models;
 
     /**
+     * 已编译计划的独立语义和输出复核。
+     */
+    private final QueryReviews reviews;
+
+    /**
      * 执行与取消已核准的只读 SQL。
      */
     private final QueryJdbc jdbc;
@@ -172,21 +177,27 @@ class QueryWorker {
     /**
      * 领取一个队列轮次，真实查询不阻塞其他模块的后台调度。
      */
-    void work() {
+    boolean work() {
         try {
-            // 一个工作线程只领取一轮，处理完再回到平台队列。
-            processNext();
+            var row = claimNext();
+            if (row == null) {
+                // 无可领取轮次时由调度器继续按固定间隔观察。
+                return false;
+            }
+            process(row);
+            return true;
         } catch (DataAccessException | TransactionException unavailable) {
             // 平台库读写结论未知，由原记录和下一次领取继续核实。
             log.warn("问数台账暂不可确认，异常类={}", unavailable.getClass().getSimpleName());
+            return false;
         }
     }
 
     /**
-     * 单轮处理绑定本次调度代次，异常不能改写已确认的执行事实。
+     * 在独立事务里领取一轮，仍核对当前租约和执行代次。
      */
-    private void processNext() {
-        var row = tx.execute(status -> {
+    private Request claimNext() {
+        return tx.execute(status -> {
             // 先读取候选编号，只有加锁复核成功的当前轮次才能领取。
             for (String id : requests.candidates()) {
                 var next = requests.next(id);
@@ -197,10 +208,12 @@ class QueryWorker {
             }
             return null;
         });
-        if (row == null) {
-            // 空队列或领取竞争无需建立本机租约。
-            return;
-        }
+    }
+
+    /**
+     * 单轮处理绑定本次调度代次，异常不能改写已确认的执行事实。
+     */
+    private void process(Request row) {
         // 本机旧线程晚于接管线程登记时，继续续租当前代次。
         leases.merge(row.id(), row.runVersion(), Math::max);
         String execution = row.executionState();
@@ -402,7 +415,7 @@ class QueryWorker {
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
-                waitForAnswer(row, proposed.clarification());
+                waitForAnswer(row, output.readableClarification(rules, proposed.clarification()));
                 return null;
             }
             case "DENIED" -> throw QueryFailure.denied();
@@ -499,54 +512,83 @@ class QueryWorker {
         long semantic = frozen.semanticRevision();
         var selected = List.of(basis.snippet());
         verifyEarlier(row, signature, memory);
-        String semanticDecision;
-        try {
-            // 复用实际计划和当前已获准的候选证据。
-            semanticDecision = checked.selection() == null
-                    ? models.check(
-                            run, "semantic", semantic, MODEL_TIMEOUT_SECONDS, question, selected, rules, plan, memory)
-                    : models.checkSelection(
-                            run,
-                            semantic,
-                            MODEL_TIMEOUT_SECONDS,
-                            question,
-                            selected,
-                            rules,
-                            plan,
-                            memory,
-                            checked.selection());
-        } catch (QueryFailure failure) {
-            if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
-                // 无法确认结果、授权拒绝等继续沿用原结论。
-                throw failure;
-            }
-            // 新外发前复核取消、租约、当前发布、输出规则及历史依据。
-            runAccess.verifyBinding(row, basis.binding().id(), signature, basis.source().configurationId());
-            verifyEarlier(row, signature, memory);
-            semanticDecision = models.retrySemantic(
-                    run, semantic, SEMANTIC_RETRY_SECONDS, question, selected, rules, plan, memory, checked.selection());
-        }
-        if (!"ALLOW".equals(semanticDecision)) {
-            // 只有通过复核的明确允许才能进入后续步骤。
-            throw QueryFailure.knowledge();
-        }
-        if (outputRevision != null) {
-            // 有输出限制时才发起独立披露核对。
-            verifyHistory(row, signature, memory);
-            if (!"ALLOW"
-                    .equals(models.check(
-                            run,
-                            "output",
-                            outputRevision,
-                            MODEL_TIMEOUT_SECONDS,
-                            question,
-                            selected,
-                            rules,
-                            plan,
-                            memory))) {
-                throw QueryFailure.denied();
-            }
-        }
+        var reviewQuestion = question;
+        var selection = checked.selection();
+        Runnable outputReview = outputRevision == null
+                ? null
+                : () -> {
+                    // 独立线程在外发前使用原发起者核实当前授权、输出规则和历史依据。
+                    verifyHistory(row, signature, memory);
+                    if (!"ALLOW"
+                            .equals(models.check(
+                                    run,
+                                    "output",
+                                    outputRevision,
+                                    MODEL_TIMEOUT_SECONDS,
+                                    reviewQuestion,
+                                    selected,
+                                    rules,
+                                    plan,
+                                    memory))) {
+                        // 没有明确披露许可就不进入源端。
+                        throw QueryFailure.denied();
+                    }
+                };
+        reviews.requireAllowed(
+                () -> {
+                    // 两个节点读取同一份已编译计划，语义复核继续使用原候选证据。
+                    String decision;
+                    try {
+                        decision = selection == null
+                                ? models.check(
+                                        run,
+                                        "semantic",
+                                        semantic,
+                                        MODEL_TIMEOUT_SECONDS,
+                                        reviewQuestion,
+                                        selected,
+                                        rules,
+                                        plan,
+                                        memory)
+                                : models.checkSelection(
+                                        run,
+                                        semantic,
+                                        MODEL_TIMEOUT_SECONDS,
+                                        reviewQuestion,
+                                        selected,
+                                        rules,
+                                        plan,
+                                        memory,
+                                        selection);
+                    } catch (QueryFailure failure) {
+                        if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
+                            // 结果未知或其他故障保留原轮次的核实路径。
+                            throw failure;
+                        }
+                        // 格式失败的重新复核仍核对取消、租约、发布、权限和历史。
+                        runAccess.verifyBinding(
+                                row,
+                                basis.binding().id(),
+                                signature,
+                                basis.source().configurationId());
+                        verifyEarlier(row, signature, memory);
+                        decision = models.retrySemantic(
+                                run,
+                                semantic,
+                                SEMANTIC_RETRY_SECONDS,
+                                reviewQuestion,
+                                selected,
+                                rules,
+                                plan,
+                                memory,
+                                selection);
+                    }
+                    if (!"ALLOW".equals(decision)) {
+                        // 语义复核无法证明适用时仍按知识不足处理。
+                        throw QueryFailure.knowledge();
+                    }
+                },
+                outputReview);
 
         var revisions = new ArrayList<String>();
         if (history.modelRevision() != null) {
@@ -931,8 +973,10 @@ class QueryWorker {
             return jdbc.isStopped(row.sourceId(), settings.configuration(), session);
         } catch (SQLException | RuntimeException unavailable) {
             // 原实例变化或探针失败时证据不足，保留防重。
-            log.debug("原查询源会话暂不可核实，requestId={}，异常类={}",
-                    row.id(), unavailable.getClass().getSimpleName());
+            log.debug(
+                    "原查询源会话暂不可核实，requestId={}，异常类={}",
+                    row.id(),
+                    unavailable.getClass().getSimpleName());
             return false;
         }
     }

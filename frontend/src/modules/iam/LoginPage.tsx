@@ -1,5 +1,5 @@
 import { EyeInvisibleOutlined, EyeOutlined, KeyOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Form, Input, Modal, type InputRef } from 'antd';
+import { Alert, App, Button, Form, Input, Modal } from 'antd';
 import { useRef, useState } from 'react';
 import { api, resetCsrf } from '../../shared/api';
 import styles from './LoginPage.module.css';
@@ -19,8 +19,6 @@ type Credentials = {
  */
 export function LoginPage({ done }: { done: () => Promise<unknown> }) {
   const [form] = Form.useForm<Credentials>();
-  const usernameRef = useRef<InputRef>(null);
-  const passwordRef = useRef<InputRef>(null);
   const submitting = useRef(false);
 
   const [busy, setBusy] = useState(false);
@@ -58,30 +56,6 @@ export function LoginPage({ done }: { done: () => Promise<unknown> }) {
   }
 
   /**
-   * 项目开发配置提供跨电脑一致的示例账号，实际认证仍调用真实服务。
-   */
-  function fillExample() {
-    form.setFieldsValue({
-      username: import.meta.env.VITE_DEV_LOGIN_USERNAME,
-      password: import.meta.env.VITE_DEV_INITIAL_PASSWORD,
-    });
-    setPasswordVisible(false);
-    setError(null);
-    form.focusField('username');
-
-    // 在允许动态效果时短暂提示两个已填字段。
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    for (const input of [usernameRef.current, passwordRef.current]) {
-      input?.nativeElement?.animate?.(
-        [{ backgroundColor: '#eaf0fc' }, { backgroundColor: '#ffffff' }],
-        {
-          duration: 340,
-        },
-      );
-    }
-  }
-
-  /**
    * 用户修正凭据后收起接口错误，清空密码时恢复掩码状态。
    */
   function updateCredentials(changed: Partial<Credentials>) {
@@ -104,7 +78,7 @@ export function LoginPage({ done }: { done: () => Promise<unknown> }) {
           scrollToFirstError={{ focus: true }}
         >
           <h1 id="login-title">登录</h1>
-          {/* 保留登录名、密码校验与浏览器自动填充。 */}
+          {/* 登录表单默认留空，凭据由本人输入或由浏览器密码管理器提供。 */}
           <Form.Item
             className={styles.field}
             name="username"
@@ -112,7 +86,6 @@ export function LoginPage({ done }: { done: () => Promise<unknown> }) {
             rules={[{ required: true, message: '请输入登录名' }]}
           >
             <Input
-              ref={usernameRef}
               placeholder="请输入登录名"
               autoComplete="username"
               autoFocus
@@ -127,7 +100,6 @@ export function LoginPage({ done }: { done: () => Promise<unknown> }) {
             rules={[{ required: true, message: '请输入密码' }]}
           >
             <Input
-              ref={passwordRef}
               classNames={{ root: styles.passwordControl }}
               type={showPassword ? 'text' : 'password'}
               placeholder="请输入密码"
@@ -154,13 +126,8 @@ export function LoginPage({ done }: { done: () => Promise<unknown> }) {
               }
             />
           </Form.Item>
-          {/* 保留开发示例和正式的管理员重置入口。 */}
+          {/* 忘记密码时查看管理员重置流程。 */}
           <div className={styles.actions}>
-            {import.meta.env.DEV && (
-              <Button type="link" className={styles.example} onClick={fillExample} disabled={busy}>
-                填入示例账号
-              </Button>
-            )}
             <Button type="link" className={styles.forgot} onClick={() => setRecoveryOpen(true)}>
               忘记密码
             </Button>

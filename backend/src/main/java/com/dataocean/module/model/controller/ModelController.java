@@ -3,6 +3,7 @@ package com.dataocean.module.model.controller;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
 import com.dataocean.common.overview.OverviewQuery;
+import com.dataocean.common.overview.OverviewRefresh;
 import com.dataocean.common.result.Result;
 import com.dataocean.module.iam.security.RequirePermission;
 import com.dataocean.module.model.entity.dto.ModelAssignmentDTO;
@@ -21,11 +22,13 @@ import java.util.List;
 
 import jakarta.validation.Valid;
 
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -54,6 +57,11 @@ public class ModelController {
      * 统计及分页查询沿用同一持久化回执。
      */
     private final ModelCallOverviewService callOverview;
+
+    /**
+     * 根据当前核权结果确认浏览器已读取的快照。
+     */
+    private final OverviewRefresh refresh;
 
     /**
      * 读取可披露的当前模型配置。
@@ -152,7 +160,8 @@ public class ModelController {
      */
     @GetMapping("/calls/overview")
     @RequirePermission("diagnostics.view")
-    public Result<ModelCallOverviewVO> callOverview(OverviewQuery query) {
-        return Result.success(callOverview.overview(query));
+    public ResponseEntity<Result<ModelCallOverviewVO>> callOverview(
+            OverviewQuery query, @RequestHeader(value = OverviewRefresh.HEADER, required = false) String token) {
+        return refresh.read("model-calls.overview", query, token, () -> callOverview.overview(query));
     }
 }

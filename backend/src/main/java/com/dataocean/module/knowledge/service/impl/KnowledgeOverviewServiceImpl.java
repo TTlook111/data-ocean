@@ -59,12 +59,17 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public KnowledgeOverviewVO overview(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("knowledge-dashboard.view");
         var options = mapper.sources();
         Long source = selectedSource(query, options);
         var now = mapper.now();
         var period = OverviewPeriod.resolve(query, now, true);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 权限核验与重复计算期末文档存量分开。
+            return null;
+        }
         if (options.isEmpty()) {
             // 区分尚无来源与已有来源的零文档。
             return new KnowledgeOverviewVO(options, Times.instant(period.asOf()), period.grain(), List.of(), null);
@@ -87,7 +92,7 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("knowledge-dashboard.view");
         String metric = query.getMetric();
         if (metric == null || !STOCK.contains(metric) && !ACTIVITY.contains(metric)) {
@@ -96,9 +101,15 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
         }
         boolean stock = STOCK.contains(metric);
         permissions.require(stock ? "knowledge.view" : "releases.view");
-        Long source = selectedSource(query, mapper.sources());
+        var options = mapper.sources();
+        Long source = selectedSource(query, options);
         var now = mapper.now();
         var period = OverviewPeriod.resolve(query, now, true);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 存量和活动各自的明细权限已经核对，沿用固定时点。
+            return null;
+        }
         var bounds = period.bounds();
         if (stock) {
             // 期末明细共享同一份有效绑定和历史证明。
