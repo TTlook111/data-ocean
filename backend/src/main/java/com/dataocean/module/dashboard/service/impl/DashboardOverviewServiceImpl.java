@@ -4,6 +4,7 @@ import com.dataocean.common.Ids;
 import com.dataocean.common.Times;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.overview.OverviewPeriod;
+import com.dataocean.common.overview.OverviewPeriod.Window;
 import com.dataocean.common.overview.OverviewQuery;
 import com.dataocean.common.overview.OverviewSourceVO;
 import com.dataocean.common.security.UserContext;
@@ -11,6 +12,7 @@ import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.dashboard.entity.vo.DashboardOverviewVO;
 import com.dataocean.module.dashboard.entity.vo.DashboardOverviewVO.Point;
 import com.dataocean.module.dashboard.mapper.DashboardOverviewMapper;
+import com.dataocean.module.dashboard.mapper.DashboardOverviewMapper.Usage;
 import com.dataocean.module.dashboard.service.DashboardOverviewService;
 import com.dataocean.module.datasource.service.SourceOverviewService;
 import com.dataocean.module.feedback.service.FeedbackOverviewService;
@@ -19,6 +21,8 @@ import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.service.KnowledgeOverviewService;
 
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -129,9 +133,7 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
                 .map(option -> Ids.parse(option.getId()))
                 .toList();
         var windows = period.windowsWithTotal();
-        var requests = scopedIds.isEmpty()
-                ? List.<DashboardOverviewMapper.Usage>of()
-                : mapper.usage(scopedIds, windows, period.asOf());
+        var requests = scopedIds.isEmpty() ? List.<Usage>of() : requestUsage(scopedIds, windows, period.asOf());
 
         // 保留同一日期和时区，把相同截止点传给原有模块接口。
         var snapshot = new OverviewQuery();
@@ -207,5 +209,27 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
                 .toList();
         return new DashboardOverviewVO(
                 options, asOf, period.grain(), points.subList(0, last), points.get(last), panels, authorized.size());
+    }
+
+    /**
+     * 有授权时保留空窗口的零值，全期问数和交付数直接累加不重叠的趋势窗口。
+     */
+    private List<Usage> requestUsage(List<Long> sources, List<Window> windows, LocalDateTime asOf) {
+        int last = windows.size() - 1;
+        var filled = new ArrayList<Usage>(windows.size());
+        for (Window window : windows) {
+            // 数据库只返回存在事实的分组，缺席的业务窗口仍展示零次。
+            filled.add(new Usage(window.index(), 0, 0));
+        }
+        long requests = 0;
+        long delivered = 0;
+        for (Usage usage : mapper.usage(sources, windows.subList(0, last), windows.get(last), asOf)) {
+            // 全期区间仅限制扫描范围，不额外读取一遍问数事实。
+            filled.set(usage.ordinal(), usage);
+            requests += usage.requests();
+            delivered += usage.delivered();
+        }
+        filled.set(last, new Usage(last, requests, delivered));
+        return filled;
     }
 }
