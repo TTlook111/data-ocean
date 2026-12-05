@@ -323,11 +323,6 @@
   overflow-wrap: anywhere;
 }
 
-/* 短的正式版本页显示完整摘要，长正文走工作区的滚动。 */
-.knowledge-version-workspace {
-  flex: none;
-}
-
 /* 发布任务优先展示文档名，长标题在窄桌面换行。 */
 .knowledge-release-task-identity {
   flex: 1 1 280px;
@@ -601,6 +596,12 @@
 @media (max-height: 640px) {
   .knowledge-build-workspace {
     flex: none;
+  }
+
+  /* 版本页和面板一起承接正文高度，工作区滚动到末尾时保留底部间距。 */
+  .workspace > .record-page:has(> .knowledge-version-workspace),
+  .knowledge-version-workspace {
+    flex: 1 0 auto;
   }
 }
 
