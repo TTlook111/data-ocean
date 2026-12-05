@@ -19,6 +19,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBeforeUnload, useBlocker } from 'react-router';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import type { Page } from '../iam/types';
@@ -200,17 +201,6 @@ export type Candidate = {
 };
 
 /**
- * 页签、分页和候选切换沿用相同的离开确认。
- */
-const discardDraft = {
-  title: '有未保存的修改',
-  content: '放弃本次修改？',
-  okText: '放弃修改',
-  cancelText: '继续编辑',
-  focusable: { autoFocusButton: 'cancel' as const },
-};
-
-/**
  * 直接在关联、指标页签发现和办理实际候选。
  */
 export function GovernanceDiscoveryPanel({
@@ -282,7 +272,7 @@ export function GovernanceDiscoveryPanel({
    * 列表内切换等待用户决定，正在提交时保留当前编辑位置。
    */
   async function leave(next: () => void) {
-    if (saving || (draft && !(await modal.confirm(discardDraft)))) {
+    if (saving || (draft && !(await modal.confirm(discardChangesOptions)))) {
       // 继续编辑保留草稿和当前页。
       return;
     }
@@ -542,7 +532,7 @@ function CandidateEditor({
       return;
     }
     const dialog = modal.confirm({
-      ...discardDraft,
+      ...discardChangesOptions,
       onOk: () => blocker.proceed(),
       onCancel: () => blocker.reset(),
     });

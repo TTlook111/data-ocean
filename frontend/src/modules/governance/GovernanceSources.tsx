@@ -1,4 +1,4 @@
-import { Descriptions, Drawer, Form, Modal, Select, Space } from 'antd';
+import { Checkbox, Descriptions, Drawer, Form, Modal, Select, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, queryString } from '../../shared/api';
@@ -104,8 +104,10 @@ export function GovernanceSourceDrawer({
                 >
                   {file.name}
                 </a>
-                {file.id === peek.attachmentId && attachmentLocation(peek.section) && (
-                  <span className="table-secondary">{attachmentLocation(peek.section)}</span>
+                {file.id === peek.attachmentId && (
+                  <span className="table-secondary">
+                    {attachmentLocation(peek.section) ?? '引用附件'}
+                  </span>
                 )}
               </div>
             ))}
@@ -142,7 +144,7 @@ export function GovernanceSourceDrawer({
 }
 
 /**
- * 为当前字段选择真实资料和固定的正文段落或原件。
+ * 为当前业务内容选择同一版说明的完整正文和所需附件。
  */
 export function GovernanceNotePicker({
   source,
@@ -152,13 +154,13 @@ export function GovernanceNotePicker({
 }: {
   source: string;
   fields: { key: keyof Definition; label: string }[];
-  apply: (ref: NoteReference, title: string, revision: number) => void;
+  apply: (references: NoteReference[], title: string, revision: number) => void;
   close: () => void;
 }) {
   useReturnFocus();
   const [term, setTerm] = useState('');
   const [selected, setSelected] = useState<string>();
-  const [position, setPosition] = useState<string>();
+  const [selectedContent, setSelectedContent] = useState<string[]>([]);
   const [field, setField] = useState(fields[0]?.key);
   const list = useQuery({
     queryKey: ['governance-note-options', source, term],
@@ -173,41 +175,43 @@ export function GovernanceNotePicker({
     enabled: Boolean(selected),
     queryFn: () => api<BusinessNoteExcerpt>('/business-notes/' + selected),
   });
-  const body = detail.data?.content;
-  const choices = body
+  const note = detail.isError ? undefined : detail.data?.content;
+  // 正文保留原修订的完整字符范围，每个附件保留自己的原件编号。
+  const choices = note
     ? [
-        ...Array.from(body.body.matchAll(/[^\r\n]+/g), (match) => ({
-          value: 'text:' + match.index,
-          label: match[0],
-          start: match.index,
-          end: match.index + match[0].length,
-        })).filter((line) => line.label.trim()),
-        ...body.attachments.map((file) => ({
-          value: 'file:' + file.id,
+        ...(note.body.trim()
+          ? [
+              {
+                value: 'body',
+                label: '正文',
+                reference: { location: { section: 'BODY', start: 0, end: note.body.length } },
+              },
+            ]
+          : []),
+        ...note.attachments.map((file) => ({
+          value: file.id,
           label: file.name,
-          fileId: file.id,
+          reference: { attachmentId: file.id, location: { section: 'ATTACHMENT' } },
         })),
       ]
     : [];
+  const picked = choices.filter(({ value }) => selectedContent.includes(value));
 
   /**
-   * 保留的是确切修订和位置，实际绑定由工作台下一次保存提交。
+   * 一次添加所有勾选项，由工作台统一保存。
    */
   function select() {
-    const choice = choices.find(({ value }) => value === position);
-    if (!choice || !selected || !body || !field) {
-      // 无实际来源选择时保持弹窗。
+    if (!picked.length || !selected || !note || !field) {
+      // 未勾选或资料当前不可读时不提交引用。
       return;
     }
-    const ref: NoteReference = {
+    const references = picked.map(({ reference }) => ({
       contentPath: field,
       noteId: selected,
-      revisionId: body.revisionId,
-      ...('fileId' in choice
-        ? { attachmentId: choice.fileId, location: { section: 'ATTACHMENT' } }
-        : { location: { section: 'BODY', start: choice.start, end: choice.end } }),
-    };
-    apply(ref, body.title, body.revision);
+      revisionId: note.revisionId,
+      ...reference,
+    }));
+    apply(references, note.title, note.revision);
   }
 
   return (
@@ -221,7 +225,7 @@ export function GovernanceNotePicker({
       cancelText="取消"
       onCancel={close}
       onOk={select}
-      okButtonProps={{ disabled: !position || !field }}
+      okButtonProps={{ disabled: !picked.length || !field }}
     >
       {/* 选择资料和实际出处分别受 B 批的当前权限和归属保护。 */}
       <Form layout="vertical">
@@ -242,26 +246,36 @@ export function GovernanceNotePicker({
             loading={list.isPending}
             onSearch={setTerm}
             onChange={(value) => {
-              // 切换资料时原引用位置失效。
+              // 切换资料时清除上一份资料的勾选。
               setSelected(value);
-              setPosition(undefined);
+              setSelectedContent([]);
             }}
             options={list.data?.items.map((note) => ({ value: note.id, label: note.title }))}
           />
         </Form.Item>
-        <Form.Item label="引用位置">
-          <Select
-            aria-label="引用位置"
-            value={position}
-            onChange={setPosition}
-            loading={Boolean(selected) && detail.isPending}
-            options={choices}
-            disabled={!body}
-          />
-        </Form.Item>
-        {(list.error || detail.error) && (
-          <Space role="alert">{(list.error || detail.error)?.message}</Space>
+        {/* 有资料才显示可引用内容，正文和每份附件均可独立勾选。 */}
+        {selected && (
+          <Form.Item label="引用内容">
+            <ReadState
+              error={detail.error}
+              loading={detail.isPending}
+              retry={() => void detail.refetch()}
+            >
+              {choices.length > 0 ? (
+                <Checkbox.Group
+                  className="gov-note-choices"
+                  aria-label="引用内容"
+                  options={choices}
+                  value={selectedContent}
+                  onChange={setSelectedContent}
+                />
+              ) : (
+                <span className="muted">这份资料没有可引用的正文或附件</span>
+              )}
+            </ReadState>
+          </Form.Item>
         )}
+        {list.error && <Space role="alert">{list.error.message}</Space>}
       </Form>
     </Modal>
   );
