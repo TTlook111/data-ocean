@@ -592,15 +592,10 @@
   margin-block-start: 16px;
 }
 
-/* 矮窗口把底栏放在记录之后，避免滚动时遮住最后一条。 */
+/* 矮窗口由外层工作区承接详情和底栏，滚动末尾保留底部间距。 */
 @media (max-height: 640px) {
+  .workspace > .record-page:has(> :is(.knowledge-build-workspace, .knowledge-test-workspace)),
   .knowledge-build-workspace {
-    flex: none;
-  }
-
-  /* 版本页和面板一起承接正文高度，工作区滚动到末尾时保留底部间距。 */
-  .workspace > .record-page:has(> .knowledge-version-workspace),
-  .knowledge-version-workspace {
     flex: 1 0 auto;
   }
 }
