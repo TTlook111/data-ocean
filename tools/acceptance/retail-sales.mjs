@@ -7,11 +7,17 @@ import { IdentityClient } from "./iam-client.mjs";
 /**
  * 对已发布的隔离零售来源执行真实问数。预期由独立源端只读 SQL 取得。
  */
-const [origin, sourceId, username, oraclePath, reportPath] =
-  process.argv.slice(2);
+const [
+  origin,
+  sourceId,
+  username,
+  oraclePath,
+  reportPath,
+  expectedSourceName = "零售销量销售额回归库",
+] = process.argv.slice(2);
 assert.ok(
   origin && sourceId && username && oraclePath && reportPath,
-  "用法：node tools/acceptance/retail-sales.mjs <本机接口> <来源编号> <用户> <oracle.tsv> <report.json>",
+  "用法：node tools/acceptance/retail-sales.mjs <本机接口> <来源编号> <用户> <oracle.tsv> <report.json> [合成来源名称]",
 );
 const address = new URL(origin);
 assert.equal(address.protocol, "http:");
@@ -48,7 +54,7 @@ const sources = await actor.ok("/query/sources");
 assert.ok(
   sources.some(
     (source) =>
-      source.id === sourceId && source.name === "零售销量销售额回归库",
+      source.id === sourceId && source.name === expectedSourceName,
   ),
   "未找到指定名称的隔离验收来源",
 );
@@ -197,6 +203,7 @@ async function run(test) {
 // 每个问题完成后再发下一题，同义问法都有独立问数编号和执行回执。
 const report = {
   sourceId,
+  sourceName: expectedSourceName,
   oracle: { days: oracle, membership, directJoin },
   rounds: [],
 };
