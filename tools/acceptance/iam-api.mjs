@@ -610,7 +610,8 @@ try {
 } finally {
   // 无论成功失败都保留分类证据，报告不代替后续数据库和浏览器验收。
   const destination = path.resolve(
-    "output/acceptance/iam-first-stage/api-report.json",
+    process.env.DATAOCEAN_IAM_REPORT_DIR ?? "output/acceptance/iam-first-stage",
+    "api-report.json",
   );
   await fs.mkdir(path.dirname(destination), { recursive: true });
   await fs.writeFile(

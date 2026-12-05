@@ -134,16 +134,22 @@ class GovernanceSamplesTest {
         var prior = List.of(new Attempt(1, 11L, "SUCCEEDED", 2, "MEANING", "bounded"));
         var rule = new OutputRuleVO();
         rule.setContent(OutputRuleSupport.PROCUREMENT);
-        when(sourceAccess.findSource(7L, 2L)).thenReturn(Optional.of(new AccessScopeVO(null, List.of(rule), List.of())));
+        when(sourceAccess.findSource(7L, 2L))
+                .thenReturn(Optional.of(new AccessScopeVO(null, List.of(rule), List.of())));
         assertTrue(policy.allowsResult(7L, 2L, 5L, prior));
         assertFalse(policy.allowsField(2L, 5L, new Column(12L, 15L, "apiToken", "VARCHAR", true, null, 1), true));
-        assertFalse(policy.allowsField(
-                2L, 5L, new Column(13L, 16L, "purchaseUnitCost", "DECIMAL", true, null, 1), true));
+        assertFalse(
+                policy.allowsField(2L, 5L, new Column(13L, 16L, "purchaseUnitCost", "DECIMAL", true, null, 1), true));
         assertFalse(policy.allowsField(2L, 5L, new Column(14L, 17L, "price", "DECIMAL", true, null, 1), true));
 
         when(controls.blocked(2L, 5L, "COLUMN", 11L)).thenReturn(true);
         assertFalse(policy.allowsResult(7L, 2L, 5L, prior));
         when(controls.blocked(2L, 5L, "COLUMN", 11L)).thenReturn(false);
+
+        // 问数新增的电话限制不改变治理采样的准入范围。
+        rule.setContent(OutputRuleSupport.CUSTOMER_PHONE);
+        assertTrue(policy.readableScope(7L, 2L).isEmpty());
+        assertFalse(policy.allowsResult(7L, 2L, 5L, prior));
 
         when(sourceAccess.findSource(7L, 2L))
                 .thenReturn(Optional.of(new AccessScopeVO(null, List.of(new OutputRuleVO()), List.of())));

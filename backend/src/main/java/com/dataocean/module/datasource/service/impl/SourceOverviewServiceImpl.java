@@ -7,6 +7,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.overview.OverviewPeriod;
 import com.dataocean.common.overview.OverviewQuery;
 import com.dataocean.common.overview.OverviewSourceVO;
+import com.dataocean.module.datasource.entity.po.DatasourcePO;
 import com.dataocean.module.datasource.entity.vo.SourceOverviewVO;
 import com.dataocean.module.datasource.entity.vo.SourceOverviewVO.Detail;
 import com.dataocean.module.datasource.entity.vo.SourceOverviewVO.Point;
@@ -64,7 +65,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public SourceOverviewVO overview(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("sources-dashboard.view");
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
         var options = sources.options().stream()
@@ -75,6 +76,11 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
         if (source != null && options.stream().noneMatch(item -> item.getId().equals(Ids.text(source)))) {
             // 显式点选的来源必须在接入管理范围内。
             throw BizIllegalException.missing();
+        }
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 当前来源与看板权限一致时复用已显示的采集统计。
+            return null;
         }
         if (options.isEmpty()) {
             // 保留未接入和已接入但没有任务的区别。
@@ -108,7 +114,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("sources-dashboard.view");
         permissions.require("collections.view");
         if (query.getMetric() == null || !METRICS.contains(query.getMetric())) {
@@ -116,12 +122,18 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
             throw BizIllegalException.invalid("无效的接入统计指标");
         }
         Long source = Ids.nullable(query.getSourceId());
-        if (source != null
-                && sources.options().stream().noneMatch(item -> item.getId().equals(source))) {
+        List<DatasourcePO> options = source != null || query.usesRefreshValidation() ? sources.options() : List.of();
+        if (source != null && options.stream().noneMatch(item -> item.getId().equals(source))) {
             // 显式来源仍以接入管理范围为准。
             throw BizIllegalException.missing();
         }
-        var bounds = OverviewPeriod.resolve(query, mapper.now(), true).bounds();
+        var period = OverviewPeriod.resolve(query, mapper.now(), true);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 采集记录查看权已经过独立核验，继续显示原时点的明细页。
+            return null;
+        }
+        var bounds = period.bounds();
         var page = query.<DetailRow>toFixedOrderMpPage();
         // 保留 CTE 的同一统计范围用于计数。
         page.setOptimizeCountSql(false);

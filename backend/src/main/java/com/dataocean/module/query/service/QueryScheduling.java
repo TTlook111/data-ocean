@@ -7,7 +7,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.util.Assert;
 
@@ -58,14 +60,43 @@ class QueryScheduling {
     }
 
     /**
-     * 每个固定延迟任务一次领取一轮，待处理轮次留在平台库。
+     * 每个主轮最多并行一项输出复核，使用同等容量和有界队列。
+     */
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskExecutor queryOutputReviewExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(concurrency);
+        executor.setMaxPoolSize(concurrency);
+        executor.setQueueCapacity(concurrency);
+        executor.setThreadNamePrefix("query-output-review-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        return executor;
+    }
+
+    /**
+     * 为两项审核提供独立执行器，保留其他调度线程的容量。
+     */
+    @Bean
+    QueryReviews queryReviews(@Qualifier("queryOutputReviewExecutor") TaskExecutor executor) {
+        return new QueryReviews(executor);
+    }
+
+    /**
+     * 空队列按固定间隔观察，已有工作时每次调度可再领取一轮。
      */
     @Bean
     ApplicationRunner queryConsumers(@Qualifier("queryScheduler") TaskScheduler scheduler, QueryWorker worker) {
         return args -> {
-            // 每个消费者在上一轮处理完成后才再次领取。
+            // 每个消费者始终只处理一轮，积压时复用刚释放的名额。
             for (int lane = 0; lane < concurrency; lane++) {
-                scheduler.scheduleWithFixedDelay(worker::work, Duration.ofMillis(600));
+                scheduler.scheduleWithFixedDelay(
+                        () -> {
+                            // 每次最多续领一轮，平台库异常、空队列或线程中断时保留等待。
+                            if (worker.work() && !Thread.currentThread().isInterrupted()) {
+                                worker.work();
+                            }
+                        },
+                        Duration.ofMillis(600));
             }
         };
     }

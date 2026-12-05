@@ -73,11 +73,16 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public GovernanceOverviewVO overview(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("governance-dashboard.view");
         var options = mapper.sources();
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
         Long source = selectedSource(query, options);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 保留当前权限约束，跳过重复的历史目录及治理聚合。
+            return null;
+        }
         if (options.isEmpty()) {
             // 无来源时通过独立空态展示，不产生虚构的零观测。
             return new GovernanceOverviewVO(options, Times.instant(period.asOf()), period.grain(), List.of(), null);
@@ -104,7 +109,7 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        guard.shared();
+        var authorization = guard.shared();
         permissions.require("governance-dashboard.view");
         permissions.require("governance.view");
         String metric = query.getMetric();
@@ -112,8 +117,15 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
             // 未受支持的分类不能当作空结果。
             throw BizIllegalException.invalid("无效的治理统计指标");
         }
-        Long source = selectedSource(query, mapper.sources());
-        var bounds = OverviewPeriod.resolve(query, mapper.now(), true).bounds();
+        var options = mapper.sources();
+        Long source = selectedSource(query, options);
+        var period = OverviewPeriod.resolve(query, mapper.now(), true);
+        if (query.usesRefreshValidation()
+                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+            // 原指标、期间、分页和当前治理权限均已核对。
+            return null;
+        }
+        var bounds = period.bounds();
         var page = query.<DetailRow>toFixedOrderMpPage();
         // 对完整的历史 CTE 计数，使明细与汇总覆盖同一批记录。
         page.setOptimizeCountSql(false);

@@ -520,6 +520,11 @@ public class QueryService {
             }
             boolean sql = data != null && permissions.effective(row.userId()).contains("query.sql");
             var latest = data == null ? null : explanations.latest(row.id());
+            var explanation = data == null ? null : explanations.snapshot(row, data, latest);
+            if (explanation != null && output.restrictedContactText(scope.getRules(), explanation.getText())) {
+                // 历史说明正文仍按当前客户电话规则复核。
+                explanation.setText(null);
+            }
             return new QuerySnapshotVO(
                     row.id(),
                     Ids.text(row.sourceId()),
@@ -529,7 +534,7 @@ public class QueryService {
                     row.executionState(),
                     failureDetail(row),
                     row.cancelRequested(),
-                    row.clarification(),
+                    output.readableClarification(scope.getRules(), row.clarification()),
                     data,
                     reasoning == null ? null : reasoning.evidence(),
                     sql && reasoning != null ? reasoning.sql() : null,
@@ -538,7 +543,7 @@ public class QueryService {
                     instant(row.updatedAt()),
                     row.conversationId(),
                     row.runVersion(),
-                    data == null ? null : explanations.snapshot(row, data, latest),
+                    explanation,
                     data == null ? null : new QueryAnswerRefVO(row.id(), 1),
                     readVersion(readHead(row, latest), data != null, sql));
         });
@@ -789,7 +794,10 @@ public class QueryService {
                 var row = owned(id, user);
                 if (hasLiveResult(row)) {
                     requireReadableResult(row, scope);
-                    text = explanation.getText();
+                    if (!output.restrictedContactText(scope.getRules(), explanation.getText())) {
+                        // SSE 与详情使用同样的文字限制。
+                        text = explanation.getText();
+                    }
                 } else {
                     explanation = null;
                 }

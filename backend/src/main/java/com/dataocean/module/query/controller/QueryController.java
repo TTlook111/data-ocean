@@ -23,6 +23,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -141,11 +142,18 @@ public class QueryController {
     /** SSE 只读取当前轮次，交付权限实时核验。 */
     @GetMapping(value = "/requests/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @RequirePermission("query.view")
-    public SseEmitter events(@PathVariable String id, HttpServletRequest request) {
+    public ResponseEntity<SseEmitter> events(@PathVariable String id, HttpServletRequest request) {
         var session = request.getSession(false);
         if (session == null) {
-            throw BizIllegalException.denied();
+            // EventSource 只协商事件流，拒绝时直接返回空的权限响应。
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return stream.open(id, session.getId());
+        try {
+            // 订阅前先完成当前身份和结果资格核对。
+            return ResponseEntity.ok(stream.open(id, session.getId()));
+        } catch (BizIllegalException denied) {
+            // 套用 JSON 异常响应会让仅接受 SSE 的请求在转换时变成 500。
+            return ResponseEntity.status(denied.getStatus()).build();
+        }
     }
 }

@@ -8,6 +8,9 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.OutputRuleSupport;
+import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
+import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 
@@ -42,6 +45,88 @@ class QueryOutputTest {
     void executesTheContentRecognizedInRulePreview(String content) {
         assertThat(OutputRuleSupport.queryExecutable(content)).isTrue();
         assertThatCode(() -> output.checkSupported(List.of(rule(1, content)))).doesNotThrowAnyException();
+    }
+
+    /**
+     * 电话限制按完整正文识别，普通销售口径和日期仍可交付。
+     */
+    @Test
+    void appliesTheCustomerPhoneRuleWithoutAddingAnotherRestriction() {
+        var rules = List.of(rule(1, " 不得返回客户联系电话。 "));
+        assertThat(OutputRuleSupport.queryExecutable(rules.get(0).getContent())).isTrue();
+        assertThatCode(() -> output.checkDirectRequest(rules, "2026-11-20 的净销量是多少？"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> output.checkDirectRequest(rules, "采购单价是多少？")).doesNotThrowAnyException();
+        assertThatThrownBy(() -> output.checkDirectRequest(rules, "转接头的客户联系电话是多少？"))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("PERMISSION_DENIED");
+        assertThat(OutputRuleSupport.queryExecutable("不得返回客户联系电话，但可下载")).isFalse();
+    }
+
+    /**
+     * 无电话列名的结果也要核验实际值和 JSON 键值的语义。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "+1 (202) 555-0142",
+                "售后联络：＋１（２０２）５５５－０１６８",
+                "联系人回拨：139 0000 0123",
+                "客户联系电话为 555-0106",
+                "{\"customerPhone\":\"555-0106\"}",
+                "[{\"buyer_contact\":{\"telephone\":{\"local\":\"555-0106\"}}}]",
+            })
+    void deniesCustomerPhoneValuesInsideUnrelatedColumns(String value) {
+        var data = new QueryDataVO();
+        data.setRows(List.of(List.of(value)));
+        var rules = List.of(rule(1, "不得返回客户联系电话"));
+        assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
+        assertThatCode(() -> output.checkResult(List.of(rule(2, OutputRuleSupport.PROCUREMENT)), data, json))
+                .doesNotThrowAnyException();
+    }
+
+    /**
+     * 即使列名和当前标签都不含电话，真实源注释也能拦截相应投影。
+     */
+    @Test
+    void blocksPhoneProjectionByConfirmedSourceMetadata() {
+        var field = new Field("support", "service_reference");
+        var label = "服务参考号";
+        var column = new Column(12, 12, field.column(), "varchar", false, "客户联系电话", 1);
+        var table =
+                new QueryCorpus.Table(new Entry(10, 1, false, null, List.of(column)), Map.of(field.column(), label));
+        var basis = new QueryCorpus.Basis(
+                null, null, 0, "", Map.of(field.table(), table), Map.of(), Map.of(), Map.of(field, label));
+        var rules = List.of(rule(1, OutputRuleSupport.CUSTOMER_PHONE));
+
+        assertThatThrownBy(() -> output.checkProjection(rules, basis, List.of(field)))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("PERMISSION_DENIED");
+        assertThatCode(() -> output.checkProjection(rules, basis, List.of())).doesNotThrowAnyException();
+    }
+
+    /**
+     * 文字澄清与导出共用的结果元数据都按号码和实际电话标签复核。
+     */
+    @Test
+    void filtersTextAndResultMetadataWithoutBlockingBusinessDates() {
+        var rules = List.of(rule(1, OutputRuleSupport.CUSTOMER_PHONE));
+        var data = new QueryDataVO();
+        data.setRows(List.of(List.of("2026-11-20", "195.00")));
+        data.setColumns(List.of(new QueryColumnVO("date", "业务日期"), new QueryColumnVO("value", "净销售额")));
+        data.setUnit("元");
+        data.setScope("2026-11-20 至 2026-11-21");
+        assertThatCode(() -> output.checkResult(rules, data, json)).doesNotThrowAnyException();
+
+        // 受限值不能通过图表或 CSV 使用的范围和列名释放。
+        data.setScope("售后联系方式 +1 (202) 555-0142");
+        assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
+        data.setScope(null);
+        data.setColumns(List.of(new QueryColumnVO("text", "客户联系电话")));
+        assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
+
+        assertThat(output.readableClarification(rules, "是指联系电话 555-0106 吗？")).isEqualTo("请补充想查询的业务范围。");
+        assertThat(output.readableClarification(rules, "是查 11 月 20 日还是 21 日？")).isEqualTo("是查 11 月 20 日还是 21 日？");
     }
 
     /**

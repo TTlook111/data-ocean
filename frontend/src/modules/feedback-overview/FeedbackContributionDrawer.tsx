@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { Drawer } from 'antd';
 import { Link } from 'react-router';
-import { api, ApiError, queryString } from '../../shared/api';
+import { ApiError, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadAccessDenied } from '../../shared/Records';
 import type { Page } from '../iam/types';
+import { useOverviewRead } from '../overview/useOverviewRead';
 import { valueText } from '../overview/types';
 import { metrics } from './types';
 import type { Contribution, Measure } from './types';
@@ -50,14 +50,10 @@ export function FeedbackContributionDrawer({
     pageSize,
     metric: metrics[measure],
   });
-  const detail = useQuery({
-    queryKey: ['feedback-overview-details', query],
-    queryFn: () => api<Page<Contribution>>('/feedback/overview/details?' + query),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 4500,
-    refetchOnWindowFocus: 'always',
-  });
+  const { query: detail } = useOverviewRead<Page<Contribution>>(
+    '/feedback/overview/details',
+    query,
+  );
   const denied = detail.error instanceof ApiError && [403003, 404001].includes(detail.error.code);
   const stock = measure === 'open' || measure === 'awaitingVerification';
   const resolution = measure === 'resolved' || measure === 'averageResolutionHours';

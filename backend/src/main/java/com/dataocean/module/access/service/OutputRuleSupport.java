@@ -1,5 +1,7 @@
 package com.dataocean.module.access.service;
 
+import java.text.Normalizer;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -14,6 +16,16 @@ public final class OutputRuleSupport {
     public static final String PROCUREMENT = "不得返回商品采购成本或采购单价";
 
     /**
+     * 在交付、回看及导出时核对客户电话号码。
+     */
+    public static final String CUSTOMER_PHONE = "不得返回客户联系电话";
+
+    /**
+     * 按已验证的完整正文精确识别，配置核对可列出同一组可执行限制。
+     */
+    private static final List<String> EXECUTABLE = List.of(PROCUREMENT, CUSTOMER_PHONE);
+
+    /**
      * 保持现有执行器对空白、中文句号和全半角点号的处理。
      */
     private static final Pattern IGNORED_MARKS = Pattern.compile("[\\s。．.]");
@@ -23,6 +35,14 @@ public final class OutputRuleSupport {
      */
     private static final Pattern PURCHASE_VALUE = Pattern.compile("采购.{0,8}(成本|单价|价格|进价|金额)|进货.{0,8}(成本|单价|价格|金额)|进价|"
             + "(purchase|procurement|supplier|unit|product)[_ .-]*(cost|price)|(^|[^a-z])cost([^a-z]|$)");
+
+    /**
+     * 识别稳定字段、治理标签和 JSON 键中的电话号码语义。
+     */
+    private static final Pattern PHONE_FIELD = Pattern.compile(
+            "联系(?:电话|手机|号码)|客户(?:的)?(?:电话|手机号|手机号码|座机)|(?:电话|手机|座机)号(?:码)?|座机"
+                    + "|(?<![a-z])(?:phone|mobile|telephone|tel)(?![a-z])",
+            Pattern.CASE_INSENSITIVE);
 
     /**
      * 本类只提供无状态的正文判定。
@@ -36,7 +56,22 @@ public final class OutputRuleSupport {
      */
     public static boolean queryExecutable(String content) {
         return content != null
-                && PROCUREMENT.equals(IGNORED_MARKS.matcher(content).replaceAll(""));
+                && EXECUTABLE.contains(IGNORED_MARKS.matcher(content).replaceAll(""));
+    }
+
+    /**
+     * 识别适用的单条规则，禁止用一种限制代替另一种限制。
+     */
+    public static boolean matches(String content, String canonical) {
+        return content != null
+                && canonical.equals(IGNORED_MARKS.matcher(content).replaceAll(""));
+    }
+
+    /**
+     * 配置预览展示执行器支持的完整规则正文。
+     */
+    public static List<String> supportedContents() {
+        return EXECUTABLE;
     }
 
     /**
@@ -44,5 +79,23 @@ public final class OutputRuleSupport {
      */
     public static boolean procurementValue(String description) {
         return PURCHASE_VALUE.matcher(description.toLowerCase(Locale.ROOT)).find();
+    }
+
+    /**
+     * 技术字段使用的驼峰、下划线和全角文字与治理标签共同参与核对。
+     */
+    public static boolean customerPhoneField(String description) {
+        if (description == null) {
+            // 缺少这一项说明时继续核查其他已确认元数据。
+            return false;
+        }
+        var normalized = Normalizer.normalize(description, Normalizer.Form.NFKC).strip();
+        if ("电话".equals(normalized)) {
+            // 实际字段只标为电话时仍属于号码投影。
+            return true;
+        }
+        return PHONE_FIELD
+                .matcher(normalized.replaceAll("([a-z0-9])([A-Z])", "$1 $2"))
+                .find();
     }
 }

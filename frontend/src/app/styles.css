@@ -190,49 +190,111 @@ h3 {
 .admin-sidebar .ant-menu-sub {
   background: transparent !important;
 }
-/* 菜单项和分组统一 40px 点击高度。 */
-.admin-sidebar .ant-menu-item,
-.admin-sidebar .ant-menu-submenu-title {
+/* 一级入口与分组保持相同的行高、起点和右侧标记留白。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item,
+.admin-sidebar .ant-menu-inline .ant-menu-submenu-title {
   height: 40px;
   line-height: 40px;
-  margin: 2px 0;
+  margin: 0;
   width: 100%;
-  border-radius: 6px;
+  padding-inline-start: 8px !important;
+  padding-inline-end: 28px;
+  border-radius: 4px;
+  color: var(--do-ink);
+  font-weight: 500;
 }
-/* 当前分组保留中性文字，页面高亮只出现在实际选中项目上。 */
-.admin-sidebar .ant-menu-submenu-selected > .ant-menu-submenu-title {
+
+/* 一级菜单的间距由同级条目承担，二级条目保持紧凑。 */
+.admin-sidebar .ant-menu-root > li + li {
+  margin-block-start: 2px;
+}
+
+/* 业务入口和管理入口之间只留一档间距。 */
+.admin-sidebar .ant-menu-root > li + .admin-sidebar-operations-start {
+  margin-block-start: 12px;
+}
+
+/* 二级名称在一级文字之后再缩进一档。 */
+.admin-sidebar .ant-menu-inline .ant-menu-sub .ant-menu-item {
+  padding-inline-start: 47px !important;
   color: var(--do-muted);
+  font-weight: 400;
 }
-/* 子项文字承接原型的 38px 内缩，不随菜单库的层级倍数产生额外偏移。 */
-.admin-sidebar .ant-menu-sub .ant-menu-item {
-  padding-inline-start: 38px !important;
+
+/* 细灰导线对齐父级图标，随子菜单一起裁切。 */
+.admin-sidebar .ant-menu-submenu-inline > .ant-menu-sub {
+  position: relative;
 }
-/* 高亮随行移动时可以经过相邻菜单项，长文字仍在自己的行内省略。 */
+
+/* 从第一条子项上方连到最后一条子项的文字附近。 */
+.admin-sidebar .ant-menu-submenu-inline > .ant-menu-sub::before {
+  content: '';
+  display: block;
+  position: absolute;
+  inset-block: 2px 13px;
+  inset-inline-start: 16px;
+  width: 1px;
+  background: var(--do-line);
+  pointer-events: none;
+}
+
+/* 定位点同组切换时经过相邻行，文字继续独立省略。 */
 .admin-sidebar .ant-menu-inline .ant-menu-item {
   overflow: visible;
 }
 
-/* 当前行文字即时变色，由独立底块承接浅蓝选中背景。 */
-.admin-sidebar .ant-menu-inline .ant-menu-item-selected {
+/* 当前页同时用品牌主色、字重和右侧定位点表达。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item[aria-current='page'] {
   color: var(--do-primary);
-  background: transparent;
-  font-weight: 500;
+  font-weight: 650;
 }
 
-/* 高亮铺满菜单行，在图标和文字的下方滑动。 */
-.admin-sidebar-highlight {
+/* 一级图标在同宽列内居中，箭头另占右侧一列。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item-icon {
+  display: inline-flex;
+  flex: 0 0 18px;
+  justify-content: center;
+  color: var(--do-muted);
+  font-size: 16px;
+}
+
+/* 当前页或当前页所在的收起分组，可从图标辨认。 */
+.admin-sidebar .ant-menu-item[aria-current='page'] > .ant-menu-item-icon,
+.admin-sidebar
+  .ant-menu-submenu-selected:not(.ant-menu-submenu-open)
+  > .ant-menu-submenu-title
+  > .ant-menu-item-icon {
+  color: var(--do-primary);
+}
+
+/* 悬停表达可访问，键盘焦点单独保留可见轮廓。 */
+.admin-sidebar .ant-menu-inline .ant-menu-item:not([aria-current='page']):hover,
+.admin-sidebar .ant-menu-inline .ant-menu-submenu-title:hover {
+  color: var(--do-primary-hover);
+}
+
+/* 键盘轮廓限制在点击范围内，避免跨到相邻行。 */
+.admin-sidebar .ant-menu-item:focus-visible,
+.admin-sidebar .ant-menu-submenu-title:focus-visible {
+  outline: 1px solid var(--do-primary);
+  outline-offset: -1px;
+}
+
+/* 定位点和分组箭头共用右侧对齐线。 */
+.admin-sidebar-marker {
   position: absolute;
-  z-index: -1;
-  inset: 0;
-  border-radius: 6px;
-  background: var(--do-selected);
-  box-shadow: inset 3px 0 0 var(--do-primary);
+  inset-block-start: calc(50% - 2.5px);
+  inset-inline-end: 12.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--do-primary);
   opacity: 0;
   pointer-events: none;
 }
 
-/* 实际路由所在的菜单行保持高亮。 */
-.admin-sidebar [aria-current='page'] .admin-sidebar-highlight {
+/* 只有当前页显示定位点。 */
+.admin-sidebar [aria-current='page'] .admin-sidebar-marker {
   opacity: 1;
 }
 
@@ -247,10 +309,20 @@ h3 {
 /* 分组箭头靠右垂直居中，展开时随分组方向转动。 */
 .admin-sidebar .ant-menu-submenu-title > .ant-menu-submenu-expand-icon {
   position: absolute;
-  inset-inline-end: 16px;
+  inset-inline-end: 8px;
   top: 50%;
-  font-size: 12px;
+  display: grid;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+  color: var(--do-muted);
+  font-size: 9px;
   transform: translateY(-50%);
+}
+
+/* 展开图标采用独立的小尺寸，不使用一级图标尺寸。 */
+.admin-sidebar .ant-menu-submenu-expand-icon .anticon {
+  font-size: 9px;
 }
 
 /* 打开的分组以向下的箭头表示可收起。 */
