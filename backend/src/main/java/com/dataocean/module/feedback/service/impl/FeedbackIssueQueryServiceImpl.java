@@ -43,11 +43,11 @@ import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Progress;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
 import com.dataocean.module.feedback.service.FeedbackIssueQueryService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
-import com.dataocean.module.feedback.service.FeedbackQueryIssueIntake;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
+import com.dataocean.module.query.service.QueryFailureEvents;
 import com.dataocean.module.query.service.QueryService;
 
 import java.util.List;
@@ -74,7 +74,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      * 反馈来源编码包含主动点踩与两类系统自动线索。
      */
     private static final Set<String> ORIGINS =
-            Set.of("USER_DISLIKE", FeedbackQueryIssueIntake.KNOWLEDGE_GAP, FeedbackQueryIssueIntake.TECHNICAL_FAILURE);
+            Set.of("USER_DISLIKE", QueryFailureEvents.KNOWLEDGE_GAP, QueryFailureEvents.TECHNICAL_FAILURE);
 
     /**
      * 事项队列与操作台账。

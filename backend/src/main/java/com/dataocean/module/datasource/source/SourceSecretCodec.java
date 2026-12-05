@@ -67,9 +67,9 @@ public class SourceSecretCodec implements CredentialProtection {
                     .put(nonce)
                     .put(ciphertext)
                     .array();
-        } catch (GeneralSecurityException | IOException exception) {
-            // 密钥或加密失败直接阻止配置启用，不降级为明文存储。
-            throw new IllegalStateException("数据源秘密无法加密", exception);
+        } catch (GeneralSecurityException exception) {
+            // 加密失败直接阻止配置启用。
+            throw new Failure(FailureCode.CREDENTIAL_ENCRYPT_FAILED, exception);
         } finally {
             // 释放本次加密临时使用的明文字节。
             Arrays.fill(clear, (byte) 0);
@@ -83,7 +83,7 @@ public class SourceSecretCodec implements CredentialProtection {
     public String decrypt(byte[] envelope, String context, String keyVersion) {
         if (envelope.length < NONCE_BYTES + 16) {
             // 拒绝不含完整认证标签的封装。
-            throw new IllegalStateException("数据源密文封装无效");
+            throw new Failure(FailureCode.CREDENTIAL_ENVELOPE_INVALID, null);
         }
 
         byte[] nonce = Arrays.copyOf(envelope, NONCE_BYTES);
@@ -98,29 +98,34 @@ public class SourceSecretCodec implements CredentialProtection {
                 // 清除解密过程持有的临时字节。
                 Arrays.fill(clear, (byte) 0);
             }
-        } catch (GeneralSecurityException | IOException exception) {
-            // 不回显失败的密文字节或原始凭据。
-            throw new IllegalStateException("数据源秘密无法解密", exception);
+        } catch (GeneralSecurityException exception) {
+            // 使用已认证解密失败的固定诊断，不回显密文。
+            throw new Failure(FailureCode.CREDENTIAL_DECRYPT_FAILED, exception);
         }
     }
 
     /**
      * 从受控版本文件取得密钥，绑定读写双方约定的资源上下文。
      */
-    private Cipher cipher(int mode, byte[] nonce, String context, String keyVersion)
-            throws IOException, GeneralSecurityException {
+    private Cipher cipher(int mode, byte[] nonce, String context, String keyVersion) throws GeneralSecurityException {
         String keyFile = policy.getCredentialKeyFiles().get(keyVersion);
         if (keyFile == null) {
             // 缺少指定版本时只能等待恢复部署配置。
-            throw new IllegalStateException("未配置数据源加密密钥版本");
+            throw new Failure(FailureCode.CREDENTIAL_KEY_NOT_CONFIGURED, null);
         }
 
-        byte[] key =
-                Base64.getDecoder().decode(Files.readString(Path.of(keyFile)).strip());
+        byte[] key;
+        try {
+            // 读取固定版本密钥并检查其 Base64 表示。
+            key = Base64.getDecoder().decode(Files.readString(Path.of(keyFile)).strip());
+        } catch (IOException | IllegalArgumentException unavailable) {
+            // 文件读取、路径或编码错误采用同一安全诊断。
+            throw new Failure(FailureCode.CREDENTIAL_KEY_INVALID, unavailable);
+        }
         try {
             // 限制为部署约定的 AES-256，防止错误文件被当成有效密钥。
             if (key.length != 32) {
-                throw new IllegalStateException("数据源加密密钥长度无效");
+                throw new Failure(FailureCode.CREDENTIAL_KEY_INVALID, null);
             }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
