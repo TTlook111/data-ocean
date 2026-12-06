@@ -45,6 +45,36 @@ class QueryRequestedScopeTest {
     private static final Plan PLAN = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of());
 
     /**
+     * 确认的状态名可能含否定字样。肯定查找依靠完整原文及当前发布证据核实。
+     */
+    @Test
+    void keepsAnAffirmativeSelectionOfANegativeNamedState() {
+        var basis = orderStatus();
+        var mapping = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
+        mapping.putArray("valueMappings").addObject().put("code", "LOW").put("meaning", "压力未达标")
+                .put("queryAliases", "当前压力未达标");
+        var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of(new Condition(PAY, "LOW")));
+        var question = "哪些设备当前压力未达标";
+        var term = new RequestedTerm(question, "未达标", null, "EXCLUDE");
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(PAY, "LOW")));
+        // 模型把完整名称的前半段当字段时，仍用单一确认名称覆盖两个相邻片段。
+        var split = new RequestedTerm(question, "未达标", "压力", "EXCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(split), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(PAY, "LOW")));
+        // 明确排除时不能从同一计划的肯定筛选反向推断原意。
+        var exclude = "列出设备，排除当前压力未达标";
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis), plan, List.of(new RequestedTerm(exclude, "未达标", null, "EXCLUDE")),
+                        exclude, null, exact))
+                .isNull();
+    }
+
+    /**
      * 指标名加排名档位，只有口径说明与映射共同确认时才能绑定分类列。
      */
     @Test
@@ -53,6 +83,7 @@ class QueryRequestedScopeTest {
         var content = (ObjectNode) basis.fact("COLUMN", 15).getContent();
         content.put("businessName", "销量分档");
         content.put("meaning", "按净销量排名分档");
+        content.put("queryAliases", "净销量");
         content.putArray("valueMappings").addObject().put("code", "TOP10").put("meaning", "前十");
         var question = "净销量前十的商品有哪些";
         var term = new RequestedTerm(question, "前十", "净销量", "INCLUDE");
@@ -119,14 +150,15 @@ class QueryRequestedScopeTest {
     }
 
     /**
-     * 入账含义后附带的记录名词命中发布映射，补充同一取值不会把原轮卡在范围核验。
+     * 已确认的取值别名绑定同一编码，重复补充不增加另一个条件。
      */
     @Test
-    void bindsGovernedValueWithRecordNounAndDeduplicatesClarification() {
+    void bindsGovernedValueAliasAndDeduplicatesClarification() {
         var basis = orderStatus();
         var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
         content.put("businessName", "入账状态");
-        content.putArray("valueMappings").addObject().put("code", "POSTED").put("meaning", "已入账");
+        content.putArray("valueMappings").addObject().put("code", "POSTED").put("meaning", "已入账")
+                .put("queryAliases", "已入账流水");
         var question = "只统计已入账流水，以 10 月为基准";
         var original = new RequestedTerm(question, "已入账流水", null, "INCLUDE");
         var supplement = "入账状态为已入账";
@@ -154,7 +186,7 @@ class QueryRequestedScopeTest {
     @Test
     void preservesRealFiltersButDiscardsGroundedDateAndSourceRepetitions() {
         var day = LocalDate.of(2026, 11, 11);
-        var question = "2026-11-11 当天商城净实收是多少元";
+        var question = "2026-11-11 当天自营商城验收净实收是多少元";
         var date = new RequestedTerm(question, "2026-11-11", null, "INCLUDE");
         assertThat(QueryRequestedScope.repeatsVerifiedDay(date, day)).isTrue();
         assertThat(QueryRequestedScope.repeatsVerifiedDay(
@@ -166,7 +198,7 @@ class QueryRequestedScopeTest {
         when(source.name()).thenReturn("自营商城验收");
         when(basis.source()).thenReturn(source);
         var plan = new Plan("READY", null, "1", "SUM", "净实收", "元", List.of(PAY), List.of());
-        var term = new RequestedTerm(question, "商城", null, "INCLUDE");
+        var term = new RequestedTerm(question, "自营商城验收", null, "INCLUDE");
         ValueComparison exact = (catalog, field, left, right) -> left.equals(right);
         assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact)
                         .conditions())
@@ -174,7 +206,7 @@ class QueryRequestedScopeTest {
 
         // 如果同一简称同时是已确认的列值，就保留它的真实筛选含义。
         var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
-        content.putArray("valueMappings").addObject().put("code", "MALL").put("meaning", "商城");
+        content.putArray("valueMappings").addObject().put("code", "MALL").put("meaning", "自营商城验收");
         assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact)
                         .conditions())
                 .containsExactly(new Condition(PAY, "MALL"));
@@ -405,7 +437,11 @@ class QueryRequestedScopeTest {
         when(basis.tables())
                 .thenReturn(Map.of("orders", new Table(entry, Map.of(PAY.column(), "支付状态", sku.column(), "SKU 编码"))));
         when(basis.labels()).thenReturn(Map.of(PAY, "支付状态", sku, "SKU 编码"));
-        when(basis.text()).thenReturn("CODE-900 是 1 L 原味燕麦奶。");
+        var mapping = JsonMapper.builder().build().readTree("""
+                {"valueMappings":[{"code":"CODE-900","meaning":"原味燕麦奶","queryAliases":"1升原味燕麦奶；1 L 原味燕麦奶"}]}
+                """);
+        when(basis.fact("COLUMN", 16L)).thenReturn(new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "16"), "16", 1, "1", "商品编码", mapping, List.of()));
         var question = "查1升原味燕麦奶，只统计已支付";
         var terms = List.of(
                 new RequestedTerm(question, "1升原味燕麦奶", null, "INCLUDE"),
@@ -447,6 +483,7 @@ class QueryRequestedScopeTest {
     void resolvesProductCategoryWordingToTheConfirmedCode() {
         var category = new Field("retail_product", "category_name");
         var basis = categoryBasis(category, 21L, "品类名称", "商品所属业务品类");
+        ((ObjectNode) basis.fact("COLUMN", 21L).getContent()).put("queryAliases", "商品品类；品类");
         var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of());
         ValueComparison exact = (source, field, left, right) -> left.equals(right);
 
@@ -470,6 +507,8 @@ class QueryRequestedScopeTest {
         var inventoryCategory = new Field("inventory_product", "category_name");
         var basis = categoryBasis(category, 21L, "品类名称", "商品所属业务品类");
         var inventory = categoryBasis(inventoryCategory, 22L, "品类名称", "库存商品所属业务品类");
+        ((ObjectNode) basis.fact("COLUMN", 21L).getContent()).put("queryAliases", "商品品类");
+        ((ObjectNode) inventory.fact("COLUMN", 22L).getContent()).put("queryAliases", "商品品类");
         var plan = new Plan(
                 "READY", null, "1", "VALUES", null, null, List.of(category), List.of(new Condition(category, "配件")));
         ValueComparison exact = (source, field, left, right) -> left.equals(right);

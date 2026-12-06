@@ -53,4 +53,23 @@ public class MetricRulesDTO {
      */
     @Size(max = 20)
     private String unitFieldId;
+
+    /**
+     * 指标计算前必须明确单一取值的字段。取值由本次问数决定。
+     */
+    @Size(max = 8)
+    private List<String> requiredFilterFieldIds;
+
+    /**
+     * 为未限定查询维度的规则建立既有口径。
+     */
+    public MetricRulesDTO(
+            String dateMode,
+            String dateFieldId,
+            List<MetricFilterDTO> fixedFilters,
+            String unitMode,
+            String unit,
+            String unitFieldId) {
+        this(dateMode, dateFieldId, fixedFilters, unitMode, unit, unitFieldId, null);
+    }
 }

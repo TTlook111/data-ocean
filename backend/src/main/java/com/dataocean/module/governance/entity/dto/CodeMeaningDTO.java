@@ -17,4 +17,9 @@ public class CodeMeaningDTO {
      * 编码的业务解释。
      */
     private String meaning;
+
+    /**
+     * 同一编码的确认取值别名，以换行或分号分隔。
+     */
+    private String queryAliases;
 }

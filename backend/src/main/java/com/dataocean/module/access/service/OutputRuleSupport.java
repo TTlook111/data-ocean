@@ -31,6 +31,11 @@ public final class OutputRuleSupport {
     private static final Pattern IGNORED_MARKS = Pattern.compile("[\\s。．.]");
 
     /**
+     * 规则按采集目录中的稳定字段身份执行，可供任何业务来源配置。
+     */
+    private static final Pattern COLUMN_OUTPUT = Pattern.compile("不得返回字段\\s*[:：]\\s*([1-9][0-9]{0,18})[。.]?");
+
+    /**
      * 实际字段名及治理语义中的采购限制。
      */
     private static final Pattern PURCHASE_VALUE = Pattern.compile("采购.{0,8}(成本|单价|价格|进价|金额)|进货.{0,8}(成本|单价|价格|金额)|进价|"
@@ -56,7 +61,29 @@ public final class OutputRuleSupport {
      */
     public static boolean queryExecutable(String content) {
         return content != null
-                && EXECUTABLE.contains(IGNORED_MARKS.matcher(content).replaceAll(""));
+                && (EXECUTABLE.contains(IGNORED_MARKS.matcher(content).replaceAll(""))
+                        || protectedColumn(content) != null);
+    }
+
+    /**
+     * 返回通用字段规则的确切稳定编号，其余规则沿用各自的核验方式。
+     */
+    public static String protectedColumn(String content) {
+        if (content == null) {
+            // 缺失正文不代表已确认的可执行限制。
+            return null;
+        }
+        var match = COLUMN_OUTPUT.matcher(content.strip());
+        if (!match.matches()) {
+            // 非结构化限制保持原有处理。
+            return null;
+        }
+        try {
+            // 列编号必须能够指向采集目录的稳定身份类型。
+            return Long.toString(Long.parseLong(match.group(1)));
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
     }
 
     /**
@@ -71,7 +98,7 @@ public final class OutputRuleSupport {
      * 配置预览展示执行器支持的完整规则正文。
      */
     public static List<String> supportedContents() {
-        return EXECUTABLE;
+        return List.of(PROCUREMENT, CUSTOMER_PHONE, "不得返回字段：字段编号");
     }
 
     /**

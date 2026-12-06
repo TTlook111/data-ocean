@@ -18,6 +18,10 @@ export type MetricRules = {
    */
   fixedFilters?: { fieldId?: string; value?: string }[] | null;
   /**
+   * 执行时需要从用户条件确定单一值的源字段。
+   */
+  requiredFilterFieldIds?: string[] | null;
+  /**
    * 计量单位取固定值或按实际来源列校验。
    */
   unitMode?: 'NONE' | 'FIXED' | 'COLUMN' | null;
@@ -106,6 +110,11 @@ export function MetricRulesFields({
           )}
         </Form.List>
       )}
+
+      {/* 必须明确取值的字段由实际问数提供，不预设业务值。 */}
+      <Form.Item label="必须指定单值的筛选字段" name={['metricRules', 'requiredFilterFieldIds']}>
+        <Select mode="multiple" options={options} />
+      </Form.Item>
 
       {/* 固定单位与逐行同币种校验是不同的确认选项。 */}
       <Form.Item label="单位或币种" name={['metricRules', 'unitMode']}>

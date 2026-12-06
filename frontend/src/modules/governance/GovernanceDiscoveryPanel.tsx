@@ -97,6 +97,7 @@ function metricRules(values: FormDefinition): MetricRules {
     unitMode: rules?.unitMode ?? null,
     unit: rules?.unitMode === 'FIXED' ? (rules.unit ?? null) : null,
     unitFieldId: rules?.unitMode === 'COLUMN' ? (rules.unitFieldId ?? null) : null,
+    ...(rules?.requiredFilterFieldIds && { requiredFilterFieldIds: rules.requiredFilterFieldIds }),
   };
 }
 
