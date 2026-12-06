@@ -462,7 +462,8 @@ public interface QueryRequestMapper {
     /**
      * 普通业务判断使用当前台账阶段。
      */
-    default int stop(String id, int run, String state, String execution, String diagnostic, String signature, String gapKey) {
+    default int stop(
+            String id, int run, String state, String execution, String diagnostic, String signature, String gapKey) {
         return stopAtPhase(id, run, state, execution, diagnostic, signature, gapKey, null);
     }
 
@@ -484,8 +485,15 @@ public interface QueryRequestMapper {
             WHERE id=#{id} AND run_version=#{run} AND lease_until>UTC_TIMESTAMP(3)
               AND state IN ('RETRIEVING','GENERATING','CHECKING','EXECUTING','FINALIZING')
             """)
-    int stopAtPhase(String id, int run, String state, String execution, String diagnostic,
-            String signature, String gapKey, String phase);
+    int stopAtPhase(
+            String id,
+            int run,
+            String state,
+            String execution,
+            String diagnostic,
+            String signature,
+            String gapKey,
+            String phase);
 
     /**
      * 回收过期澄清及无法接管的旧格式轮次，当前代次由工作者核实。
