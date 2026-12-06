@@ -247,17 +247,30 @@ final class QueryDates {
         String reference = match.group();
         String year = match.group(1);
         String month = match.group(2) != null ? match.group(2) : match.group(3);
-        if (match.find() || year == null && !("上个月".equals(reference) || "上月".equals(reference))) {
-            // 未限定年份的其他月份仍由原日期流程处理。
+        if (match.find()) {
+            // 多个候选月份交给比较或其他日期流程，不挑选其中一个。
             return null;
         }
+        if (year == null) {
+            // 相对月份只依据原请求业务日；没有年份的裸月份仍按既有流程处理。
+            return relativeMonth(reference, anchor);
+        }
         try {
-            return year == null
-                    ? YearMonth.from(anchor).minusMonths(1)
-                    : YearMonth.of(Integer.parseInt(year), Integer.parseInt(month));
+            return YearMonth.of(Integer.parseInt(year), Integer.parseInt(month));
         } catch (DateTimeException invalid) {
             throw QueryFailure.invalidParameter();
         }
+    }
+
+    /**
+     * 本月和上月按请求接受时的业务日期展开，运行期间跨月也不重新计算。
+     */
+    private static YearMonth relativeMonth(String reference, LocalDate anchor) {
+        var base = YearMonth.from(anchor);
+        if (THIS_MONTH.matcher(reference).matches()) {
+            return base;
+        }
+        return "上月".equals(reference) || "上个月".equals(reference) ? base.minusMonths(1) : null;
     }
 
     /**

@@ -25,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -59,6 +60,11 @@ record QueryRequestedScope(
     private static final Pattern NEGATIVE_SELECTION =
             Pattern.compile("排除|剔除|去掉|不要|不含|不包括|不查|不看|不列|不统计|不是|不属于|不等于|以外|之外|除去|或|任一|之一|"
                     + "(?i:\\b(?:exclude|except|without|not|or)\\b)");
+
+    /**
+     * 示范写法可能提及编号，但不能据此将它补成实际过滤条件。
+     */
+    private static final Pattern EXAMPLE_MENTION = Pattern.compile("例如|比如|举例|示例|(?i:\\b(?:for example|such as)\\b)");
 
     /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
     static String shortFollowupValue(String question) {
@@ -258,13 +264,19 @@ record QueryRequestedScope(
      * 两个模型对片段方向不一致时，只用原话中的完整已治理值统一明确的肯定选择。
      */
     private static RequestedTerm completeSelectedValue(List<Basis> bases, Plan plan, RequestedTerm term) {
-        if (!"EXCLUDE".equals(term.mode())
-                || term.action() != null
+        if (term.action() != null
                 || "SUPPLEMENT".equals(term.source())
                 || plan.filters() == null
-                || !POSITIVE_SELECTION.matcher(term.phrase()).find()
                 || NEGATIVE_SELECTION.matcher(term.phrase()).find()) {
             // 已明确的排除、补充动作或维度不能由候选计划反向改写。
+            return term;
+        }
+        if ("INCLUDE".equals(term.mode())) {
+            // 正向条件可能只截出了编号的尾词，按确认原值补齐而不改变选择方向。
+            return completeIncludedValue(bases, term);
+        }
+        if (!"EXCLUDE".equals(term.mode())
+                || !POSITIVE_SELECTION.matcher(term.phrase()).find()) {
             return term;
         }
         int start = term.phrase().indexOf(term.value());
@@ -279,6 +291,73 @@ record QueryRequestedScope(
             // 原话中单独出现的字段不能被完整状态名覆盖。
             return term;
         }
+        var names = matchingPlanNames(bases, plan, name -> {
+            int at = term.phrase().indexOf(name);
+            return name.length() >= term.value().length()
+                    && at >= 0
+                    && at <= fieldAt
+                    && at + name.length() >= start + term.value().length();
+        });
+        return completedTerm(term, names);
+    }
+
+    /**
+     * 模型只截出编号片段时，用原话和已发布映射确认唯一完整编号。
+     */
+    private static RequestedTerm completeIncludedValue(List<Basis> bases, RequestedTerm term) {
+        if (term.field() != null
+                || QueryAliases.numericLiteral(term.value())
+                || EXAMPLE_MENTION.matcher(term.phrase()).find()
+                || bases.stream()
+                        .anyMatch(basis -> !governedValues(basis, term.value()).isEmpty())) {
+            // 已明确的字段、独立的数字、示例和可用的原映射不改写。
+            return term;
+        }
+        var names = new LinkedHashSet<String>();
+        for (var basis : bases) {
+            for (var field : basis.labels().keySet()) {
+                // 只核对可用发布中的物理字段，规划遗漏或截断的参数不参与决定原话范围。
+                var column = QueryCorpus.confirmedColumn(basis, field);
+                var fact = column == null || QueryCorpus.isDateField(basis, field)
+                        ? null
+                        : basis.fact("COLUMN", column.columnId());
+                if (fact == null) {
+                    continue;
+                }
+                for (var mapping : fact.getContent().path("valueMappings")) {
+                    // 同时核对全部已发布编号；两个真实取值不能因规划只选了一个而被合并。
+                    var code = mapping.path("code").asText();
+                    if (!code.isBlank()) {
+                        Stream.concat(Stream.of(code, mapping.path("meaning").asText()), QueryAliases.names(mapping))
+                                .filter(name -> containsFullIdentifier(term, name))
+                                .forEach(names::add);
+                    }
+                }
+            }
+        }
+        return completedTerm(term, names);
+    }
+
+    /**
+     * 补足编号的前缀或尾词，只接受原句中出现一次的完整已知编号。
+     */
+    private static boolean containsFullIdentifier(RequestedTerm term, String name) {
+        return name.length() > term.value().length()
+                && name.length() <= 120
+                && (name.startsWith(term.value()) || name.endsWith(term.value()))
+                && name.codePoints().anyMatch(Character::isDigit)
+                && Pattern.compile("(?<![A-Za-z0-9_$-])" + Pattern.quote(name) + "(?![A-Za-z0-9_$-])")
+                                .matcher(term.phrase())
+                                .results()
+                                .limit(2)
+                                .count()
+                        == 1;
+    }
+
+    /**
+     * 核对规划中的真实等值枚举，确认名称来自同一物理列的已发布取值。
+     */
+    private static Set<String> matchingPlanNames(List<Basis> bases, Plan plan, Predicate<String> matchesName) {
         var names = new LinkedHashSet<String>();
         for (var basis : bases) {
             for (var filter : plan.filters()) {
@@ -292,23 +371,23 @@ record QueryRequestedScope(
                     continue;
                 }
                 for (var mapping : fact.getContent().path("valueMappings")) {
-                    // 只接受确切编码的确认名称，并核对完整名称覆盖原片段位置。
+                    // 既有方向修正只核实规划实际选中的状态定义。
                     if (Objects.equals(filter.value(), mapping.path("code").asText())) {
                         Stream.concat(Stream.of(mapping.path("meaning").asText()), QueryAliases.names(mapping))
-                                .filter(name -> name.length() >= term.value().length() && name.length() <= 120)
-                                .filter(name -> {
-                                    int at = term.phrase().indexOf(name);
-                                    return at >= 0
-                                            && at <= fieldAt
-                                            && at + name.length()
-                                                    >= start + term.value().length();
-                                })
+                                .filter(value -> value.length() <= 120 && matchesName.test(value))
                                 .max(Comparator.comparingInt(String::length))
                                 .ifPresent(names::add);
                     }
                 }
             }
         }
+        return names;
+    }
+
+    /**
+     * 只回填唯一确认的完整值，后续仍须独立核对筛选所绑定的物理字段。
+     */
+    private static RequestedTerm completedTerm(RequestedTerm term, Set<String> names) {
         if (names.size() != 1) {
             // 完整状态必须唯一，后续仍按已发布的物理字段进行独立核验。
             return term;

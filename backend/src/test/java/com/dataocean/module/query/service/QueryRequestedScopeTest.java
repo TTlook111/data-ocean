@@ -556,6 +556,46 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 已发布编号与原话吻合时，补齐被模型截断的片段。
+     */
+    @Test
+    void completesAGovernedNumberedValueWithoutMatchingLongerCodes() {
+        var line = new Field("readings", "line_name");
+        var basis = categoryBasis(line, 21L, "产线编号", "设备使用的产线编号");
+        var mapping = ((ObjectNode) basis.fact("COLUMN", 21L).getContent()).putArray("valueMappings");
+        mapping.addObject().put("code", "L12").put("meaning", "12号产线");
+        mapping.addObject().put("code", "L21").put("meaning", "21号产线");
+        var plan =
+                new Plan("READY", null, "1", "VALUES", null, null, List.of(line), List.of(new Condition(line, "L12")));
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+        var question = "2026年11月12号产线的产线净用电量合计是多少";
+        var truncated = new RequestedTerm(question, "产线", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(truncated), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+
+        // 理解与规划分别截出尾词和数字时，仍用同列唯一的发布编号恢复原值。
+        var partialPlan = new QuerySql().withTime(plan, List.of(new Condition(line, "12")), null);
+        assertThat(QueryRequestedScope.resolve(List.of(basis), partialPlan, List.of(truncated), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+        var missingFilter = new QuerySql().withTime(plan, List.of(), null);
+        var fragment = new RequestedTerm(question, "12号", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), missingFilter, List.of(fragment), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+
+        // 模型单选不能引入更长编号的子串、示例或原话没给出的值，也不能丢弃其他编号。
+        for (var other : List.of(
+                "2026年11月112号产线的净用电量", "请查产线的净用电量",
+                "查12号产线和21号产线的净用电量", "查产线的净用电量，例如12号产线")) {
+            var unresolved = new RequestedTerm(other, "产线", null, "INCLUDE");
+            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(unresolved), other, null, exact))
+                    .isNull();
+        }
+    }
+
+    /**
      * 以不同物理列构造同一种业务词的治理映射。
      */
     private Basis categoryBasis(Field field, long id, String name, String meaning) {

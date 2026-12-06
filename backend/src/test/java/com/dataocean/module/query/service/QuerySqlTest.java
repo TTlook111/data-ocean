@@ -269,6 +269,9 @@ class QuerySqlTest {
         assertThat(aggregate.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
         assertThat(aggregate.sql()).contains("BETWEEN ? AND ?").doesNotContain("GROUP BY", "`locked`");
         assertThat(aggregate.series()).isNull();
+        var current = sql.resolveTime(basis, grounded, anchor, "本月合计收了多少钱？", false);
+        assertThat(sql.compile(basis, current, true, "warehouse").parameters())
+                .containsExactly(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
         var daily = sql.resolveTime(basis, grounded, anchor, "上个月每日净实收走势", false);
         assertThat(sql.compile(basis, daily, true, "warehouse").sql()).contains("GROUP BY");
 
