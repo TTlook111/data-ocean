@@ -378,7 +378,24 @@ class QueryWorker {
         }
         Long outputRevision = frozen.outputRevision();
         var retrieval = retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
-        if (retrieval.intent() != null && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
+        var shortValue = row.supplement() == null
+                        && previous != null
+                        && previous.filters() != null
+                        && !previous.filters().isEmpty()
+                        && !asksAnotherMonth
+                        && !asksPreviousWeek
+                        && adjacentDay == null
+                ? QueryRequestedScope.shortFollowupValue(row.question())
+                : null;
+        var replacement = shortValue != null
+                        && retrieval.bases().stream()
+                                .anyMatch(basis ->
+                                        QueryRequestedScope.mentionsPreviousDimension(basis, previous, shortValue))
+                ? shortValue
+                : null;
+        if (replacement == null
+                && retrieval.intent() != null
+                && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
             var clarification = "METRIC".equals(retrieval.intent().ambiguity())
@@ -387,7 +404,9 @@ class QueryWorker {
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }
-        var terms = retrieval.intent() == null ? null : retrieval.intent().conditions();
+        var terms = replacement != null || retrieval.intent() == null
+                ? null
+                : retrieval.intent().conditions();
         var scope = planningScope(row, signature, frozen, memory, retrieval.bases());
         var bases = scope.bases();
         if (bases.isEmpty()) {
@@ -396,7 +415,7 @@ class QueryWorker {
         }
         var evidence = bases.stream().map(QueryCorpus.Basis::snippet).toList();
         updateStage(row, "GENERATING");
-        var named = QueryProductNames.resolve(bases, question);
+        var named = replacement == null ? QueryProductNames.resolve(bases, question) : null;
         if (named != null && QueryProductNames.asksStock(question) && !named.confirmed()) {
             // 已识别商品但规格不唯一时按发布依据澄清或拒绝。
             if (named.alternative() != null && !named.supplied() && row.supplement() == null) {
@@ -434,7 +453,11 @@ class QueryWorker {
         }
         QueryProtocol.Plan proposed;
         boolean followsWeek = asksPreviousWeek;
-        boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && namedPlan == null;
+        boolean generated = adjacentDay == null
+                && !followsWeek
+                && followupMonth == null
+                && replacement == null
+                && namedPlan == null;
         if (namedPlan != null) {
             // 采用正式片段确认的单日查询计划。
             proposed = namedPlan;
@@ -474,13 +497,18 @@ class QueryWorker {
             default -> throw QueryFailure.technical();
         }
         runAccess.requireRules(row, signature);
-        DateFollowup dateFollowup = null;
+        HistoricalFollowup historicalFollowup = null;
         var timeCompiler = new QuerySql();
         boolean keepsPastDates = timeCompiler.keepsBusinessDay(question);
         boolean changesConfirmedDate = followupMonth != null
                 || clarifiedHistoryDate
                 || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
-        if (previous != null && (adjacentDay != null || followsWeek || changesConfirmedDate || keepsPastDates)) {
+        if (previous != null
+                && (adjacentDay != null
+                        || followsWeek
+                        || changesConfirmedDate
+                        || keepsPastDates
+                        || replacement != null)) {
             // 在当前发起者权限下读取冻结历史轮次的实际血缘。
             var prior = recent.get(recent.size() - 1);
             var usage = runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
@@ -493,12 +521,13 @@ class QueryWorker {
                 // 用户只选了日期列，保留原追问的相邻日偏移。
                 offset = context.adjacentDay(row.question());
             }
-            dateFollowup = new DateFollowup(previous, offset, followsWeek, changesConfirmedDate, followupMonth, usage);
+            historicalFollowup = new HistoricalFollowup(
+                    previous, offset, followsWeek, changesConfirmedDate, followupMonth, replacement, usage);
         }
         QueryCandidate checked;
         try {
             // 先尝试按当前观测结构核验生成参数。
-            checked = compile(scope, proposed, dateFollowup, memory, question, row, terms, signature);
+            checked = compile(scope, proposed, historicalFollowup, memory, question, row, terms, signature);
         } catch (QueryFailure invalid) {
             // 仅明确的参数类型不合适才允许在原轮次修订。
             if (!generated || !invalid.parameterMismatch()) {
@@ -519,7 +548,7 @@ class QueryWorker {
             checked = compile(
                     scope,
                     QuerySql.normalize(revised, terms != null),
-                    dateFollowup,
+                    historicalFollowup,
                     memory,
                     question,
                     row,
@@ -543,6 +572,10 @@ class QueryWorker {
                     "基准月 " + requestedComparison.base()
                             + "，对比月 " + requestedComparison.target()
                             + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月金额为分母");
+        } else if (replacement != null) {
+            // 告知复核本轮只替换了经发布映射核实的条件，仍检查原指标、时段和基数。
+            String confirmed = question + "\n本轮只将上一轮同源筛选替换为「" + replacement + "」，月份、比较基准、指标公式及其余条件继续采用前一轮已核验口径。";
+            question = confirmed.length() <= 1210 ? confirmed : question;
         } else if (followupMonth != null) {
             // 短追问不要求重说指标或筛选，复核读取原口径和已换成的新自然月。
             question = withBusinessDate(question, followupMonth + "，沿用同源前一轮的指标和筛选，仅切换月份");
@@ -550,9 +583,9 @@ class QueryWorker {
             // 核验用户原话之后，再把实际编译出的自然周范围提供给独立复核。
             question = withBusinessDate(
                     question, plan.time().start() + " 至 " + plan.time().end() + "，按日查询");
-        } else if (dateFollowup != null
+        } else if (historicalFollowup != null
                 && plan.time() != null
-                && (!dateFollowup.changesConfirmedDate() || dateFollowup.adjacentDay() != null)) {
+                && (!historicalFollowup.changesConfirmedDate() || historicalFollowup.adjacentDay() != null)) {
             // 只有由历史执行或服务端计算的时间才能标为已确认。
             var time = plan.time();
             String range = time.start().equals(time.end()) ? time.start() : time.start() + " 至 " + time.end();
@@ -1152,7 +1185,7 @@ class QueryWorker {
     private QueryCandidate compile(
             Scope scope,
             QueryProtocol.Plan plan,
-            DateFollowup followup,
+            HistoricalFollowup followup,
             QueryProtocol.Memory memory,
             String question,
             Request row,
@@ -1187,7 +1220,7 @@ class QueryWorker {
         var day = businessDay(memory);
         var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), day);
         boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
-        boolean needsHistoricalDate = false;
+        boolean needsHistoricalInput = false;
         QueryFailure parameterFailure = null;
         QueryFailure unsupported = null;
         var gaps = new ArrayList<QueryFailure.Gap>();
@@ -1222,11 +1255,17 @@ class QueryWorker {
                 }
                 var resolved = followup == null
                         ? compiler.resolveTime(basis, basisPlan, day, question, hasHistory, requestedDay)
-                        : resolveHistoricalDate(compiler, basis, basisPlan, followup, day, question, requestedDay);
+                        : resolveHistoricalFollowup(compiler, basis, basisPlan, followup, day, question, requestedDay);
                 if (resolved == null) {
                     // 只有原对象和关联已经核实，才把历史计划缺失归到日期澄清。
-                    needsHistoricalDate |= followup != null;
-                    addExclusion(requested, basis, exclusions, "DATE_UNVERIFIABLE");
+                    needsHistoricalInput |= followup != null;
+                    addExclusion(
+                            requested,
+                            basis,
+                            exclusions,
+                            followup != null && followup.replacement() != null
+                                    ? "FILTER_UNVERIFIABLE"
+                                    : "DATE_UNVERIFIABLE");
                     continue;
                 }
                 // 语义复核、历史血缘与实际 SQL 使用同一份已合并指标条件的计划。
@@ -1299,9 +1338,14 @@ class QueryWorker {
             if (unsupported != null) {
                 throw unsupported;
             }
+            if (followup != null && followup.replacement() != null && needsHistoricalInput) {
+                // 映射缺失或重名时请用户明确要替换哪个范围。
+                waitForAnswer(row, "你想替换前一轮的哪个筛选条件？请说明维度和取值。");
+                return null;
+            }
             if (followup != null
                     && parameterFailure == null
-                    && needsHistoricalDate
+                    && needsHistoricalInput
                     && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
                 // 原表仍可核实时，单独澄清尚不能确定的日期口径。
                 waitForAnswer(row, followup.previousWeek() ? PREVIOUS_WEEK_CLARIFICATION : ADJACENT_DATE_CLARIFICATION);
@@ -1636,17 +1680,21 @@ class QueryWorker {
             long object, long generation, long configuration, Field field, String left, String right) {}
 
     /**
-     * 确定日期变更后，与原轮次的实际筛选合并成完整执行计划。
+     * 只把用户改变的时间或维度合并到上一轮实际执行的计划。
      */
-    private QueryProtocol.Plan resolveHistoricalDate(
+    private QueryProtocol.Plan resolveHistoricalFollowup(
             QuerySql compiler,
             QueryCorpus.Basis basis,
             QueryProtocol.Plan plan,
-            DateFollowup followup,
+            HistoricalFollowup followup,
             LocalDate day,
             String question,
             LocalDate requestedDay) {
         var previous = followup.previous();
+        if (followup.replacement() != null) {
+            // 只应用唯一确认的值映射，直接保留上轮完整时间计划。
+            return QueryRequestedScope.replacePreviousValue(compiler, basis, previous, followup.replacement());
+        }
         if (followup.month() != null) {
             // 已核验时间列继续承接自然月，保留同一发布及其他业务约束。
             var prior = previous.time();
@@ -1689,21 +1737,23 @@ class QueryWorker {
     }
 
     /**
-     * 本轮可沿用的历史计划及用户要求的日期移动。
+     * 本轮可沿用的历史计划及用户要求的日期或筛选变更。
      *
      * @param previous 上一轮已验证的实际计划
      * @param adjacentDay 用户要求的相邻日偏移
      * @param previousWeek 是否按上一个自然周逐日查询
      * @param changesConfirmedDate 是否明确修改日期并仍需沿用原执行范围
      * @param month 本轮明确替换的自然月
+     * @param replacement 本轮明确替换的维度取值
      * @param usage 上一轮实际使用的物理对象及筛选列
      */
-    private record DateFollowup(
+    private record HistoricalFollowup(
             QueryProtocol.Plan previous,
             Integer adjacentDay,
             boolean previousWeek,
             boolean changesConfirmedDate,
             YearMonth month,
+            String replacement,
             QueryUsage usage) {}
 
     /**

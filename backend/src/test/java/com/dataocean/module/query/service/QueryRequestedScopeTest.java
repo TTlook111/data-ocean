@@ -70,6 +70,54 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 制造数据源的已治理车间取值也能换条件，并保留班次、两个月和指标。
+     */
+    @Test
+    void replacesOnlyAGovernedDimensionOfThePreviousPlan() {
+        var workshop = new Field("production", "workshop_code");
+        var shift = new Field("production", "shift_code");
+        var volume = new Field("production", "accepted_units");
+        var serviceDate = new Field("production", "business_day");
+        var basis = categoryBasis(workshop, 28L, "车间", "工单所属车间");
+        var content = (ObjectNode) basis.fact("COLUMN", 28L).getContent();
+        var mappings = content.putArray("valueMappings");
+        mappings.addObject().put("code", "A1").put("meaning", "一车间");
+        mappings.addObject().put("code", "B2").put("meaning", "二车间");
+        var time = new TimeSelection(serviceDate, "MONTH_COMPARE", "2026-09-01", "2026-11-30", false);
+        var prior = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "合格产量",
+                "件",
+                List.of(volume),
+                List.of(new Condition(workshop, "A1"), new Condition(shift, "NIGHT")),
+                time);
+        var phrase = QueryRequestedScope.shortFollowupValue("那二车间呢？");
+
+        var replaced = QueryRequestedScope.replacePreviousValue(new QuerySql(), basis, prior, phrase);
+        assertThat(replaced)
+                .isEqualTo(new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "SUM",
+                        "合格产量",
+                        "件",
+                        List.of(volume),
+                        List.of(new Condition(workshop, "B2"), new Condition(shift, "NIGHT")),
+                        time));
+        assertThat(QueryRequestedScope.replacePreviousValue(new QuerySql(), basis, prior, "三车间"))
+                .isNull();
+
+        // 同一业务名称映射到不同编码时，不猜测用户所指的那个值。
+        mappings.addObject().put("code", "B3").put("meaning", "二车间");
+        assertThat(QueryRequestedScope.replacePreviousValue(new QuerySql(), basis, prior, phrase))
+                .isNull();
+    }
+
+    /**
      * 已确认文本月份用自然月编码取值，纠正规划附加在同列的日期范围。
      */
     @Test
