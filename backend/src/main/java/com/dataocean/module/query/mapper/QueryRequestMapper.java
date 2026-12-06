@@ -205,14 +205,28 @@ public interface QueryRequestMapper {
             """)
     boolean hasUnresolved(long user, long source, String question);
 
-    /** 改写问题或调整等值条件顺序仍不能重复派发同一已核验语句。 */
+    /**
+     * 相同执行指纹的派发阻塞依据。仅处在源端查询时限内的运行可短暂等待。
+     *
+     * @param id 占用指纹的原执行轮次
+     * @param canWait 原执行仍在正常运行窗口内
+     */
+    record EquivalentExecution(String id, boolean canWait) {}
+
+    /**
+     * 按已核验的实际 SQL 和参数寻找未结算执行，优先返回任何待核实的阻塞。
+     */
     @Select(
             """
-            SELECT EXISTS(SELECT 1 FROM qry_request WHERE user_id=#{user} AND source_id=#{source}
+            SELECT id, COALESCE(execution_state='RUNNING'
+                AND executed_at>UTC_TIMESTAMP(3)-INTERVAL #{timeoutSeconds} SECOND,FALSE) AS can_wait
+            FROM qry_request WHERE user_id=#{user} AND source_id=#{source}
                 AND execution_fingerprint=#{fingerprint} AND id<>#{id}
-                AND execution_state IN ('RUNNING','UNKNOWN'))
+                AND execution_state IN ('RUNNING','UNKNOWN')
+            ORDER BY can_wait,executed_at,id LIMIT 1
             """)
-    boolean hasUnresolvedExecution(long user, long source, byte[] fingerprint, String id);
+    EquivalentExecution unresolvedEquivalentExecution(
+            long user, long source, byte[] fingerprint, String id, int timeoutSeconds);
 
     /** 同来源近期轮次不返回其他用户的记录。 */
     @Select(
