@@ -249,7 +249,7 @@ class TimeSelection(BaseModel):
     """日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。"""
 
     field: Column
-    mode: Literal["DAY", "TREND"]
+    mode: Literal["DAY", "TREND", "RANGE"]
     start: str | None = Field(default=None, min_length=10, max_length=10)
     end: str | None = Field(default=None, min_length=10, max_length=10)
     defaulted: bool | None = None
@@ -405,6 +405,18 @@ class Intent(BaseModel):
     conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
     ambiguous: bool | None = None
+    # 区分没有选定指标与明确维度内的范围歧义。
+    ambiguity: Literal["METRIC", "SCOPE"] | None = None
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_intent_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        普通回执及历史回读保留原字段形状。
+        """
+        data = handler(self)
+        if self.ambiguity is None:
+            data.pop("ambiguity", None)
+        return data
 
 
 class ScopeEdit(BaseModel):
@@ -553,9 +565,25 @@ def restore_question_clauses(result: Intent, clauses: list[str]) -> Intent:
         ]
         if len(matches) != 1:
             # 不能唯一定位时保留澄清状态，避免猜测该条件的否定范围。
-            return result.model_copy(update={"ambiguous": True})
-        # 维度可省略，原话未出现的推测维度不能进入候选绑定。
+            return result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+        # 排名说法把时间、指标和档位连在一起时，按原话拆出实际条件。
         clause = matches[0]
+        ranking = re.fullmatch(
+            r"(?:上个月|上月|本月|这个月|当月)?(净销量|销量|净销售额|销售额|订单量)(前[一二三四五六七八九十百0-9]+)",
+            term.value or "",
+        )
+        if ranking and (term.field is None or term.field == ranking[1]):
+            term = term.model_copy(update={"field": ranking[1], "value": ranking[2]})
+        if (
+            term.value in {"不足", "库存不足"}
+            and re.search(
+                r"(?:哪些|哪几款|哪几个)(?:SKU|商品)?(?:当前|现在)?(?:可用)?库存不足",
+                clause,
+            )
+            and not re.search(r"排除|不要|不查|不看|不含|不包括|不列|剔除|不统计|之外|以外", clause)
+        ):
+            # 肯定地查找缺货状态时，“不足”是完整业务状态的一部分，不是排除动作。
+            term = term.model_copy(update={"value": "库存不足", "field": None, "mode": "INCLUDE"})
         field = term.field if term.field and term.field in clause else None
         terms.append(term.model_copy(update={"phrase": clause, "field": field}))
     return result.model_copy(update={"conditions": terms})
@@ -571,7 +599,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         return await understand_supplement(job, job.model)
     prompt = (
         "你负责在知识检索前理解用户问题。只返回 JSON 对象。"
-        "输出包含 retrievalQuery、conditions 和 ambiguous。"
+        "输出包含 retrievalQuery、conditions、ambiguous，以及存在歧义时的 ambiguity。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。能从已核验的同源历史明确解析指代时，可以补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
@@ -580,8 +608,13 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "逗号和换行属于原句，列表引导语及其否定范围一起复制。"
         "value 只复制业务取值本身，不要把品类、区域、状态等维度词或中、下等方位词附到值上。"
         "field 只可原样填写用户提到的维度名，未提到填 null。"
+        "对按某个指标排名的原话，排名档位单独填 value，原话里的指标名填 field，日期保持独立。"
         "排除用 EXCLUDE，包含用 INCLUDE。用户仅提及、举例或问某条件是否计入时不列为筛选。"
-        "筛选列表只接受明确同时生效的条件。若有或选、范围不清或否定对象不明确，ambiguous=true。"
+        "问哪些商品库存不足时，将完整的“库存不足”作为 INCLUDE，不要把“不足”拆成否定动作。"
+        "筛选列表只接受明确同时生效的条件。若有或选、范围不清或否定对象不明确，"
+        "ambiguous=true，ambiguity=SCOPE。"
+        "若只问销售或经营表现怎么样，却没选统计指标，ambiguous=true，ambiguity=METRIC。"
+        "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
         "历史内容仅用于整理检索词，不把既有筛选重写成本轮原话。"
         "描述指标统计对象必须存在的记录、指标名称及其计算规则都不是等值筛选。"
@@ -605,6 +638,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     if result.conditions is None:
         # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
         raise ModelFailure("MODEL_INVALID_RESPONSE")
+    if result.ambiguity is not None and not result.ambiguous:
+        # 类型化原因是已检测到的歧义，不受同一响应中矛盾布尔值影响。
+        result = result.model_copy(update={"ambiguous": True})
     return restore_question_clauses(result, clauses)
 
 
@@ -831,6 +867,7 @@ filters 只能提供实际用户条件的候选字段或绑定。
 有多个候选能定位同一指标和物理字段时，先提供可定位的运算和投影，Java 核对固定规则是否适用。
 首先核对商品和规格是否能从原话、已补充条件及发布依据唯一确定。
 同一商品存在多个规格且本题未指定时，先返回 CLARIFY，用自然语言问规格。
+如果本题明确要一组商品或 SKU，则按验证过的筛选条件列出多项，不要求用户先选单一规格。
 如果依据给出可选规格，就列出这些规格；不要把正文里的示例规格当成默认值，也不要要求商品编码。
 仅在用户明确沿用、使用代词或缺省同一指标的条件时，使用同源历史的已核验计划。
 追问只改变用户明确修改的条件，保留其他适用条件。新的独立问题不继承不相关的历史。
@@ -838,6 +875,7 @@ filters 只能提供实际用户条件的候选字段或绑定。
 用户要求看每天变化、走势或折线时，选 DATE 业务日期，设 time.mode 为 TREND，并用确认的聚合指标。
 用户未指定趋势区间时，省略 time.start 和 time.end，服务端默认截至查询当日的最近 7 个自然日。
 单值需要日期时，设 time.mode 为 DAY。未指定日期或问现在时省略起止，服务端使用当前业务日。
+对已指定的多日窗口求一个总额或合计时，设 time.mode 为 RANGE，按确认日期筛选但不逐日分组。
 只有实时字段的查询沿用原口径，无须添加日期。用户未给日期时不要追问日期，也不使用文档的示例日期。
 明确指定日期、范围或沿用日期时，用 YYYY-MM-DD 填 time.start 和 time.end。
 同一日期列不要在 filters 重复添加。
@@ -851,7 +889,9 @@ FIXED 使用已确认的 unit，COLUMN 由服务端核验实际参与汇总的�
 有去重语义必须用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
 在库减锁定的合计用 SUM_DIFFERENCE，fields 有序列出实际在库字段和锁定字段。
 SUM 只能接受一个 fields 元素。两个字段相减后求和必须使用 SUM_DIFFERENCE。
-需要原样业务列使用 VALUES。
+需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
+如果已发布口径提供预先确认的排名分档或库存状态字段，把相关请求绑定为这些维度上的等值条件。
+报表月份是 YYYY-MM 编码字段时通过 filters 做等值筛选，不要将文本字段填进 time。
 等值条件通过 filters 的 field 和 value 表达，包括文档明确映射的分类、业务日与规格编号。
 如果文档明确将商品名及规格对应到 SKU 编码，使用已提供的编码列和确切编码；
 自然语言中明确等义的名称和规格可与发布依据匹配，例如等量的升和毫升、可直译的商品名。
@@ -974,7 +1014,24 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     text = json.dumps(data, ensure_ascii=False)
     try:
         with tracing_context(enabled=False):
-            result, _receipt = await generate(job.model, system, text, schema)
+            if step == "plan":
+                # 首次规划格式不合规可重提议一次；两次共享原节点预算。
+                async with asyncio.timeout(job.model.timeout):
+                    try:
+                        result, _receipt = await generate(job.model, system, text, schema)
+                    except StructuredOutputError:
+                        result, _receipt = await generate(
+                            job.model,
+                            system
+                            + (
+                                "\n上一次结构不符合要求。重新读题，只输出符合 Schema 的计划对象，"
+                                "明细用 VALUES，字段不超过四个，条件必须用 field 和 value。"
+                            ),
+                            text,
+                            schema,
+                        )
+            else:
+                result, _receipt = await generate(job.model, system, text, schema)
         if isinstance(result, Plan):
             # 诊断仅使用封闭状态及结构数量，不写入用户内容、筛选值或字段名称。
             logger.info(
@@ -985,6 +1042,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                 len(result.filters),
             )
         return result
+    except TimeoutError:
+        # 到达节点总预算时无法断言提供方是否已结束，按原回执边界结算。
+        raise ModelFailure("MODEL_RESULT_UNKNOWN") from None
     except ModelFailure as failure:
         # 业务层可以区分真实模型失败，无须取得提供方正文。
         if step == "semantic" and isinstance(failure, StructuredOutputError):

@@ -227,6 +227,53 @@ class QuerySqlTest {
     }
 
     /**
+     * 整月实收使用带符号的已确认金额和自然月范围，不引入用户未提出的互斥值。
+     */
+    @Test
+    void totalsNaturalMonthWithoutInventedFilters() {
+        var amount = new Field("stock_snapshot", "on_hand");
+        var flow = new Field("stock_snapshot", "locked");
+        var date = new Field("stock_snapshot", "business_date");
+        var content = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
+                {"rule":"SUM(stock_snapshot.on_hand)",
+                 "metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"6","fixedFilters":[],"unitMode":"FIXED","unit":"元"}}
+                """);
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "8"),
+                "9",
+                1,
+                "10",
+                "净实收",
+                content,
+                List.of(new GovernanceTargetVO("1", "COLUMN", "6")));
+        var basis = basis("TABLE", amount, flow, date, fact);
+        var sql = new QuerySql();
+        var anchor = LocalDate.of(2026, 12, 6);
+        var question = "上个月实际收了多少钱？";
+        var proposal = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "净实收",
+                null,
+                List.of(amount),
+                List.of(new Condition(flow, "PAYMENT"), new Condition(flow, "REFUND")),
+                new TimeSelection(date, "TREND", "2026-10-01", "2026-10-31", false));
+        var grounded = sql.groundIndependentFilters(basis, proposal, question, anchor);
+        var resolved = sql.resolveTime(basis, grounded, anchor, question, false);
+        var aggregate = sql.compile(basis, resolved, true, "warehouse");
+        assertThat(aggregate.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+        assertThat(aggregate.sql()).contains("BETWEEN ? AND ?").doesNotContain("GROUP BY", "`locked`");
+        assertThat(aggregate.series()).isNull();
+        var daily = sql.resolveTime(basis, grounded, anchor, "上个月每日净实收走势", false);
+        assertThat(sql.compile(basis, daily, true, "warehouse").sql()).contains("GROUP BY");
+    }
+
+    /**
      * 名称推导出的商品码要有可信来源，避免把相邻规格或数据库示例当成查数条件。
      */
     @Test

@@ -264,7 +264,7 @@ class QueryModels {
             // 旧版或异常响应不能作为下一步检索输入。
             throw QueryFailure.technical();
         }
-        return new Intent(query.strip(), intent.conditions(), intent.ambiguous());
+        return new Intent(query.strip(), intent.conditions(), intent.ambiguous(), intent.ambiguity());
     }
 
     /** 上下文节点恢复只读取冻结修订及原输入的回执，无需传递模型凭据。 */
