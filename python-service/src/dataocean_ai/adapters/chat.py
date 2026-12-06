@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langsmith import tracing_context
 from openai import APIError as OpenAIAPIError
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, ValidationError
 
 from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
 from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
@@ -84,6 +84,26 @@ class StructuredOutputError(ModelFailure):
     """
     提供方已经完成返回，但无法解析为本节点要求的业务结构。
     """
+
+    def __init__(self, code: str, issues: tuple[str, ...] = ()) -> None:
+        """额外保留 Schema 字段名和错误类型，异常消息本身仍只有稳定代码。"""
+        super().__init__(code)
+        self.issues = issues
+
+
+def structured_issues(schema: type[BaseModel], error: object) -> tuple[str, ...]:
+    """只读 Schema 声明的顶层字段及校验类型，排除业务原文、未知键和原始异常。"""
+    invalid = error if isinstance(error, ValidationError) else getattr(error, "__cause__", None)
+    if not isinstance(invalid, ValidationError):
+        # JSON 未能解析时没有可信的字段位置。
+        return ()
+    issues = []
+    for entry in invalid.errors(include_input=False, include_context=False, include_url=False)[:8]:
+        # 嵌套的未知键也可能源自输入，只使用 Schema 声明的顶层属性。
+        loc, kind = entry["loc"], entry["type"]
+        if loc and loc[0] in schema.model_fields and kind.isascii() and kind.isidentifier():
+            issues.append(f"{loc[0]}:{kind}")
+    return tuple(dict.fromkeys(issues))
 
 
 class _ControlledAnthropic(ChatAnthropic):
@@ -204,7 +224,9 @@ async def generate[Answer: BaseModel](
             )
         ):
             # 业务节点可以决定是否给这次已确认回包一次纠正机会。
-            raise StructuredOutputError("MODEL_FORMAT")
+            raise StructuredOutputError(
+                "MODEL_FORMAT", structured_issues(schema, result.get("parsing_error"))
+            )
         raise ModelFailure("MODEL_FORMAT")
     return answer, call_receipt(config, [raw], started)
 

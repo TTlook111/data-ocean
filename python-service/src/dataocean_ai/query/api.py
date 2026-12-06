@@ -1019,16 +1019,22 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                 async with asyncio.timeout(job.model.timeout):
                     try:
                         result, _receipt = await generate(job.model, system, text, schema)
-                    except StructuredOutputError:
+                    except StructuredOutputError as failure:
+                        # 只用经适配器筛过的结构错误指导纠错，不重发模型的原始响应。
+                        location = "、".join(failure.issues) or "JSON 对象结构"
+                        logger.info("问数规划准备重试，格式问题=%s", location)
+                        correction = (
+                            f"上一次 JSON 未通过这些字段的类型或结构校验：{location}。"
+                            "先修正这些字段，再按当前依据完整输出一个 JSON 对象。"
+                            "binding 要用 JSON 字符串逐字复制依据中的 ID；"
+                            "明细用 VALUES，fields 只列要返回的字段，最多四项。"
+                            "filters 必须是数组，每项的 field 是 table/column 对象，"
+                            "value 必须加双引号。"
+                            "月份为 YYYY-MM 文本时只用等值条件，time 填 null。"
+                            "使用真实业务日期时，time 的 start 和 end 必须写完整 YYYY-MM-DD。\n"
+                        )
                         result, _receipt = await generate(
-                            job.model,
-                            system
-                            + (
-                                "\n上一次结构不符合要求。重新读题，只输出符合 Schema 的计划对象，"
-                                "明细用 VALUES，字段不超过四个，条件必须用 field 和 value。"
-                            ),
-                            text,
-                            schema,
+                            job.model, correction + system, text, schema
                         )
             else:
                 result, _receipt = await generate(job.model, system, text, schema)
@@ -1051,6 +1057,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             # 首次复核已收到失败结果，Java 可以再次核权并登记独立复核步骤。
             logger.warning("问数模型输出结构不符，node=%s", step)
             raise ModelFailure("MODEL_SEMANTIC_RESPONSE_INVALID") from None
+        if step == "plan" and isinstance(failure, StructuredOutputError):
+            # 有限诊断只含结构元数据，供核对重试后仍不合规的字段。
+            logger.info("问数规划重试后格式仍不符，字段=%s", "、".join(failure.issues))
         logger.warning("问数模型未完成，node=%s，类型=%s", step, failure.args[0])
         raise
 

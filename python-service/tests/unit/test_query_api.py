@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from dataocean_ai.adapters import model_receipts
-from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError
+from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError, structured_issues
 from dataocean_ai.query import api
 from dataocean_ai.query.journal import stable
 
@@ -436,11 +436,22 @@ def test_completed_invalid_plan_can_be_regenerated_once(monkeypatch):
         {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "哪些畅销商品库存不足？"}
     )
     plan = api.Plan(decision="READY", binding="1", operation="VALUES")
-    generate = AsyncMock(side_effect=[StructuredOutputError("MODEL_FORMAT"), (plan, None)])
+    with pytest.raises(ValidationError) as bad_plan:
+        # 模型把日期范围写成月份并把 ID 写成数字时，原始输入不得进入提示。
+        api.Plan.model_validate(
+            {"decision": "READY", "binding": 325123, "time": {"start": "2026-11"}}
+        )
+    issues = structured_issues(api.Plan, bad_plan.value)
+    generate = AsyncMock(side_effect=[StructuredOutputError("MODEL_FORMAT", issues), (plan, None)])
     monkeypatch.setattr(api, "generate", generate)
     assert asyncio.run(api.decide("plan", job)) == plan
     assert generate.await_count == 2
-    assert "明细用 VALUES" in generate.await_args.args[1]
+    retry_prompt = generate.await_args.args[1]
+    assert "明细用 VALUES" in retry_prompt
+    assert "binding:string_type" in retry_prompt
+    assert "time:string_too_short" in retry_prompt
+    assert "325123" not in retry_prompt
+    assert "2026-11" not in retry_prompt
 
 
 def test_semantic_scope_receives_exclusions_without_changing_legacy_shape(monkeypatch, http):
