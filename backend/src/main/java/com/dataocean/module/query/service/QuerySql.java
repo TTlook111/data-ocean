@@ -91,7 +91,7 @@ final class QuerySql {
             (?ix)
             (?<!\\d)\\d{4}[-/.]\\d{1,2}(?:[-/.]\\d{1,2})?(?!\\d)
             | (?<![\\w-])\\d{1,2}[-/]\\d{1,2}(?![\\d-])
-            | (?<![\\w-])[0-9０-９〇零一二两三四五六七八九十]{1,4}\\s*(?:年|月(?!奶)|日|号(?!仓|门店|店|库))
+            | (?<![\\w-])[0-9０-９〇零一二两三四五六七八九十]{1,4}\\s*(?:年|月(?!奶)|日)
             | 昨[天日]|前天|[前去]年|明[天日]|后天|[上下这本]周|[上下这]个星期|[上下这本](?:个)?月|[上下这本]季|本年|今年|[月年][初末]|月底|季度
             | (?:周|星期)[一二三四五六日天]
             | (?:最近|过去|近|前|后|接下来)\\s*[零一二两三四五六七八九十百\\d]+\\s*(?:天|日|周|个?月|年)
@@ -350,7 +350,7 @@ final class QuerySql {
                                 false));
             }
         } else if (plan.filters() != null
-                && !REQUESTED_DATE.matcher(question).find()
+                && !hasDateSelection(question)
                 && !(hasHistory && REFERENCED_DATE.matcher(question).find())) {
             // 没有实际日期要求时，清除猜测的筛选和单日列，趋势仍保留其分组列。
             var filters = plan.filters().stream()
@@ -668,8 +668,14 @@ final class QuerySql {
      * 区分补充新日期与仅明确要移动的历史日期列。
      */
     boolean requestsDate(String question) {
-        return REQUESTED_DATE.matcher(question).find()
-                || CURRENT_DAY.matcher(question).find();
+        return hasDateSelection(question) || CURRENT_DAY.matcher(question).find();
+    }
+
+    /**
+     * 具体日号与问数入口使用同一规则，避免模型把对象编号转成日期筛选。
+     */
+    private static boolean hasDateSelection(String question) {
+        return REQUESTED_DATE.matcher(question).find() || QueryDates.mentionsSpecificDate(question);
     }
 
     /**

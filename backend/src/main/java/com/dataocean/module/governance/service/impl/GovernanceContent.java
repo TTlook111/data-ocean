@@ -39,6 +39,11 @@ public class GovernanceContent {
     private static final Set<String> SHORT_FIELDS = Set.of("businessName", "unit", "format", "businessTimeZone");
 
     /**
+     * 单位要求由治理人员按字段用途明确声明，已有定义可保持未声明。
+     */
+    private static final Set<String> UNIT_REQUIREMENTS = Set.of("REQUIRED", "OPTIONAL");
+
+    /**
      * 共用的严格 JSON 映射器。
      */
     private final JsonCodec json;
@@ -74,6 +79,10 @@ public class GovernanceContent {
                     }
                     String value = raw.asString().strip();
                     if (!value.isBlank()) {
+                        // 仅接受治理界面声明的单位要求，防止拼写错误静默放宽约束。
+                        if ("unitRequirement".equals(key) && !UNIT_REQUIREMENTS.contains(value)) {
+                            throw invalid(key, "请选择单位要求");
+                        }
                         // 使用 Unicode 字符计数，字符边界通过接口正面反馈。
                         checkLength(key, value, SHORT_FIELDS.contains(key) ? 160 : 4000);
                         result.put(key, value);
@@ -128,9 +137,9 @@ public class GovernanceContent {
         String meaning = (content.path("meaning").asText("") + " "
                         + content.path("businessName").asText("") + " " + (comment == null ? "" : comment))
                 .toLowerCase(Locale.ROOT);
-        if (meaning.matches("(?s).*(金额|数量|单价|重量|库存量|\\bamount\\b|\\bquantity\\b).*")) {
-            // 金额及数量的定义应说明单位，也可说明所依据的单位字段。
-            require(content, "unit", "请明确金额或数量的业务单位", errors);
+        if ("REQUIRED".equals(content.path("unitRequirement").asText(""))) {
+            // 计量字段可填写固定单位，也可说明所依据的单位字段。
+            require(content, "unit", "请填写业务单位或单位来源", errors);
         }
         if (meaning.matches("(?s).*(状态|编码|\\bstatus\\b|\\benum\\b).*")
                 && !content.has("valueMappings")

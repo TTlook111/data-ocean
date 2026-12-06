@@ -23,23 +23,32 @@ final class QueryDates {
                     + "[0-9一二三四五六七八九十]{1,3}\\s*月(?!奶)|[本上这下](?:个)?月)");
 
     /**
+     * “号”可表示编号，后接名词时保留为业务对象，由当前来源解析。
+     */
+    private static final String DAY_END =
+            "(?=\\s*(?:$|[，。！？、,;；:：.!?）)]|的|当天|当日|那天|还有|" + "有多少|是多少|至|到|之前|之后|以前|以后|以来|上午|下午|晚上|早上|凌晨))";
+
+    /**
      * 只接受完整的日历日期，避开编码中的数字片段。
      */
     private static final Pattern FULL_DATE =
             Pattern.compile("(?<![A-Za-z0-9_./-])(?:([0-9]{4})([-/.])([0-9]{1,2})\\2([0-9]{1,2})"
-                    + "|([0-9]{4})\\s*年\\s*([0-9]{1,2})\\s*月\\s*([0-9]{1,2})\\s*[日号])"
+                    + "|([0-9]{4})\\s*年\\s*([0-9]{1,2})\\s*月\\s*([0-9]{1,2})\\s*(?:日|号" + DAY_END + "))"
                     + "(?![A-Za-z0-9_/-]|\\.[0-9])");
 
     /**
-     * 日号标记不包含仓库、门店或商品编号。
+     * 日号的左侧需要明确的语句边界或时间引导，避免把“对象 12 号”当成日期。
      */
-    private static final String DAY_SUFFIX = "(?:号(?!\\s*(?:仓|店|门店|库|商品|柜|车))|日)";
+    private static final String DAY_START =
+            "(?:^|(?<=[，。！？、,;；:：.!?（(])|" + "(?<=查|查询|看|统计|截至|从|至|到|在|是|按|改为|那|月|月的))\\s*";
+
+    /** 业务日期允许的日号范围。 */
+    private static final String ARABIC_DAY = "[1-9]|[12][0-9]|3[01]";
 
     /**
-     * 只有日号时如果缺少月份和对话依据，需要澄清；仓库等序号不属于日期。
+     * 只有明确日号时，缺少月份和对话依据才需要澄清。
      */
-    private static final Pattern DAY_ONLY = Pattern.compile(
-            "(?<![\\w-])(?:[1-9]|[12][0-9]|3[01]|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])" + "\\s*" + DAY_SUFFIX);
+    private static final Pattern DAY_ONLY = dayPattern(ARABIC_DAY + "|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九]");
 
     /**
      * 澄清答“这个月”后，用原日号绑定具体日期。
@@ -56,7 +65,14 @@ final class QueryDates {
     /**
      * 原问明确给出的阿拉伯数字日号。
      */
-    private static final Pattern NUMBERED_DAY = Pattern.compile("(?<![\\w-])([1-9]|[12][0-9]|3[01])\\s*" + DAY_SUFFIX);
+    private static final Pattern NUMBERED_DAY = dayPattern(ARABIC_DAY);
+
+    /**
+     * “日”具有明确的日期语义，“号”须满足两侧的时间语法。
+     */
+    private static Pattern dayPattern(String numeral) {
+        return Pattern.compile("(?<![\\w-])(" + numeral + ")\\s*日|" + DAY_START + "(" + numeral + ")\\s*号" + DAY_END);
+    }
 
     /**
      * 优先匹配较长的相对日表达，星期分支使用明确的自然周。
@@ -321,7 +337,7 @@ final class QueryDates {
                         .matcher(THIS_MONTH.matcher(question).replaceAll(""))
                         .find()
                 && dayNumber.find()) {
-            int day = Integer.parseInt(dayNumber.group(1));
+            int day = Integer.parseInt(dayNumber.group(1) == null ? dayNumber.group(2) : dayNumber.group(1));
             if (!dayNumber.find() && day <= anchor.lengthOfMonth()) {
                 // 保留提问时的年月，只替换用户给出的日号。
                 return anchor.withDayOfMonth(day);
