@@ -550,7 +550,11 @@ class QuerySqlTest {
         var column = new Column(7, 8, field.column(), "character varying", false, "", 0);
         var observation = new Observation(1, 1, 1L, 10L, null, null, null, structure, null);
         var table = new Table(new Entry(1, 1, false, observation, List.of(column)), Map.of());
-        var basis = new Basis(null, null, 0, "", Map.of(field.table(), table), Map.of(), Map.of(), Map.of(field, "线路"));
+        var content = JsonMapper.builder().build().createObjectNode().put("businessName", "配送线路");
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "7"), "9", 1, "7", "线路", content, List.of());
+        var basis = new Basis(null, null, 0, "", Map.of(field.table(), table), Map.of(),
+                Map.of("COLUMN:7", fact), Map.of(field, "配送使用的线路标识"));
         var plan = new Plan(
                 "READY",
                 null,
@@ -565,6 +569,7 @@ class QuerySqlTest {
                 .isEqualTo(
                         "SELECT t0.\"Route\"\"Key\" FROM \"delivery_2026\".\"Parcel Log\" t0 WHERE t0.\"Route\"\"Key\" = ?");
         assertThat(compiled.parameters()).containsExactly("North's route");
+        assertThat(compiled.columns()).containsExactly(new QueryColumnVO(field.column(), "配送线路"));
     }
 
     /**
