@@ -1321,3 +1321,32 @@ it('单值结果只显示完整答复，同时保留明细和出处', () => {
   expect(screen.getByRole('table')).toBeVisible();
   expect(screen.getByRole('cell', { name: '85' })).toBeVisible();
 });
+
+/** 范围文字先于图表，切换表格回看趋势时不重复播放。 */
+it('先显示区间极值，切回趋势图时保留完整绘制', () => {
+  downloadBrowser();
+  const summary =
+    '有数据的日期中，单日净用电量最低为 -1.25 kWh（2026-11-22），最高为 0 kWh（2026-11-20）。';
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('series'),
+        state: 'RESULT_DELIVERED',
+        executionState: 'SUCCEEDED',
+        result: series,
+        explanation: { revision: 1, status: 'COMPLETED', text: summary },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const result = within(screen.getByRole('article', { name: '查询结果' }));
+  const chart = result.getByRole('img', { name: '净用电量趋势图' });
+  expect(
+    result.getByText(summary).compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(chart.querySelector('canvas[data-trend-entry]')).toBeInTheDocument();
+  fireEvent.click(result.getByText('表格'));
+  expect(result.getByRole('cell', { name: '-1.25' })).toBeVisible();
+  fireEvent.click(result.getByText('趋势图'));
+  expect(result.getByRole('img').querySelector('canvas[data-trend-entry]')).not.toBeInTheDocument();
+});

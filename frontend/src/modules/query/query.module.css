@@ -438,6 +438,22 @@
     --entry-offset: 7px;
     animation: queryEntry 240ms cubic-bezier(0.2, 0.7, 0.25, 1);
   }
+
+  /* 新结果的轴与范围文字先就位，曲线及数据点沿时间轴展开一次。 */
+  .answer > [data-result-entry] .trendSeries[data-trend-entry] {
+    animation: trendReveal 440ms cubic-bezier(0.25, 0.7, 0.35, 1) both;
+  }
+}
+
+/* 裁切只作用于轨迹层，图表尺寸和坐标不随动画变化。 */
+@keyframes trendReveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    clip-path: inset(0);
+  }
 }
 
 /* 仅改变透明度和视觉偏移，保留元素在阅读区的布局尺寸。 */
@@ -511,6 +527,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+.trendSummary {
+  /* 范围结论并入主回答，数字对齐，窄桌面按正常文流断行。 */
+  margin: 2px 0 10px;
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65;
+}
+
 .trendPanel {
   /* 图表、表格共用宽度以及同一业务日期。 */
   border: 1px solid #e5eaf1;
@@ -528,6 +553,19 @@
   padding: 7px 11px;
   color: #5b6575;
   font-size: 12px;
+}
+
+.trendGraphic {
+  /* 网格和曲线共用绘图区，底层画布决定稳定高度。 */
+  position: relative;
+}
+
+.trendSeries {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .trendCanvas {
