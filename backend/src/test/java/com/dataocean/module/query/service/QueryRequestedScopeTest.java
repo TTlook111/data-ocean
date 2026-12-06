@@ -6,6 +6,7 @@ import static org.mockito.Mockito.when;
 
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
@@ -118,6 +119,68 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 入账含义后附带的记录名词命中发布映射，补充同一取值不会把原轮卡在范围核验。
+     */
+    @Test
+    void bindsGovernedValueWithRecordNounAndDeduplicatesClarification() {
+        var basis = orderStatus();
+        var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
+        content.put("businessName", "入账状态");
+        content.putArray("valueMappings").addObject().put("code", "POSTED").put("meaning", "已入账");
+        var question = "只统计已入账流水，以 10 月为基准";
+        var original = new RequestedTerm(question, "已入账流水", null, "INCLUDE");
+        var supplement = "入账状态为已入账";
+        var clarified = new RequestedTerm(supplement, "已入账", "入账状态", "INCLUDE", "SUPPLEMENT", "APPEND");
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+
+        assertThat(QueryRequestedScope.resolve(List.of(basis), PLAN, List.of(original), question, null, exact)
+                        .conditions())
+                .containsExactly(new Condition(PAY, "POSTED"));
+        assertThat(QueryRequestedScope.resolve(
+                                List.of(basis), PLAN, List.of(original, clarified), question, supplement, exact)
+                        .conditions())
+                .containsExactly(new Condition(PAY, "POSTED"));
+
+        // 原话包含额外业务限定时，不能把它简化成普通的已入账范围。
+        var different = "只统计已入账异常流水";
+        var incomplete = new RequestedTerm(different, "已入账异常流水", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), PLAN, List.of(incomplete), different, null, exact))
+                .isNull();
+    }
+
+    /**
+     * 日期由服务端独立绑定，来源简称不挤占实际已声明的业务维度。
+     */
+    @Test
+    void preservesRealFiltersButDiscardsGroundedDateAndSourceRepetitions() {
+        var day = LocalDate.of(2026, 11, 11);
+        var question = "2026-11-11 当天商城净实收是多少元";
+        var date = new RequestedTerm(question, "2026-11-11", null, "INCLUDE");
+        assertThat(QueryRequestedScope.repeatsVerifiedDay(date, day)).isTrue();
+        assertThat(QueryRequestedScope.repeatsVerifiedDay(
+                        new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), day))
+                .isFalse();
+
+        var basis = orderStatus();
+        var source = mock(Source.class);
+        when(source.name()).thenReturn("自营商城验收");
+        when(basis.source()).thenReturn(source);
+        var plan = new Plan("READY", null, "1", "SUM", "净实收", "元", List.of(PAY), List.of());
+        var term = new RequestedTerm(question, "商城", null, "INCLUDE");
+        ValueComparison exact = (catalog, field, left, right) -> left.equals(right);
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact)
+                        .conditions())
+                .isEmpty();
+
+        // 如果同一简称同时是已确认的列值，就保留它的真实筛选含义。
+        var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
+        content.putArray("valueMappings").addObject().put("code", "MALL").put("meaning", "商城");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact)
+                        .conditions())
+                .containsExactly(new Condition(PAY, "MALL"));
+    }
+
+    /**
      * 已确认文本月份用自然月编码取值，纠正规划附加在同列的日期范围。
      */
     @Test
@@ -132,6 +195,18 @@ class QueryRequestedScopeTest {
         var grounded = sql.groundIndependentFilters(basis, proposal, "上个月的明细有哪些？", LocalDate.of(2026, 12, 6));
         assertThat(grounded.time()).isNull();
         assertThat(grounded.filters()).containsExactly(new Condition(PAY, "2026-11"));
+
+        // 模型额外写入另一日期列，但原话只确定文本月份时，优先核实的月份条件。
+        var businessDate = new Field(PAY.table(), "posted_day");
+        when(basis.labels()).thenReturn(Map.of(PAY, "统计月份", businessDate, "入账日"));
+        var draft = sql.withTime(
+                PLAN, List.of(), new TimeSelection(businessDate, "DAY", "2026-11-01", "2026-11-30", false));
+        var cleaned = sql.groundIndependentFilters(basis, draft, "统计月份等于 2026-11 的明细", LocalDate.of(2026, 12, 6));
+        assertThat(cleaned.time()).isNull();
+        assertThat(cleaned.filters()).containsExactly(new Condition(PAY, "2026-11"));
+        var explicit =
+                sql.groundIndependentFilters(basis, draft, "统计月份等于 2026-11，另按入账日核对明细", LocalDate.of(2026, 12, 6));
+        assertThat(explicit.time()).isEqualTo(draft.time());
     }
 
     /**

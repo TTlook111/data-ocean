@@ -427,8 +427,10 @@ final class QuerySql {
                 var field = months.get(0);
                 filters.removeIf(filter -> filter != null && field.equals(filter.field()));
                 filters.add(new Condition(field, month.toString()));
-                if (time != null && field.equals(time.field())) {
-                    // 真实月份列是文本编码。等值筛选已落实，去掉同列的 DATE 区间草案。
+                if (time != null
+                        && (field.equals(time.field())
+                                || time.field() != null && !mentionsField(basis, question, time.field()))) {
+                    // 明细月份已绑定确认编码，未被原话指定的日期列草案不再叠上另一个时间范围。
                     time = null;
                 }
             }

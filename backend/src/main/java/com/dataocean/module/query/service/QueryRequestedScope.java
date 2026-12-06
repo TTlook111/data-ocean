@@ -39,6 +39,22 @@ record QueryRequestedScope(
      */
     private static final Set<String> PRODUCT_CATEGORY_NAMES = Set.of("商品品类", "品类名称");
 
+    /** 已确认的取值后可以带普通记录名词，后缀不作为额外筛选。 */
+    private static final Pattern RECORD_VALUE_SUFFIX = Pattern.compile("流水|记录|明细|交易|单据|事项|条目|订单");
+
+    /** 数据源主体简称只在同一已选数据源的指标前作修饰。 */
+    private static final Pattern SOURCE_SUBJECT = Pattern.compile("商城|工厂|仓库|门店|园区|数据源");
+
+    /** 实际日期已由 Java 绑定，无维度的重复日期不再作为额外业务筛选。 */
+    static boolean repeatsVerifiedDay(RequestedTerm term, LocalDate day) {
+        return term != null
+                && day != null
+                && term.field() == null
+                && term.action() == null
+                && "INCLUDE".equals(term.mode())
+                && day.toString().equals(term.value());
+    }
+
     /** 简短追问只提取一个取值，明确说出其他业务条件时继续正常规划。 */
     private static final Pattern SHORT_VALUE_FOLLOWUP =
             Pattern.compile("^\\s*(?:那(?:么)?|换成)\\s*([\\p{L}\\p{N}_ -]{1,40}?)\\s*呢[？?。\\s]*$");
@@ -205,6 +221,10 @@ record QueryRequestedScope(
                     locate(compiler, basis, plan, term, matches, comparison, FieldMatch.PRODUCT_CATEGORY_ALIAS);
                 }
             }
+            if (matches.isEmpty() && describesSelectedSource(bases, plan, term)) {
+                // 真实字段和映射优先。指标前的来源简称不再冒充额外筛选。
+                continue;
+            }
             if (matches.size() != 1) {
                 // 只能修改已绑定到唯一本轮物理字段的范围。
                 return null;
@@ -228,6 +248,24 @@ record QueryRequestedScope(
             return null;
         }
         return new QueryRequestedScope(ordered, List.copyOf(verified), Set.copyOf(governed), Set.copyOf(edited));
+    }
+
+    /**
+     * 未找到实际业务维度时，以已选源名称证明紧邻指标的主体简称。
+     */
+    private static boolean describesSelectedSource(List<Basis> bases, Plan plan, RequestedTerm term) {
+        return term.field() == null
+                && term.action() == null
+                && "INCLUDE".equals(term.mode())
+                && term.value() != null
+                && SOURCE_SUBJECT.matcher(term.value()).matches()
+                && plan.metric() != null
+                && term.phrase().contains(term.value() + plan.metric())
+                && !bases.isEmpty()
+                && bases.stream()
+                        .allMatch(basis -> basis.source() != null
+                                && basis.source().name() != null
+                                && basis.source().name().contains(term.value()));
     }
 
     /**
@@ -594,8 +632,9 @@ record QueryRequestedScope(
                     var meaning = mapping.path("meaning").asText();
                     if (sameLiteral(basis, field, term.value(), code, comparison)
                             || term.value().equals(meaning)
+                            || matchesRecordValue(term.value(), meaning)
                             || named && !meaning.isBlank() && term.value().equals(meaning + term.field())) {
-                        // 仅忽略紧随已确认值的明确维度名，例如“饮料品类”。
+                        // 描述性尾词只对已有确认映射生效，仍须唯一绑定实际列。
                         values.add(code);
                     }
                 }
@@ -641,6 +680,18 @@ record QueryRequestedScope(
                         physical(basis, field), ignored -> new MatchedField(basis, new LinkedHashMap<>()));
             }
         });
+    }
+
+    /**
+     * 允许已确认含义后直接跟随记录名词，例如「已入账流水」。额外限定仍须明确治理。
+     */
+    private static boolean matchesRecordValue(String value, String meaning) {
+        return value != null
+                && !meaning.isBlank()
+                && value.startsWith(meaning)
+                && RECORD_VALUE_SUFFIX
+                        .matcher(value.substring(meaning.length()))
+                        .matches();
     }
 
     /**
