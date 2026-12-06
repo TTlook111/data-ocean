@@ -81,6 +81,35 @@ class QueryDatesTest {
         assertThat(QueryDates.requestedMonth("SKU-2026-11 还有多少", anchor)).isNull();
     }
 
+    /**
+     * 两期结构保留用户指定的基数，重复引用的月份不会把对比重写成连续区间。
+     */
+    @Test
+    void recognizesTwoMonthsAndTheirComparisonDirection() {
+        var anchor = LocalDate.of(2026, 12, 6);
+        assertThat(QueryDates.monthComparison("2026 年 10 月和 11 月的净实收分别是多少？以 10 月为基准，11 月差了多少钱，涨跌幅是多少？", anchor))
+                .isEqualTo(new QueryMonthComparison(YearMonth.of(2026, 10), YearMonth.of(2026, 11)));
+        assertThat(QueryDates.monthComparison("10 月比 11 月少了多少钱？", anchor))
+                .isEqualTo(new QueryMonthComparison(YearMonth.of(2026, 11), YearMonth.of(2026, 10)));
+        assertThat(QueryDates.monthComparison("对比 2025年12月和2026年1月的净实收，以12月为基准。", anchor))
+                .isEqualTo(new QueryMonthComparison(YearMonth.of(2025, 12), YearMonth.of(2026, 1)));
+        assertThat(QueryDates.monthComparison("10月和11月净实收合计", anchor)).isNull();
+        assertThat(QueryDates.monthComparison("10月和11月每日净实收对比", anchor)).isNull();
+    }
+
+    /**
+     * 仅指定月份的短问由同源历史确定年份，明确新业务条件的提问仍进入常规规划。
+     */
+    @Test
+    void usesPriorBusinessYearForPureMonthFollowup() {
+        var prior = new QueryProtocol.TimeSelection(
+                new QueryProtocol.Field("cash", "posted_day"), "RANGE", "2025-10-01", "2025-10-31", false);
+        assertThat(QueryDates.followupMonth("那11月呢？", prior)).isEqualTo(YearMonth.of(2025, 11));
+        assertThat(QueryDates.followupMonth("那先只查 2026年10月，继续用刚才的口径。", prior)).isEqualTo(YearMonth.of(2026, 10));
+        assertThat(QueryDates.followupMonth("那11月的退款呢？", prior)).isNull();
+        assertThat(QueryDates.followupMonth("那11月呢？", null)).isNull();
+    }
+
     /** 自然周追问不覆盖含明确星期或其他条件的普通问法。 */
     @Test
     void recognizesPreviousWeekOnlyInPureFollowUp() {

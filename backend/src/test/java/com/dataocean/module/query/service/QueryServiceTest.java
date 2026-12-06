@@ -1275,6 +1275,59 @@ class QueryServiceTest {
     }
 
     /**
+     * 省略指标的切月追问不进入通用范围澄清，沿用原片段、原字段和非日期筛选。
+     */
+    @Test
+    void onlyMonthFollowupKeepsTheExecutedScope() throws SQLException {
+        ready();
+        var bases = rerankPhysicalTables("biz_b", 21, false, false);
+        var dated = historicalDeliveryDates(bases);
+        var field = dated.filters().get(0).field();
+        var conditions = List.of(dated.filters().get(1));
+        var old = new Plan(
+                "READY",
+                null,
+                "6",
+                "VALUES",
+                null,
+                null,
+                List.of(label),
+                conditions,
+                new TimeSelection(field, "RANGE", "2026-10-01", "2026-10-31", false));
+        historicalExecution(bases.get(0), old);
+        when(row.question()).thenReturn("那11月呢？");
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenReturn("DENY");
+
+        worker.work();
+
+        var expected = new Plan(
+                "READY",
+                null,
+                "6",
+                "VALUES",
+                null,
+                null,
+                List.of(label),
+                conditions,
+                new TimeSelection(field, "RANGE", "2026-11-01", "2026-11-30", false));
+        var snippet = bases.get(0).snippet();
+        verify(models)
+                .check(
+                        any(),
+                        eq("semantic"),
+                        anyLong(),
+                        anyInt(),
+                        anyString(),
+                        eq(List.of(snippet)),
+                        anyList(),
+                        eq(expected),
+                        any());
+        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
+        verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
+    }
+
+    /**
      * 原物理表缺失时，沿用原日期和明确修改日期都停止派发。
      */
     @ParameterizedTest

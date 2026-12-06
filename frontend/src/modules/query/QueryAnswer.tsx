@@ -135,6 +135,8 @@ export function QueryAnswer({
   }
   const metricAnswer = formatMetricAnswer(result);
   const trend = trendFromResult(result);
+  // 两期对比与趋势同样先给结论，再展示已核验的基础数据。
+  const leadingExplanation = trend || result.columns[0]?.name === 'comparison_month';
   const explanation = row.explanation?.status === 'COMPLETED' ? row.explanation.text?.trim() : null;
   const thinking = explaining(row);
   const explanationStatus = row.explanation?.status;
@@ -245,9 +247,13 @@ export function QueryAnswer({
         ) : (
           <>
             {/* 日序列的已交付结论先于图表，普通明细沿用原有说明位置。 */}
-            {trend && explanation && <p className={styles.trendSummary}>{explanation}</p>}
+            {leadingExplanation && explanation && (
+              <p className={styles.trendSummary}>{explanation}</p>
+            )}
             {trend ? <TrendPanel trend={trend} /> : table}
-            {!trend && explanation && <p className={styles.explanation}>{explanation}</p>}
+            {!leadingExplanation && explanation && (
+              <p className={styles.explanation}>{explanation}</p>
+            )}
           </>
         )}
         {/* 已交付结果的说明等待使用行内动效，停止入口留在原处。 */}
