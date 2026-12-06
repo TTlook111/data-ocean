@@ -15,9 +15,14 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 
+import java.math.BigDecimal;
+import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -95,9 +100,17 @@ public class QueryExplanations {
         String state = "UNAVAILABLE";
         try {
             var data = json.read(delivered.result(), QueryDataVO.class);
-            if (data != null && data.getRows() != null && generationBlock(delivered, data, 1) == null) {
-                // 只有符合领取条件的首次说明才进入等待队列。
-                state = "QUEUED";
+            if (data != null && data.getRows() != null) {
+                // 已交付的完整日序列与其范围说明一起写入，界面首次读取即可显示。
+                var summary = rangeSummary(data);
+                if (summary != null) {
+                    revisions.addCompleted(delivered.id(), summary);
+                    return;
+                }
+                if (generationBlock(delivered, data, 1) == null) {
+                    // 其他结果沿用说明模型的调度条件。
+                    state = "QUEUED";
+                }
             }
         } catch (JacksonException invalid) {
             // 说明无法使用旧格式快照时，保留已捕获结果的交付。
@@ -306,6 +319,14 @@ public class QueryExplanations {
             }
             try {
                 var data = requireResult(query);
+                var summary = rangeSummary(data);
+                if (summary != null) {
+                    // 切换版本前已排队的日序列也按同一已授权结果生成。
+                    if (revisions.claim(job.requestId(), job.revision(), null) == 1) {
+                        revisions.finish(job.requestId(), job.revision(), "COMPLETED", summary, null);
+                    }
+                    return null;
+                }
                 if (generationBlock(query, data, job.revision()) != null) {
                     // 领取时补验旧队列以及提交后变化的资格。
                     finishWithoutModel(job, "UNAVAILABLE");
@@ -370,6 +391,87 @@ public class QueryExplanations {
                 "query.view",
                 "query.ask");
     }
+
+    /**
+     * 只对完整的已核验日序列计算极值；缺测不补零，数值比较保留数据库精度。
+     */
+    private String rangeSummary(QueryDataVO data) {
+        var columns = data.getColumns();
+        var series = data.getSeries();
+        if (series == null
+                || series.getStart() == null
+                || series.getEnd() == null
+                || data.isTruncated()
+                || columns == null
+                || columns.size() != 2
+                || columns.get(0) == null
+                || columns.get(1) == null
+                || !"date".equals(columns.get(0).getName())
+                || !"value".equals(columns.get(1).getName())) {
+            // 聚合单值、通用明细及截断快照没有可靠的逐日极值口径。
+            return null;
+        }
+        try {
+            var start = LocalDate.parse(series.getStart());
+            var end = LocalDate.parse(series.getEnd());
+            if (!start.isBefore(end)) {
+                // 单日仍沿用原有单日说明。
+                return null;
+            }
+            var dated = new ArrayList<DatedValue>();
+            var seen = new HashSet<LocalDate>();
+            for (var row : data.getRows()) {
+                // 必须是窗口内唯一的业务日期；空值只影响缺测提示。
+                if (row == null || row.size() != 2 || row.get(0) == null) {
+                    return null;
+                }
+                var day = LocalDate.parse(row.get(0));
+                if (day.isBefore(start) || day.isAfter(end) || !seen.add(day)) {
+                    return null;
+                }
+                var value = row.get(1);
+                if (value != null) {
+                    // 数值比较精确，文本继续使用快照的原始值和小数位数。
+                    dated.add(new DatedValue(day, value, new BigDecimal(value)));
+                }
+            }
+            if (dated.isEmpty()) {
+                // 无记录时仍使用现行的空结果说明。
+                return null;
+            }
+            var byAmount = Comparator.comparing(DatedValue::amount);
+            var low = dated.stream().min(byAmount).orElseThrow();
+            var high = dated.stream().max(byAmount).orElseThrow();
+            var coverage = dated.size() < ChronoUnit.DAYS.between(start, end) + 1 ? "有数据的日期中，" : "";
+            var prefix = coverage + "单日" + columns.get(1).getLabel();
+            var lowest = formatExtreme(low, dated, data.getUnit());
+            var summary = low.amount().compareTo(high.amount()) == 0
+                    ? prefix + "最低和最高均为 " + lowest + "。"
+                    : prefix + "最低为 " + lowest + "，最高为 " + formatExtreme(high, dated, data.getUnit()) + "。";
+            return summary.length() <= MAX_TEXT_LENGTH ? summary : null;
+        } catch (DateTimeException | NumberFormatException invalid) {
+            // 老快照的非标准日期或数值不产生精确区间结论。
+            return null;
+        }
+    }
+
+    /**
+     * 并列极值按日期展示，日期较多时保留最早三日及并列总数。
+     */
+    private String formatExtreme(DatedValue extreme, List<DatedValue> dated, String unit) {
+        var days = dated.stream()
+                .filter(value -> value.amount().compareTo(extreme.amount()) == 0)
+                .map(DatedValue::day)
+                .sorted()
+                .map(LocalDate::toString)
+                .toList();
+        var compact = String.join("、", days.subList(0, Math.min(days.size(), 3)));
+        var dates = days.size() > 3 ? compact + " 等 " + days.size() + " 天" : compact;
+        return displayValue(extreme.display(), unit) + "（" + dates + "）";
+    }
+
+    /** 已核验快照中的日期、原显示值及其精确比较值。 */
+    private record DatedValue(LocalDate day, String display, BigDecimal amount) {}
 
     /**
      * 向模型提供自身能完整放入正文的候选，原行号继续指向查数快照。
