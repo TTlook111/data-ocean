@@ -295,6 +295,40 @@ class QuerySqlTest {
     }
 
     /**
+     * 只有指定发布中的唯一指标可以补全字段，原有字段不参与补全。
+     */
+    @Test
+    void leavesIncompletePlansUnchangedWhenMetricEvidenceIsUncertain() {
+        var order = new Field("orders", "amount");
+        var basis = orderBasis("TABLE");
+        var selected = mock(Binding.class);
+        when(selected.id()).thenReturn(6L);
+        var other = mock(Binding.class);
+        when(other.id()).thenReturn(7L);
+        var first = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "80"), "81", 1, "10", "订单金额",
+                JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.amount)"),
+                List.of(new GovernanceTargetVO("1", "COLUMN", "13")));
+        var duplicate = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "90"), "91", 1, "10", "订单金额",
+                JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.gross_amount)"),
+                List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
+        var ambiguous = new Basis(null, selected, 0, "", basis.tables(), basis.fields(),
+                Map.of("METRIC:80", first, "METRIC:90", duplicate), basis.labels());
+        var exact = new Basis(null, other, 0, "", basis.tables(), basis.fields(),
+                Map.of("METRIC:80", first), basis.labels());
+        var sql = new QuerySql();
+        var omitted = new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(), List.of());
+        var differentOperation = new Plan("READY", null, "7", "COUNT_DISTINCT", "订单金额", null, List.of(), List.of());
+        var supplied = new Plan("READY", null, "7", "SUM", "订单金额", null, List.of(order), List.of());
+
+        assertThat(sql.completeMetricFields(omitted, List.of(ambiguous, exact))).isSameAs(omitted);
+        assertThat(sql.completeMetricFields(omitted, List.of(exact))).isSameAs(omitted);
+        assertThat(sql.completeMetricFields(differentOperation, List.of(exact))).isSameAs(differentOperation);
+        assertThat(sql.completeMetricFields(supplied, List.of(exact))).isSameAs(supplied);
+    }
+
+    /**
      * 业务别名须来自字段治理，知识里的例子不能肯定还没核实的参数。
      */
     @Test
