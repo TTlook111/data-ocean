@@ -249,7 +249,7 @@ class TimeSelection(BaseModel):
     """日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。"""
 
     field: Column
-    mode: Literal["DAY", "TREND", "RANGE"]
+    mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
     start: str | None = Field(default=None, min_length=10, max_length=10)
     end: str | None = Field(default=None, min_length=10, max_length=10)
     defaulted: bool | None = None
@@ -615,6 +615,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "ambiguous=true，ambiguity=SCOPE。"
         "若只问销售或经营表现怎么样，却没选统计指标，ambiguous=true，ambiguity=METRIC。"
         "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
+        "明确两个统计月份和同一指标的比较，月份与基准由时间逻辑处理，不属于业务范围歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
         "历史内容仅用于整理检索词，不把既有筛选重写成本轮原话。"
         "描述指标统计对象必须存在的记录、指标名称及其计算规则都不是等值筛选。"
@@ -876,6 +877,8 @@ filters 只能提供实际用户条件的候选字段或绑定。
 用户未指定趋势区间时，省略 time.start 和 time.end，服务端默认截至查询当日的最近 7 个自然日。
 单值需要日期时，设 time.mode 为 DAY。未指定日期或问现在时省略起止，服务端使用当前业务日。
 对已指定的多日窗口求一个总额或合计时，设 time.mode 为 RANGE，按确认日期筛选但不逐日分组。
+明确比较两个自然月时，选择同一个确认指标和同一业务日期字段。MONTH_COMPARE 由服务端落实：
+start 是基准月月初，end 是对比月月末，同一指标分别按月汇总，随后才计算差额和百分比。
 只有实时字段的查询沿用原口径，无须添加日期。用户未给日期时不要追问日期，也不使用文档的示例日期。
 明确指定日期、范围或沿用日期时，用 YYYY-MM-DD 填 time.start 和 time.end。
 同一日期列不要在 filters 重复添加。
@@ -915,6 +918,9 @@ CHECK_PROMPTS = {
 ALLOW、DENY 或 INSUFFICIENT。对照已发布内容核对日期、范围、指标、去重键、条件与所需关系。
 存在 selection 时，从当前问题复核每条真实原话、包含或排除方向、绑定值和遗漏的用户条件。
 再检查已选计划如何落实条件，以及 excluded 中的事实和理由是否足以排除对应发布。
+MONTH_COMPARE 以 start 所在月为基准、end 所在月为对比。两月分别汇总同一指标。
+差额和涨跌幅由系统计算。
+不能把明确要求分别比较的两个月用普通 RANGE 合计代替。
 结合候选证据中的物理列、已确认口径、实际对象和绑定日期核对理由，不能只凭理由码认定选路正确。
 固定值冲突还要核对 comparison 指向的用户条件和数据库等值事实。
 结合 source、through 和 action 核对补充按原话顺序追加、替换或撤销，核对最终仍然生效的条件。
