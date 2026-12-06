@@ -461,10 +461,6 @@ APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE �
 整列撤销仅填原样 field，不填 value 或 mode。字段在片段未出现时，field 留空。
 同一 value 或 field 在同段出现多次时，额外提供 occurrence，含义为该词第几次出现，从 1 数起。
 只有日期、趋势或指标变化时，edits 返回 []。不引入历史过滤、发布默认值或假设的字段。
-像「成功支付件数减去退款退回件数」是统计公式；月份和基准是时间口径。两者都不增加筛选，也不导致范围歧义。
-若片段 1 说「品类只包含灯具」，后续片段解释月份、计算公式和比较基准，只填写这一项编辑：
-{"retrievalQuery":"灯具品类月净销量对比","ambiguous":false,"edits":[
-{"segment":1,"action":"REPLACE","field":"品类","value":"灯具","mode":"INCLUDE"}]}
 在 segments 依次为「改成只统计未支付」「撤销支付状态限制」「再改成只统计未支付」
 「最后排除已退款」时，完整的 JSON 例如：
 {"retrievalQuery":"只统计未支付并排除已退款","ambiguous":false,"edits":[
