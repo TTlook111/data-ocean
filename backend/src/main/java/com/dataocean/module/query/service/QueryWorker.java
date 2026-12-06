@@ -1168,6 +1168,7 @@ class QueryWorker {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
             plan = compiler.withHistoricalMetric(plan, followup.previous());
         }
+        plan = compiler.completeMetricFields(plan, scope.bases());
         var candidates = matchingBases(scope, plan);
         var day = businessDay(memory);
         var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), day);
