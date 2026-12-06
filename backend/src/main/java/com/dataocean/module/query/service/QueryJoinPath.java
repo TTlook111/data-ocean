@@ -329,7 +329,7 @@ final class QueryJoinPath {
             return null;
         }
         String first = time == null ? dates.get(0).value() : time.start();
-        String last = time != null && "TREND".equals(time.mode()) ? time.end() : first;
+        String last = time != null && !"DAY".equals(time.mode()) ? time.end() : first;
         return first == null || last == null ? null : new RelationDates(field, first, last);
     }
 

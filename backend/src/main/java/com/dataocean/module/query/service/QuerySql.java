@@ -111,6 +111,12 @@ final class QuerySql {
      */
     private static final Pattern CURRENT_DAY = Pattern.compile("今天|今日|当天|本日|现在|当前|实时");
 
+    /** 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。 */
+    private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
+
+    /** 用户需要明确累计结果时，纠正规划误选的趋势展示。 */
+    private static final Pattern WINDOW_TOTAL = Pattern.compile("合计|累计|总共|一共|总额|实际收了多少|净实收");
+
     /**
      * 业务治理标注的商品标识列，需要核对输入的编码出处。
      */
@@ -188,6 +194,26 @@ final class QuerySql {
         }
         var businessDay = businessDate(basis, plan);
         plan = dateInputs(basis, plan, question, hasHistory, requestedDay);
+        var month = requestedDay == null ? QueryDates.requestedMonth(question, today) : null;
+        if (businessDay != null && month != null) {
+            // 自然月由用户指代和请求时刻确定；业务日期列来自指标确认修订。
+            var filters = plan.filters().stream()
+                    .filter(filter -> !businessDay.equals(filter.field()))
+                    .toList();
+            // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
+            boolean total = WINDOW_TOTAL.matcher(question).find()
+                    || plan.time() != null && "RANGE".equals(plan.time().mode());
+            var mode = total && !DAILY_BREAKDOWN.matcher(question).find() ? "RANGE" : "TREND";
+            return withTime(
+                    plan,
+                    filters,
+                    new TimeSelection(
+                            businessDay,
+                            mode,
+                            month.atDay(1).toString(),
+                            month.atEndOfMonth().toString(),
+                            false));
+        }
         var time = plan.time();
         if (requestedDay != null) {
             // 绑定用户原话中唯一的日历日期，模型只提供候选结构。
@@ -355,6 +381,62 @@ final class QuerySql {
             }
         }
         return mentioned.equals(Set.of(filter.value()));
+    }
+
+    /**
+     * 新问题只保留能溯源到原话或同版确认映射的模型筛选。
+     * 用户显式条件和指标固定筛选随后分别由各自的现有入口合并。
+     */
+    Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today) {
+        if (plan.filters() == null || plan.fields() == null) {
+            // 无效形状仍交由原编译校验拒绝。
+            return plan;
+        }
+        var filters = new ArrayList<>(plan.filters().stream()
+                .filter(filter -> filter == null
+                        || filter.field() == null
+                        || filter.value() == null
+                        || QueryCorpus.isDateField(basis, filter.field())
+                        || requestedFilter(basis, filter, question)
+                        || mentionsMappedValue(basis, filter, question))
+                .toList());
+        var month = QueryDates.requestedMonth(question, today);
+        var time = plan.time();
+        if (month != null && "VALUES".equals(plan.operation())) {
+            // 只在本次明细投影的对象里寻找唯一确认的 YYYY-MM 月份维度。
+            var tables = plan.fields().stream()
+                    .filter(Objects::nonNull)
+                    .map(Field::table)
+                    .distinct()
+                    .toList();
+            var months = basis.labels().keySet().stream()
+                    .filter(field -> tables.contains(field.table()) && isConfirmedMonth(basis, field))
+                    .toList();
+            if (months.size() == 1) {
+                var field = months.get(0);
+                filters.removeIf(filter -> filter != null && field.equals(filter.field()));
+                filters.add(new Condition(field, month.toString()));
+                if (time != null && field.equals(time.field())) {
+                    // 真实月份列是文本编码。等值筛选已落实，去掉同列的 DATE 区间草案。
+                    time = null;
+                }
+            }
+        }
+        return withTime(plan, filters, time);
+    }
+
+    /**
+     * 月份维度必须明确声明文本编码，不能把任意相似字符串列当成日期范围。
+     */
+    private boolean isConfirmedMonth(Basis basis, Field field) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        if (column == null || !column.nativeType().matches("(?i)(?:var)?char(?:\\(\\d+\\))?")) {
+            return false;
+        }
+        var fact = basis.fact("COLUMN", column.columnId());
+        return fact != null
+                && fact.getContent().path("businessName").asText().contains("月份")
+                && fact.getContent().path("meaning").asText().contains("YYYY-MM");
     }
 
     /**
@@ -891,11 +973,14 @@ final class QuerySql {
     private TimeSelection resolvePeriod(Basis basis, Plan plan, TimeSelection selected, LocalDate today) {
         if (selected.field() == null
                 || !QueryCorpus.isDateField(basis, selected.field())
-                || !("DAY".equals(selected.mode()) || "TREND".equals(selected.mode()))) {
+                || !("DAY".equals(selected.mode())
+                        || "TREND".equals(selected.mode())
+                        || "RANGE".equals(selected.mode()))) {
             throw QueryFailure.knowledge();
         }
         boolean trend = "TREND".equals(selected.mode());
-        if (trend && !ARITY.containsKey(plan.operation())) {
+        boolean range = "RANGE".equals(selected.mode());
+        if ((trend || range) && !ARITY.containsKey(plan.operation())) {
             throw QueryFailure.knowledge();
         }
         LocalDate start = selected.start() == null ? null : parseDay(selected.start());
@@ -916,6 +1001,11 @@ final class QuerySql {
         if (trend) {
             end = end == null ? today : end;
             start = start == null ? end.minusDays(6) : start;
+        } else if (range) {
+            // 合计窗口必须提供两个确定边界，不继承趋势默认近七日。
+            if (start == null || end == null) {
+                throw QueryFailure.knowledge();
+            }
         } else {
             start = start != null ? start : end != null ? end : today;
             end = end == null ? start : end;
@@ -1080,12 +1170,13 @@ final class QuerySql {
         var parameters = new ArrayList<Object>();
         var scope = new ArrayList<String>();
         if (time != null) {
-            predicates.add(date + (trend ? " BETWEEN ? AND ?" : " = ?"));
+            boolean windowed = trend || "RANGE".equals(time.mode());
+            predicates.add(date + (windowed ? " BETWEEN ? AND ?" : " = ?"));
             parameters.add(parseDay(time.start()));
-            if (trend) {
+            if (windowed) {
                 parameters.add(parseDay(time.end()));
             }
-            var window = trend ? time.start() + " 至 " + time.end() : time.start();
+            var window = windowed ? time.start() + " 至 " + time.end() : time.start();
             scope.add(Boolean.TRUE.equals(time.defaulted()) ? (trend ? "默认最近 7 天 " : "默认当前业务日 ") + window : window);
         }
         for (var filter : filters) {

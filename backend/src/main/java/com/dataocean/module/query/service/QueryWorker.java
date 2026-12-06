@@ -369,9 +369,12 @@ class QueryWorker {
         Long outputRevision = frozen.outputRevision();
         var retrieval = retrieveBasis(row, signature, question, frozen, run, memory);
         if (retrieval.intent() != null && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
-            // 用户范围不完整时保留原轮次，由用户补充后再规划。
+            // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
-            waitForAnswer(row, "你想包含或排除哪些业务范围？");
+            var clarification = "METRIC".equals(retrieval.intent().ambiguity())
+                    ? metricClarification(retrieval.bases())
+                    : "你想包含或排除哪些业务范围？";
+            waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }
         var terms = retrieval.intent() == null ? null : retrieval.intent().conditions();
@@ -407,6 +410,11 @@ class QueryWorker {
         long generation = frozen.generationRevision();
         Long usedRepair = null;
         String planningQuestion = requestedDay == null ? question : withBusinessDate(question, requestedDay.toString());
+        var month = QueryDates.requestedMonth(question, businessDay(memory));
+        if (month != null) {
+            // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
+            planningQuestion += "\n已核对的统计月份：" + month + "。";
+        }
         QueryProtocol.Plan proposed;
         boolean followsWeek = asksPreviousWeek;
         boolean generated = adjacentDay == null && !followsWeek && namedPlan == null;
@@ -741,7 +749,8 @@ class QueryWorker {
                             original.conditions().stream()
                                     .map(term -> term.from("QUESTION"))
                                     .toList(),
-                            original.ambiguous());
+                            original.ambiguous(),
+                            original.ambiguity());
         }
         runAccess.requireRules(row, signature);
         var amendment = models.understandSupplement(run, revision, MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
@@ -758,7 +767,23 @@ class QueryWorker {
             // 补充的条件仅以用户实际补充为依据。
             amendment.conditions().forEach(term -> terms.add(term.from("SUPPLEMENT")));
         }
-        return new QueryProtocol.Intent(amendment.retrievalQuery(), terms, amendment.ambiguous());
+        return new QueryProtocol.Intent(
+                amendment.retrievalQuery(), terms, amendment.ambiguous(), amendment.ambiguity());
+    }
+
+    /**
+     * 指标待确定时，只列出当前用户已获准的召回片段提供的确认指标。
+     */
+    private String metricClarification(List<QueryCorpus.Basis> bases) {
+        var options = bases.stream()
+                .flatMap(basis -> basis.facts().values().stream())
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
+                .map(fact -> fact.getLabel())
+                .filter(label -> label != null && !label.isBlank() && label.length() <= 32)
+                .distinct()
+                .limit(3)
+                .toList();
+        return options.isEmpty() ? "你想看哪个指标？" : "你想看哪个指标？可查看" + String.join("、", options) + "。";
     }
 
     /**
@@ -1142,21 +1167,24 @@ class QueryWorker {
                         continue;
                     }
                 }
+                var basisPlan = requested != null && !hasHistory
+                        ? compiler.groundIndependentFilters(basis, plan, question, day)
+                        : plan;
                 if (followup == null) {
                     // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
-                    var dated = compiler.dateInputs(basis, plan, question, hasHistory, requestedDay);
+                    var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, requestedDay);
                     var inputs = requested == null ? compiler.independentBindingFilters(basis, dated, question) : dated;
                     if (QueryCandidate.sameInputs(basis, basis, inputs)) {
                         // 后备发布从同一输入独立解析自己确认的默认日期和固定规则。
                         anchors.add(new PlanAnchor(basis, inputs));
                     }
                 }
-                if (excluded(compiler, requested, basis, plan, exclusions, comparison)) {
+                if (excluded(compiler, requested, basis, basisPlan, exclusions, comparison)) {
                     continue;
                 }
                 var resolved = followup == null
-                        ? compiler.resolveTime(basis, plan, day, question, hasHistory, requestedDay)
-                        : resolveHistoricalDate(compiler, basis, plan, followup, day, question, requestedDay);
+                        ? compiler.resolveTime(basis, basisPlan, day, question, hasHistory, requestedDay)
+                        : resolveHistoricalDate(compiler, basis, basisPlan, followup, day, question, requestedDay);
                 if (resolved == null) {
                     // 只有原对象和关联已经核实，才把历史计划缺失归到日期澄清。
                     needsHistoricalDate |= followup != null;

@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import java.time.DateTimeException;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.temporal.TemporalAdjusters;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -44,6 +45,13 @@ final class QueryDates {
     private static final Pattern THIS_MONTH = Pattern.compile("(?:这(?:个)?月|本月)");
 
     /**
+     * 同时识别相对月和无年份的月份，避免从多个月份里只挑出可直接绑定的一个。
+     */
+    private static final Pattern MONTH = Pattern.compile("上上(?:个)?月|上(?:个)?月|[本这下前](?:个)?月"
+            + "|(?<![A-Za-z0-9_./-])([0-9]{4})(?:年\\s*([0-9]{1,2})\\s*月|[-/]([0-9]{1,2})(?![0-9/-]))"
+            + "|[0-9一二三四五六七八九十]{1,3}\\s*月(?!奶)");
+
+    /**
      * 原问明确给出的阿拉伯数字日号。
      */
     private static final Pattern NUMBERED_DAY = Pattern.compile("(?<![\\w-])([1-9]|[12][0-9]|3[01])\\s*" + DAY_SUFFIX);
@@ -80,6 +88,38 @@ final class QueryDates {
     /** 原请求接受日所在自然周之前的周一，周日由调用者按七日计算。 */
     static LocalDate previousMonday(LocalDate anchor) {
         return anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1);
+    }
+
+    /**
+     * 只解析用户明确指定的一个自然月，日级及多期比较仍按各自口径处理。
+     */
+    static YearMonth requestedMonth(String question, LocalDate anchor) {
+        if (question == null
+                || FULL_DATE.matcher(question).find()
+                || DAY_ONLY.matcher(question).find()
+                || PERIOD.matcher(question).find()
+                || NON_POINT_DATE.matcher(question).find()) {
+            // 多个统计范围及具体日不能压成整月。
+            return null;
+        }
+        var match = MONTH.matcher(question);
+        if (!match.find()) {
+            return null;
+        }
+        String reference = match.group();
+        String year = match.group(1);
+        String month = match.group(2) != null ? match.group(2) : match.group(3);
+        if (match.find() || year == null && !("上个月".equals(reference) || "上月".equals(reference))) {
+            // 未限定年份的其他月份仍由原日期流程处理。
+            return null;
+        }
+        try {
+            return year == null
+                    ? YearMonth.from(anchor).minusMonths(1)
+                    : YearMonth.of(Integer.parseInt(year), Integer.parseInt(month));
+        } catch (DateTimeException invalid) {
+            throw QueryFailure.invalidParameter();
+        }
     }
 
     /**
