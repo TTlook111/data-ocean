@@ -126,11 +126,12 @@ class QueryCrossSourceIT {
         var compiled = runtime.jdbc().compile(basis, scoped);
         var permits = new AtomicInteger();
         var captured = new AtomicReference<QueryDataVO>();
-        runtime.jdbc().execute(runtime.source(), "energy-trend", compiled, session -> permits.incrementAndGet(), sample -> {
-            // 以实际源端返回值作为验收依据。
-            captured.set(sample);
-            return true;
-        });
+        runtime.jdbc()
+                .execute(runtime.source(), "energy-trend", compiled, session -> permits.incrementAndGet(), sample -> {
+                    // 以实际源端返回值作为验收依据。
+                    captured.set(sample);
+                    return true;
+                });
         var data = captured.get();
         assertThat(permits).hasValue(1);
         assertThat(data.getSeries().getStart()).isEqualTo("2026-11-16");
@@ -167,10 +168,10 @@ class QueryCrossSourceIT {
                                 runtime.jdbc().compile(basis, mixed),
                                 session -> permits.incrementAndGet(),
                                 sample -> {
-            // 以实际源端返回值作为验收依据。
-            captured.set(sample);
-            return true;
-        }))
+                                    // 以实际源端返回值作为验收依据。
+                                    captured.set(sample);
+                                    return true;
+                                }))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
     }
@@ -222,11 +223,12 @@ class QueryCrossSourceIT {
         var compiled = runtime.jdbc().compile(basis, plan);
         var permits = new AtomicInteger();
         var captured = new AtomicReference<QueryDataVO>();
-        runtime.jdbc().execute(runtime.source(), "delivery-count", compiled, session -> permits.incrementAndGet(), sample -> {
-            // 以实际源端返回值作为验收依据。
-            captured.set(sample);
-            return true;
-        });
+        runtime.jdbc()
+                .execute(runtime.source(), "delivery-count", compiled, session -> permits.incrementAndGet(), sample -> {
+                    // 以实际源端返回值作为验收依据。
+                    captured.set(sample);
+                    return true;
+                });
         var actual = captured.get();
         assertThat(new BigDecimal(actual.getRows().get(0).get(0))).isEqualByComparingTo("1");
         assertThat(actual.getUnit()).isEqualTo("件");

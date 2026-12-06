@@ -155,7 +155,14 @@ public class KnowledgeDocuments {
      * 创建草稿使用同源固定引用和稳定命令。
      */
     public MutationVO create(long source, String command, KnowledgeDocumentDraftDTO input) {
-        return commands.execute("knowledge.edit", command, target(source, null), input, null, false, false,
+        return commands.execute(
+                "knowledge.edit",
+                command,
+                target(source, null),
+                input,
+                null,
+                false,
+                false,
                 () -> createDraft(source, command, input));
     }
 
@@ -181,7 +188,14 @@ public class KnowledgeDocuments {
      */
     public MutationVO draft(long source, long id, String command, KnowledgeDocumentUpdateDTO input) {
         int expected = input.getExpectedVersion();
-        return commands.execute("knowledge.edit", command, target(source, id), input, expected, false, false,
+        return commands.execute(
+                "knowledge.edit",
+                command,
+                target(source, id),
+                input,
+                expected,
+                false,
+                false,
                 () -> saveDraft(source, id, command, input));
     }
 

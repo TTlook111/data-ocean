@@ -13,7 +13,11 @@ import java.util.List;
  * @param candidates 按本轮顺序可回看的候选题
  */
 public record KnowledgeTestSuggestionVO(
-        String id, String documentId, String documentRevisionId, String state, String failureCode,
+        String id,
+        String documentId,
+        String documentRevisionId,
+        String state,
+        String failureCode,
         List<Candidate> candidates) {
 
     /**
@@ -26,6 +30,11 @@ public record KnowledgeTestSuggestionVO(
      * @param sectionTitles 引用的确认章节标题
      * @param testId 明确采纳后保存的题目编号
      */
-    public record Candidate(String question, String coverage, String mode, String validationHint,
-            List<String> sectionTitles, String testId) {}
+    public record Candidate(
+            String question,
+            String coverage,
+            String mode,
+            String validationHint,
+            List<String> sectionTitles,
+            String testId) {}
 }

@@ -124,10 +124,10 @@ class QueryJdbcTest {
         var captured = new AtomicReference<QueryDataVO>();
 
         assertThatThrownBy(() -> query.execute(source, "x", plan(false), permit, data -> {
-            // 本次测试完整收下原结果。
-            captured.set(data);
-            return true;
-        }))
+                    // 本次测试完整收下原结果。
+                    captured.set(data);
+                    return true;
+                }))
                 .isInstanceOf(SQLException.class);
         assertThat(captured.get().getRows()).containsExactly(List.of("4"));
         assertThat(query.isInFlight("x")).isFalse();
@@ -225,10 +225,10 @@ class QueryJdbcTest {
             // 零值保留为空范围的真实计数，非空范围采用确认通过的实际单位。
             var captured = new AtomicReference<QueryDataVO>();
             query.execute(source, "x", plan(true), permit, data -> {
-            // 本次测试完整收下原结果。
-            captured.set(data);
-            return true;
-        });
+                // 本次测试完整收下原结果。
+                captured.set(data);
+                return true;
+            });
             var data = captured.get();
             assertThat(data.getRows()).containsExactly(List.of(value));
             assertThat(data.getUnit()).isEqualTo(unit == null ? "" : unit);
@@ -236,7 +236,7 @@ class QueryJdbcTest {
             // 混用、空白及参与行缺少单位都不能交付金额。
             assertThatThrownBy(() -> query.execute(source, "x", plan(true), permit, captured -> {
                         // 故障路径无可捕获的结果。
-                    return true;
+                        return true;
                     }))
                     .isInstanceOf(QueryFailure.class)
                     .hasMessage("KNOWLEDGE_INSUFFICIENT");
