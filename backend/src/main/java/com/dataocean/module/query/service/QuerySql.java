@@ -1062,8 +1062,8 @@ final class QuerySql {
                     + metric.getContent().path("usage").asText();
             columns.add(new QueryColumnVO("value", metric.getLabel()));
         } else {
-            // 明细由确切的已确认字段集合决定，禁止星号和模型别名。
-            plan.fields().forEach(f -> columns.add(new QueryColumnVO(f.column(), f.column())));
+            // 明细保留实际列标识，展示名取同版确认的字段治理。
+            plan.fields().forEach(field -> columns.add(detailColumn(basis, field)));
         }
 
         var time = plan.time();
@@ -1281,6 +1281,24 @@ final class QuerySql {
                 || !basis.tables().containsKey(field.table())) {
             throw QueryFailure.knowledge();
         }
+    }
+
+    /**
+     * 明细表头与可读说明共用已确认的短业务名称。
+     */
+    private QueryColumnVO detailColumn(Basis basis, Field field) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
+        if (fact == null) {
+            // 缺少治理名称时保留目录中的实际列名。
+            return new QueryColumnVO(field.column(), field.column());
+        }
+        String name = fact.getContent().path("businessName").asText("").strip();
+        if (name.isBlank()) {
+            // 发布索引中的字段标签仍来自同版确认依据。
+            name = Objects.toString(fact.getLabel(), "").strip();
+        }
+        return new QueryColumnVO(field.column(), name.isBlank() ? field.column() : name);
     }
 
     /** 运算结构只来自服务端允许的语法。 */
