@@ -967,7 +967,7 @@ class QueryServiceTest {
     void asksOnlyForMissingScopeOnStandalonePreviousWeek() throws SQLException {
         ready();
         when(row.question()).thenReturn("上周？");
-        String prompt = "上周你想查什么指标？请补充商品或范围。";
+        String prompt = "上周你想查什么指标？请说明要统计的范围。";
         when(requests.waitForAnswer(id, 2, prompt)).thenReturn(1);
 
         worker.work();
@@ -1169,6 +1169,8 @@ class QueryServiceTest {
     @ValueSource(strings = {"KNOWLEDGE_INSUFFICIENT", "OUT_OF_SCOPE"})
     void selectsCompleteEvidenceEvenWhenRerankPlacesAnUnusableFragmentFirst(String state) throws SQLException {
         ready();
+        // 候选计划中的等值条件必须与本轮原话一致。
+        when(row.question()).thenReturn("只看已妥投线路");
         var hits = rerankCandidates();
         var complete = corpus.basis(SOURCE, hits.get(0));
         var incomplete = corpus.basis(SOURCE, hits.get(1));

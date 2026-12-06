@@ -418,7 +418,12 @@ public class QueryCorpus {
                             .toList(),
                     rules.getUnitMode(),
                     rules.getUnit(),
-                    "COLUMN".equals(rules.getUnitMode()) ? fields.get(rules.getUnitFieldId()) : null);
+                    "COLUMN".equals(rules.getUnitMode()) ? fields.get(rules.getUnitFieldId()) : null,
+                    rules.getRequiredFilterFieldIds() == null
+                            ? List.of()
+                            : rules.getRequiredFilterFieldIds().stream()
+                                    .map(fields::get)
+                                    .toList());
         }
 
         /** 页面仅展示正式依据身份，不外发完整正文或索引字段。 */

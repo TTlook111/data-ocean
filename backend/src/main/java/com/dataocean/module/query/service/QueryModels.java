@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
@@ -488,7 +489,10 @@ class QueryModels {
             Class<T> type) {
         var step = run.key(kind);
         boolean lookup = lookupIssuedStep(run, step);
-        var ruleText = rules.stream().map(OutputRuleVO::getContent).toList();
+        var ruleText = rules.stream()
+                .map(OutputRuleVO::getContent)
+                .filter(content -> OutputRuleSupport.protectedColumn(content) == null)
+                .toList();
         var reference = new QueryModelInputDTO<>(
                 models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection);
         if (lookup) {

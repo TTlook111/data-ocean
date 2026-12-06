@@ -89,6 +89,7 @@ const columnGroups: FieldGroup[] = [
     title: '字段定义',
     fields: [
       { key: 'businessName', label: '业务名称', short: true },
+      { key: 'queryAliases', label: '字段别名（换行或分号分隔）' },
       { key: 'meaning', label: '业务含义' },
     ],
   },
@@ -660,6 +661,14 @@ export function GovernanceEditor({
                             </Form.Item>
                             <Form.Item name={[mapping.name, 'meaning']}>
                               <Input aria-label={'编码含义 ' + (index + 1)} placeholder="含义" />
+                            </Form.Item>
+                            {/* 同一编码的别名与编码含义分别保存。 */}
+                            <Form.Item name={[mapping.name, 'queryAliases']}>
+                              <Input
+                                aria-label={'取值别名 ' + (index + 1) + '，用分号分隔'}
+                                placeholder="取值别名（分号分隔）"
+                                maxLength={400}
+                              />
                             </Form.Item>
                             {base.actions.canEdit && (
                               <Button

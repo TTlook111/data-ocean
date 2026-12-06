@@ -83,6 +83,7 @@ public class QueryEvidenceSnippetDTO {
      * @param unitMode 固定单位、同列值核验或无单位
      * @param unit 固定的单位或币种
      * @param unitField 币种或单位来自源列时需核验的字段
+     * @param requiredFilters 用户需明确单一等值条件的已发布字段
      */
     public record ConfirmedMetricRules(
             String dateMode,
@@ -90,5 +91,6 @@ public class QueryEvidenceSnippetDTO {
             List<Condition> fixedFilters,
             String unitMode,
             String unit,
-            Field unitField) {}
+            Field unitField,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Field> requiredFilters) {}
 }

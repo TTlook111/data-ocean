@@ -235,8 +235,8 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
             // 同名指标须能定位回本次题单选中的确切修订。
             throw QueryFailure.knowledge();
         }
-        // 商品范围从人工审核的绑定参数或指标固定条件取得，沿用正式问数的单品要求。
-        sql.checkProductCodes(
+        // 题单范围来自人工审核的绑定参数及同版确认的指标条件。
+        sql.checkFilterEvidence(
                 basis,
                 sql.applyMetricFilters(basis, plan),
                 "",

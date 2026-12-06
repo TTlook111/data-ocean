@@ -27,7 +27,7 @@ DISCOVERY_PROMPT = (
     "METRIC 的 metricRules 是待人工确认的可执行口径。dateMode 为 NONE 或 BUSINESS_DAY，"
     "BUSINESS_DAY 的 dateFieldId 必须是资料指明的实际 DATE 字段 ID。"
     "fixedFilters 是文档必需的单值等值条件数组，每项含 fieldId 和原库字符串 value，"
-    "例如仅当资料明确说明时才把已支付对应为实际 PAID 取值。明确没有固定条件才填空数组。"
+    "仅在资料给出业务含义和源库编码的确切对应时才填写该编码。明确没有固定条件才填空数组。"
     "unitMode 为 NONE、FIXED 或 COLUMN。FIXED 时 unit 填明确固定的计量单位或币种；"
     "COLUMN 时 unitFieldId 填币种或计量单位的实际文本列 ID，代表不允许不同列值直接相加。"
     "这三类规则的字段都要纳入 fields。未能从证据确定的模式、条件和字段留 null，"

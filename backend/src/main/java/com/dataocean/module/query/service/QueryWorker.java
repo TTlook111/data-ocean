@@ -6,6 +6,7 @@ import com.dataocean.infrastructure.CredentialProtection;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
+import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
@@ -338,7 +339,10 @@ class QueryWorker {
      */
     private PreparedPlan preparePlan(Request row, String signature, String question, List<OutputRuleVO> rules) {
         models.requireWorker();
-        var frozen = prepare(row, signature, rules.isEmpty());
+        // 稳定字段规则由编译后的实际投影执行，无需模型猜测平台字段编号。
+        boolean onlyFieldRules =
+                rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
+        var frozen = prepare(row, signature, onlyFieldRules);
         var run = new QueryModels.Run(row.id(), row.runVersion(), row.clarificationCommand() != null);
         var history = history(row, signature, frozen, run);
         var memory = history.memory();
@@ -373,7 +377,7 @@ class QueryWorker {
         if ((adjacentDay != null || asksPreviousWeek) && previous == null) {
             // 纯追问没有上文时先向本人求证，不从别的对话或文档示例猜测。
             updateStage(row, "GENERATING");
-            waitForAnswer(row, asksPreviousWeek ? "上周你想查什么指标？请补充商品或范围。" : "你想查什么数据？请补充商品或范围，以及要查询的日期。");
+            waitForAnswer(row, asksPreviousWeek ? "上周你想查什么指标？请说明要统计的范围。" : "你想查什么数据？请说明统计对象和时间范围。");
             return null;
         }
         Long outputRevision = frozen.outputRevision();
@@ -415,27 +419,6 @@ class QueryWorker {
         }
         var evidence = bases.stream().map(QueryCorpus.Basis::snippet).toList();
         updateStage(row, "GENERATING");
-        var named = replacement == null ? QueryProductNames.resolve(bases, question) : null;
-        if (named != null && QueryProductNames.asksStock(question) && !named.confirmed()) {
-            // 已识别商品但规格不唯一时按发布依据澄清或拒绝。
-            if (named.alternative() != null && !named.supplied() && row.supplement() == null) {
-                // 只问仍有歧义的规格，保留用户已经说出的日期。
-                waitForAnswer(row, "你想查 " + named.size() + " 还是 " + named.alternative() + " 的" + named.name() + "？");
-                return null;
-            }
-            if (named.simpleStock() && named.supplied()) {
-                // 发布依据仅确认了另一款规格，拒绝把它当成本题商品。
-                throw QueryFailure.knowledge();
-            }
-        }
-        QueryProtocol.Plan namedPlan = null;
-        if (named != null
-                && named.confirmed()
-                && named.simpleStock()
-                && (requestedDay != null || !QueryDates.mentionsSpecificDate(question))) {
-            // 该问法只有已核验的商品、规格及单日范围，不让示例中的其他条件进入计划。
-            namedPlan = new QuerySql().namedStock(named, requestedDay);
-        }
         long generation = frozen.generationRevision();
         Long usedRepair = null;
         String planningQuestion = requestedDay == null ? question : withBusinessDate(question, requestedDay.toString());
@@ -453,15 +436,8 @@ class QueryWorker {
         }
         QueryProtocol.Plan proposed;
         boolean followsWeek = asksPreviousWeek;
-        boolean generated = adjacentDay == null
-                && !followsWeek
-                && followupMonth == null
-                && replacement == null
-                && namedPlan == null;
-        if (namedPlan != null) {
-            // 采用正式片段确认的单日查询计划。
-            proposed = namedPlan;
-        } else if (generated) {
+        boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
+        if (generated) {
             // 当前问题仍由正常规划节点识别意图和业务参数。
             verifyEarlier(row, signature, memory);
             proposed = QuerySql.normalize(
@@ -479,7 +455,7 @@ class QueryWorker {
                                     terms),
                     terms != null);
         } else {
-            // 沿用上一轮的商品和口径，在编译每份候选时计算该片段支持的日期。
+            // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
         }
         switch (proposed.decision()) {
@@ -562,6 +538,7 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
+        var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
         if (requestedComparison != null) {
             // 复核应覆盖实际两期的归属，而非只接受一个跨度合计。
             if (!requestedComparison.equals(QueryMonthComparison.from(plan.time()))) {
@@ -571,7 +548,7 @@ class QueryWorker {
                     question,
                     "基准月 " + requestedComparison.base()
                             + "，对比月 " + requestedComparison.target()
-                            + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月金额为分母");
+                            + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月的值为分母");
         } else if (replacement != null) {
             // 告知复核本轮只替换了经发布映射核实的条件，仍检查原指标、时段和基数。
             String confirmed = question + "\n本轮只将上一轮同源筛选替换为「" + replacement + "」，月份、比较基准、指标公式及其余条件继续采用前一轮已核验口径。";
@@ -593,15 +570,12 @@ class QueryWorker {
         } else if (requestedDay != null) {
             // 复核使用独立解析的用户日期，错填的草案值不会成为确认提示。
             question = withBusinessDate(question, requestedDay.toString());
-        }
-        if (namedPlan != null) {
-            // 用户原话和发布依据的商品映射一起提交独立语义与输出核对。
-            String confirmed = question + "\n发布依据已确认商品为 " + named.size() + " " + named.name() + "，商品编码 " + named.code()
-                    + "。本题查询该规格的可售库存数量。";
-            if (confirmed.length() <= 1210) {
-                // 附加发布事实仍需满足独立复核请求的长度限制。
-                question = confirmed;
-            }
+        } else if (month != null && (plan.time() != null
+                && month.atDay(1).toString().equals(plan.time().start())
+                && month.atEndOfMonth().toString().equals(plan.time().end())
+                || confirmedMonthFilter != null && plan.filters().contains(confirmedMonthFilter))) {
+            // 复核沿用服务端已绑定的自然月，不从示例日期重新解释相对月份。
+            question = withBusinessDate(question, month.atDay(1) + " 至 " + month.atEndOfMonth());
         }
         output.checkProjection(rules, basis, compiled.projection());
         output.checkDisclosure(rules, basis.binding().title(), compiled.scope());
@@ -726,10 +700,6 @@ class QueryWorker {
             contextIds.add(recent.get(recent.size() - 1).requestId());
         }
         var parameterBases = new ArrayList<QueryCorpus.Basis>();
-        if (namedPlan != null) {
-            // 商品名称规格映射可能来自另一片实际命中。
-            parameterBases.add(named.basis());
-        }
         if (checked.parameterUse().published()) {
             // 编译时以正式片段核验了实际使用的参数。
             parameterBases.add(basis);
@@ -1285,8 +1255,9 @@ class QueryWorker {
                     addExclusion(requested, basis, exclusions, "HISTORICAL_SCOPE_MISMATCH", resolved, compiled);
                     continue;
                 }
-                var parameterUse = compiler.checkProductCodes(
-                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions());
+                var parameterUse = compiler.checkFilterEvidence(
+                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions(),
+                        QueryDates.requestedMonth(question, day));
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())) {
@@ -1484,8 +1455,9 @@ class QueryWorker {
                     addExclusion(requested, basis, exclusions, missing, resolved, other);
                     continue;
                 }
-                var parameterUse = compiler.checkProductCodes(
-                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions());
+                var parameterUse = compiler.checkFilterEvidence(
+                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions(),
+                        QueryDates.requestedMonth(question, day));
                 alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())
