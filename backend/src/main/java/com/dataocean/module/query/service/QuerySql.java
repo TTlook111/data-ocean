@@ -1,5 +1,6 @@
 package com.dataocean.module.query.service;
 
+import com.dataocean.common.Ids;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.MetricFormula;
@@ -155,6 +156,76 @@ final class QuerySql {
                     plan.time());
         }
         return plan;
+    }
+
+    /**
+     * 模型遗漏聚合字段时，只根据已选发布中唯一的同名指标恢复原公式列。
+     */
+    Plan completeMetricFields(Plan plan, List<Basis> bases) {
+        if (plan == null
+                || !"READY".equals(plan.decision())
+                || plan.operation() == null
+                || !ARITY.containsKey(plan.operation())
+                || plan.fields() != null && !plan.fields().isEmpty()
+                || plan.metric() == null
+                || plan.metric().isBlank()) {
+            // 明细、非执行提议及模型明确给出的字段继续由原规则处理。
+            return plan;
+        }
+        var selected = bases.stream()
+                .filter(basis -> basis.binding() != null && Ids.text(basis.binding().id()).equals(plan.binding()))
+                .toList();
+        var metrics = selected.stream()
+                .flatMap(basis -> basis.facts().values().stream())
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()) && plan.metric().equals(fact.getLabel()))
+                .toList();
+        if (metrics.isEmpty() || metrics.stream().map(GovernanceFactVO::getRevisionId).distinct().count() != 1) {
+            // 同一指标修订可见于多个片段，多个不同修订则不能凭排序选择。
+            return plan;
+        }
+        var metric = metrics.get(0);
+        var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
+        if (formula == null || !plan.operation().equals(formula.operation())) {
+            // 补字段前必须确认模型运算与发布公式一致。
+            return plan;
+        }
+        var inputs = selected.stream()
+                .filter(basis -> basis.facts().values().stream()
+                        .anyMatch(fact -> metric.getRevisionId().equals(fact.getRevisionId())))
+                .map(basis -> confirmedMetricFields(basis, metric, formula))
+                .filter(fields -> !fields.isEmpty())
+                .distinct()
+                .toList();
+        if (inputs.size() != 1) {
+            // 只有唯一有完整来源依据的有序字段集合才能进入后续核验。
+            return plan;
+        }
+        return new Plan(
+                plan.decision(), plan.clarification(), plan.binding(), plan.operation(), plan.metric(),
+                plan.unit(), inputs.get(0), plan.filters(), plan.time());
+    }
+
+    /**
+     * 从指标引用的确切目录列解析公式顺序，兼顾带模式的表列名。
+     */
+    static List<Field> confirmedMetricFields(Basis basis, GovernanceFactVO metric, MetricFormula formula) {
+        var fields = new ArrayList<Field>();
+        for (var reference : formula.fields()) {
+            // 只在公式实际确认的依赖中查列，不能以同名或片段外的字段替代。
+            var matches = metric.getDependencies().stream()
+                    .filter(dependency -> "COLUMN".equals(dependency.getKind()))
+                    .map(dependency -> basis.fields().get(dependency.getTargetId()))
+                    .filter(field -> field != null && basis.labels().containsKey(field))
+                    .filter(field -> matchesFieldReference(basis, field, reference))
+                    .distinct()
+                    .toList();
+            if (matches.size() != 1) {
+                // 缺少列或同时命中多个物理列时，当前片段不能证明公式输入。
+                return List.of();
+            }
+            fields.add(matches.get(0));
+        }
+        return List.copyOf(fields);
     }
 
     /** 仅为已确认需要业务日期的指标补默认值，显式筛选沿用原条件。 */
@@ -1219,25 +1290,29 @@ final class QuerySql {
         }
         for (int i = 0; i < plan.fields().size(); i++) {
             // 以确切目录中的模式和物理列核对当前运算位置。
-            var field = plan.fields().get(i);
-            var reference = formula.fields().get(i);
-            var logical = field.table() + "." + field.column();
-            if (reference.equalsIgnoreCase(logical)) {
-                // 逻辑表名已由当前候选唯一确定，无须再补模式。
-                continue;
-            }
-            var table = basis.tables().get(field.table());
-            if (table == null) {
-                // 不能通过片段外的模式或同名表匹配公式。
-                return false;
-            }
-            var schema = table.entry().observation().structure().object().schema();
-            if (schema == null || !reference.equalsIgnoreCase(schema + "." + logical)) {
-                // 有模式限定时只接受目录中的实际模式。
+            if (!matchesFieldReference(basis, plan.fields().get(i), formula.fields().get(i))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * 列必须属于同版候选表，带模式时只接受已采集的实际模式。
+     */
+    private static boolean matchesFieldReference(Basis basis, Field field, String reference) {
+        var table = basis.tables().get(field.table());
+        if (table == null) {
+            // 片段外的表不能为公式提供字段。
+            return false;
+        }
+        var logical = field.table() + "." + field.column();
+        if (reference.equalsIgnoreCase(logical)) {
+            // 已有确切逻辑表名的引用不要求补写模式。
+            return true;
+        }
+        var schema = table.entry().observation().structure().object().schema();
+        return schema != null && reference.equalsIgnoreCase(schema + "." + logical);
     }
 
     /**
