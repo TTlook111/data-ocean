@@ -55,6 +55,7 @@ import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
 import com.dataocean.module.query.mapper.QueryConversationMapper.Conversation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
+import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
@@ -763,6 +764,50 @@ class QueryServiceTest {
         verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
         verify(explanations, never()).initial(any());
+    }
+
+    /**
+     * 等价 SQL 已正常运行时等待，之后允许原轮次重新竞争许可。
+     */
+    @Test
+    void defersWhileEquivalentExecutionIsRunningAndResumesSameRequest() throws SQLException {
+        ready();
+        when(requests.unresolvedEquivalentExecution(eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
+                .thenReturn(new EquivalentExecution("already-running", true), null);
+
+        worker.work();
+
+        verify(requests).deferReceipt(id, 2);
+        verify(requests, never()).permit(any());
+        verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any(), any());
+
+        // 原执行结算后，模拟原请求以新的租约代次被再次领取。
+        when(row.runVersion()).thenReturn(3);
+        when(requests.claim(id, 3)).thenReturn(1);
+        when(requests.freeze(eq(id), eq(3), anyString())).thenReturn(1);
+        when(requests.stage(eq(id), eq(3), anyString())).thenReturn(1);
+        when(requests.permit(any())).thenReturn(1);
+        worker.work();
+
+        verify(requests).permit(argThat(permit -> id.equals(permit.id()) && permit.run() == 3));
+    }
+
+    /**
+     * 等价执行结果仍待核实时保留防重，并标明实际中断点。
+     */
+    @Test
+    void keepsUnresolvedEquivalentExecutionBlockedWithSpecificDiagnostic() throws SQLException {
+        ready();
+        when(requests.unresolvedEquivalentExecution(eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
+                .thenReturn(new EquivalentExecution("unresolved-execution", false));
+
+        worker.work();
+
+        verify(requests, never()).deferReceipt(anyString(), anyInt());
+        verify(requests, never()).permit(any());
+        verify(requests).stopAtPhase(
+                eq(id), eq(2), eq("TECHNICAL_FAILURE"), eq("NOT_SUBMITTED"),
+                eq("QUERY_EQUIVALENT_EXECUTION_UNRESOLVED"), anyString(), isNull(), eq("EXECUTING"));
     }
 
     /**
