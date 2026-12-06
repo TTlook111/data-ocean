@@ -16,7 +16,6 @@ import com.dataocean.module.knowledge.service.KnowledgeReferences;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
-import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
@@ -184,32 +183,10 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
                 || !List.of("SUM", "SUM_DIFFERENCE").contains(formula.operation())) {
             throw QueryFailure.knowledge();
         }
-        var fields = new ArrayList<Field>();
-        for (var reference : formula.fields()) {
-            // 必须在该指标已确认的字段依赖中唯一定位，支持模式限定。
-            var matches = metric.getDependencies().stream()
-                    .filter(dep -> "COLUMN".equals(dep.getKind()))
-                    .map(dep -> basis.fields().get(dep.getTargetId()))
-                    .filter(Objects::nonNull)
-                    .filter(field -> {
-                        var table = basis.tables().get(field.table());
-                        if (table == null) {
-                            // 只有字段引用而未确认所属表时，不能作为公式输入。
-                            return false;
-                        }
-                        var schema =
-                                table.entry().observation().structure().object().schema();
-                        var physical = field.table() + "." + field.column();
-                        return MetricFormula.references(
-                                reference, schema == null || schema.isBlank() ? physical : schema + "." + physical);
-                    })
-                    .distinct()
-                    .toList();
-            if (matches.size() != 1) {
-                // 同名或缺失的物理列都不能替代被审核的公式输入。
-                throw QueryFailure.knowledge();
-            }
-            fields.add(matches.get(0));
+        var fields = QuerySql.confirmedMetricFields(basis, metric, formula);
+        if (fields.isEmpty()) {
+            // 校验候选和正式问数采用同一份物理字段核对。
+            throw QueryFailure.knowledge();
         }
         var day = basis.fields().get(rules.getDateFieldId());
         var filters = new ArrayList<Condition>();
