@@ -129,8 +129,7 @@ class QueryRunAccess {
     private void verifyPinned(Request row, long binding, Long configuration) {
         asActor(row, () -> {
             // 连接修订和发布资格均以同一可信发起人检查。
-            if (configuration != null
-                    && !configuration.equals(catalog.lockConnectionRevisionForRead(row.sourceId()))) {
+            if (configuration != null && !configuration.equals(catalog.lockConnectionRevisionForRead(row.sourceId()))) {
                 // 已经冻结的执行只能使用原来的实际连接修订。
                 throw QueryFailure.technical();
             }

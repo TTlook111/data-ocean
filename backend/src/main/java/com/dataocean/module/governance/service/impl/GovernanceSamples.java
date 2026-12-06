@@ -112,10 +112,13 @@ public class GovernanceSamples {
             // 样本交付资格和终态回执在同一个事务内确认。
             return Boolean.TRUE.equals(transactions.execute(status -> {
                 // 新的规则或来源不能继承旧规则下已读的数据。
-                var current = tasks.sampleContext(request, runVersion, expected.field().name());
+                var current = tasks.sampleContext(
+                        request, runVersion, expected.field().name());
                 return current.field().equals(expected.field())
                         && current.restrictProcurement() == expected.restrictProcurement()
-                        && current.source().configurationId().equals(expected.source().configurationId())
+                        && current.source()
+                                .configurationId()
+                                .equals(expected.source().configurationId())
                         && attempts.finish(request, round, "SUCCEEDED", returnedRows) == 1;
             }));
         } catch (BizIllegalException denied) {

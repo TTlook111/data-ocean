@@ -91,7 +91,7 @@ final class QuerySql {
             (?ix)
             (?<!\\d)\\d{4}[-/.]\\d{1,2}(?:[-/.]\\d{1,2})?(?!\\d)
             | (?<![\\w-])\\d{1,2}[-/]\\d{1,2}(?![\\d-])
-            | (?<![\\w-])[0-9０-９〇零一二两三四五六七八九十]{1,4}\\s*(?:年|月(?!奶)|日|号(?!仓|门店|店|库))
+            | (?<![\\w-])[0-9０-９〇零一二两三四五六七八九十]{1,4}\\s*(?:年|月(?!奶)|日)
             | 昨[天日]|前天|[前去]年|明[天日]|后天|[上下这本]周|[上下这]个星期|[上下这本](?:个)?月|[上下这本]季|本年|今年|[月年][初末]|月底|季度
             | (?:周|星期)[一二三四五六日天]
             | (?:最近|过去|近|前|后|接下来)\\s*[零一二两三四五六七八九十百\\d]+\\s*(?:天|日|周|个?月|年)
@@ -173,13 +173,20 @@ final class QuerySql {
             return plan;
         }
         var selected = bases.stream()
-                .filter(basis -> basis.binding() != null && Ids.text(basis.binding().id()).equals(plan.binding()))
+                .filter(basis -> basis.binding() != null
+                        && Ids.text(basis.binding().id()).equals(plan.binding()))
                 .toList();
         var metrics = selected.stream()
                 .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()) && plan.metric().equals(fact.getLabel()))
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind())
+                        && plan.metric().equals(fact.getLabel()))
                 .toList();
-        if (metrics.isEmpty() || metrics.stream().map(GovernanceFactVO::getRevisionId).distinct().count() != 1) {
+        if (metrics.isEmpty()
+                || metrics.stream()
+                                .map(GovernanceFactVO::getRevisionId)
+                                .distinct()
+                                .count()
+                        != 1) {
             // 同一指标修订可见于多个片段，多个不同修订则不能凭排序选择。
             return plan;
         }
@@ -201,8 +208,15 @@ final class QuerySql {
             return plan;
         }
         return new Plan(
-                plan.decision(), plan.clarification(), plan.binding(), plan.operation(), plan.metric(),
-                plan.unit(), inputs.get(0), plan.filters(), plan.time());
+                plan.decision(),
+                plan.clarification(),
+                plan.binding(),
+                plan.operation(),
+                plan.metric(),
+                plan.unit(),
+                inputs.get(0),
+                plan.filters(),
+                plan.time());
     }
 
     /**
@@ -336,7 +350,7 @@ final class QuerySql {
                                 false));
             }
         } else if (plan.filters() != null
-                && !REQUESTED_DATE.matcher(question).find()
+                && !hasDateSelection(question)
                 && !(hasHistory && REFERENCED_DATE.matcher(question).find())) {
             // 没有实际日期要求时，清除猜测的筛选和单日列，趋势仍保留其分组列。
             var filters = plan.filters().stream()
@@ -450,8 +464,8 @@ final class QuerySql {
         var mentioned = new LinkedHashSet<String>();
         for (var value : fact.getContent().path("valueMappings")) {
             if (Stream.concat(Stream.of(value.path("meaning").asText()), QueryAliases.names(value))
-                    .anyMatch(name -> (namesField || !QueryAliases.numericLiteral(name))
-                            && mentionsText(question, name))) {
+                    .anyMatch(name ->
+                            (namesField || !QueryAliases.numericLiteral(name)) && mentionsText(question, name))) {
                 // 同时出现多个不同业务值时保留歧义。
                 mentioned.add(value.path("code").asText());
             }
@@ -483,8 +497,9 @@ final class QuerySql {
             var field = monthFilter.field();
             filters.removeIf(filter -> filter != null && field.equals(filter.field()));
             filters.add(monthFilter);
-            if (time != null && (field.equals(time.field())
-                    || time.field() != null && !mentionsField(basis, question, time.field()))) {
+            if (time != null
+                    && (field.equals(time.field())
+                            || time.field() != null && !mentionsField(basis, question, time.field()))) {
                 time = null;
             }
         }
@@ -499,7 +514,11 @@ final class QuerySql {
             // 日期聚合依照指标的业务日期规则执行。
             return null;
         }
-        var tables = plan.fields().stream().filter(Objects::nonNull).map(Field::table).distinct().toList();
+        var tables = plan.fields().stream()
+                .filter(Objects::nonNull)
+                .map(Field::table)
+                .distinct()
+                .toList();
         var months = basis.labels().keySet().stream()
                 .filter(field -> tables.contains(field.table()) && isConfirmedMonth(basis, field))
                 .toList();
@@ -649,8 +668,14 @@ final class QuerySql {
      * 区分补充新日期与仅明确要移动的历史日期列。
      */
     boolean requestsDate(String question) {
-        return REQUESTED_DATE.matcher(question).find()
-                || CURRENT_DAY.matcher(question).find();
+        return hasDateSelection(question) || CURRENT_DAY.matcher(question).find();
+    }
+
+    /**
+     * 具体日号与问数入口使用同一规则，避免模型把对象编号转成日期筛选。
+     */
+    private static boolean hasDateSelection(String question) {
+        return REQUESTED_DATE.matcher(question).find() || QueryDates.mentionsSpecificDate(question);
     }
 
     /**
@@ -937,8 +962,12 @@ final class QuerySql {
      * 将本轮独立得出的文本月份作为可追溯的等值参数共同核对。
      */
     QueryUsage.ParameterUse checkFilterEvidence(
-            Basis basis, Plan plan, String question, QueryProtocol.Memory memory,
-            List<Condition> requested, YearMonth month) {
+            Basis basis,
+            Plan plan,
+            String question,
+            QueryProtocol.Memory memory,
+            List<Condition> requested,
+            YearMonth month) {
         boolean published = false;
         var context = new LinkedHashSet<String>();
         boolean follows = CONDITION_CONTINUATION.matcher(question).find()
@@ -954,7 +983,8 @@ final class QuerySql {
         var monthFilter = confirmedMonthFilter(basis, plan, month);
 
         for (var filter : plan.filters()) {
-            if (QueryCorpus.isDateField(basis, filter.field()) || requested.contains(filter)
+            if (QueryCorpus.isDateField(basis, filter.field())
+                    || requested.contains(filter)
                     || filter.equals(monthFilter)) {
                 // 业务日期和已绑定原话条件分别由时间及范围流程核对。
                 continue;
@@ -1290,7 +1320,8 @@ final class QuerySql {
         }
         for (int i = 0; i < plan.fields().size(); i++) {
             // 以确切目录中的模式和物理列核对当前运算位置。
-            if (!matchesFieldReference(basis, plan.fields().get(i), formula.fields().get(i))) {
+            if (!matchesFieldReference(
+                    basis, plan.fields().get(i), formula.fields().get(i))) {
                 return false;
             }
         }

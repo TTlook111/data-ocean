@@ -35,7 +35,12 @@ final class KnowledgeDraftGenerationWire {
      * @param gaps 仅供识别未知边界的待补依据
      * @param facts 当前生成冻结的实际确认内容
      */
-    record Brief(String title, String purpose, List<String> questions, List<String> exclusions, List<String> gaps,
+    record Brief(
+            String title,
+            String purpose,
+            List<String> questions,
+            List<String> exclusions,
+            List<String> gaps,
             List<Basis> facts) {}
 
     /**

@@ -54,7 +54,12 @@ final class QueryFailure extends RuntimeException {
      * 内部取证与公开错误状态分开，保留原有候选回退行为。
      */
     private QueryFailure(
-            String state, boolean parameterMismatch, String diagnostic, JoinAssessment joinAssessment, Gap gap, String phase) {
+            String state,
+            boolean parameterMismatch,
+            String diagnostic,
+            JoinAssessment joinAssessment,
+            Gap gap,
+            String phase) {
         super(state);
         this.state = state;
         this.parameterMismatch = parameterMismatch;

@@ -11,8 +11,8 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestSuggestionAdoptionDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestSuggestionDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestUpdateDTO;
-import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestSuggestionVO;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.service.KnowledgeTestSuggestions;
 import com.dataocean.module.knowledge.service.KnowledgeTests;
 
@@ -88,7 +88,8 @@ public class KnowledgeTestController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @RequirePermission("test-cases.edit")
     public Result<MutationVO> suggest(
-            @PathVariable String source, @RequestHeader("Idempotency-Key") String command,
+            @PathVariable String source,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody KnowledgeTestSuggestionDTO input) {
         return Result.success(suggestions.create(Ids.parse(source), command, input));
     }
@@ -100,7 +101,8 @@ public class KnowledgeTestController {
     @RequirePermission("test-cases.edit")
     public Result<KnowledgeTestSuggestionVO> latestSuggestion(
             @PathVariable String source, @RequestParam String documentId, @RequestParam String documentRevisionId) {
-        return Result.success(suggestions.latest(Ids.parse(source), Ids.parse(documentId), Ids.parse(documentRevisionId)));
+        return Result.success(
+                suggestions.latest(Ids.parse(source), Ids.parse(documentId), Ids.parse(documentRevisionId)));
     }
 
     /**
@@ -119,8 +121,10 @@ public class KnowledgeTestController {
     @ResponseStatus(HttpStatus.CREATED)
     @RequirePermission("test-cases.edit")
     public Result<MutationVO> adoptSuggestion(
-            @PathVariable String source, @PathVariable String id,
-            @RequestHeader("Idempotency-Key") String command, @Valid @RequestBody KnowledgeTestSuggestionAdoptionDTO input) {
+            @PathVariable String source,
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody KnowledgeTestSuggestionAdoptionDTO input) {
         return Result.success(suggestions.adopt(Ids.parse(source), Ids.parse(id), command, input));
     }
 
