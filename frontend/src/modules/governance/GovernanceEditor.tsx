@@ -98,6 +98,7 @@ const columnGroups: FieldGroup[] = [
     withMappings: true,
     fields: [
       { key: 'valueDescription', label: '取值说明' },
+      { key: 'unitRequirement', label: '单位要求', short: true },
       { key: 'unit', label: '单位', short: true },
       { key: 'format', label: '格式', short: true },
       { key: 'nullMeaning', label: '空值含义' },
@@ -532,14 +533,23 @@ export function GovernanceEditor({
       <div
         key={field.key}
         className={
-          ['unit', 'format', 'purpose', 'rowGrain'].includes(field.key)
+          ['unitRequirement', 'unit', 'format', 'purpose', 'rowGrain'].includes(field.key)
             ? 'gov-field gov-field-pair'
             : 'gov-field'
         }
       >
         {/* 原型使用就地输入，短字段走相同的标签和字段错误定位。 */}
         <Form.Item name={field.key} label={field.label}>
-          {field.short ? (
+          {field.key === 'unitRequirement' ? (
+            <Select
+              allowClear
+              placeholder="未声明"
+              options={[
+                { value: 'REQUIRED', label: '必填' },
+                { value: 'OPTIONAL', label: '选填' },
+              ]}
+            />
+          ) : field.short ? (
             <Input maxLength={160} />
           ) : (
             <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} />

@@ -57,6 +57,8 @@ export type Definition = {
    * 金额或数量单位。
    */
   unit?: string;
+  /** 已确认的单位要求，旧定义可省略。 */
+  unitRequirement?: 'REQUIRED' | 'OPTIONAL';
   /**
    * 业务字段格式。
    */
