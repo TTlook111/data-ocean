@@ -91,6 +91,10 @@ class QueryDatesTest {
     void bindsOnlyOneUnambiguousMonth() {
         var anchor = LocalDate.of(2026, 12, 6);
         var november = YearMonth.of(2026, 11);
+        assertThat(QueryDates.requestedMonth("本月的产量合计", anchor)).isEqualTo(YearMonth.of(2026, 12));
+        assertThat(QueryDates.requestedMonth("这个月数据合计", LocalDate.of(2027, 1, 1)))
+                .isEqualTo(YearMonth.of(2027, 1));
+        assertThat(QueryDates.requestedMonth("本月12日的物流签收量", anchor)).isNull();
         assertThat(QueryDates.requestedMonth("上个月净实收", anchor)).isEqualTo(november);
         assertThat(QueryDates.requestedMonth("2026年11月净实收", anchor)).isEqualTo(november);
         assertThat(QueryDates.requestedMonth("上上个月净实收", anchor)).isNull();
