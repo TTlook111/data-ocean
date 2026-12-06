@@ -122,6 +122,19 @@ final class QueryOutput {
      */
     void checkProjection(List<OutputRuleVO> rules, QueryCorpus.Basis basis, List<Field> fields) {
         checkSupported(rules);
+        var protectedColumns = rules.stream()
+                .map(rule -> OutputRuleSupport.protectedColumn(rule.getContent()))
+                .filter(Objects::nonNull)
+                .toList();
+        if (!protectedColumns.isEmpty()) {
+            for (var field : fields) {
+                // 聚合输入、展示字段和时间投影使用实际源列的稳定身份。
+                var column = QueryCorpus.confirmedColumn(basis, field);
+                if (column == null || protectedColumns.contains(Long.toString(column.columnId()))) {
+                    throw QueryFailure.denied();
+                }
+            }
+        }
         boolean procurement = applies(rules, OutputRuleSupport.PROCUREMENT);
         boolean contact = applies(rules, OutputRuleSupport.CUSTOMER_PHONE);
         if (fields.stream()

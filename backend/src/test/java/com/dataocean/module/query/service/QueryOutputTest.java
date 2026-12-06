@@ -48,6 +48,27 @@ class QueryOutputTest {
     }
 
     /**
+     * 按真实字段编号阻断投影，字段名和解释改写后权限仍然一致。
+     */
+    @Test
+    void deniesAnArbitraryProtectedFieldByCatalogIdentity() {
+        var protectedField = new Field("factory", "num1");
+        var publicField = new Field("factory", "num2");
+        var entry = new Entry(4, 1, false, null, List.of(
+                new Column(121, 130, "num1", "decimal", false, "", 1),
+                new Column(122, 131, "num2", "decimal", false, "", 2)));
+        var rules = List.of(rule(1, "不得返回字段：121"));
+        var basis = new QueryCorpus.Basis(null, null, 0, "", Map.of("factory", new QueryCorpus.Table(entry, Map.of())),
+                Map.of(), Map.of(), Map.of(protectedField, "保密读数", publicField, "公开读数"));
+
+        assertThat(OutputRuleSupport.queryExecutable("不得返回字段：9223372036854775808")).isFalse();
+        assertThatThrownBy(() -> output.checkProjection(rules, basis, List.of(protectedField, publicField)))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("PERMISSION_DENIED");
+        assertThatCode(() -> output.checkProjection(rules, basis, List.of(publicField))).doesNotThrowAnyException();
+    }
+
+    /**
      * 电话限制按完整正文识别，普通销售口径和日期仍可交付。
      */
     @Test

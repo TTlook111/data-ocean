@@ -49,7 +49,10 @@ export type Definition = {
   /**
    * 原编码及实际含义，编码保持字符串。
    */
-  valueMappings?: { code: string; meaning: string }[];
+  /** 字段可供问数识别的确认别名。 */
+  queryAliases?: string;
+  /** 编码、含义及其同义业务表达。 */
+  valueMappings?: { code: string; meaning: string; queryAliases?: string }[];
   /**
    * 金额或数量单位。
    */

@@ -1,6 +1,5 @@
 package com.dataocean.module.query.service;
 
-import com.dataocean.common.Ids;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.MetricFormula;
@@ -16,6 +15,7 @@ import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -114,35 +114,16 @@ final class QuerySql {
     /** 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。 */
     private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
 
-    /** 用户需要明确累计结果时，纠正规划误选的趋势展示。 */
-    private static final Pattern WINDOW_TOTAL = Pattern.compile("合计|累计|总共|一共|总额|实际收了多少|净实收");
+    /**
+     * 用户明确要求把整个时间窗口汇总为一个结果。
+     */
+    private static final Pattern WINDOW_TOTAL = Pattern.compile("合计|汇总|累计|总共|一共|总计|总[额量数]");
 
     /**
-     * 业务治理标注的商品标识列，需要核对输入的编码出处。
+     * 明确的上文指代允许核对前轮已执行的参数。
      */
-    private static final Pattern PRODUCT_CODE_LABEL = Pattern.compile("(?i)\\bSKU\\b.{0,10}(?:编码|代码|code)");
-
-    /**
-     * 商品主键不能由商品名称或从业务码的数字部分猜出。
-     */
-    private static final Pattern PRODUCT_ID_LABEL = Pattern.compile("(?i)\\bSKU\\b.{0,10}(?:主键|\\bid\\b)");
-
-    /**
-     * 数值标识需要用户明确以主键身份说明。
-     */
-    private static final Pattern EXPLICIT_IDENTIFIER = Pattern.compile("(?i)主键|\\bid\\b");
-
-    /**
-     * 有明确的上文指代时才沿用已经确认的商品标识。
-     */
-    private static final Pattern PRODUCT_CONTINUATION =
+    private static final Pattern CONDITION_CONTINUATION =
             Pattern.compile("这个|那个|这款|那款|那件|同一|同款|同样|继续|刚才|上一轮|原来|[前后上下][一1]天");
-
-    /**
-     * 只转换已确认的两字段差额合计，其他公式仍走正常规划。
-     */
-    private static final Pattern PUBLISHED_STOCK_FORMULA =
-            Pattern.compile("(?i)sum\\(([\\w]+)\\.([\\w]+)-([\\w]+)\\.([\\w]+)\\)");
 
     /** 两列求和提议仍要通过既有相减指标的逐字段验证和独立语义核对。 */
     static Plan normalize(Plan plan) {
@@ -319,10 +300,8 @@ final class QuerySql {
             // 明细及无效计划仍走原有检查。
             return plan;
         }
-        var fixed = fixedFilters(basis, metricRules(basis, metric(basis, plan), plan.metric()));
-        if (fixed.isEmpty()) {
-            return plan;
-        }
+        var rules = metricRules(basis, metric(basis, plan), plan.metric());
+        var fixed = fixedFilters(basis, rules);
         var filters = new ArrayList<>(plan.filters());
         for (var required : fixed) {
             // 编译和复核统一使用已确认的源字段原值。
@@ -340,6 +319,18 @@ final class QuerySql {
             }
             filters.removeIf(filter -> field.equals(filter.field()) && !filter.excluded());
             filters.add(required);
+        }
+        if (rules.getRequiredFilterFieldIds() != null) {
+            for (var requiredId : rules.getRequiredFilterFieldIds()) {
+                // 指标口径要求单一范围时，一个不等值或多个值均不能代替。
+                var field = basis.fields().get(requiredId);
+                long matches = filters.stream()
+                        .filter(filter -> filter != null && Objects.equals(field, filter.field()) && !filter.excluded())
+                        .count();
+                if (field == null || matches != 1) {
+                    throw QueryFailure.knowledge();
+                }
+            }
         }
         return withTime(plan, filters, plan.time());
     }
@@ -384,9 +375,12 @@ final class QuerySql {
             // 没有审核过的值对照时，不能用指标说明猜测用户指定了哪个值。
             return false;
         }
+        boolean namesField = mentionsField(basis, question, filter.field());
         var mentioned = new LinkedHashSet<String>();
         for (var value : fact.getContent().path("valueMappings")) {
-            if (mentionsText(question, value.path("meaning").asText())) {
+            if (Stream.concat(Stream.of(value.path("meaning").asText()), QueryAliases.names(value))
+                    .anyMatch(name -> (namesField || !QueryAliases.numericLiteral(name))
+                            && mentionsText(question, name))) {
                 // 同时出现多个不同业务值时保留歧义。
                 mentioned.add(value.path("code").asText());
             }
@@ -411,31 +405,34 @@ final class QuerySql {
                         || requestedFilter(basis, filter, question)
                         || mentionsMappedValue(basis, filter, question))
                 .toList());
-        var month = QueryDates.requestedMonth(question, today);
+        var monthFilter = confirmedMonthFilter(basis, plan, QueryDates.requestedMonth(question, today));
         var time = plan.time();
-        if (month != null && "VALUES".equals(plan.operation())) {
-            // 只在本次明细投影的对象里寻找唯一确认的 YYYY-MM 月份维度。
-            var tables = plan.fields().stream()
-                    .filter(Objects::nonNull)
-                    .map(Field::table)
-                    .distinct()
-                    .toList();
-            var months = basis.labels().keySet().stream()
-                    .filter(field -> tables.contains(field.table()) && isConfirmedMonth(basis, field))
-                    .toList();
-            if (months.size() == 1) {
-                var field = months.get(0);
-                filters.removeIf(filter -> filter != null && field.equals(filter.field()));
-                filters.add(new Condition(field, month.toString()));
-                if (time != null
-                        && (field.equals(time.field())
-                                || time.field() != null && !mentionsField(basis, question, time.field()))) {
-                    // 明细月份已绑定确认编码，未被原话指定的日期列草案不再叠上另一个时间范围。
-                    time = null;
-                }
+        if (monthFilter != null) {
+            // 明细月份已绑定确认编码，未被原话指定的日期草案不能附加另一个时间范围。
+            var field = monthFilter.field();
+            filters.removeIf(filter -> filter != null && field.equals(filter.field()));
+            filters.add(monthFilter);
+            if (time != null && (field.equals(time.field())
+                    || time.field() != null && !mentionsField(basis, question, time.field()))) {
+                time = null;
             }
         }
         return withTime(plan, filters, time);
+    }
+
+    /**
+     * 只在本次明细投影的对象里绑定唯一确认的 YYYY-MM 文本月份维度。
+     */
+    Condition confirmedMonthFilter(Basis basis, Plan plan, YearMonth month) {
+        if (month == null || !"VALUES".equals(plan.operation())) {
+            // 日期聚合依照指标的业务日期规则执行。
+            return null;
+        }
+        var tables = plan.fields().stream().filter(Objects::nonNull).map(Field::table).distinct().toList();
+        var months = basis.labels().keySet().stream()
+                .filter(field -> tables.contains(field.table()) && isConfirmedMonth(basis, field))
+                .toList();
+        return months.size() == 1 ? new Condition(months.get(0), month.toString()) : null;
     }
 
     /**
@@ -734,20 +731,13 @@ final class QuerySql {
     }
 
     /**
-     * 原值的替换必须有用户指代，商品可由同版确认的映射提供编号。
+     * 原值必须来源于原话或本字段已确认的取值映射。
      */
     private boolean requestedFilter(Basis basis, Condition filter, String question) {
         String value = filter.value();
         boolean namesField = mentionsField(basis, question, filter.field());
-        if (isProductCode(basis.labels().get(filter.field()))) {
-            // 商品别名和规格沿用发布正文中的已确认映射。
-            var named = QueryProductNames.resolve(List.of(basis), question);
-            return mentionsText(question, value)
-                    || named != null && named.confirmed() && value.equalsIgnoreCase(named.code());
-        }
         return mentionsText(question, value)
-                && (namesField
-                        || value.length() > 1 && !requestsDate(value) && !value.matches("[+-]?\\d+(?:\\.\\d+)?"));
+                && (namesField || value.length() > 1 && !requestsDate(value) && !QueryAliases.numericLiteral(value));
     }
 
     /**
@@ -758,7 +748,10 @@ final class QuerySql {
         var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
         return mentionsText(question, field.column())
                 || mentionsText(question, basis.labels().get(field))
-                || fact != null && mentionsText(question, fact.getLabel());
+                || fact != null
+                        && (mentionsText(question, fact.getLabel())
+                                || QueryAliases.names(fact.getContent())
+                                        .anyMatch(alias -> mentionsText(question, alias)));
     }
 
     /**
@@ -862,124 +855,66 @@ final class QuerySql {
     }
 
     /**
-     * 仅允许来自用户、已确认上文或发布材料的商品编码。模型翻译名称后仍需独立语义核对。
+     * 核对每个非时间参数是否来自本轮输入、固定指标口径或沿用的执行证据。
      */
-    QueryUsage.ParameterUse checkProductCodes(Basis basis, Plan plan, String question, QueryProtocol.Memory memory) {
-        return checkProductCodes(basis, plan, question, memory, List.of());
+    QueryUsage.ParameterUse checkFilterEvidence(
+            Basis basis, Plan plan, String question, QueryProtocol.Memory memory, List<Condition> requested) {
+        return checkFilterEvidence(basis, plan, question, memory, requested, null);
     }
 
     /**
-     * 本轮已从原话核实的商品条件直接采用用户依据，其余仍按原规则验证。
+     * 将本轮独立得出的文本月份作为可追溯的等值参数共同核对。
      */
-    QueryUsage.ParameterUse checkProductCodes(
-            Basis basis, Plan plan, String question, QueryProtocol.Memory memory, List<Condition> requested) {
-        boolean hasProduct = false;
+    QueryUsage.ParameterUse checkFilterEvidence(
+            Basis basis, Plan plan, String question, QueryProtocol.Memory memory,
+            List<Condition> requested, YearMonth month) {
         boolean published = false;
         var context = new LinkedHashSet<String>();
-        // 自然周追问和日期路径共用完整句式，其他商品指代沿用原判断。
-        boolean followsProduct = PRODUCT_CONTINUATION.matcher(question).find()
+        boolean follows = CONDITION_CONTINUATION.matcher(question).find()
                 || keepsOtherConditions(question)
-                || QueryDates.previousWeekFollowup(question);
+                || QueryDates.previousWeekFollowup(question)
+                || QueryRequestedScope.shortFollowupValue(question) != null
+                || memory.recent().stream()
+                        .anyMatch(turn -> turn.plan() != null
+                                && QueryDates.followupMonth(
+                                                question, turn.plan().time())
+                                        != null);
         var fixed = provenFixedFilters(basis, plan);
+        var monthFilter = confirmedMonthFilter(basis, plan, month);
+
         for (var filter : plan.filters()) {
-            // 只处理被确认为商品编码的列，其他等值业务条件沿用原有验证。
-            String label = basis.labels().get(filter.field());
-            boolean code = isProductCode(label);
-            boolean id = label != null && PRODUCT_ID_LABEL.matcher(label).find();
-            if (!code && !id) {
+            if (QueryCorpus.isDateField(basis, filter.field()) || requested.contains(filter)
+                    || filter.equals(monthFilter)) {
+                // 业务日期和已绑定原话条件分别由时间及范围流程核对。
                 continue;
             }
-            hasProduct |= !filter.excluded();
-            if (requested.contains(filter)) {
-                // 已按原话和发布字段核实，排除某个 SKU 本身不锁定单个商品。
-                continue;
-            }
-            if (fixed.contains(filter)) {
-                // 实际计划只在与确认固定值完全相符时采用发布依据。
+            if (fixed.contains(filter) || mentionsMappedValue(basis, filter, question)) {
+                // 只将确切采用的发布依据计入参数使用记录。
                 published = true;
                 continue;
             }
-            Pattern exact = Pattern.compile("(?i)(?<![\\w-])" + Pattern.quote(filter.value()) + "(?![\\w-])");
-            if (exact.matcher(question).find()
-                    && (code || EXPLICIT_IDENTIFIER.matcher(question).find())) {
-                // 编码必须完整匹配，不能由短前缀匹配另一个商品。
+            if (requestedFilter(basis, filter, question)) {
+                // 可作为参数的字面值必须出现在用户原话中。
                 continue;
             }
-            var inherited = Stream.concat(memory.recent().stream(), memory.earlier().stream())
-                    .filter(turn -> turn.plan() != null
-                            && Objects.equals(turn.plan().binding(), plan.binding())
-                            && turn.plan().filters() != null
-                            && turn.plan().filters().contains(filter))
-                    .findFirst();
-            if (inherited.isPresent() && followsProduct) {
-                // 记录实际为这个参数提供依据的原轮次。
-                context.add(inherited.orElseThrow().requestId());
-                continue;
-            }
-            if (id || !exact.matcher(basis.text()).find()) {
-                // 未发布的商品码和模型猜出的数值主键不能作为数据库参数。
-                throw QueryFailure.knowledge();
-            }
-            if (QueryProductNames.declares(basis, filter.value())) {
-                var resolved = QueryProductNames.resolve(List.of(basis), question);
-                if (resolved == null || !resolved.confirmed() || !filter.value().equalsIgnoreCase(resolved.code())) {
-                    // 有明确发布的名称和规格时，不能换成相似商品或其他口味。
-                    throw QueryFailure.knowledge();
+            if (follows) {
+                // 同一发布上已核验的原参数可以在明确沿用时保留。
+                var inherited = Stream.concat(memory.recent().stream(), memory.earlier().stream())
+                        .filter(turn -> turn.plan() != null
+                                && Objects.equals(turn.plan().binding(), plan.binding())
+                                && turn.plan().filters() != null
+                                && turn.plan().filters().contains(filter))
+                        .findFirst();
+                if (inherited.isPresent()) {
+                    // 记录实际为这个参数提供证据的轮次。
+                    context.add(inherited.orElseThrow().requestId());
+                    continue;
                 }
             }
-            published = true;
-        }
-        if (!hasProduct
-                && ARITY.containsKey(plan.operation())
-                && metric(basis, plan).getContent().path("usage").asText().matches("(?is).*先固定[^；。]{0,24}SKU.*")) {
-            // 指标要求锁定单个商品时，不能把未识别商品变成全量库存查询。
+            // 未经确认的模型编码不能成为实际数据库参数。
             throw QueryFailure.knowledge();
         }
         return new QueryUsage.ParameterUse(List.copyOf(context), published);
-    }
-
-    /**
-     * 只认同版治理明确声明的商品编码列。
-     */
-    static boolean isProductCode(String label) {
-        return label != null && PRODUCT_CODE_LABEL.matcher(label).find();
-    }
-
-    /**
-     * 普通全仓库存问法已确定名称、规格和日历后，从同版发布公式生成有限计划。
-     */
-    Plan namedStock(QueryProductNames.Match product, LocalDate day) {
-        var basis = product.basis();
-        var facts = basis.facts().values().stream()
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind())
-                        && fact.getLabel().contains("可售库存"))
-                .toList();
-        if (facts.size() != 1) {
-            // 仍有多个口径时交给正常语义规划。
-            return null;
-        }
-        var fact = facts.get(0);
-        var formula = PUBLISHED_STOCK_FORMULA.matcher(
-                fact.getContent().path("rule").asText().replaceAll("\\s+", ""));
-        if (!formula.matches()) {
-            return null;
-        }
-        var fields =
-                List.of(new Field(formula.group(1), formula.group(2)), new Field(formula.group(3), formula.group(4)));
-        if (!fields.stream().allMatch(basis.labels()::containsKey)) {
-            // 不能通过公式中未获准的列取数。
-            return null;
-        }
-        var filters = List.of(new QueryProtocol.Condition(product.field(), product.code()));
-        String binding = Ids.text(basis.binding().id());
-        var plan = new Plan("READY", null, binding, "SUM_DIFFERENCE", fact.getLabel(), null, fields, filters);
-        var date = businessDate(basis, plan);
-        if (date == null) {
-            return null;
-        }
-        return day == null
-                ? plan
-                : withTime(plan, filters, new TimeSelection(date, "DAY", day.toString(), day.toString(), false));
     }
 
     /** 明确日期优先，未给日期时只使用原请求时间锚点。 */

@@ -347,10 +347,10 @@
   margin: -12px 0 22px;
 }
 
-/* 状态编码的两列输入和对应操作共享一条轴。 */
+/* 编码、含义和取值别名与对应操作共享一条轴。 */
 .gov-code-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr) auto;
   align-items: start;
   gap: 8px;
   width: 100%;

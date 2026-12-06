@@ -187,9 +187,22 @@ public class GovernanceContent {
             }
             checkLength(path + ".code", mapping.getCode().strip(), 160);
             checkLength(path + ".meaning", mapping.getMeaning().strip(), 400);
-            values.addObject()
+            var entry = values.addObject()
                     .put("code", mapping.getCode().strip())
                     .put("meaning", mapping.getMeaning().strip());
+            var aliases = raw.get(index).path("queryAliases");
+            if (!aliases.isMissingNode() && !aliases.isNull()) {
+                // 只保存已明确提交的文本别名，不做隐式类型转换。
+                if (!aliases.isString()) {
+                    throw invalid(path + ".queryAliases", "请输入文本");
+                }
+                var text = aliases.asString().strip();
+                if (!text.isBlank()) {
+                    // 与编码含义采用相同的长度边界。
+                    checkLength(path + ".queryAliases", text, 400);
+                    entry.put("queryAliases", text);
+                }
+            }
         }
     }
 

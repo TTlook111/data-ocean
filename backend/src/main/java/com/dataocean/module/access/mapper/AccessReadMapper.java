@@ -22,6 +22,12 @@ import org.apache.ibatis.annotations.Update;
 public interface AccessReadMapper {
 
     /**
+     * 确认规则引用的是平台采集目录的实际字段身份。
+     */
+    @Select("SELECT EXISTS(SELECT 1 FROM ds_column WHERE id=#{column})")
+    boolean knownOutputColumn(@Param("column") long column);
+
+    /**
      * 部门和成员关系的交集历史，用于真实来源而非推断角色授权。
      *
      * @param configurationId 部门配置历史编号

@@ -252,7 +252,7 @@ class QuerySqlTest {
         var basis = basis("TABLE", amount, flow, date, fact);
         var sql = new QuerySql();
         var anchor = LocalDate.of(2026, 12, 6);
-        var question = "上个月实际收了多少钱？";
+        var question = "上个月合计收了多少钱？";
         var proposal = new Plan(
                 "READY",
                 null,
@@ -295,31 +295,71 @@ class QuerySqlTest {
     }
 
     /**
-     * 名称推导出的商品码要有可信来源，避免把相邻规格或数据库示例当成查数条件。
+     * 业务别名须来自字段治理，知识里的例子不能肯定还没核实的参数。
      */
     @Test
-    void acceptsPublishedButRejectsInventedProductCode() {
-        var code = new Field("product", "code");
+    void acceptsGovernedAliasButRejectsInventedFilter() {
+        var code = new Field("equipment", "code");
+        var column = new Column(6, 7, "code", "varchar", false, "", 1);
+        var entry = new Entry(1, 1, false, null, List.of(column));
+        var content = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
+                {"valueMappings":[{"code":"DEMO-1","meaning":"主冷却设备","queryAliases":"冷却机甲；主冷机"}]}
+                """);
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "6"), "7", 1, "1", "设备标识", content, List.of());
         var evidence = new Basis(
                 null,
                 null,
                 0,
-                "DEMO-1 是中杯柠檬茶。商品 DEMO-20 还有别的规格。",
+                "示例 DEMO-20。",
+                Map.of("equipment", new Table(entry, Map.of("code", "设备标识"))),
                 Map.of(),
-                Map.of(),
-                Map.of(),
-                Map.of(code, "SKU 编码"));
+                Map.of("COLUMN:6", fact),
+                Map.of(code, "设备标识"));
         var compiler = new QuerySql();
         var memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
         var published =
                 new Plan("READY", null, "1", "SUM", "库存", null, List.of(code), List.of(new Condition(code, "DEMO-1")));
         var guessed =
                 new Plan("READY", null, "1", "SUM", "库存", null, List.of(code), List.of(new Condition(code, "DEMO-2")));
-        compiler.checkProductCodes(evidence, published, "中杯柠檬茶库存", memory);
-        compiler.checkProductCodes(evidence, guessed, "查 DEMO-2 的库存", memory);
-        assertThatThrownBy(() -> compiler.checkProductCodes(evidence, guessed, "大杯柠檬茶库存", memory))
+        assertThat(compiler.checkFilterEvidence(evidence, published, "查主冷机能耗", memory, List.of())
+                        .published())
+                .isTrue();
+        compiler.checkFilterEvidence(evidence, guessed, "查 DEMO-2 的能耗", memory, List.of());
+        assertThatThrownBy(() -> compiler.checkFilterEvidence(evidence, guessed, "查 DEMO-20 的能耗", memory, List.of()))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
+    }
+
+    /**
+     * 规格数字不能命中同版文档中的示例分类编号。
+     */
+    @Test
+    void ignoresNumericExampleFiltersOutsideTheRequestedDimension() {
+        var category = new Field("equipment", "category_id");
+        var column = new Column(6, 7, "category_id", "int", false, "", 1);
+        var entry = new Entry(1, 1, false, null, List.of(column));
+        var content = JsonMapper.builder().build().readTree(
+                """
+                {"valueMappings":[{"code":"1","meaning":"常规设备"}]}
+                """);
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "6"), "7", 1, "1", "分类编号", content, List.of());
+        var basis = new Basis(null, null, 0, "常规设备的分类编号为 1。",
+                Map.of("equipment", new Table(entry, Map.of(category.column(), "分类编号"))),
+                Map.of(), Map.of("COLUMN:6", fact), Map.of(category, "分类编号"));
+        var filter = new Condition(category, "1");
+        var proposal = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of(filter));
+        var compiler = new QuerySql();
+        var anchor = LocalDate.of(2026, 12, 6);
+
+        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看 1 升规格的设备", anchor).filters())
+                .isEmpty();
+        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看分类编号为 1 的设备", anchor).filters())
+                .containsExactly(filter);
     }
 
     /**
@@ -450,10 +490,11 @@ class QuerySqlTest {
 
         assertThat(QueryDates.previousWeekFollowup(question)).isTrue();
         assertThat(new QuerySql()
-                        .checkProductCodes(evidence, plan, question, memory)
+                        .checkFilterEvidence(evidence, plan, question, memory, List.of())
                         .contextRequestIds())
                 .containsExactly("confirmed");
-        assertThatThrownBy(() -> new QuerySql().checkProductCodes(evidence, plan, question + "另查其他商品。", memory))
+        assertThatThrownBy(() ->
+                        new QuerySql().checkFilterEvidence(evidence, plan, question + "另查其他商品。", memory, List.of()))
                 .isInstanceOf(QueryFailure.class);
     }
 
