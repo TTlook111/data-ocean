@@ -138,33 +138,33 @@ def test_intent_discards_only_an_unspoken_dimension():
     assert api.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
-def test_intent_keeps_shortage_as_a_positive_stock_state():
-    """询问缺货项应包含库存不足，明确排除时仍保留原方向。"""
-    question = "哪些当前库存不足"
-    term = api.RequestedTerm(phrase=question, value="不足", mode="EXCLUDE")
-    intent = api.Intent(retrievalQuery=question, conditions=[term], ambiguous=False)
-    result = api.restore_question_clauses(intent, [question])
-    assert result.conditions == [
-        api.RequestedTerm(phrase=question, value="库存不足", mode="INCLUDE"),
-    ]
-    excluded = "不要列出哪些当前库存不足"
-    negative = term.model_copy(update={"phrase": excluded, "value": "库存不足"})
-    original = intent.model_copy(update={"conditions": [negative]})
-    assert api.restore_question_clauses(original, [excluded]).conditions == [negative]
+@pytest.mark.parametrize("value", ["库存不足", "原料不足"])
+def test_intent_preserves_scope_in_different_domains(value):
+    """恢复原话时，同一类业务状态不会因为行业名称翻转方向。"""
+    for phrase, mode in ((f"列出{value}的记录", "INCLUDE"), (f"排除{value}的记录", "EXCLUDE")):
+        # 方向和完整状态在模型回包中已有明确原话证据。
+        term = api.RequestedTerm(phrase=value, value=value, mode=mode)
+        intent = api.Intent(retrievalQuery=phrase, conditions=[term], ambiguous=False)
+        assert api.restore_question_clauses(intent, [phrase]).conditions == [
+            term.model_copy(update={"phrase": phrase}),
+        ]
 
 
-def test_intent_splits_a_combined_month_metric_and_rank():
-    """模型把时间、指标和档位抄进同一个值时，仍只绑定原话明确的指标与档位。"""
-    clause = "上个月净销量前十的 SKU 中，哪些当前库存不足"
-    term = api.RequestedTerm(phrase=clause, value="上个月净销量前十", mode="INCLUDE")
+@pytest.mark.parametrize("metric", ["净销量", "设备利用率"])
+def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
+    """恢复原话后，预计算档位是否存在交给当前发布依据验证。"""
+    clause = f"上个月{metric}前十的记录有哪些"
+    term = api.RequestedTerm(phrase=clause, value="前十", field=metric, mode="INCLUDE")
     intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
 
     result = api.restore_question_clauses(intent, [clause])
-    assert result.conditions == [term.model_copy(update={"value": "前十", "field": "净销量"})]
+    assert result.conditions == [term]
 
-    unrelated = term.model_copy(update={"field": "SKU"})
+    unrelated = term.model_copy(update={"field": "未出现的字段"})
     unverified = intent.model_copy(update={"conditions": [unrelated]})
-    assert api.restore_question_clauses(unverified, [clause]).conditions == [unrelated]
+    assert api.restore_question_clauses(unverified, [clause]).conditions == [
+        unrelated.model_copy(update={"field": None}),
+    ]
 
 
 def test_intent_receipt_reference_keeps_original_fingerprint():

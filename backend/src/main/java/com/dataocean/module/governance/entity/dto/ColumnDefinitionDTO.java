@@ -16,6 +16,11 @@ public class ColumnDefinitionDTO {
     private String businessName;
 
     /**
+     * 可用于定位此字段的业务别名，以换行或分号分隔。
+     */
+    private String queryAliases;
+
+    /**
      * 字段表达的实际业务含义。
      */
     private String meaning;

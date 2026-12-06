@@ -1,7 +1,6 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
-import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
 import com.dataocean.module.query.service.QueryProtocol.CandidateExclusion;
@@ -27,23 +26,13 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * 一轮查询共用的用户条件及其物理字段依据，发布各自应用固定条件。
  */
 record QueryRequestedScope(
         List<RequestedTerm> terms, List<VerifiedCondition> verified, Set<Field> governed, Set<Field> edited) {
-
-    /**
-     * 已确认的商品品类维度名称，简称只用于匹配用户原话。
-     */
-    private static final Set<String> PRODUCT_CATEGORY_NAMES = Set.of("商品品类", "品类名称");
-
-    /** 已确认的取值后可以带普通记录名词，后缀不作为额外筛选。 */
-    private static final Pattern RECORD_VALUE_SUFFIX = Pattern.compile("流水|记录|明细|交易|单据|事项|条目|订单");
-
-    /** 数据源主体简称只在同一已选数据源的指标前作修饰。 */
-    private static final Pattern SOURCE_SUBJECT = Pattern.compile("商城|工厂|仓库|门店|园区|数据源");
 
     /** 实际日期已由 Java 绑定，无维度的重复日期不再作为额外业务筛选。 */
     static boolean repeatsVerifiedDay(RequestedTerm term, LocalDate day) {
@@ -58,6 +47,18 @@ record QueryRequestedScope(
     /** 简短追问只提取一个取值，明确说出其他业务条件时继续正常规划。 */
     private static final Pattern SHORT_VALUE_FOLLOWUP =
             Pattern.compile("^\\s*(?:那(?:么)?|换成)\\s*([\\p{L}\\p{N}_ -]{1,40}?)\\s*呢[？?。\\s]*$");
+
+    /**
+     * 一个肯定的查找动作可为同句中的完整业务状态提供方向依据。
+     */
+    private static final Pattern POSITIVE_SELECTION = Pattern.compile("哪些|哪几个|哪几项|列出|找出|选出|(?i:\\bwhich\\b)");
+
+    /**
+     * 原话明确排除或存在组合时，保持原有范围校验。
+     */
+    private static final Pattern NEGATIVE_SELECTION = Pattern.compile(
+            "排除|剔除|去掉|不要|不含|不包括|不查|不看|不列|不统计|不是|不属于|不等于|以外|之外|除去|或|任一|之一|"
+                    + "(?i:\\b(?:exclude|except|without|not|or)\\b)");
 
     /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
     static String shortFollowupValue(String question) {
@@ -119,7 +120,8 @@ record QueryRequestedScope(
                 var code = mapping.path("code").asText();
                 if (!code.isBlank()
                         && (value.equals(code)
-                                || value.equals(mapping.path("meaning").asText()))) {
+                                || value.equals(mapping.path("meaning").asText())
+                                || QueryAliases.matches(mapping, value))) {
                     var condition = new Condition(field, code);
                     if (bindLiteral(basis, condition) != null) {
                         matches.add(condition);
@@ -131,12 +133,12 @@ record QueryRequestedScope(
     }
 
     /**
-     * 按已确认字段、规划字面量、明确列出的维度别名依次尝试绑定。
+     * 优先匹配实际治理，随后核对规划提供的同一原话字面值。
      */
     private enum FieldMatch {
         CONFIRMED,
-        LITERAL_PLAN,
-        PRODUCT_CATEGORY_ALIAS
+        ALIAS,
+        LITERAL_PLAN
     }
 
     /**
@@ -181,7 +183,8 @@ record QueryRequestedScope(
         var compiler = new QuerySql();
         var governed = new LinkedHashSet<Field>();
         var edited = new LinkedHashSet<Field>();
-        var ordered = inSourceOrder(terms, question, supplement);
+        var ordered = inSourceOrder(
+                terms.stream().map(term -> completeSelectedValue(bases, plan, term)).toList(), question, supplement);
         if (ordered == null) {
             // 原文中的出现位置无法核对，不能猜操作顺序。
             return null;
@@ -206,19 +209,16 @@ record QueryRequestedScope(
                 }
             }
             if (matches.isEmpty()) {
+                // 字段别名只有在确切字段名找不到时生效，取值也须经当前治理确认。
+                for (var basis : bases) {
+                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.ALIAS);
+                }
+            }
+            if (matches.isEmpty()) {
                 // 无治理值对应时，仍允许规划为原话字面值建议已获准的列。
                 for (var basis : bases) {
                     // 规划仍须遵守原话指定的维度和原值。
                     locate(compiler, basis, plan, term, matches, comparison, FieldMatch.LITERAL_PLAN);
-                }
-            }
-            if (matches.isEmpty()
-                    && term.field() != null
-                    && ("品类".equals(term.field()) || PRODUCT_CATEGORY_NAMES.contains(term.field()))) {
-                // 确切字段名优先。常用说法只回退到已确认的商品品类维度。
-                for (var basis : bases) {
-                    // 收集所有实际列，后续仍要求物理身份唯一。
-                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.PRODUCT_CATEGORY_ALIAS);
                 }
             }
             if (matches.isEmpty() && describesSelectedSource(bases, plan, term)) {
@@ -251,6 +251,63 @@ record QueryRequestedScope(
     }
 
     /**
+     * 两个模型对片段方向不一致时，只用原话中的完整已治理值统一明确的肯定选择。
+     */
+    private static RequestedTerm completeSelectedValue(List<Basis> bases, Plan plan, RequestedTerm term) {
+        if (!"EXCLUDE".equals(term.mode()) || term.action() != null
+                || "SUPPLEMENT".equals(term.source()) || plan.filters() == null
+                || !POSITIVE_SELECTION.matcher(term.phrase()).find()
+                || NEGATIVE_SELECTION.matcher(term.phrase()).find()) {
+            // 已明确的排除、补充动作或维度不能由候选计划反向改写。
+            return term;
+        }
+        int start = term.phrase().indexOf(term.value());
+        if (term.phrase().indexOf(term.value(), start + 1) >= 0) {
+            // 状态片段重复出现时，无法证明本次指的是哪一处。
+            return term;
+        }
+        int fieldAt = term.field() == null ? start : term.phrase().indexOf(term.field());
+        if (term.field() != null && (fieldAt + term.field().length() != start
+                || term.phrase().indexOf(term.field(), fieldAt + 1) >= 0)) {
+            // 原话中单独出现的字段不能被完整状态名覆盖。
+            return term;
+        }
+        var names = new LinkedHashSet<String>();
+        for (var basis : bases) {
+            for (var filter : plan.filters()) {
+                // 计划也必须独立选择同一字段的已确认等值参数。
+                if (filter == null || filter.excluded()) {
+                    continue;
+                }
+                var column = QueryCorpus.confirmedColumn(basis, filter.field());
+                var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
+                if (fact == null) {
+                    continue;
+                }
+                for (var mapping : fact.getContent().path("valueMappings")) {
+                    // 只接受确切编码的确认名称，并核对完整名称覆盖原片段位置。
+                    if (Objects.equals(filter.value(), mapping.path("code").asText())) {
+                        Stream.concat(Stream.of(mapping.path("meaning").asText()), QueryAliases.names(mapping))
+                                .filter(name -> name.length() >= term.value().length() && name.length() <= 120)
+                                .filter(name -> {
+                                    int at = term.phrase().indexOf(name);
+                                    return at >= 0 && at <= fieldAt
+                                            && at + name.length() >= start + term.value().length();
+                                })
+                                .max(Comparator.comparingInt(String::length))
+                                .ifPresent(names::add);
+                    }
+                }
+            }
+        }
+        if (names.size() != 1) {
+            // 完整状态必须唯一，后续仍按已发布的物理字段进行独立核验。
+            return term;
+        }
+        return new RequestedTerm(term.phrase(), names.iterator().next(), null, "INCLUDE", term.source(), null);
+    }
+
+    /**
      * 未找到实际业务维度时，以已选源名称证明紧邻指标的主体简称。
      */
     private static boolean describesSelectedSource(List<Basis> bases, Plan plan, RequestedTerm term) {
@@ -258,14 +315,13 @@ record QueryRequestedScope(
                 && term.action() == null
                 && "INCLUDE".equals(term.mode())
                 && term.value() != null
-                && SOURCE_SUBJECT.matcher(term.value()).matches()
                 && plan.metric() != null
                 && term.phrase().contains(term.value() + plan.metric())
                 && !bases.isEmpty()
                 && bases.stream()
                         .allMatch(basis -> basis.source() != null
                                 && basis.source().name() != null
-                                && basis.source().name().contains(term.value()));
+                                && basis.source().name().equals(term.value()));
     }
 
     /**
@@ -585,9 +641,11 @@ record QueryRequestedScope(
             LinkedHashMap<PhysicalField, MatchedField> matches,
             ValueComparison comparison,
             FieldMatch match) {
+        if (term.field() == null && QueryAliases.numericLiteral(term.value())) {
+            // 单独抽出的数字不能靠模型建议的字段或示例编码确认。
+            return;
+        }
         var fixed = compiler.provenFixedFilters(basis, plan);
-        // 一整句可包含多个独立条件，商品映射只解读当前条件的值。
-        var product = term.value() == null ? null : QueryProductNames.resolve(List.of(basis), term.value());
         basis.labels().forEach((field, label) -> {
             // 日期条件继续由现有业务日期逻辑绑定。
             var column = QueryCorpus.confirmedColumn(basis, field);
@@ -598,22 +656,18 @@ record QueryRequestedScope(
             var businessName =
                     fact == null ? "" : fact.getContent().path("businessName").asText("");
             var factLabel = fact == null ? "" : Objects.toString(fact.getLabel(), "");
-            boolean categoryAlias = match == FieldMatch.PRODUCT_CATEGORY_ALIAS;
-            boolean named = categoryAlias
-                    ? "商品品类".equals(businessName)
-                            || "商品品类".equals(factLabel)
-                            || ("品类名称".equals(businessName) || "品类名称".equals(factLabel))
-                                    && fact.getContent()
-                                            .path("meaning")
-                                            .asText("")
-                                            .contains("商品")
-                    : term.field() != null
-                            && (term.field().equalsIgnoreCase(field.column())
+            boolean alias = match == FieldMatch.ALIAS;
+            boolean named = term.field() != null
+                    && (alias
+                            ? fact != null && QueryAliases.matches(fact.getContent(), term.field())
+                            : term.field().equalsIgnoreCase(field.column())
                                     || term.field().equalsIgnoreCase(label)
                                     || term.field().equalsIgnoreCase(factLabel)
-                                    || term.field().equalsIgnoreCase(businessName)
-                                    || "SKU".equalsIgnoreCase(term.field()) && QuerySql.isProductCode(label)
-                                    || matchesRankBand(term, businessName, fact));
+                                    || term.field().equalsIgnoreCase(businessName));
+            if (alias && !named) {
+                // 未提供明确的已确认别名时，当前尝试不能扩宽候选范围。
+                return;
+            }
             if (term.field() != null && !named) {
                 // 原话已限定维度时，不向其他同值字段绑定。
                 return;
@@ -632,22 +686,17 @@ record QueryRequestedScope(
                     var meaning = mapping.path("meaning").asText();
                     if (sameLiteral(basis, field, term.value(), code, comparison)
                             || term.value().equals(meaning)
-                            || matchesRecordValue(term.value(), meaning)
+                            || QueryAliases.matches(mapping, term.value())
                             || named && !meaning.isBlank() && term.value().equals(meaning + term.field())) {
                         // 描述性尾词只对已有确认映射生效，仍须唯一绑定实际列。
                         values.add(code);
                     }
                 }
             }
-            if (product != null && product.confirmed() && field.equals(product.field())) {
-                // 名称和规格由现有商品映射器核实，不接受模型猜出的码。
-                values.add(product.code());
-            }
             boolean knownValue = fixed.stream()
-                            .anyMatch(filter -> field.equals(filter.field())
-                                    && sameLiteral(basis, field, term.value(), filter.value(), comparison))
-                    || QuerySql.isProductCode(label) && QueryProductNames.declares(basis, term.value());
-            if (!categoryAlias
+                    .anyMatch(filter -> field.equals(filter.field())
+                            && sameLiteral(basis, field, term.value(), filter.value(), comparison));
+            if (!alias
                     && values.isEmpty()
                     && (named
                             || knownValue
@@ -680,41 +729,6 @@ record QueryRequestedScope(
                         physical(basis, field), ignored -> new MatchedField(basis, new LinkedHashMap<>()));
             }
         });
-    }
-
-    /**
-     * 允许已确认含义后直接跟随记录名词，例如「已入账流水」。额外限定仍须明确治理。
-     */
-    private static boolean matchesRecordValue(String value, String meaning) {
-        return value != null
-                && !meaning.isBlank()
-                && value.startsWith(meaning)
-                && RECORD_VALUE_SUFFIX
-                        .matcher(value.substring(meaning.length()))
-                        .matches();
-    }
-
-    /**
-     * 兼容“指标名 + 排名档位”的业务说法，仅绑定明确确认过的分档和值。
-     */
-    private static boolean matchesRankBand(RequestedTerm term, String businessName, GovernanceFactVO fact) {
-        if (fact == null || term.field() == null || term.value() == null || !businessName.contains("分档")) {
-            return false;
-        }
-        var content = fact.getContent();
-        var definition = Pattern.compile(
-                "(?:^|按|以|基于|根据|依据|各月|每月|当月|本月|上月)" + Pattern.quote(term.field()) + "(?:的)?(?:排名|排行|排序)");
-        if (!term.phrase().contains(term.field() + term.value())
-                || !definition.matcher(content.path("meaning").asText()).find()) {
-            // 原话的指标名和确认分档说明必须指向同一个统计口径。
-            return false;
-        }
-        for (var mapping : content.path("valueMappings")) {
-            if (term.value().equals(mapping.path("meaning").asText())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

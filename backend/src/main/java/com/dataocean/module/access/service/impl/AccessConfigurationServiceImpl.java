@@ -177,6 +177,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                     }
                     var name = input.getName().trim();
                     var content = input.getContent().trim();
+                    requireKnownOutputColumn(content);
                     if (rules.exists(Wrappers.<OutputRulePO>lambdaQuery()
                             .eq(OutputRulePO::getName, name)
                             .ne(id != null, OutputRulePO::getId, id))) {
@@ -222,6 +223,17 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     }
 
     /**
+     * 预览和写入均阻止未采集的字段编号进入可执行规则。
+     */
+    private void requireKnownOutputColumn(String content) {
+        String column = OutputRuleSupport.protectedColumn(content);
+        if (column != null && !reads.knownOutputColumn(Long.parseLong(column))) {
+            // 执行不能因字段编号填错而悄悄放行。
+            throw BizIllegalException.invalid("输出限制指定的字段不存在");
+        }
+    }
+
+    /**
      * 新增和编辑按同一执行规则核对正文，从同一快照列出受影响的数据源与两类引用。
      */
     @Override
@@ -233,6 +245,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
         }
         verifyVersion(row.getVersion(), input.getExpectedVersion());
         var proposed = input.getContent().trim();
+        requireKnownOutputColumn(proposed);
         boolean executable = OutputRuleSupport.queryExecutable(proposed);
         var uses = id == null ? List.<RuleSourceUse>of() : reads.activeRuleSources(id);
         var affected = List.of(

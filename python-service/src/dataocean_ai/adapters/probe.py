@@ -61,4 +61,4 @@ async def _check_non_chat(config: ModelConfiguration) -> None:
         await embed(config, ["DataOcean connection test"])
         return
     # 连接测试与正式排序共用传输和结果校验，仅替换为合成输入。
-    await rerank(config, "Product stock", ["Product stock is available", "Warehouse location"])
+    await rerank(config, "blue circle", ["a blue circle", "a red triangle"])

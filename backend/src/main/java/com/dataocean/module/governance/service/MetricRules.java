@@ -66,10 +66,18 @@ public final class MetricRules {
                     default -> false;
                 };
         var filters = rules.getFixedFilters();
+        var required = rules.getRequiredFilterFieldIds();
         return date
                 && unit
                 && filters.stream().allMatch(filter -> validFilter(filter, type))
-                && filters.stream().map(MetricFilterDTO::getFieldId).distinct().count() == filters.size();
+                && filters.stream().map(MetricFilterDTO::getFieldId).distinct().count() == filters.size()
+                && (required == null
+                        || required.size() <= 8
+                                && required.stream()
+                                        .allMatch(id -> !absent(id)
+                                                && !id.equals(rules.getDateFieldId())
+                                                && filterType(type.apply(id)))
+                                && required.stream().distinct().count() == required.size());
     }
 
     /**
@@ -81,6 +89,10 @@ public final class MetricRules {
             // 允许草稿暂未填写日期、币种或固定条件。
             fields.add(rules.getDateFieldId());
             fields.add(rules.getUnitFieldId());
+            if (rules.getRequiredFilterFieldIds() != null) {
+                // 需要本轮明确取值的维度也须固定治理修订。
+                fields.addAll(rules.getRequiredFilterFieldIds());
+            }
             if (rules.getFixedFilters() != null) {
                 rules.getFixedFilters().stream()
                         .filter(Objects::nonNull)
@@ -116,6 +128,13 @@ public final class MetricRules {
         } catch (NumberFormatException invalid) {
             return false;
         }
+    }
+
+    /**
+     * 必要筛选与已确认的固定筛选使用相同的文本及数值类型。
+     */
+    private static boolean filterType(String type) {
+        return type != null && (TEXT.matcher(type).matches() || numeric(type));
     }
 
     /**
