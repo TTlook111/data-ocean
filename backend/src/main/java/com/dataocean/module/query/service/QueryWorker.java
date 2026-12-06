@@ -570,10 +570,13 @@ class QueryWorker {
         } else if (requestedDay != null) {
             // 复核使用独立解析的用户日期，错填的草案值不会成为确认提示。
             question = withBusinessDate(question, requestedDay.toString());
-        } else if (month != null && (plan.time() != null
-                && month.atDay(1).toString().equals(plan.time().start())
-                && month.atEndOfMonth().toString().equals(plan.time().end())
-                || confirmedMonthFilter != null && plan.filters().contains(confirmedMonthFilter))) {
+        } else if (month != null
+                && (plan.time() != null
+                                && month.atDay(1).toString().equals(plan.time().start())
+                                && month.atEndOfMonth()
+                                        .toString()
+                                        .equals(plan.time().end())
+                        || confirmedMonthFilter != null && plan.filters().contains(confirmedMonthFilter))) {
             // 复核沿用服务端已绑定的自然月，不从示例日期重新解释相对月份。
             question = withBusinessDate(question, month.atDay(1) + " 至 " + month.atEndOfMonth());
         }
@@ -942,7 +945,10 @@ class QueryWorker {
                         runAccess.verifyBinding(
                                 row, binding, signature, basis.source().configurationId());
                         var equivalent = requests.unresolvedEquivalentExecution(
-                                row.userId(), row.sourceId(), executionFingerprint, row.id(),
+                                row.userId(),
+                                row.sourceId(),
+                                executionFingerprint,
+                                row.id(),
                                 QueryJdbc.MAX_QUERY_SECONDS);
                         if (equivalent != null) {
                             // 先等正常运行的等价执行结算，随后在原轮次重新核验派发资格。
@@ -1267,7 +1273,11 @@ class QueryWorker {
                     continue;
                 }
                 var parameterUse = compiler.checkFilterEvidence(
-                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions(),
+                        basis,
+                        resolved,
+                        question,
+                        memory,
+                        requested == null ? List.of() : requested.conditions(),
                         QueryDates.requestedMonth(question, day));
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
@@ -1467,7 +1477,11 @@ class QueryWorker {
                     continue;
                 }
                 var parameterUse = compiler.checkFilterEvidence(
-                        basis, resolved, question, memory, requested == null ? List.of() : requested.conditions(),
+                        basis,
+                        resolved,
+                        question,
+                        memory,
+                        requested == null ? List.of() : requested.conditions(),
                         QueryDates.requestedMonth(question, day));
                 alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
             } catch (QueryFailure failure) {
