@@ -24,6 +24,7 @@ import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
+import com.dataocean.module.query.entity.vo.QuerySeriesWindowVO;
 import com.dataocean.module.query.mapper.QueryExplanationMapper;
 import com.dataocean.module.query.mapper.QueryExplanationMapper.Explanation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
@@ -291,6 +292,75 @@ class QueryExplanationsTest {
         service.work();
 
         verify(revisions).finish(id, 1, "COMPLETED", expected, null);
+    }
+
+    /**
+     * 取数实际覆盖一周时，与结果同时交付两端极值，首行不会冒充区间结论。
+     */
+    @Test
+    void deliversRangeExtremaWithDatesWithoutCallingModel() {
+        var data = datedAmounts(List.of(
+                List.of("2026-11-10", "1192.33"),
+                List.of("2026-11-11", "7392.60"),
+                List.of("2026-11-12", "2193.20"),
+                List.of("2026-11-13", "3648.40"),
+                List.of("2026-11-14", "745.70"),
+                List.of("2026-11-15", "2851.00"),
+                List.of("2026-11-16", "1739.01")));
+        when(row.result()).thenReturn(json.write(data));
+        when(row.remainingMillis()).thenReturn(0);
+
+        service.initial(row);
+
+        verify(revisions).addCompleted(id, "单日净实收最低为 745.70 元（2026-11-14），最高为 7392.60 元（2026-11-11）。");
+        verify(revisions, never()).add(anyString(), anyInt(), anyString(), anyString());
+        verify(queries, never()).reserveExplanation(anyString(), anyInt());
+    }
+
+    /**
+     * 同一真实金额跨多日并列，缺测日期和负数不被误记为零。
+     */
+    @Test
+    void completesPreviouslyQueuedRangeWithTiesAndMissingDays() {
+        var data = datedAmounts(List.of(List.of("2026-11-16", "-2.500"), List.of("2026-11-10", "-2.50")));
+        when(row.result()).thenReturn(json.write(data));
+        queued();
+
+        service.work();
+
+        verify(revisions).claim(id, 1, null);
+        verify(revisions).finish(id, 1, "COMPLETED", "有数据的日期中，单日净实收最低和最高均为 -2.500 元（2026-11-10、2026-11-16）。", null);
+        verify(models, never()).explain(anyString(), anyInt(), anyLong(), anyInt(), anyString(), any());
+        verify(queries, never()).reserveExplanation(anyString(), anyInt());
+    }
+
+    /**
+     * 日期结果被截断时保留原说明入口，不把部分明细当成完整范围。
+     */
+    @Test
+    void doesNotPresentTruncatedSeriesAsFullRange() {
+        var data = datedAmounts(List.of(List.of("2026-11-10", "1192.33")));
+        data.setTruncated(true);
+        when(row.result()).thenReturn(json.write(data));
+
+        service.initial(row);
+
+        verify(revisions, never()).addCompleted(anyString(), anyString());
+        verify(revisions).add(id, 1, id, "QUEUED");
+    }
+
+    /**
+     * 构造带有已验证日期窗口的金额结果。
+     */
+    private QueryDataVO datedAmounts(List<List<String>> rows) {
+        return new QueryDataVO(
+                List.of(new QueryColumnVO("date", "业务日期"), new QueryColumnVO("value", "净实收")),
+                rows,
+                false,
+                "元",
+                "以成功支付扣除退款",
+                null,
+                new QuerySeriesWindowVO("2026-11-10", "2026-11-16"));
     }
 
     /**
