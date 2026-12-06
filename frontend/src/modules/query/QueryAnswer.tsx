@@ -244,9 +244,10 @@ export function QueryAnswer({
           <h2 className={styles.metric}>{explanation || metricAnswer}</h2>
         ) : (
           <>
-            {/* 多行结果先显示图表或明细，说明随后在下方补入。 */}
+            {/* 日序列的已交付结论先于图表，普通明细沿用原有说明位置。 */}
+            {trend && explanation && <p className={styles.trendSummary}>{explanation}</p>}
             {trend ? <TrendPanel trend={trend} /> : table}
-            {explanation && <p className={styles.explanation}>{explanation}</p>}
+            {!trend && explanation && <p className={styles.explanation}>{explanation}</p>}
           </>
         )}
         {/* 已交付结果的说明等待使用行内动效，停止入口留在原处。 */}

@@ -8,13 +8,23 @@ const height = 218;
 const axisNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 4 });
 
 /**
- * 使用实际日点绘制，空值断线，零值仍为有效点。
+ * 共用同一次计算：画面可分层展开曲线，导出仍绘制到同一张画布。
  */
-export function drawTrend(canvas: HTMLCanvasElement, trend: Trend) {
+export function drawTrend(
+  canvas: HTMLCanvasElement,
+  trend: Trend,
+  seriesCanvas?: HTMLCanvasElement,
+) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  if (seriesCanvas) {
+    // 相同的内部尺寸保证坐标轴与可单独揭示的曲线准确重合。
+    seriesCanvas.width = width;
+    seriesCanvas.height = height;
+  }
+  const plot = seriesCanvas?.getContext('2d') ?? ctx;
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, width, height);
   ctx.font = '13px "Segoe UI", "Microsoft YaHei", sans-serif';
@@ -84,44 +94,50 @@ export function drawTrend(canvas: HTMLCanvasElement, trend: Trend) {
     ctx.fillText(day.slice(5), x(index), bottom + 22);
   });
 
-  ctx.strokeStyle = '#2f63d5';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
+  plot.strokeStyle = '#2f63d5';
+  plot.lineWidth = 2;
+  plot.beginPath();
   let continuous = false;
   values.forEach((value, index) => {
     if (value === null || !Number.isFinite(value)) {
       continuous = false;
       return;
     }
-    if (continuous) ctx.lineTo(x(index), y(value));
-    else ctx.moveTo(x(index), y(value));
+    if (continuous) plot.lineTo(x(index), y(value));
+    else plot.moveTo(x(index), y(value));
     continuous = true;
   });
-  ctx.stroke();
+  plot.stroke();
   values.forEach((value, index) => {
     if (value === null || !Number.isFinite(value)) return;
-    ctx.fillStyle = '#2f63d5';
-    ctx.beginPath();
-    ctx.arc(x(index), y(value), 3, 0, Math.PI * 2);
-    ctx.fill();
+    plot.fillStyle = '#2f63d5';
+    plot.beginPath();
+    plot.arc(x(index), y(value), 3, 0, Math.PI * 2);
+    plot.fill();
   });
 }
 
 /**
  * 趋势图有可访问名称，精确值由同组数据表提供。
  */
-export function TrendChart({ trend }: { trend: Trend }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+export function TrendChart({ trend, reveal }: { trend: Trend; reveal: boolean }) {
+  const axes = useRef<HTMLCanvasElement>(null);
+  const series = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
-    if (ref.current) drawTrend(ref.current, trend);
+    // 入场前提交完整绘制，坐标轴始终可读，曲线仅由样式分层揭示。
+    if (axes.current && series.current) drawTrend(axes.current, trend, series.current);
   }, [trend]);
   return (
-    <canvas
-      ref={ref}
-      className={styles.trendCanvas}
-      role="img"
-      aria-label={trend.title + '趋势图'}
-    />
+    <div className={styles.trendGraphic} role="img" aria-label={trend.title + '趋势图'}>
+      {/* 两张画布共用一个可访问图表名称，读数仍可查看同组表格。 */}
+      <canvas ref={axes} className={styles.trendCanvas} aria-hidden="true" />
+      <canvas
+        ref={series}
+        className={styles.trendSeries}
+        data-trend-entry={reveal ? '' : undefined}
+        aria-hidden="true"
+      />
+    </div>
   );
 }
 
@@ -129,7 +145,9 @@ export function TrendChart({ trend }: { trend: Trend }) {
  * 图和明细读取同一份结果，支持键盘切换。
  */
 export function TrendPanel({ trend }: { trend: Trend }) {
-  const [display, setDisplay] = useState<'chart' | 'table'>('chart');
+  // 初次交付和主动切回图表分开，避免用户回看时反复播放入场。
+  const [view, setView] = useState<'initial-chart' | 'chart' | 'table'>('initial-chart');
+  const display = view === 'table' ? 'table' : 'chart';
   const start = trend.points[0]?.day;
   const end = trend.points.at(-1)?.day;
   return (
@@ -143,12 +161,12 @@ export function TrendPanel({ trend }: { trend: Trend }) {
             { label: '表格', value: 'table' },
           ]}
           value={display}
-          onChange={setDisplay}
+          onChange={setView}
         />
         <span>{start === end ? start : start + ' 至 ' + end}</span>
       </div>
       {display === 'chart' ? (
-        <TrendChart trend={trend} />
+        <TrendChart trend={trend} reveal={view === 'initial-chart'} />
       ) : (
         <div className={styles.tableScroll}>
           <table className={styles.table}>

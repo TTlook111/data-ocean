@@ -41,6 +41,14 @@ public interface QueryExplanationMapper {
             """)
     void add(String id, int revision, String command, String status);
 
+    /** 可信序列的计算说明与结果在同一事务交付，不登记模型调用。 */
+    @Insert(
+            """
+            INSERT INTO qry_explanation(request_id,revision,command_id,status,text)
+            VALUES(#{id},1,#{id},'COMPLETED',#{text})
+            """)
+    void addCompleted(String id, String text);
+
     /** 仅寻找候选，领取前按请求在先、解释在后的顺序锁定。 */
     @Select(
             """
