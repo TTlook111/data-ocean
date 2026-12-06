@@ -485,11 +485,14 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                 targetColumn,
                 discoveryScope,
                 task.getSampleRowLimits() != null
-                        && sampleAccess.readableScope(task.getRequestedBy(), source.id())
+                        && sampleAccess
+                                .readableScope(task.getRequestedBy(), source.id())
                                 .filter(scope -> field == null
                                         ? !current.entry().columns().isEmpty()
                                         : sampleAccess.allowsField(
-                                                source.id(), current.target().object(), field,
+                                                source.id(),
+                                                current.target().object(),
+                                                field,
                                                 !scope.getRules().isEmpty()))
                                 .isPresent());
     }
@@ -761,8 +764,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 未固定取样预算的旧任务仍可用结构及资料起草。
             throw BizIllegalException.denied();
         }
-        var scope = sampleAccess.readableScope(task.getRequestedBy(), source.id())
-                .orElseThrow(BizIllegalException::denied);
+        var scope =
+                sampleAccess.readableScope(task.getRequestedBy(), source.id()).orElseThrow(BizIllegalException::denied);
         boolean restrictProcurement = !scope.getRules().isEmpty();
         var field = sampleField(context, fieldName);
         if (!sampleAccess.allowsField(source.id(), context.target().object(), field, restrictProcurement)) {
@@ -1058,6 +1061,9 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * @param restrictProcurement 当前源授权是否携带采购成本输出限制
      */
     record SampleContext(
-            GovernanceCatalog.Source source, Column field, ObjectRef object,
-            List<Integer> rowLimits, boolean restrictProcurement) {}
+            GovernanceCatalog.Source source,
+            Column field,
+            ObjectRef object,
+            List<Integer> rowLimits,
+            boolean restrictProcurement) {}
 }

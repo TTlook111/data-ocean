@@ -90,7 +90,8 @@ final class QueryHistorySummary {
             return true;
         }
         return older.plan().filters().stream().anyMatch(old -> newer.plan().filters().stream()
-                .anyMatch(now -> Objects.equals(now.field(), old.field()) && !Objects.equals(now.value(), old.value())));
+                .anyMatch(
+                        now -> Objects.equals(now.field(), old.field()) && !Objects.equals(now.value(), old.value())));
     }
 
     /**
@@ -99,8 +100,11 @@ final class QueryHistorySummary {
     static SummaryDecision decide(Memory input, HistorySummary result) {
         var fallback = input.earlier().stream().map(MemoryTurn::requestId).toList();
         var ids = result == null ? null : result.requestIds();
-        if (ids == null || ids.isEmpty() || ids.size() > MAX_SELECTION
-                || new HashSet<>(ids).size() != ids.size() || !fallback.containsAll(ids)) {
+        if (ids == null
+                || ids.isEmpty()
+                || ids.size() > MAX_SELECTION
+                || new HashSet<>(ids).size() != ids.size()
+                || !fallback.containsAll(ids)) {
             // 缺回执、越界来源或全无选择都回到已核验的历史条件。
             return new SummaryDecision(fallback, false);
         }
@@ -111,8 +115,12 @@ final class QueryHistorySummary {
      * 近期原话仍供理解使用，早期摘要只回填原有业务计划。
      */
     static Memory apply(Memory frozen, SummaryDecision decision) {
-        return new Memory(frozen.timeAnchor(), frozen.recent(), frozen.earlier().stream()
-                .filter(turn -> decision.requestIds().contains(turn.requestId()))
-                .map(QueryHistorySummary::planOnly).toList());
+        return new Memory(
+                frozen.timeAnchor(),
+                frozen.recent(),
+                frozen.earlier().stream()
+                        .filter(turn -> decision.requestIds().contains(turn.requestId()))
+                        .map(QueryHistorySummary::planOnly)
+                        .toList());
     }
 }

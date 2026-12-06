@@ -64,7 +64,10 @@ public class GovernanceEntries {
         var pending = new HashMap<Long, Integer>();
         return target -> contexts.computeIfAbsent(target, key -> {
             // 表及其字段来自相同的成功快照，共享对象读取和待核实计数。
-            return get(source, key, id -> objects.computeIfAbsent(id, object -> catalog.current(source, object)),
+            return get(
+                    source,
+                    key,
+                    id -> objects.computeIfAbsent(id, object -> catalog.current(source, object)),
                     id -> pending.computeIfAbsent(id, object -> catalog.pending(source.id(), object)));
         });
     }

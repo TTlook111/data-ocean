@@ -51,7 +51,10 @@ class QueryRequestedScopeTest {
     void keepsAnAffirmativeSelectionOfANegativeNamedState() {
         var basis = orderStatus();
         var mapping = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
-        mapping.putArray("valueMappings").addObject().put("code", "LOW").put("meaning", "压力未达标")
+        mapping.putArray("valueMappings")
+                .addObject()
+                .put("code", "LOW")
+                .put("meaning", "压力未达标")
                 .put("queryAliases", "当前压力未达标");
         var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of(new Condition(PAY, "LOW")));
         var question = "哪些设备当前压力未达标";
@@ -69,8 +72,12 @@ class QueryRequestedScopeTest {
         // 明确排除时不能从同一计划的肯定筛选反向推断原意。
         var exclude = "列出设备，排除当前压力未达标";
         assertThat(QueryRequestedScope.resolve(
-                        List.of(basis), plan, List.of(new RequestedTerm(exclude, "未达标", null, "EXCLUDE")),
-                        exclude, null, exact))
+                        List.of(basis),
+                        plan,
+                        List.of(new RequestedTerm(exclude, "未达标", null, "EXCLUDE")),
+                        exclude,
+                        null,
+                        exact))
                 .isNull();
     }
 
@@ -157,7 +164,10 @@ class QueryRequestedScopeTest {
         var basis = orderStatus();
         var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
         content.put("businessName", "入账状态");
-        content.putArray("valueMappings").addObject().put("code", "POSTED").put("meaning", "已入账")
+        content.putArray("valueMappings")
+                .addObject()
+                .put("code", "POSTED")
+                .put("meaning", "已入账")
                 .put("queryAliases", "已入账流水");
         var question = "只统计已入账流水，以 10 月为基准";
         var original = new RequestedTerm(question, "已入账流水", null, "INCLUDE");
@@ -437,11 +447,15 @@ class QueryRequestedScopeTest {
         when(basis.tables())
                 .thenReturn(Map.of("orders", new Table(entry, Map.of(PAY.column(), "支付状态", sku.column(), "SKU 编码"))));
         when(basis.labels()).thenReturn(Map.of(PAY, "支付状态", sku, "SKU 编码"));
-        var mapping = JsonMapper.builder().build().readTree("""
+        var mapping = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
                 {"valueMappings":[{"code":"CODE-900","meaning":"原味燕麦奶","queryAliases":"1升原味燕麦奶；1 L 原味燕麦奶"}]}
                 """);
-        when(basis.fact("COLUMN", 16L)).thenReturn(new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "16"), "16", 1, "1", "商品编码", mapping, List.of()));
+        when(basis.fact("COLUMN", 16L))
+                .thenReturn(new GovernanceFactVO(
+                        new GovernanceTargetVO("1", "COLUMN", "16"), "16", 1, "1", "商品编码", mapping, List.of()));
         var question = "查1升原味燕麦奶，只统计已支付";
         var terms = List.of(
                 new RequestedTerm(question, "1升原味燕麦奶", null, "INCLUDE"),

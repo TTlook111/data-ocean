@@ -89,8 +89,10 @@ public class KnowledgeDocumentController {
     @RequirePermission("knowledge.generate")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Result<MutationVO> generateDraft(
-            @PathVariable String source, @PathVariable String plan,
-            @RequestHeader("Idempotency-Key") String command, @Valid @RequestBody KnowledgeDraftGenerationDTO input) {
+            @PathVariable String source,
+            @PathVariable String plan,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody KnowledgeDraftGenerationDTO input) {
         return Result.success(generations.create(Ids.parse(source), Ids.parse(plan), command, input));
     }
 
@@ -110,8 +112,11 @@ public class KnowledgeDocumentController {
     @PostMapping("/plans/{plan}/draft-generations/{id}/adoptions")
     @RequirePermission("knowledge.edit")
     public Result<MutationVO> adoptDraft(
-            @PathVariable String source, @PathVariable String plan, @PathVariable String id,
-            @RequestHeader("Idempotency-Key") String command, @Valid @RequestBody KnowledgeDraftAdoptionDTO input) {
+            @PathVariable String source,
+            @PathVariable String plan,
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody KnowledgeDraftAdoptionDTO input) {
         return Result.success(generations.adopt(Ids.parse(source), Ids.parse(plan), Ids.parse(id), command, input));
     }
 

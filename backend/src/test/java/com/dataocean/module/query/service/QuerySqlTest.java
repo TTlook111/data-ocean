@@ -306,17 +306,32 @@ class QuerySqlTest {
         var other = mock(Binding.class);
         when(other.id()).thenReturn(7L);
         var first = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "80"), "81", 1, "10", "订单金额",
+                new GovernanceTargetVO("1", "METRIC", "80"),
+                "81",
+                1,
+                "10",
+                "订单金额",
                 JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.amount)"),
                 List.of(new GovernanceTargetVO("1", "COLUMN", "13")));
         var duplicate = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "90"), "91", 1, "10", "订单金额",
+                new GovernanceTargetVO("1", "METRIC", "90"),
+                "91",
+                1,
+                "10",
+                "订单金额",
                 JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.gross_amount)"),
                 List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
-        var ambiguous = new Basis(null, selected, 0, "", basis.tables(), basis.fields(),
-                Map.of("METRIC:80", first, "METRIC:90", duplicate), basis.labels());
-        var exact = new Basis(null, other, 0, "", basis.tables(), basis.fields(),
-                Map.of("METRIC:80", first), basis.labels());
+        var ambiguous = new Basis(
+                null,
+                selected,
+                0,
+                "",
+                basis.tables(),
+                basis.fields(),
+                Map.of("METRIC:80", first, "METRIC:90", duplicate),
+                basis.labels());
+        var exact = new Basis(
+                null, other, 0, "", basis.tables(), basis.fields(), Map.of("METRIC:80", first), basis.labels());
         var sql = new QuerySql();
         var omitted = new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(), List.of());
         var differentOperation = new Plan("READY", null, "7", "COUNT_DISTINCT", "订单金额", null, List.of(), List.of());
@@ -376,23 +391,32 @@ class QuerySqlTest {
         var category = new Field("equipment", "category_id");
         var column = new Column(6, 7, "category_id", "int", false, "", 1);
         var entry = new Entry(1, 1, false, null, List.of(column));
-        var content = JsonMapper.builder().build().readTree(
-                """
+        var content = JsonMapper.builder()
+                .build()
+                .readTree("""
                 {"valueMappings":[{"code":"1","meaning":"常规设备"}]}
                 """);
         var fact = new GovernanceFactVO(
                 new GovernanceTargetVO("1", "COLUMN", "6"), "7", 1, "1", "分类编号", content, List.of());
-        var basis = new Basis(null, null, 0, "常规设备的分类编号为 1。",
+        var basis = new Basis(
+                null,
+                null,
+                0,
+                "常规设备的分类编号为 1。",
                 Map.of("equipment", new Table(entry, Map.of(category.column(), "分类编号"))),
-                Map.of(), Map.of("COLUMN:6", fact), Map.of(category, "分类编号"));
+                Map.of(),
+                Map.of("COLUMN:6", fact),
+                Map.of(category, "分类编号"));
         var filter = new Condition(category, "1");
         var proposal = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of(filter));
         var compiler = new QuerySql();
         var anchor = LocalDate.of(2026, 12, 6);
 
-        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看 1 升规格的设备", anchor).filters())
+        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看 1 升规格的设备", anchor)
+                        .filters())
                 .isEmpty();
-        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看分类编号为 1 的设备", anchor).filters())
+        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看分类编号为 1 的设备", anchor)
+                        .filters())
                 .containsExactly(filter);
     }
 
@@ -585,10 +609,17 @@ class QuerySqlTest {
         var observation = new Observation(1, 1, 1L, 10L, null, null, null, structure, null);
         var table = new Table(new Entry(1, 1, false, observation, List.of(column)), Map.of());
         var content = JsonMapper.builder().build().createObjectNode().put("businessName", "配送线路");
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "7"), "9", 1, "7", "线路", content, List.of());
-        var basis = new Basis(null, null, 0, "", Map.of(field.table(), table), Map.of(),
-                Map.of("COLUMN:7", fact), Map.of(field, "配送使用的线路标识"));
+        var fact =
+                new GovernanceFactVO(new GovernanceTargetVO("1", "COLUMN", "7"), "9", 1, "7", "线路", content, List.of());
+        var basis = new Basis(
+                null,
+                null,
+                0,
+                "",
+                Map.of(field.table(), table),
+                Map.of(),
+                Map.of("COLUMN:7", fact),
+                Map.of(field, "配送使用的线路标识"));
         var plan = new Plan(
                 "READY",
                 null,

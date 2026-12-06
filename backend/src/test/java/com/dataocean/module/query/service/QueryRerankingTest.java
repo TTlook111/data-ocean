@@ -24,8 +24,7 @@ class QueryRerankingTest {
     void preservesRecallForMalformedOrder() {
         for (var order : List.of(List.of(0, 0), List.of(0), List.of(1, 2))) {
             // 无效结果不应成为后续规划依据。
-            assertThat(QueryReranking.decide(hits, new RerankOrder(order)))
-                    .isEqualTo(new RerankDecision(hits, false));
+            assertThat(QueryReranking.decide(hits, new RerankOrder(order))).isEqualTo(new RerankDecision(hits, false));
         }
         assertThat(QueryReranking.decide(hits, null)).isEqualTo(new RerankDecision(hits, false));
     }
@@ -37,7 +36,8 @@ class QueryRerankingTest {
         var result = QueryReranking.decide(hits, new RerankOrder(List.of(1, 0)));
         assertThat(result.applied()).isTrue();
         assertThat(QueryReranking.restore(hits, before, result)).containsExactly(before.get(1), before.get(0));
-        assertThatThrownBy(() -> QueryReranking.restore(List.of(hits.get(0), new Hit("2", 0, "changed")), before, result))
+        assertThatThrownBy(
+                        () -> QueryReranking.restore(List.of(hits.get(0), new Hit("2", 0, "changed")), before, result))
                 .isInstanceOf(QueryFailure.class);
     }
 }

@@ -56,8 +56,8 @@ record QueryRequestedScope(
     /**
      * 原话明确排除或存在组合时，保持原有范围校验。
      */
-    private static final Pattern NEGATIVE_SELECTION = Pattern.compile(
-            "排除|剔除|去掉|不要|不含|不包括|不查|不看|不列|不统计|不是|不属于|不等于|以外|之外|除去|或|任一|之一|"
+    private static final Pattern NEGATIVE_SELECTION =
+            Pattern.compile("排除|剔除|去掉|不要|不含|不包括|不查|不看|不列|不统计|不是|不属于|不等于|以外|之外|除去|或|任一|之一|"
                     + "(?i:\\b(?:exclude|except|without|not|or)\\b)");
 
     /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
@@ -184,7 +184,11 @@ record QueryRequestedScope(
         var governed = new LinkedHashSet<Field>();
         var edited = new LinkedHashSet<Field>();
         var ordered = inSourceOrder(
-                terms.stream().map(term -> completeSelectedValue(bases, plan, term)).toList(), question, supplement);
+                terms.stream()
+                        .map(term -> completeSelectedValue(bases, plan, term))
+                        .toList(),
+                question,
+                supplement);
         if (ordered == null) {
             // 原文中的出现位置无法核对，不能猜操作顺序。
             return null;
@@ -254,8 +258,10 @@ record QueryRequestedScope(
      * 两个模型对片段方向不一致时，只用原话中的完整已治理值统一明确的肯定选择。
      */
     private static RequestedTerm completeSelectedValue(List<Basis> bases, Plan plan, RequestedTerm term) {
-        if (!"EXCLUDE".equals(term.mode()) || term.action() != null
-                || "SUPPLEMENT".equals(term.source()) || plan.filters() == null
+        if (!"EXCLUDE".equals(term.mode())
+                || term.action() != null
+                || "SUPPLEMENT".equals(term.source())
+                || plan.filters() == null
                 || !POSITIVE_SELECTION.matcher(term.phrase()).find()
                 || NEGATIVE_SELECTION.matcher(term.phrase()).find()) {
             // 已明确的排除、补充动作或维度不能由候选计划反向改写。
@@ -267,8 +273,9 @@ record QueryRequestedScope(
             return term;
         }
         int fieldAt = term.field() == null ? start : term.phrase().indexOf(term.field());
-        if (term.field() != null && (fieldAt + term.field().length() != start
-                || term.phrase().indexOf(term.field(), fieldAt + 1) >= 0)) {
+        if (term.field() != null
+                && (fieldAt + term.field().length() != start
+                        || term.phrase().indexOf(term.field(), fieldAt + 1) >= 0)) {
             // 原话中单独出现的字段不能被完整状态名覆盖。
             return term;
         }
@@ -291,8 +298,10 @@ record QueryRequestedScope(
                                 .filter(name -> name.length() >= term.value().length() && name.length() <= 120)
                                 .filter(name -> {
                                     int at = term.phrase().indexOf(name);
-                                    return at >= 0 && at <= fieldAt
-                                            && at + name.length() >= start + term.value().length();
+                                    return at >= 0
+                                            && at <= fieldAt
+                                            && at + name.length()
+                                                    >= start + term.value().length();
                                 })
                                 .max(Comparator.comparingInt(String::length))
                                 .ifPresent(names::add);

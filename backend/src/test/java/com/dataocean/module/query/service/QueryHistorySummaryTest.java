@@ -58,7 +58,18 @@ class QueryHistorySummaryTest {
     /** 模拟含商品编码和原话的已核验结构化计划。 */
     private MemoryTurn turn(String id, String metric, String code) {
         var sku = new Field("sku", "code");
-        return new MemoryTurn(id, "原问题", "原补充", new Plan("READY", null, "1", "SUM", metric,
-                "箱", List.of(new Field("stock", "qty")), List.of(new Condition(sku, code))));
+        return new MemoryTurn(
+                id,
+                "原问题",
+                "原补充",
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "SUM",
+                        metric,
+                        "箱",
+                        List.of(new Field("stock", "qty")),
+                        List.of(new Condition(sku, code))));
     }
 }

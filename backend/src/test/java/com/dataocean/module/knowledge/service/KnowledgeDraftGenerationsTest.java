@@ -22,7 +22,12 @@ class KnowledgeDraftGenerationsTest {
     /**
      * 一项主动确认和一项补齐依赖，正文只有前者可用作引用根。
      */
-    private final Brief brief = new Brief("库存", "核对库存", List.of(), List.of(), List.of(),
+    private final Brief brief = new Brief(
+            "库存",
+            "核对库存",
+            List.of(),
+            List.of(),
+            List.of(),
             List.of(new Basis(1, true, null), new Basis(2, false, null)));
 
     /**
@@ -35,7 +40,8 @@ class KnowledgeDraftGenerationsTest {
         assertThat(KnowledgeDraftGenerations.valid(result(null, 2), fresh)).isFalse();
         assertThat(KnowledgeDraftGenerations.valid(result(null, 9), fresh)).isFalse();
         assertThat(KnowledgeDraftGenerations.valid(result(0, 1), fresh)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), fresh)).isFalse();
+        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), fresh))
+                .isFalse();
     }
 
     /**
@@ -48,9 +54,11 @@ class KnowledgeDraftGenerationsTest {
         var change = result(0, 1).changes().get(0);
         assertThat(KnowledgeDraftGenerations.valid(result(0, 1), update)).isTrue();
         assertThat(KnowledgeDraftGenerations.valid(result(null, 1), update)).isTrue();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), update)).isTrue();
+        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), update))
+                .isTrue();
         assertThat(KnowledgeDraftGenerations.valid(result(1, 1), update)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of(change, change)), update)).isFalse();
+        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of(change, change)), update))
+                .isFalse();
     }
 
     /**
