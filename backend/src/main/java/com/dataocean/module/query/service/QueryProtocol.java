@@ -82,8 +82,20 @@ public final class QueryProtocol {
      * @param retrievalQuery 归一化的业务检索表述
      * @param conditions 原话中的明确业务条件，旧回执可能缺失
      * @param ambiguous 本轮业务条件不能确定时由调用方澄清
+     * @param ambiguity 区分指标缺失和业务范围歧义，允许旧回执省略
      */
-    public record Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous) {
+    public record Intent(
+            String retrievalQuery,
+            List<RequestedTerm> conditions,
+            Boolean ambiguous,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity) {
+        /**
+         * 已冻结但未区分指标和范围的回执继续可读。
+         */
+        public Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous) {
+            this(retrievalQuery, conditions, ambiguous, null);
+        }
+
         /**
          * 已冻结的旧回执只包含检索表述。
          */

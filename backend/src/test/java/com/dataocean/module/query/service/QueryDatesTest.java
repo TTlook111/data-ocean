@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
 
 import org.junit.jupiter.api.Test;
 
@@ -65,6 +66,21 @@ class QueryDatesTest {
                 .isNull();
     }
 
+    /**
+     * 整期只绑定唯一明确月份，避免把上上月和多月统计改成上个月。
+     */
+    @Test
+    void bindsOnlyOneUnambiguousMonth() {
+        var anchor = LocalDate.of(2026, 12, 6);
+        var november = YearMonth.of(2026, 11);
+        assertThat(QueryDates.requestedMonth("上个月净实收", anchor)).isEqualTo(november);
+        assertThat(QueryDates.requestedMonth("2026年11月净实收", anchor)).isEqualTo(november);
+        assertThat(QueryDates.requestedMonth("上上个月净实收", anchor)).isNull();
+        assertThat(QueryDates.requestedMonth("上个月和本月的净实收", anchor)).isNull();
+        assertThat(QueryDates.requestedMonth("2026年11月和12月的净实收", anchor)).isNull();
+        assertThat(QueryDates.requestedMonth("SKU-2026-11 还有多少", anchor)).isNull();
+    }
+
     /** 自然周追问不覆盖含明确星期或其他条件的普通问法。 */
     @Test
     void recognizesPreviousWeekOnlyInPureFollowUp() {
@@ -72,7 +88,6 @@ class QueryDatesTest {
         assertThat(QueryDates.previousWeekFollowup("那么上个星期的呢？")).isTrue();
         assertThat(QueryDates.previousWeekFollowup("那上周五呢？")).isFalse();
         assertThat(QueryDates.previousWeekFollowup("那上周只查二号仓")).isFalse();
-        assertThat(QueryDates.previousMonday(LocalDate.of(2026, 11, 24)))
-                .isEqualTo(LocalDate.of(2026, 11, 16));
+        assertThat(QueryDates.previousMonday(LocalDate.of(2026, 11, 24))).isEqualTo(LocalDate.of(2026, 11, 16));
     }
 }
