@@ -39,6 +39,81 @@ record QueryRequestedScope(
      */
     private static final Set<String> PRODUCT_CATEGORY_NAMES = Set.of("商品品类", "品类名称");
 
+    /** 简短追问只提取一个取值，明确说出其他业务条件时继续正常规划。 */
+    private static final Pattern SHORT_VALUE_FOLLOWUP =
+            Pattern.compile("^\\s*(?:那(?:么)?|换成)\\s*([\\p{L}\\p{N}_ -]{1,40}?)\\s*呢[？?。\\s]*$");
+
+    /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
+    static String shortFollowupValue(String question) {
+        if (question == null) {
+            return null;
+        }
+        var input = SHORT_VALUE_FOLLOWUP.matcher(question);
+        return input.matches() ? input.group(1).strip() : null;
+    }
+
+    /** 只有旧条件中的维度可能命中时才进入沿用口径的分支。 */
+    static boolean mentionsPreviousDimension(Basis basis, Plan previous, String value) {
+        if (basis.binding() == null || !Ids.text(basis.binding().id()).equals(previous.binding())) {
+            return false;
+        }
+        return governedValues(basis, value).stream().anyMatch(candidate -> previous.filters().stream()
+                .anyMatch(filter -> filter.field().equals(candidate.field())));
+    }
+
+    /** 只替换一个可证明的旧等值筛选，保留其他字段、指标及已绑定的整个时间范围。 */
+    static Plan replacePreviousValue(QuerySql compiler, Basis basis, Plan previous, String value) {
+        var candidates = governedValues(basis, value);
+        if (candidates.size() != 1) {
+            // 相同字面值命中多个字段或编码时不能自行选一个。
+            return null;
+        }
+        var replacement = candidates.get(0);
+        var old = previous.filters().stream()
+                .filter(filter -> filter.field().equals(replacement.field()))
+                .toList();
+        if (old.size() != 1
+                || old.get(0).excluded()
+                || compiler.provenFixedFilters(basis, previous).stream()
+                        .anyMatch(fixed -> fixed.field().equals(replacement.field()))) {
+            // 固定口径、排除条件或原来没有筛选的维度不能被省略式追问改写。
+            return null;
+        }
+        var filters = previous.filters().stream()
+                .map(filter -> filter.field().equals(replacement.field()) ? replacement : filter)
+                .toList();
+        return compiler.withTime(previous, filters, previous.time());
+    }
+
+    /** 从本片段已确认的业务值映射查找候选，按实际源字段类型核验参数。 */
+    private static List<Condition> governedValues(Basis basis, String value) {
+        var matches = new LinkedHashSet<Condition>();
+        for (var field : basis.labels().keySet()) {
+            // 日期仍由既有时间绑定处理，维度取值不得模糊匹配商品名。
+            var column = QueryCorpus.confirmedColumn(basis, field);
+            if (column == null || QueryCorpus.isDateField(basis, field)) {
+                continue;
+            }
+            var fact = basis.fact("COLUMN", column.columnId());
+            if (fact == null) {
+                continue;
+            }
+            for (var mapping : fact.getContent().path("valueMappings")) {
+                // 仅接受准确的发布编码或含义，禁止从文本猜测实际编码。
+                var code = mapping.path("code").asText();
+                if (!code.isBlank()
+                        && (value.equals(code)
+                                || value.equals(mapping.path("meaning").asText()))) {
+                    var condition = new Condition(field, code);
+                    if (bindLiteral(basis, condition) != null) {
+                        matches.add(condition);
+                    }
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
     /**
      * 按已确认字段、规划字面量、明确列出的维度别名依次尝试绑定。
      */
