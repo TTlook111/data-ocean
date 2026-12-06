@@ -119,7 +119,8 @@ class QueryJdbc {
             throw new SQLException("QUERY_BUDGET_EXHAUSTED");
         }
         var revision = sources.revision(source.id(), source.configurationId());
-        int seconds = Math.min(budgetSeconds, Math.min(MAX_QUERY_SECONDS, revision.limits().getQueryTimeoutSeconds()));
+        int seconds = Math.min(
+                budgetSeconds, Math.min(MAX_QUERY_SECONDS, revision.limits().getQueryTimeoutSeconds()));
         var target = connectionTarget(revision, seconds);
         String marker = "do-query-" + execution;
         var connection = jdbc.open(target, password(source), marker);

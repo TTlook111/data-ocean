@@ -772,7 +772,8 @@ class QueryServiceTest {
     @Test
     void defersWhileEquivalentExecutionIsRunningAndResumesSameRequest() throws SQLException {
         ready();
-        when(requests.unresolvedEquivalentExecution(eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
+        when(requests.unresolvedEquivalentExecution(
+                        eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
                 .thenReturn(new EquivalentExecution("already-running", true), null);
 
         worker.work();
@@ -798,16 +799,24 @@ class QueryServiceTest {
     @Test
     void keepsUnresolvedEquivalentExecutionBlockedWithSpecificDiagnostic() throws SQLException {
         ready();
-        when(requests.unresolvedEquivalentExecution(eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
+        when(requests.unresolvedEquivalentExecution(
+                        eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
                 .thenReturn(new EquivalentExecution("unresolved-execution", false));
 
         worker.work();
 
         verify(requests, never()).deferReceipt(anyString(), anyInt());
         verify(requests, never()).permit(any());
-        verify(requests).stopAtPhase(
-                eq(id), eq(2), eq("TECHNICAL_FAILURE"), eq("NOT_SUBMITTED"),
-                eq("QUERY_EQUIVALENT_EXECUTION_UNRESOLVED"), anyString(), isNull(), eq("EXECUTING"));
+        verify(requests)
+                .stopAtPhase(
+                        eq(id),
+                        eq(2),
+                        eq("TECHNICAL_FAILURE"),
+                        eq("NOT_SUBMITTED"),
+                        eq("QUERY_EQUIVALENT_EXECUTION_UNRESOLVED"),
+                        anyString(),
+                        isNull(),
+                        eq("EXECUTING"));
     }
 
     /**
@@ -1813,12 +1822,13 @@ class QueryServiceTest {
         var amount = new Field("deliveries", "amount");
         var businessDate = new Field("deliveries", "business_date");
         var posted = new Field("deliveries", "state");
-        when(basis.tables()).thenReturn(deliveryTable(
-                "biz_a",
-                11,
-                new Column(13, 13, amount.column(), "decimal(12,2)", false, "", 2),
-                new Column(14, 14, businessDate.column(), "date", false, "", 3),
-                new Column(15, 15, posted.column(), "varchar(12)", false, "", 4)));
+        when(basis.tables())
+                .thenReturn(deliveryTable(
+                        "biz_a",
+                        11,
+                        new Column(13, 13, amount.column(), "decimal(12,2)", false, "", 2),
+                        new Column(14, 14, businessDate.column(), "date", false, "", 3),
+                        new Column(15, 15, posted.column(), "varchar(12)", false, "", 4)));
         when(basis.fields()).thenReturn(Map.of("13", amount, "14", businessDate, "15", posted));
         when(basis.labels()).thenReturn(Map.of(amount, "配送金额", businessDate, "业务日期", posted, "入账状态"));
         var fact = new GovernanceFactVO(
@@ -1827,17 +1837,29 @@ class QueryServiceTest {
                 1,
                 "11",
                 "配送金额",
-                JsonMapper.builder().build().readTree("""
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
                         {"rule":"SUM(biz_a.deliveries.amount)",
                          "metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"14",
                          "fixedFilters":[{"fieldId":"15","value":"POSTED"}],"unitMode":"FIXED","unit":"元"}}
                         """),
-                List.of(new GovernanceTargetVO("11", "COLUMN", "13"), new GovernanceTargetVO("11", "COLUMN", "14"),
+                List.of(
+                        new GovernanceTargetVO("11", "COLUMN", "13"),
+                        new GovernanceTargetVO("11", "COLUMN", "14"),
                         new GovernanceTargetVO("11", "COLUMN", "15")));
         when(basis.facts()).thenReturn(Map.of("METRIC:20", fact));
         when(row.question()).thenReturn("2026 年 10 月和 11 月的配送金额分别是多少？以 10 月为基准。");
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any())).thenReturn(
-                new Plan("READY", null, "6", "SUM", "配送金额", "元", List.of(),
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(new Plan(
+                        "READY",
+                        null,
+                        "6",
+                        "SUM",
+                        "配送金额",
+                        "元",
+                        List.of(),
                         List.of(new Condition(posted, "POSTED")),
                         new TimeSelection(businessDate, "MONTH_COMPARE", "2026-10-01", "2026-11-30", false)));
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
@@ -1854,8 +1876,17 @@ class QueryServiceTest {
 
         verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
         verify(jdbc).compile(eq(basis), argThat(p -> p.fields().equals(List.of(amount))));
-        verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(),
-                argThat(p -> p.fields().equals(List.of(amount))), any());
+        verify(models)
+                .check(
+                        any(),
+                        eq("semantic"),
+                        anyLong(),
+                        anyInt(),
+                        anyString(),
+                        anyList(),
+                        anyList(),
+                        argThat(p -> p.fields().equals(List.of(amount))),
+                        any());
         verify(requests, never()).permit(any());
     }
 
