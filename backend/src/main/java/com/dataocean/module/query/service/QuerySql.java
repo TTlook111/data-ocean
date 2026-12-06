@@ -194,6 +194,17 @@ final class QuerySql {
         }
         var businessDay = businessDate(basis, plan);
         plan = dateInputs(basis, plan, question, hasHistory, requestedDay);
+        var comparison = requestedDay == null ? QueryDates.monthComparison(question, today) : null;
+        if (comparison != null) {
+            // 问题要求分别比较两个月，草案的连续区间不能变成一次合计。
+            if (businessDay == null || !ARITY.containsKey(plan.operation())) {
+                throw QueryFailure.knowledge();
+            }
+            var filters = plan.filters().stream()
+                    .filter(filter -> !businessDay.equals(filter.field()))
+                    .toList();
+            return withTime(plan, filters, comparison.bind(businessDay));
+        }
         var month = requestedDay == null ? QueryDates.requestedMonth(question, today) : null;
         if (businessDay != null && month != null) {
             // 自然月由用户指代和请求时刻确定；业务日期列来自指标确认修订。
@@ -1120,6 +1131,14 @@ final class QuerySql {
 
         var time = plan.time();
         boolean trend = time != null && "TREND".equals(time.mode());
+        var comparison = QueryMonthComparison.from(time);
+        if (comparison != null
+                && (arity == null
+                        || time.field() == null
+                        || filters.stream().anyMatch(filter -> time.field().equals(filter.field())))) {
+            // 只比较同一确认指标完整的两个自然月，不接受额外限制该业务日期的条件。
+            throw QueryFailure.knowledge();
+        }
         if (time != null) {
             if (!QueryCorpus.isDateField(basis, time.field())) {
                 throw QueryFailure.knowledge();
@@ -1127,8 +1146,8 @@ final class QuerySql {
             required.add(time.field().table());
             projection.add(time.field());
             usage.field(time.field(), "FILTER");
-            if (trend) {
-                // 趋势的日期也是结果维度、分组键和排序键。
+            if (trend || comparison != null) {
+                // 日期也是结果维度、分组键和排序键。
                 usage.field(time.field(), "SELECT");
                 usage.field(time.field(), "GROUP");
                 usage.field(time.field(), "ORDER");
@@ -1140,9 +1159,18 @@ final class QuerySql {
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
         String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected);
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
+        var parameters = new ArrayList<Object>();
         if (trend) {
             columns.add(0, new QueryColumnVO("date", "业务日期"));
             select = date + ", " + select;
+        } else if (comparison != null) {
+            // 日期和值均用参数绑定，分组只使用此模板定义的第一列。
+            columns.add(0, new QueryColumnVO(QueryMonthComparison.COLUMN, "业务月份"));
+            select = "CASE WHEN " + date + " BETWEEN ? AND ? THEN CAST(? AS CHAR(7)) ELSE CAST(? AS CHAR(7)) END, "
+                    + select;
+            parameters.addAll(List.of(
+                    comparison.base().atDay(1), comparison.base().atEndOfMonth(),
+                    comparison.base().toString(), comparison.target().toString()));
         }
         if (unitField != null) {
             // SUM、差额和及 COUNT DISTINCT 都忽略空操作数，单位校验使用相同的参与行。
@@ -1167,9 +1195,15 @@ final class QuerySql {
                 .collect(Collectors.toUnmodifiableSet());
 
         var predicates = new ArrayList<String>();
-        var parameters = new ArrayList<Object>();
         var scope = new ArrayList<String>();
-        if (time != null) {
+        if (comparison != null) {
+            // 两个自然月各自限制参与行，非连续月份也不读取中间任意日期。
+            predicates.add("(" + date + " BETWEEN ? AND ? OR " + date + " BETWEEN ? AND ?)");
+            parameters.addAll(List.of(
+                    comparison.base().atDay(1), comparison.base().atEndOfMonth(),
+                    comparison.target().atDay(1), comparison.target().atEndOfMonth()));
+            scope.add("基准月 " + comparison.base() + "、对比月 " + comparison.target() + "，按月分别汇总");
+        } else if (time != null) {
             boolean windowed = trend || "RANGE".equals(time.mode());
             predicates.add(date + (windowed ? " BETWEEN ? AND ?" : " = ?"));
             parameters.add(parseDay(time.start()));
@@ -1196,6 +1230,8 @@ final class QuerySql {
         }
         if (trend) {
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
+        } else if (comparison != null) {
+            sql.append(" GROUP BY 1 ORDER BY 1");
         }
         var scopeText = scope.isEmpty() ? meaning : String.join("、", scope) + "。 " + meaning;
         return new Compiled(

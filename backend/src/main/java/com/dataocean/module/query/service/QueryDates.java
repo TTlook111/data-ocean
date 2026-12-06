@@ -5,7 +5,9 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.TemporalAdjusters;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +50,7 @@ final class QueryDates {
      * 同时识别相对月和无年份的月份，避免从多个月份里只挑出可直接绑定的一个。
      */
     private static final Pattern MONTH = Pattern.compile("上上(?:个)?月|上(?:个)?月|[本这下前](?:个)?月"
-            + "|(?<![A-Za-z0-9_./-])([0-9]{4})(?:年\\s*([0-9]{1,2})\\s*月|[-/]([0-9]{1,2})(?![0-9/-]))"
+            + "|(?<![A-Za-z0-9_./-])([0-9]{4})(?:\\s*年\\s*([0-9]{1,2})\\s*月|[-/]([0-9]{1,2})(?![0-9/-]))"
             + "|[0-9一二三四五六七八九十]{1,3}\\s*月(?!奶)");
 
     /**
@@ -83,6 +85,126 @@ final class QueryDates {
     /** 明确只改变自然周，其余语义由当前已确认口径决定。 */
     static boolean previousWeekFollowup(String question) {
         return PREVIOUS_WEEK_FOLLOWUP.matcher(question).matches();
+    }
+
+    /** 单个数字月份可带年份，重复回指不算额外的月份。 */
+    private static final String NUMBERED_MONTH = "(?<![A-Za-z0-9_./-])(?:(\\d{4})\\s*年\\s*)?([0-9]{1,2})\\s*月(?!奶)";
+
+    /** 要分别作答的月份、明显的比较提示，以及明确指定的基期。 */
+    private static final Pattern MONTH_REFERENCE =
+            Pattern.compile(NUMBERED_MONTH + "|(?<![A-Za-z0-9_./-])(\\d{4})[-/]([0-9]{1,2})(?![0-9/-])");
+
+    private static final Pattern DAILY_MONTH_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日");
+    private static final Pattern MONTH_COMPARISON = Pattern.compile("分别|比较|对比|相比|相差|差额|差了|涨跌|涨幅|跌幅|多了|少了|环比|基准");
+    private static final Pattern MONTH_BASE =
+            Pattern.compile("(?:以|按)\\s*" + NUMBERED_MONTH + "\\s*(?:为|作为)?\\s*(?:基准|基期|基数)");
+    private static final Pattern MONTH_VERSUS =
+            Pattern.compile(NUMBERED_MONTH + "\\s*(?:比|相比|相较于)\\s*" + NUMBERED_MONTH);
+
+    /** 只有明确切月、未给新指标和业务筛选的短问，才沿用整份历史口径。 */
+    private static final Pattern MONTH_FOLLOWUP = Pattern.compile("^\\s*(?:那(?:么)?\\s*)?(?:先?只(?:查|看)\\s*)?"
+            + NUMBERED_MONTH + "(?:份)?\\s*(?:呢|[，,]\\s*(?:继续|仍然)?用刚才的口径)?[？?。.!！\\s]*$");
+
+    /**
+     * 从原话确认两个自然月和基准月，禁止把明确的多月比较压成一次合计。
+     */
+    static QueryMonthComparison monthComparison(String question, LocalDate anchor) {
+        if (question == null
+                || !MONTH_COMPARISON.matcher(question).find()
+                || FULL_DATE.matcher(question).find()
+                || NON_POINT_DATE.matcher(question).find()
+                || DAILY_MONTH_BREAKDOWN.matcher(question).find()) {
+            // 具体日期、排除范围及按日比较沿用原流程。
+            return null;
+        }
+        var candidates = new LinkedHashSet<YearMonth>();
+        var reference = MONTH_REFERENCE.matcher(question);
+        int year = anchor.getYear();
+        while (reference.find()) {
+            // 未重复写年份的月份沿用问题中最近一次明确写出的年份。
+            String explicitYear = reference.group(2) == null ? reference.group(3) : reference.group(1);
+            if (explicitYear != null) {
+                year = Integer.parseInt(explicitYear);
+            }
+            var month = reference.group(2) == null ? reference.group(4) : reference.group(2);
+            if (explicitYear == null
+                    && candidates.stream().anyMatch(prior -> prior.getMonthValue() == Integer.parseInt(month))) {
+                // “以 12 月为基准”可以回指已明确写出年份的同名月份。
+                continue;
+            }
+            candidates.add(validMonth(year, month));
+        }
+        if (candidates.size() < 2) {
+            // 只有两个可核验的月份才能形成对比。
+            return null;
+        }
+        if (candidates.size() > 2) {
+            throw QueryFailure.invalidParameter();
+        }
+        var base = candidates.stream().min(YearMonth::compareTo).orElseThrow();
+        var specified = MONTH_BASE.matcher(question);
+        var versus = MONTH_VERSUS.matcher(question);
+        if (specified.find()) {
+            // 明确指认的基准优先，基准必须是本题两个统计月份之一。
+            base = referenceMonth(candidates, specified.group(1), specified.group(2));
+        } else if (versus.find()) {
+            // “11 月比 10 月”以“比”之后的月份为基期。
+            base = referenceMonth(candidates, versus.group(3), versus.group(4));
+        }
+        var target = new LinkedHashSet<>(candidates);
+        target.remove(base);
+        return new QueryMonthComparison(base, target.iterator().next());
+    }
+
+    /** 只在两个候选中存在唯一的对应月份时采用文中基准。 */
+    private static YearMonth referenceMonth(Set<YearMonth> candidates, String year, String month) {
+        var matching = candidates.stream()
+                .filter(value -> value.getMonthValue() == Integer.parseInt(month)
+                        && (year == null || value.getYear() == Integer.parseInt(year)))
+                .toList();
+        if (matching.size() != 1) {
+            throw QueryFailure.invalidParameter();
+        }
+        return matching.get(0);
+    }
+
+    /** 无同源核验结果时也能识别短追问，以便准确提示缺少前文。 */
+    static boolean asksOnlyMonth(String question) {
+        return question != null && MONTH_FOLLOWUP.matcher(question).matches();
+    }
+
+    /** 无年份的追问以亲历的同源月份为准，不从提问当天猜年份。 */
+    static YearMonth followupMonth(String question, QueryProtocol.TimeSelection previous) {
+        if (question == null || previous == null || previous.start() == null || previous.end() == null) {
+            return null;
+        }
+        var match = MONTH_FOLLOWUP.matcher(question);
+        if (!match.matches()) {
+            return null;
+        }
+        if (match.group(1) != null) {
+            return validMonth(Integer.parseInt(match.group(1)), match.group(2));
+        }
+        try {
+            var start = YearMonth.from(LocalDate.parse(previous.start()));
+            var end = YearMonth.from(LocalDate.parse(previous.end()));
+            if (start.getYear() == end.getYear()) {
+                return validMonth(start.getYear(), match.group(2));
+            }
+            // 跨年旧范围只有明确对应到其中一端时才可沿用年份。
+            return referenceMonth(Set.of(start, end), null, match.group(2));
+        } catch (DateTimeException | QueryFailure invalid) {
+            return null;
+        }
+    }
+
+    /** 错误月份不会作为范围条件进入数据库。 */
+    private static YearMonth validMonth(int year, String month) {
+        try {
+            return YearMonth.of(year, Integer.parseInt(month));
+        } catch (DateTimeException invalid) {
+            throw QueryFailure.invalidParameter();
+        }
     }
 
     /** 原请求接受日所在自然周之前的周一，周日由调用者按七日计算。 */

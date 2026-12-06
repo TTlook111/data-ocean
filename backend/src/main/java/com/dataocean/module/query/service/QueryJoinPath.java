@@ -328,6 +328,14 @@ final class QueryJoinPath {
             // 仅以主查询对象的唯一可信日期列证明约束，其他表的日期不能代替该业务日期。
             return null;
         }
+        var comparison = QueryMonthComparison.from(time);
+        if (comparison != null) {
+            // 关联窗口按实际最早月和最晚月核对，不受比较方向影响。
+            return new RelationDates(
+                    field,
+                    comparison.firstDay().toString(),
+                    comparison.lastDay().toString());
+        }
         String first = time == null ? dates.get(0).value() : time.start();
         String last = time != null && !"DAY".equals(time.mode()) ? time.end() : first;
         return first == null || last == null ? null : new RelationDates(field, first, last);
