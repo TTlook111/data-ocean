@@ -138,6 +138,35 @@ def test_intent_discards_only_an_unspoken_dimension():
     assert api.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
+def test_intent_keeps_shortage_as_a_positive_stock_state():
+    """询问缺货项应包含库存不足，明确排除时仍保留原方向。"""
+    question = "哪些当前库存不足"
+    term = api.RequestedTerm(phrase=question, value="不足", mode="EXCLUDE")
+    intent = api.Intent(retrievalQuery=question, conditions=[term], ambiguous=False)
+    result = api.restore_question_clauses(intent, [question])
+    assert result.conditions == [
+        api.RequestedTerm(phrase=question, value="库存不足", mode="INCLUDE"),
+    ]
+    excluded = "不要列出哪些当前库存不足"
+    negative = term.model_copy(update={"phrase": excluded, "value": "库存不足"})
+    original = intent.model_copy(update={"conditions": [negative]})
+    assert api.restore_question_clauses(original, [excluded]).conditions == [negative]
+
+
+def test_intent_splits_a_combined_month_metric_and_rank():
+    """模型把时间、指标和档位抄进同一个值时，仍只绑定原话明确的指标与档位。"""
+    clause = "上个月净销量前十的 SKU 中，哪些当前库存不足"
+    term = api.RequestedTerm(phrase=clause, value="上个月净销量前十", mode="INCLUDE")
+    intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+
+    result = api.restore_question_clauses(intent, [clause])
+    assert result.conditions == [term.model_copy(update={"value": "前十", "field": "净销量"})]
+
+    unrelated = term.model_copy(update={"field": "SKU"})
+    unverified = intent.model_copy(update={"conditions": [unrelated]})
+    assert api.restore_question_clauses(unverified, [clause]).conditions == [unrelated]
+
+
 def test_intent_receipt_reference_keeps_original_fingerprint():
     """回读身份不含凭据，仍匹配首次派发的检查点指纹。"""
     model = model_config("OPENAI_CHAT_COMPLETIONS", "31")
@@ -397,6 +426,21 @@ def test_only_completed_first_semantic_format_can_trigger_retry(
         # 每个服务调用只向提供方发一次，纠正步骤由 Java 新登记。
         asyncio.run(api.decide(step, job))
     generate.assert_awaited_once()
+
+
+def test_completed_invalid_plan_can_be_regenerated_once(monkeypatch):
+    """
+    已收到的不合规规划只重提议一次，合法明细仍走原结构化计划。
+    """
+    job = api.ModelJob.model_validate(
+        {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "哪些畅销商品库存不足？"}
+    )
+    plan = api.Plan(decision="READY", binding="1", operation="VALUES")
+    generate = AsyncMock(side_effect=[StructuredOutputError("MODEL_FORMAT"), (plan, None)])
+    monkeypatch.setattr(api, "generate", generate)
+    assert asyncio.run(api.decide("plan", job)) == plan
+    assert generate.await_count == 2
+    assert "明细用 VALUES" in generate.await_args.args[1]
 
 
 def test_semantic_scope_receives_exclusions_without_changing_legacy_shape(monkeypatch, http):

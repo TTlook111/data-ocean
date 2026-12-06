@@ -14,8 +14,10 @@ import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
+import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 用户范围应用实际字段上的追加、替换和撤销语义。
@@ -39,6 +42,49 @@ class QueryRequestedScopeTest {
      * 支付状态原值不依赖模型给出的默认填充。
      */
     private static final Plan PLAN = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of());
+
+    /**
+     * 指标名加排名档位，只有口径说明与映射共同确认时才能绑定分类列。
+     */
+    @Test
+    void bindsRankBandByConfirmedMetricMeaning() {
+        var basis = orderStatus();
+        var content = (ObjectNode) basis.fact("COLUMN", 15).getContent();
+        content.put("businessName", "销量分档");
+        content.put("meaning", "按净销量排名分档");
+        content.putArray("valueMappings").addObject().put("code", "TOP10").put("meaning", "前十");
+        var question = "净销量前十的商品有哪些";
+        var term = new RequestedTerm(question, "前十", "净销量", "INCLUDE");
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+        assertThat(QueryRequestedScope.resolve(List.of(basis), PLAN, List.of(term), question, null, exact)
+                        .conditions())
+                .containsExactly(new Condition(PAY, "TOP10"));
+        var unknown = "销售额前十的商品有哪些";
+        var mismatched = new RequestedTerm(unknown, "前十", "销售额", "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), PLAN, List.of(mismatched), unknown, null, exact))
+                .isNull();
+        var broader = "销量前十的商品有哪些";
+        var ambiguous = new RequestedTerm(broader, "前十", "销量", "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), PLAN, List.of(ambiguous), broader, null, exact))
+                .isNull();
+    }
+
+    /**
+     * 已确认文本月份用自然月编码取值，纠正规划附加在同列的日期范围。
+     */
+    @Test
+    void replacesTextMonthRangeWithConfirmedMonthCode() {
+        var basis = orderStatus();
+        var content = (ObjectNode) basis.fact("COLUMN", 15).getContent();
+        content.put("businessName", "统计月份");
+        content.put("meaning", "自然月，YYYY-MM 编码");
+        var sql = new QuerySql();
+        var proposal =
+                sql.withTime(PLAN, List.of(), new TimeSelection(PAY, "RANGE", "2026-10-01", "2026-10-31", false));
+        var grounded = sql.groundIndependentFilters(basis, proposal, "上个月的明细有哪些？", LocalDate.of(2026, 12, 6));
+        assertThat(grounded.time()).isNull();
+        assertThat(grounded.filters()).containsExactly(new Condition(PAY, "2026-11"));
+    }
 
     /**
      * 不同排除项可以保留，替换和撤销只在用户明确授权的维度执行。

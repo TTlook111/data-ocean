@@ -1,6 +1,7 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
 import com.dataocean.module.query.service.QueryProtocol.CandidateExclusion;
@@ -25,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 一轮查询共用的用户条件及其物理字段依据，发布各自应用固定条件。
@@ -497,7 +499,8 @@ record QueryRequestedScope(
                                     || term.field().equalsIgnoreCase(label)
                                     || term.field().equalsIgnoreCase(factLabel)
                                     || term.field().equalsIgnoreCase(businessName)
-                                    || "SKU".equalsIgnoreCase(term.field()) && QuerySql.isProductCode(label));
+                                    || "SKU".equalsIgnoreCase(term.field()) && QuerySql.isProductCode(label)
+                                    || matchesRankBand(term, businessName, fact));
             if (term.field() != null && !named) {
                 // 原话已限定维度时，不向其他同值字段绑定。
                 return;
@@ -563,6 +566,29 @@ record QueryRequestedScope(
                         physical(basis, field), ignored -> new MatchedField(basis, new LinkedHashMap<>()));
             }
         });
+    }
+
+    /**
+     * 兼容“指标名 + 排名档位”的业务说法，仅绑定明确确认过的分档和值。
+     */
+    private static boolean matchesRankBand(RequestedTerm term, String businessName, GovernanceFactVO fact) {
+        if (fact == null || term.field() == null || term.value() == null || !businessName.contains("分档")) {
+            return false;
+        }
+        var content = fact.getContent();
+        var definition = Pattern.compile(
+                "(?:^|按|以|基于|根据|依据|各月|每月|当月|本月|上月)" + Pattern.quote(term.field()) + "(?:的)?(?:排名|排行|排序)");
+        if (!term.phrase().contains(term.field() + term.value())
+                || !definition.matcher(content.path("meaning").asText()).find()) {
+            // 原话的指标名和确认分档说明必须指向同一个统计口径。
+            return false;
+        }
+        for (var mapping : content.path("valueMappings")) {
+            if (term.value().equals(mapping.path("meaning").asText())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
