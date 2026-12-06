@@ -20,9 +20,12 @@ class KnowledgeTestSuggestionsTest {
     @Test
     void requiresExistingSectionsForEachCandidate() {
         assertThat(KnowledgeTestSuggestions.valid(new Response(List.of()), 1)).isTrue();
-        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of(0)), 1)).isTrue();
-        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of(1)), 1)).isFalse();
-        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of()), 1)).isFalse();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of(0)), 1))
+                .isTrue();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of(1)), 1))
+                .isFalse();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("BOUNDARY", "EXPLANATION", List.of()), 1))
+                .isFalse();
     }
 
     /**
@@ -30,16 +33,18 @@ class KnowledgeTestSuggestionsTest {
      */
     @Test
     void rejectsUnsupportedCoverageAndMode() {
-        assertThat(KnowledgeTestSuggestions.valid(candidate("CAPABILITY", "NUMERIC", List.of(0)), 1)).isTrue();
-        assertThat(KnowledgeTestSuggestions.valid(candidate("NEW", "NUMERIC", List.of(0)), 1)).isFalse();
-        assertThat(KnowledgeTestSuggestions.valid(candidate("CAPABILITY", "SQL", List.of(0)), 1)).isFalse();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("CAPABILITY", "NUMERIC", List.of(0)), 1))
+                .isTrue();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("NEW", "NUMERIC", List.of(0)), 1))
+                .isFalse();
+        assertThat(KnowledgeTestSuggestions.valid(candidate("CAPABILITY", "SQL", List.of(0)), 1))
+                .isFalse();
     }
 
     /**
      * 用稳定问法单独验证回包类型和章节边界。
      */
     private Response candidate(String coverage, String mode, List<Integer> sections) {
-        return new Response(List.of(new Suggestion("库存快照能跨日累加吗？", coverage, mode,
-                "核对已确认跨日使用限制", sections)));
+        return new Response(List.of(new Suggestion("库存快照能跨日累加吗？", coverage, mode, "核对已确认跨日使用限制", sections)));
     }
 }

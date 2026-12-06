@@ -51,7 +51,10 @@ class QueryRequestedScopeTest {
     void keepsAnAffirmativeSelectionOfANegativeNamedState() {
         var basis = orderStatus();
         var mapping = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
-        mapping.putArray("valueMappings").addObject().put("code", "LOW").put("meaning", "压力未达标")
+        mapping.putArray("valueMappings")
+                .addObject()
+                .put("code", "LOW")
+                .put("meaning", "压力未达标")
                 .put("queryAliases", "当前压力未达标");
         var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of(new Condition(PAY, "LOW")));
         var question = "哪些设备当前压力未达标";
@@ -69,8 +72,12 @@ class QueryRequestedScopeTest {
         // 明确排除时不能从同一计划的肯定筛选反向推断原意。
         var exclude = "列出设备，排除当前压力未达标";
         assertThat(QueryRequestedScope.resolve(
-                        List.of(basis), plan, List.of(new RequestedTerm(exclude, "未达标", null, "EXCLUDE")),
-                        exclude, null, exact))
+                        List.of(basis),
+                        plan,
+                        List.of(new RequestedTerm(exclude, "未达标", null, "EXCLUDE")),
+                        exclude,
+                        null,
+                        exact))
                 .isNull();
     }
 
@@ -157,7 +164,10 @@ class QueryRequestedScopeTest {
         var basis = orderStatus();
         var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
         content.put("businessName", "入账状态");
-        content.putArray("valueMappings").addObject().put("code", "POSTED").put("meaning", "已入账")
+        content.putArray("valueMappings")
+                .addObject()
+                .put("code", "POSTED")
+                .put("meaning", "已入账")
                 .put("queryAliases", "已入账流水");
         var question = "只统计已入账流水，以 10 月为基准";
         var original = new RequestedTerm(question, "已入账流水", null, "INCLUDE");
@@ -437,11 +447,15 @@ class QueryRequestedScopeTest {
         when(basis.tables())
                 .thenReturn(Map.of("orders", new Table(entry, Map.of(PAY.column(), "支付状态", sku.column(), "SKU 编码"))));
         when(basis.labels()).thenReturn(Map.of(PAY, "支付状态", sku, "SKU 编码"));
-        var mapping = JsonMapper.builder().build().readTree("""
+        var mapping = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
                 {"valueMappings":[{"code":"CODE-900","meaning":"原味燕麦奶","queryAliases":"1升原味燕麦奶；1 L 原味燕麦奶"}]}
                 """);
-        when(basis.fact("COLUMN", 16L)).thenReturn(new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "16"), "16", 1, "1", "商品编码", mapping, List.of()));
+        when(basis.fact("COLUMN", 16L))
+                .thenReturn(new GovernanceFactVO(
+                        new GovernanceTargetVO("1", "COLUMN", "16"), "16", 1, "1", "商品编码", mapping, List.of()));
         var question = "查1升原味燕麦奶，只统计已支付";
         var terms = List.of(
                 new RequestedTerm(question, "1升原味燕麦奶", null, "INCLUDE"),
@@ -539,6 +553,46 @@ class QueryRequestedScopeTest {
         var supplier = categoryBasis(category, 21L, "品类名称", "供应商所属采购品类");
         assertThat(QueryRequestedScope.resolve(List.of(supplier), plan, List.of(alias), alias.phrase(), null, exact))
                 .isNull();
+    }
+
+    /**
+     * 已发布编号与原话吻合时，补齐被模型截断的片段。
+     */
+    @Test
+    void completesAGovernedNumberedValueWithoutMatchingLongerCodes() {
+        var line = new Field("readings", "line_name");
+        var basis = categoryBasis(line, 21L, "产线编号", "设备使用的产线编号");
+        var mapping = ((ObjectNode) basis.fact("COLUMN", 21L).getContent()).putArray("valueMappings");
+        mapping.addObject().put("code", "L12").put("meaning", "12号产线");
+        mapping.addObject().put("code", "L21").put("meaning", "21号产线");
+        var plan =
+                new Plan("READY", null, "1", "VALUES", null, null, List.of(line), List.of(new Condition(line, "L12")));
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+        var question = "2026年11月12号产线的产线净用电量合计是多少";
+        var truncated = new RequestedTerm(question, "产线", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(truncated), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+
+        // 理解与规划分别截出尾词和数字时，仍用同列唯一的发布编号恢复原值。
+        var partialPlan = new QuerySql().withTime(plan, List.of(new Condition(line, "12")), null);
+        assertThat(QueryRequestedScope.resolve(List.of(basis), partialPlan, List.of(truncated), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+        var missingFilter = new QuerySql().withTime(plan, List.of(), null);
+        var fragment = new RequestedTerm(question, "12号", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), missingFilter, List.of(fragment), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(line, "L12")));
+
+        // 模型单选不能引入更长编号的子串、示例或原话没给出的值，也不能丢弃其他编号。
+        for (var other : List.of(
+                "2026年11月112号产线的净用电量", "请查产线的净用电量",
+                "查12号产线和21号产线的净用电量", "查产线的净用电量，例如12号产线")) {
+            var unresolved = new RequestedTerm(other, "产线", null, "INCLUDE");
+            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(unresolved), other, null, exact))
+                    .isNull();
+        }
     }
 
     /**

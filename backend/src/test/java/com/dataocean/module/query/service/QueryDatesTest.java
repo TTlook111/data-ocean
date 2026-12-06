@@ -67,12 +67,34 @@ class QueryDatesTest {
     }
 
     /**
+     * 对象编号不触发日期澄清，也不能授权 SQL 采用编号对应的日期。
+     */
+    @Test
+    void keepsBusinessIdentifiersSeparateFromDates() {
+        var anchor = LocalDate.of(2026, 12, 6);
+        assertThat(QueryDates.needsMonth("查12号设备的耗电量")).isFalse();
+        assertThat(QueryDates.needsMonth("设备 12 号的耗电量")).isFalse();
+        assertThat(QueryDates.requestedDay("查本月12号产线的产量", anchor)).isNull();
+        assertThat(QueryDates.requestedMonth("查2026年12月12号产线的产量", anchor)).isEqualTo(YearMonth.from(anchor));
+        assertThat(QueryDates.requestedDay("查本月12号的产量", anchor)).isEqualTo(anchor.withDayOfMonth(12));
+        assertThat(QueryDates.needsMonth("查询12号的签收量")).isTrue();
+        assertThat(QueryDates.requestedDay("查昨天12号设备的耗电量", anchor)).isEqualTo(anchor.minusDays(1));
+        assertThat(new QuerySql().requestsDate("线路 12 号的签收量")).isFalse();
+        assertThat(new QuerySql().requestsDate("查本月12号产线的产量")).isTrue();
+        assertThat(new QuerySql().requestsDate("查12号的签收量")).isTrue();
+    }
+
+    /**
      * 整期只绑定唯一明确月份，避免把上上月和多月统计改成上个月。
      */
     @Test
     void bindsOnlyOneUnambiguousMonth() {
         var anchor = LocalDate.of(2026, 12, 6);
         var november = YearMonth.of(2026, 11);
+        assertThat(QueryDates.requestedMonth("本月的产量合计", anchor)).isEqualTo(YearMonth.of(2026, 12));
+        assertThat(QueryDates.requestedMonth("这个月数据合计", LocalDate.of(2027, 1, 1)))
+                .isEqualTo(YearMonth.of(2027, 1));
+        assertThat(QueryDates.requestedMonth("本月12日的物流签收量", anchor)).isNull();
         assertThat(QueryDates.requestedMonth("上个月净实收", anchor)).isEqualTo(november);
         assertThat(QueryDates.requestedMonth("2026年11月净实收", anchor)).isEqualTo(november);
         assertThat(QueryDates.requestedMonth("上上个月净实收", anchor)).isNull();

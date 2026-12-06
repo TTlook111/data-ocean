@@ -20,7 +20,9 @@ final class QueryReranking {
     /** 校验回包是完整排列，缺失或无效时固定原召回顺序。 */
     static RerankDecision decide(List<Hit> hits, RerankOrder reply) {
         var order = reply == null ? null : reply.order();
-        if (order == null || order.size() != hits.size() || new HashSet<>(order).size() != hits.size()
+        if (order == null
+                || order.size() != hits.size()
+                || new HashSet<>(order).size() != hits.size()
                 || order.stream().anyMatch(index -> index == null || index < 0 || index >= hits.size())) {
             // 不丢弃低分项，排序失败时也不扩展候选。
             return new RerankDecision(hits, false);
@@ -36,7 +38,9 @@ final class QueryReranking {
             current.put(hits.get(i), bases.get(i));
         }
         var saved = decision.hits();
-        if (saved == null || current.size() != hits.size() || saved.size() != hits.size()
+        if (saved == null
+                || current.size() != hits.size()
+                || saved.size() != hits.size()
                 || !current.keySet().equals(new HashSet<>(saved))) {
             // 原规划输入与当前核验候选不一致，不能给旧回执换一批证据。
             throw QueryFailure.technical();

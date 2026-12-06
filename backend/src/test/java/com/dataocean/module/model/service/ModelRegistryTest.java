@@ -61,8 +61,17 @@ class ModelRegistryTest {
                 .hasMessageContaining("类型不符合");
         when(models.lockModel(7L))
                 .thenReturn(new Config(
-                        7, 8, 1, "向量验收", "OPENAI_EMBEDDINGS",
-                        "https://models.example.invalid/v1", "sample", 20, true, 1, 9));
+                        7,
+                        8,
+                        1,
+                        "向量验收",
+                        "OPENAI_EMBEDDINGS",
+                        "https://models.example.invalid/v1",
+                        "sample",
+                        20,
+                        true,
+                        1,
+                        9));
 
         registry.assign(node, choice);
         verify(models).assign(node, choice.getModelId());

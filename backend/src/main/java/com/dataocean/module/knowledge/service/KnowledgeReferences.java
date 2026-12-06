@@ -90,8 +90,7 @@ public class KnowledgeReferences {
         for (Reference stored : references) {
             // 检查实际世代、治理修订和结构修订，旧内容继续保留以供追溯。
             var target = target(source, stored);
-            var current =
-                    rollback ? governance.requireRollbackBasis(source, target) : facts.get(target);
+            var current = rollback ? governance.requireRollbackBasis(source, target) : facts.get(target);
             if (current == null
                     || stored.sourceId() != source.id()
                     || stored.generation() != current.getGeneration()

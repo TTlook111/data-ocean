@@ -36,7 +36,12 @@ public class ColumnDefinitionDTO {
     private List<CodeMeaningDTO> valueMappings;
 
     /**
-     * 金额与数量的业务单位。
+     * 按字段业务含义确认的单位要求，REQUIRED 为必填，OPTIONAL 为选填；旧定义可省略。
+     */
+    private String unitRequirement;
+
+    /**
+     * 字段的业务单位，或已确认的单位来源。
      */
     private String unit;
 
