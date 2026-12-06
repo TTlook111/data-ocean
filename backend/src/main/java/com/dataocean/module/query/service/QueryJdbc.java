@@ -37,6 +37,11 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 class QueryJdbc {
 
+    /**
+     * 正式源端查询的时限上限，也用于区分正常运行和超时待核实的执行。
+     */
+    static final int MAX_QUERY_SECONDS = 30;
+
     /** 已核对的真实连接及其查询限制。 */
     private final DatasourceMapper sources;
     /** 采集共用的安全 JDBC 通道。 */
@@ -96,7 +101,7 @@ class QueryJdbc {
             Consumer<Session> permit,
             Predicate<QueryDataVO> capture)
             throws SQLException {
-        execute(source, execution, compiled, 30, permit, capture);
+        execute(source, execution, compiled, MAX_QUERY_SECONDS, permit, capture);
     }
 
     /**
@@ -114,7 +119,7 @@ class QueryJdbc {
             throw new SQLException("QUERY_BUDGET_EXHAUSTED");
         }
         var revision = sources.revision(source.id(), source.configurationId());
-        int seconds = Math.min(budgetSeconds, Math.min(30, revision.limits().getQueryTimeoutSeconds()));
+        int seconds = Math.min(budgetSeconds, Math.min(MAX_QUERY_SECONDS, revision.limits().getQueryTimeoutSeconds()));
         var target = connectionTarget(revision, seconds);
         String marker = "do-query-" + execution;
         var connection = jdbc.open(target, password(source), marker);

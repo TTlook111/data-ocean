@@ -264,9 +264,9 @@ class QueryWorker {
                 deferExecution(latest, row.runVersion());
             }
         } catch (QueryFailure failure) {
-            // HTTP 进程中断后放弃本机租约，新代次只核对已登记节点。
+            // 等待原回执或等价执行结算时放弃本机租约，保留当前轮次。
             if ("RECOVERY_PENDING".equals(failure.state())) {
-                // 停止续租并退避，同一节点下一次依然只读原回执。
+                // 停止续租并退避，下次领取复用原节点回执并核对派发条件。
                 leases.remove(row.id(), row.runVersion());
                 requests.deferReceipt(row.id(), row.runVersion());
             } else {
@@ -941,10 +941,20 @@ class QueryWorker {
                         users.lock(row.userId());
                         runAccess.verifyBinding(
                                 row, binding, signature, basis.source().configurationId());
-                        if (requests.hasUnresolvedExecution(
-                                row.userId(), row.sourceId(), executionFingerprint, row.id())) {
-                            // 不为另一条原文不同、实际执行相同的轮次派发 SQL。
-                            throw QueryFailure.technical();
+                        var equivalent = requests.unresolvedEquivalentExecution(
+                                row.userId(), row.sourceId(), executionFingerprint, row.id(),
+                                QueryJdbc.MAX_QUERY_SECONDS);
+                        if (equivalent != null) {
+                            // 先等正常运行的等价执行结算，随后在原轮次重新核验派发资格。
+                            if (equivalent.canWait()) {
+                                if (row.runVersion() == 1) {
+                                    // 首次让出许可保留关联身份，续查时不重复记录。
+                                    log.info("等价问数等待派发，requestId={}，blockingRequestId={}", row.id(), equivalent.id());
+                                }
+                                throw new QueryFailure("RECOVERY_PENDING");
+                            }
+                            // 超时或结果未核实的等价执行继续占用指纹，使用专门诊断。
+                            throw QueryFailure.step("EXECUTING", "QUERY_EQUIVALENT_EXECUTION_UNRESOLVED");
                         }
                         if (requests.permit(new Permit(
                                         row.id(),

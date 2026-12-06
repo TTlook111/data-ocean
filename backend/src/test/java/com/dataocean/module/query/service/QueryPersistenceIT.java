@@ -7,9 +7,11 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
+import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -102,21 +104,35 @@ class QueryPersistenceIT {
     void findsEquivalentUnresolvedExecutionOnlyInSameScope() {
         withSession(session -> {
             var requests = session.getMapper(QueryRequestMapper.class);
-            var fingerprint = new byte[32];
-            fingerprint[0] = 9;
-            var known = seed(session, "TECHNICAL_FAILURE", "UNKNOWN", null, -5, 1, -1, fingerprint);
+            var fingerprint = UUID.randomUUID().toString().replace("-", "").getBytes(StandardCharsets.US_ASCII);
+            var staleFingerprint = fingerprint.clone();
+            staleFingerprint[0] = 'z';
+            var running = seed(session, "EXECUTING", "RUNNING", null, -5, 1, 60, fingerprint);
             var other = UUID.randomUUID().toString();
+            int seconds = QueryJdbc.MAX_QUERY_SECONDS;
 
-            assertThat(requests.hasUnresolvedExecution(-77301, 1, fingerprint, other))
-                    .isTrue();
-            assertThat(requests.hasUnresolvedExecution(-77301, 1, fingerprint, known))
-                    .isFalse();
-            assertThat(requests.hasUnresolvedExecution(-77301, 2, fingerprint, other))
-                    .isFalse();
-            assertThat(requests.hasUnresolvedExecution(-77302, 1, fingerprint, other))
-                    .isFalse();
-            assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], other))
-                    .isFalse();
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 1, fingerprint, other, seconds))
+                    .isEqualTo(new EquivalentExecution(running, true));
+
+            // 一旦有结果未知或已超时的同指纹执行，应优先维持保护。
+            var known = seed(session, "TECHNICAL_FAILURE", "UNKNOWN", null, -5, 1, -1, fingerprint);
+            // 夹具直写 JDBC，清理会话中的上一次 Mapper 读结果。
+            session.clearCache();
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 1, fingerprint, other, seconds))
+                    .isEqualTo(new EquivalentExecution(known, false));
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 1, fingerprint, known, seconds))
+                    .isEqualTo(new EquivalentExecution(running, true));
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 2, fingerprint, other, seconds))
+                    .isNull();
+            assertThat(requests.unresolvedEquivalentExecution(-77302, 1, fingerprint, other, seconds))
+                    .isNull();
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 1, staleFingerprint, other, seconds))
+                    .isNull();
+
+            var stale = seed(session, "EXECUTING", "RUNNING", null, -60, 1, -1, staleFingerprint);
+            session.clearCache();
+            assertThat(requests.unresolvedEquivalentExecution(-77301, 1, staleFingerprint, other, seconds))
+                    .isEqualTo(new EquivalentExecution(stale, false));
         });
     }
 
@@ -208,8 +224,12 @@ class QueryPersistenceIT {
         config.addMapper(FeedbackQueryIssueMapper.class);
         try (var session = new MybatisSqlSessionFactoryBuilder().build(config).openSession(false)) {
             // 真实表只接受未提交的测试记录，其他工作进程不可见。
-            test.accept(session);
-            session.rollback(true);
+            try {
+                test.accept(session);
+            } finally {
+                // 此处包含直接 JDBC 写入，断言失败时也强制回滚。
+                session.rollback(true);
+            }
         }
     }
 
