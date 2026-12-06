@@ -153,8 +153,10 @@ class QueryRecoveryIT {
                 assertThat(pending.state()).isEqualTo("EXECUTING");
                 assertThat(pending.executionState()).isEqualTo("UNKNOWN");
                 assertThat(pending.cancelRequested()).isEqualTo("CANCEL".equals(mode));
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
-                        .isTrue();
+                var blocked = requests.unresolvedEquivalentExecution(
+                        -77301, 1, new byte[32], "another", QueryJdbc.MAX_QUERY_SECONDS);
+                assertThat(blocked.id()).isEqualTo(request);
+                assertThat(blocked.canWait()).isFalse();
 
                 if ("CANCEL_AFTER_TAKEOVER".equals(mode)) {
                     // 接管已经记录为待核实，停止意图只能在同一原执行上登记。
@@ -203,8 +205,9 @@ class QueryRecoveryIT {
                     }
                 }
                 assertThat(result.executionId()).isEqualTo(execution);
-                assertThat(requests.hasUnresolvedExecution(-77301, 1, new byte[32], "another"))
-                        .isFalse();
+                assertThat(requests.unresolvedEquivalentExecution(
+                                -77301, 1, new byte[32], "another", QueryJdbc.MAX_QUERY_SECONDS))
+                        .isNull();
                 verifyNoInteractions(models);
                 verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
             } finally {
