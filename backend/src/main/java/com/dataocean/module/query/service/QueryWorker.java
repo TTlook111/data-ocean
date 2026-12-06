@@ -1199,6 +1199,8 @@ class QueryWorker {
             plan = compiler.withHistoricalMetric(plan, followup.previous());
         }
         var candidates = matchingBases(scope, plan);
+        var day = businessDay(memory);
+        var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), day);
         QueryRequestedScope requested = null;
         var exclusions = new ArrayList<QueryProtocol.CandidateExclusion>();
         if (terms != null) {
@@ -1208,8 +1210,11 @@ class QueryWorker {
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
-            requested =
-                    QueryRequestedScope.resolve(relevant, plan, terms, row.question(), row.supplement(), comparison);
+            var businessTerms = terms.stream()
+                    .filter(term -> !QueryRequestedScope.repeatsVerifiedDay(term, requestedDay))
+                    .toList();
+            requested = QueryRequestedScope.resolve(
+                    relevant, plan, businessTerms, row.question(), row.supplement(), comparison);
             if (requested == null) {
                 waitForAnswer(row, "你想包含或排除哪些业务范围？");
                 return null;
@@ -1217,8 +1222,6 @@ class QueryWorker {
             // 用户原话所绑定的列由服务端负责。未覆盖的模型排除仍须拒绝。
             plan = QuerySql.normalize(requested.comparisonPlan(compiler, plan));
         }
-        var day = businessDay(memory);
-        var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), day);
         boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
         boolean needsHistoricalInput = false;
         QueryFailure parameterFailure = null;
