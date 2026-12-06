@@ -25,6 +25,7 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -343,6 +344,15 @@ class QueryWorker {
         var memory = history.memory();
         var recent = memory.recent();
         var previous = recent.isEmpty() ? null : recent.get(recent.size() - 1).plan();
+        boolean asksAnotherMonth = row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
+        var followupMonth =
+                asksAnotherMonth && previous != null ? QueryDates.followupMonth(row.question(), previous.time()) : null;
+        if (asksAnotherMonth && followupMonth == null) {
+            // 不从其他会话或系统日期猜测未核验的月份和业务口径。
+            updateStage(row, "GENERATING");
+            waitForAnswer(row, previous == null ? "这个月你想查看哪个指标？" : "请确认要查询的完整年月。");
+            return null;
+        }
         if (row.supplement() == null && previous == null && QueryDates.needsMonth(question)) {
             // 用户只给了日号，月份无法从当前对话唯一确定。
             updateStage(row, "GENERATING");
@@ -367,7 +377,7 @@ class QueryWorker {
             return null;
         }
         Long outputRevision = frozen.outputRevision();
-        var retrieval = retrieveBasis(row, signature, question, frozen, run, memory);
+        var retrieval = retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
         if (retrieval.intent() != null && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
@@ -410,6 +420,13 @@ class QueryWorker {
         long generation = frozen.generationRevision();
         Long usedRepair = null;
         String planningQuestion = requestedDay == null ? question : withBusinessDate(question, requestedDay.toString());
+        var requestedComparison = QueryDates.monthComparison(question, businessDay(memory));
+        if (requestedComparison != null) {
+            // 模型确定同一指标；实际两个月份、差额和涨跌由服务端绑定。
+            planningQuestion = withBusinessDate(
+                    planningQuestion,
+                    "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
+        }
         var month = QueryDates.requestedMonth(question, businessDay(memory));
         if (month != null) {
             // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
@@ -417,7 +434,7 @@ class QueryWorker {
         }
         QueryProtocol.Plan proposed;
         boolean followsWeek = asksPreviousWeek;
-        boolean generated = adjacentDay == null && !followsWeek && namedPlan == null;
+        boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && namedPlan == null;
         if (namedPlan != null) {
             // 采用正式片段确认的单日查询计划。
             proposed = namedPlan;
@@ -460,8 +477,9 @@ class QueryWorker {
         DateFollowup dateFollowup = null;
         var timeCompiler = new QuerySql();
         boolean keepsPastDates = timeCompiler.keepsBusinessDay(question);
-        boolean changesConfirmedDate =
-                clarifiedHistoryDate || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
+        boolean changesConfirmedDate = followupMonth != null
+                || clarifiedHistoryDate
+                || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
         if (previous != null && (adjacentDay != null || followsWeek || changesConfirmedDate || keepsPastDates)) {
             // 在当前发起者权限下读取冻结历史轮次的实际血缘。
             var prior = recent.get(recent.size() - 1);
@@ -475,7 +493,7 @@ class QueryWorker {
                 // 用户只选了日期列，保留原追问的相邻日偏移。
                 offset = context.adjacentDay(row.question());
             }
-            dateFollowup = new DateFollowup(previous, offset, followsWeek, changesConfirmedDate, usage);
+            dateFollowup = new DateFollowup(previous, offset, followsWeek, changesConfirmedDate, followupMonth, usage);
         }
         QueryCandidate checked;
         try {
@@ -515,7 +533,20 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
-        if (followsWeek) {
+        if (requestedComparison != null) {
+            // 复核应覆盖实际两期的归属，而非只接受一个跨度合计。
+            if (!requestedComparison.equals(QueryMonthComparison.from(plan.time()))) {
+                throw QueryFailure.knowledge();
+            }
+            question = withBusinessDate(
+                    question,
+                    "基准月 " + requestedComparison.base()
+                            + "，对比月 " + requestedComparison.target()
+                            + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月金额为分母");
+        } else if (followupMonth != null) {
+            // 短追问不要求重说指标或筛选，复核读取原口径和已换成的新自然月。
+            question = withBusinessDate(question, followupMonth + "，沿用同源前一轮的指标和筛选，仅切换月份");
+        } else if (followsWeek) {
             // 核验用户原话之后，再把实际编译出的自然周范围提供给独立复核。
             question = withBusinessDate(
                     question, plan.time().start() + " 至 " + plan.time().end() + "，按日查询");
@@ -683,10 +714,11 @@ class QueryWorker {
             String question,
             RunInput frozen,
             QueryModels.Run run,
-            QueryProtocol.Memory memory) {
+            QueryProtocol.Memory memory,
+            boolean fixedMonthFollowup) {
         String search = retrievalText(question, memory);
         QueryProtocol.Intent intent = null;
-        if (frozen.intentRevision() != null) {
+        if (frozen.intentRevision() != null && !fixedMonthFollowup) {
             // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
             verifyHistory(row, signature, memory);
             try {
@@ -928,6 +960,12 @@ class QueryWorker {
                     data -> {
                         // JDBC 关闭前保存已完整读取的结果，原执行编号保持不变。
                         try {
+                            // 按实际派发的比较口径固定展示顺序，缺月保留空值。
+                            var periods = QueryMonthComparison.from(
+                                    prepared.reasoning().plan().time());
+                            if (periods != null) {
+                                periods.orderRows(data);
+                            }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
                         } catch (BizIllegalException denied) {
@@ -1609,6 +1647,21 @@ class QueryWorker {
             String question,
             LocalDate requestedDay) {
         var previous = followup.previous();
+        if (followup.month() != null) {
+            // 已核验时间列继续承接自然月，保留同一发布及其他业务约束。
+            var prior = previous.time();
+            if (prior == null || !QueryCorpus.isDateField(basis, prior.field())) {
+                return null;
+            }
+            var month = followup.month();
+            var window = new QueryProtocol.TimeSelection(
+                    prior.field(),
+                    "RANGE",
+                    month.atDay(1).toString(),
+                    month.atEndOfMonth().toString(),
+                    false);
+            return compiler.historicalConditions(basis, previous, previous, question, window);
+        }
         if (followup.previousWeek()) {
             // 上周使用本轮接受日所在的自然周，其他条件仍来自原轮次。
             var shifted = compiler.followPreviousWeek(basis, previous, day);
@@ -1642,6 +1695,7 @@ class QueryWorker {
      * @param adjacentDay 用户要求的相邻日偏移
      * @param previousWeek 是否按上一个自然周逐日查询
      * @param changesConfirmedDate 是否明确修改日期并仍需沿用原执行范围
+     * @param month 本轮明确替换的自然月
      * @param usage 上一轮实际使用的物理对象及筛选列
      */
     private record DateFollowup(
@@ -1649,6 +1703,7 @@ class QueryWorker {
             Integer adjacentDay,
             boolean previousWeek,
             boolean changesConfirmedDate,
+            YearMonth month,
             QueryUsage usage) {}
 
     /**

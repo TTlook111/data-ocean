@@ -14,6 +14,7 @@ import com.dataocean.module.query.mapper.QueryExplanationMapper.Explanation;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -102,7 +103,7 @@ public class QueryExplanations {
             var data = json.read(delivered.result(), QueryDataVO.class);
             if (data != null && data.getRows() != null) {
                 // 已交付的完整日序列与其范围说明一起写入，界面首次读取即可显示。
-                var summary = rangeSummary(data);
+                var summary = computedSummary(delivered, data);
                 if (summary != null) {
                     revisions.addCompleted(delivered.id(), summary);
                     return;
@@ -319,7 +320,7 @@ public class QueryExplanations {
             }
             try {
                 var data = requireResult(query);
-                var summary = rangeSummary(data);
+                var summary = computedSummary(query, data);
                 if (summary != null) {
                     // 切换版本前已排队的日序列也按同一已授权结果生成。
                     if (revisions.claim(job.requestId(), job.revision(), null) == 1) {
@@ -390,6 +391,26 @@ public class QueryExplanations {
                 },
                 "query.view",
                 "query.ask");
+    }
+
+    /** 比较说明使用已核验计划和同轮结果，其他日序列仍由范围说明处理。 */
+    private String computedSummary(Request query, QueryDataVO data) {
+        var columns = data.getColumns();
+        if (columns != null
+                && !columns.isEmpty()
+                && columns.get(0) != null
+                && QueryMonthComparison.COLUMN.equals(columns.get(0).getName())
+                && query.reasoning() != null) {
+            var reasoning = json.read(query.reasoning(), Reasoning.class);
+            var periods = reasoning == null || reasoning.plan() == null
+                    ? null
+                    : QueryMonthComparison.from(reasoning.plan().time());
+            if (periods != null) {
+                // 交付已绑定的基数、差额与涨跌，不让通用模型挑一行代替对比。
+                return periods.summarize(data);
+            }
+        }
+        return rangeSummary(data);
     }
 
     /**

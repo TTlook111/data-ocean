@@ -271,6 +271,27 @@ class QuerySqlTest {
         assertThat(aggregate.series()).isNull();
         var daily = sql.resolveTime(basis, grounded, anchor, "上个月每日净实收走势", false);
         assertThat(sql.compile(basis, daily, true, "warehouse").sql()).contains("GROUP BY");
+
+        // 非相邻月份按两条完整窗口过滤，保持用户指定的倒向基准。
+        var compared = sql.resolveTime(basis, grounded, anchor, "2026 年 11 月和 9 月的净实收分别是多少？以 11 月为基准。", false);
+        for (boolean mysql : List.of(false, true)) {
+            var grouped = sql.compile(basis, compared, mysql, "warehouse");
+            assertThat(grouped.parameters())
+                    .containsExactly(
+                            LocalDate.of(2026, 11, 1),
+                            LocalDate.of(2026, 11, 30),
+                            "2026-11",
+                            "2026-09",
+                            LocalDate.of(2026, 11, 1),
+                            LocalDate.of(2026, 11, 30),
+                            LocalDate.of(2026, 9, 1),
+                            LocalDate.of(2026, 9, 30));
+            assertThat(grouped.sql()).contains("CASE WHEN", " OR ", "GROUP BY 1 ORDER BY 1");
+            assertThat(grouped.columns())
+                    .extracting(column -> column.getName())
+                    .containsExactly("comparison_month", "value");
+            assertThat(grouped.series()).isNull();
+        }
     }
 
     /**
