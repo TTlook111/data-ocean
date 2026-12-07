@@ -156,3 +156,6 @@ output/
 /.archify/**/*.delivery.json
 /.archify/**/*.finalize.json
 /.archify/**/*.finalize-summary.json
+
+# Keep thesis Word files in the private thesis repository.
+/paper/*.docx
