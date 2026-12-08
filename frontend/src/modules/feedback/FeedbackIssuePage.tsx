@@ -238,7 +238,6 @@ function LifecyclePanel({
   if (!lifecycle) return null;
   const actions: { key: LifecycleAction; label: string; visible: boolean }[] = [
     { key: 'supplement', label: '请求用户补充', visible: lifecycle.supplementTargets.length > 0 },
-    { key: 'merge', label: '合并重复事项', visible: lifecycle.canMerge },
     { key: 'unmerge', label: '纠正合并', visible: lifecycle.canUnmerge },
     { key: 'reopen', label: '凭新证据重开', visible: lifecycle.canReopen },
   ];
@@ -940,10 +939,14 @@ export function FeedbackIssuePage() {
           },
         ]}
       />
-      {/* 分派资格与主负责人办理权由详情明确返回，动作始终可从底栏找到。 */}
+      {/* 各页签共用底栏办理入口，动作按详情返回的资格显示。 */}
       <footer className="feedback-detail-footer">
         <Button onClick={back}>{backLabel}</Button>
         <div className="feedback-detail-actions">
+          {/* 合并作为整条事项的次要动作，随底栏保留。 */}
+          {row.lifecycle?.canMerge && (
+            <Button onClick={() => setLifecycleAction({ kind: 'merge' })}>合并重复事项</Button>
+          )}
           {next && secondary.length > 1 ? (
             <ActionMenuButton
               placement="topRight"

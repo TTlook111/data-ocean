@@ -833,6 +833,8 @@ it('核对同源主事项后才能确认合并', async () => {
   });
   vi.mocked(mutation).mockResolvedValue({ version: 3 });
   mount('/feedback/21');
+  // 看完原问题和证据后，直接从当前页签打开合并弹窗。
+  fireEvent.click(await screen.findByRole('tab', { name: '原问题与证据' }));
   fireEvent.click(await screen.findByRole('button', { name: '合并重复事项' }));
   const dialog = within(await screen.findByRole('dialog', { name: '合并重复事项' }));
   fireEvent.mouseDown(dialog.getByRole('combobox', { name: '同源主事项' }));
