@@ -30,4 +30,6 @@ public record FeedbackKnowledgeReviewDTO(
         /** 从零开始的当前章节位置。 */
         @PositiveOrZero Integer chapterIndex,
         /** 更改归因时处理者确认仍适用的补充核查编号。 */
-        @Size(max = 24) List<@Positive Integer> carryCheckIds) {}
+        @Size(max = 24) List<@Positive Integer> carryCheckIds,
+        /** 归因变更后继续相关的独立修复任务。 */
+        @Size(max = 24) List<@Positive Integer> carryTaskIds) {}

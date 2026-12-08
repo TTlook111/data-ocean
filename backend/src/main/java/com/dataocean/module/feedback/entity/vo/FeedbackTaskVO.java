@@ -62,6 +62,12 @@ public class FeedbackTaskVO {
      */
     private boolean waitingExternal;
 
+    /** 取消后是否还存在本事项必须接续的影响。 */
+    private boolean hasRemainingImpact;
+
+    /** 待接续的实际影响，受限时为空。 */
+    private String remainingImpact;
+
     /**
      * 本轮仍有效的进展，已提交结果或重新分派后为空。
      */

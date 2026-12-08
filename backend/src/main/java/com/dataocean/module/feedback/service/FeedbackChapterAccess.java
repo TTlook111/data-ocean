@@ -31,8 +31,14 @@ public class FeedbackChapterAccess {
      * @param factRevisionId 已确认办理依据的治理版本
      */
     public record Scope(
-            long issueId, int scopeVersion, long documentId, int chapterIndex,
-            Long objectId, String factKind, Long factTargetId, Long factRevisionId) {}
+            long issueId,
+            int scopeVersion,
+            long documentId,
+            int chapterIndex,
+            Long objectId,
+            String factKind,
+            Long factTargetId,
+            Long factRevisionId) {}
 
     /**
      * 权威事项身份和当前补充状态。
@@ -69,14 +75,31 @@ public class FeedbackChapterAccess {
             // 环节变更后旧办理人不能继续接收生成结果。
             throw BizIllegalException.denied();
         }
-        if (!permissions.effective(actor).containsAll(Set.of("feedback.view", "feedback.process", "feedback.evidence",
-                "query.view", "knowledge.view", "knowledge.edit")) || access.findSource(actor, source).isEmpty()) {
+        if (!permissions
+                        .effective(actor)
+                        .containsAll(Set.of(
+                                "feedback.view",
+                                "feedback.process",
+                                "feedback.evidence",
+                                "query.view",
+                                "knowledge.view",
+                                "knowledge.edit"))
+                || access.findSource(actor, source).isEmpty()) {
             throw BizIllegalException.denied();
         }
-        if (row.pendingSupplement() || !Set.of("IN_PROGRESS", "PENDING_VERIFICATION").contains(row.status())
+        var affected = workflows.chapters(issue, scope);
+        boolean inScope = affected.isEmpty()
+                ? Objects.equals(flow.documentId(), document) && Objects.equals(flow.chapterIndex(), chapter)
+                : affected.stream()
+                        .anyMatch(item -> item.documentId() == document
+                                && item.chapterIndex() == chapter
+                                && item.confirmedRevisionId() == null);
+        if (row.pendingSupplement()
+                || !Set.of("IN_PROGRESS", "PENDING_VERIFICATION").contains(row.status())
                 || !"DOCUMENT".equals(flow.stepCode())
-                || flow.scopeVersion() != scope || !Objects.equals(flow.documentId(), document)
-                || !Objects.equals(flow.chapterIndex(), chapter) || workflows.waitingOnCheck(issue)) {
+                || flow.scopeVersion() != scope
+                || !inScope
+                || workflows.waitingOnCheck(issue)) {
             // 更换归因、对象或阶段后，冻结的章节建议退出当前办理。
             throw BizIllegalException.state("反馈章节办理范围已变化，请重新核对");
         }

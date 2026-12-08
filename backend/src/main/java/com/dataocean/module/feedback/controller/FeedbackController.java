@@ -308,11 +308,14 @@ public class FeedbackController {
     /**
      * 记录已生效的源数据修正和只读复查依据，交由有权人员复验。
      */
-    @PostMapping("/api/v1/feedback/issues/{id}/tasks/{task}/source-results")
+    @PostMapping({
+        "/api/v1/feedback/issues/{id}/tasks/{task}/source-results",
+        "/api/v1/feedback/issues/{id}/source-results"
+    })
     @RequirePermission("feedback.process")
     public Result<MutationVO> submitSourceData(
             @PathVariable String id,
-            @PathVariable @Positive int task,
+            @PathVariable(required = false) @Positive Integer task,
             @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody SourceDataResultDTO input) {
         return Result.success(work.submitSourceData(id, task, command, input));

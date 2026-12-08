@@ -3,6 +3,7 @@ package com.dataocean.module.knowledge.entity.dto;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -17,4 +18,14 @@ public record FeedbackChapterDraftDTO(
         @Positive int scopeVersion,
         @NotBlank String documentRevisionId,
         @Size(max = 6000) String body,
-        @Pattern(regexp = "[0-9a-f]{64}") String basisFingerprint) {}
+        @Pattern(regexp = "[0-9a-f]{64}") String basisFingerprint,
+        String documentId,
+        @PositiveOrZero Integer chapterIndex) {
+
+    /**
+     * 单章节流程继续使用事项确认时的固定章节。
+     */
+    public FeedbackChapterDraftDTO(int scopeVersion, String revision, String body, String fingerprint) {
+        this(scopeVersion, revision, body, fingerprint, null, null);
+    }
+}

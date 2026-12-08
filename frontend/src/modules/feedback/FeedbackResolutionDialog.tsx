@@ -7,6 +7,7 @@ import {
   Form,
   Input,
   Modal,
+  Radio,
   Segmented,
   Select,
 } from 'antd';
@@ -90,6 +91,8 @@ type Values = {
   dataBasis?: string;
   /** 指定知识主线的实际返工环节。 */
   returnStep?: 'GOVERNANCE' | 'DOCUMENT';
+  /** 失败后明确选择的文档与章节。 */
+  returnTarget?: string;
   reason?: string;
   conclusion?: string;
   basis?: string;
@@ -170,9 +173,11 @@ export function FeedbackResolutionDialog({
   useReturnFocus();
   const [form] = Form.useForm<Values>();
   const decision = Form.useWatch('decision', form);
+  const returnStep = Form.useWatch('returnStep', form);
   const { message } = App.useApp();
   const [version, setVersion] = useState(detail.version);
-  const [preview, setPreview] = useState<{ notice: Preview; values: Values }>();
+  const [reviewedPreview, setPreview] = useState<{ notice: Preview; values: Values }>();
+  const [editClosure, setEditClosure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -187,18 +192,43 @@ export function FeedbackResolutionDialog({
   const source = detail.issue.sourceId;
   const knowledgeReplay = kind === 'verify' && resolution?.result?.impact === 'KNOWLEDGE';
   const sourceVerification = kind === 'verify' && resolution?.result?.impact === 'SOURCE_DATA';
-  const tracksProgress = kind === 'result' || kind === 'source';
+  const external = !task && detail.knowledgeWorkflow?.currentStep === 'EXTERNAL_WAIT';
+  const tracksProgress = !external && (kind === 'result' || kind === 'source');
   const lastResult = resolution?.result;
   const progress = task?.progress;
   const initialStage = task?.waitingExternal ? 'WAITING' : lastResult ? 'EFFECTIVE' : 'WORKING';
   const progressStage = Form.useWatch('progressStage', form) ?? initialStage;
-  const isFollowingUp = progressStage !== 'EFFECTIVE';
+  const isFollowingUp = tracksProgress && progressStage !== 'EFFECTIVE';
   const sourceRecheckMode = Form.useWatch('sourceRecheckMode', form);
   const needsReplay = knowledgeReplay || (sourceVerification && sourceRecheckMode === 'QUESTION');
   const recheck = needsReplay ? (launched ?? resolution?.recheckRequestId ?? undefined) : undefined;
   const closing = kind === 'resolve' || kind === 'explain';
   const outcome = kind === 'resolve' ? 'RESOLVED' : 'CLOSED_OTHER';
   const path = `/feedback/issues/${detail.issue.id}`;
+  const verified = resolution?.verification;
+  // 已通过的本轮复验提供结案所需的实际内容，直接进入回告核对。
+  const closureFacts =
+    kind === 'resolve' &&
+    detail.knowledgeWorkflow?.currentStep === 'CLOSE' &&
+    verified?.valid &&
+    verified.dataBasis?.trim() &&
+    (lastResult?.summary?.trim() || verified.actual?.trim())
+      ? {
+          conclusion: lastResult?.summary?.trim() || verified.actual?.trim(),
+          basis: verified.dataBasis.trim(),
+        }
+      : undefined;
+  const generatedPreview = useQuery({
+    queryKey: ['feedback-closure-preview', detail.issue.id, version],
+    queryFn: () => api<Preview>(path + '/closure-preview?' + queryString({ outcome })),
+    enabled: Boolean(closureFacts && enabled && !editClosure),
+    retry: false,
+  });
+  const preview =
+    reviewedPreview ??
+    (!editClosure && closureFacts && generatedPreview.data?.version === version
+      ? { notice: generatedPreview.data, values: closureFacts }
+      : undefined);
   const taskQuery = task ? `?task=${task.id}` : '';
   const impact = Form.useWatch('impact', form);
   const bindings = useQuery({
@@ -224,10 +254,11 @@ export function FeedbackResolutionDialog({
     replayState === 'KNOWLEDGE_INSUFFICIENT' ||
     replayState === 'TECHNICAL_FAILURE';
 
+  const showingPreview = Boolean(preview);
   useEffect(() => {
     // 进入预览时，把键盘流程移到本次确认。
-    if (preview) confirm.current?.focus({ preventScroll: true });
-  }, [preview]);
+    if (showingPreview) confirm.current?.focus({ preventScroll: true });
+  }, [showingPreview]);
 
   /** 验证输入和状态，必要时先获取服务端纯预览。 */
   async function submit(values: Values) {
@@ -247,6 +278,11 @@ export function FeedbackResolutionDialog({
         setPreview({ notice, values });
         return;
       }
+      const { returnTarget, ...entered } = values;
+      const [returnDocumentId, returnIndex] =
+        values.decision === 'FAILED' && values.returnStep === 'DOCUMENT' && returnTarget
+          ? returnTarget.split(':')
+          : [];
       let body: object = preview
         ? {
             ...preview.values,
@@ -257,11 +293,14 @@ export function FeedbackResolutionDialog({
             confirmedRecipients: preview.notice.confirmation ?? undefined,
           }
         : {
-            ...values,
+            ...entered,
             progressStage: undefined,
             sourceRecheckMode: undefined,
             expectedVersion: version,
             ...(needsReplay ? { recheckRequestId: recheck } : {}),
+            ...(returnDocumentId
+              ? { returnDocumentId, returnChapterIndex: Number(returnIndex) }
+              : {}),
             ...(kind === 'result' && impact !== 'QUERY_SAFETY'
               ? { regression: undefined, regressionPassed: undefined }
               : {}),
@@ -282,7 +321,7 @@ export function FeedbackResolutionDialog({
         };
       } else if (kind === 'source') {
         // 源系统修正结果额外保存实际修正人。
-        target = `${path}/tasks/${task?.id}/${action.path}`;
+        target = task ? `${path}/tasks/${task.id}/${action.path}` : path + '/' + action.path;
         body = {
           expectedVersion: version,
           repairer: values.repairer,
@@ -307,6 +346,7 @@ export function FeedbackResolutionDialog({
       close();
     } catch (failure) {
       if (failure instanceof ApiError) {
+        setEditClosure(true);
         setPreview(undefined);
         if (failure.code === 409001) setStale(true);
         else setError(applyFormError(form, failure));
@@ -360,7 +400,9 @@ export function FeedbackResolutionDialog({
   function cancel() {
     if (busy) return;
     if (preview && !uncertain) {
+      setEditClosure(true);
       setPreview(undefined);
+      form.setFieldsValue(preview.values);
       requestAnimationFrame(() => form.scrollToField('conclusion', { focus: true }));
     } else close();
   }
@@ -369,8 +411,9 @@ export function FeedbackResolutionDialog({
     <Modal
       centered
       open
-      width={640}
-      className="operation-dialog"
+      rootClassName="feedback-dialog-root"
+      width={knowledgeReplay || closing ? 560 : 640}
+      className="operation-dialog feedback-reference-dialog"
       mask={{ closable: false }}
       closable={!busy}
       title={
@@ -433,42 +476,60 @@ export function FeedbackResolutionDialog({
       )}
       {error && <Alert className="form-alert" type="error" showIcon title={error} />}
       {needsReplay && (
-        <div className="feedback-recheck-controls">
-          <Button
-            loading={busy}
-            disabled={
-              !resolution?.canReplayQuestion ||
-              Boolean(recheck && !completed.isError && isRunning(replayState))
-            }
-            onClick={() => void runRecheck()}
-          >
-            {recheck ? '重新问数' : sourceVerification ? '发起只读问数' : '发起问数'}
-          </Button>
-          {recheck && (
-            <Link
-              target="_blank"
-              rel="noreferrer"
-              to={`/query?source=${source}&request=${recheck}`}
-            >
-              查看本次回答
-            </Link>
-          )}
-          {/* 回到复验界面可直接看到当前问数是否还在运行。 */}
-          {recheck && (
-            <span className="feedback-meta">
-              {!completed.isError && isRunning(replayState) ? (
-                <LoadingStatus>问数处理中</LoadingStatus>
-              ) : (
-                <span role="status">
-                  {replayState === 'RESULT_DELIVERED' ? '已返回结果' : '问数未完成'}
-                </span>
+        <section aria-label="复验依据">
+          {(detail.question?.question || resolution?.result?.summary) && (
+            <dl className="feedback-publication-facts">
+              {detail.question?.question && (
+                <div>
+                  <dt>原问题</dt>
+                  <dd>{detail.question.question}</dd>
+                </div>
               )}
-            </span>
+              {resolution?.result?.summary && (
+                <div>
+                  <dt>生效依据</dt>
+                  <dd>{resolution.result.summary}</dd>
+                </div>
+              )}
+            </dl>
           )}
-          {!resolution?.canReplayQuestion && (
-            <Alert type="warning" showIcon title="原问题条件或复验权限不可用" />
-          )}
-        </div>
+          <div className="feedback-recheck-controls">
+            <Button
+              loading={busy}
+              disabled={
+                !resolution?.canReplayQuestion ||
+                Boolean(recheck && !completed.isError && isRunning(replayState))
+              }
+              onClick={() => void runRecheck()}
+            >
+              {recheck ? '重新问数' : sourceVerification ? '发起只读问数' : '发起问数'}
+            </Button>
+            {recheck && (
+              <Link
+                target="_blank"
+                rel="noreferrer"
+                to={`/query?source=${source}&request=${recheck}`}
+              >
+                查看本次回答
+              </Link>
+            )}
+            {/* 回到复验界面可直接看到当前问数是否还在运行。 */}
+            {recheck && (
+              <span className="feedback-meta">
+                {!completed.isError && isRunning(replayState) ? (
+                  <LoadingStatus>问数处理中</LoadingStatus>
+                ) : (
+                  <span role="status">
+                    {replayState === 'RESULT_DELIVERED' ? '已返回结果' : '问数未完成'}
+                  </span>
+                )}
+              </span>
+            )}
+            {!resolution?.canReplayQuestion && (
+              <Alert type="warning" showIcon title="原问题条件或复验权限不可用" />
+            )}
+          </div>
+        </section>
       )}
       {preview && (
         <Descriptions
@@ -494,11 +555,18 @@ export function FeedbackResolutionDialog({
           ]}
         />
       )}
+      {closureFacts && !preview && !editClosure && generatedPreview.isFetching && (
+        <LoadingStatus>正在核对回告范围</LoadingStatus>
+      )}
       <Form<Values>
         form={form}
         layout="vertical"
         scrollToFirstError={{ focus: true }}
-        hidden={Boolean(preview) || Boolean(knowledgeReplay && !replayFinished)}
+        hidden={
+          Boolean(preview) ||
+          Boolean(closureFacts && !editClosure && generatedPreview.isFetching) ||
+          Boolean(knowledgeReplay && !replayFinished)
+        }
         disabled={busy || uncertain || !enabled}
         initialValues={
           tracksProgress
@@ -515,7 +583,7 @@ export function FeedbackResolutionDialog({
               }
             : sourceVerification
               ? { sourceRecheckMode: 'MANUAL' }
-              : undefined
+              : closureFacts
         }
         onFinish={(values) => void submit(values)}
       >
@@ -670,8 +738,8 @@ export function FeedbackResolutionDialog({
               label="复验结论"
               rules={[{ required: true, message: '请选择复验结论' }]}
             >
-              <Select
-                virtual={false}
+              <Radio.Group
+                aria-label="复验结论"
                 options={[
                   { value: 'PASSED', label: '通过' },
                   { value: 'FAILED', label: '未通过' },
@@ -690,10 +758,28 @@ export function FeedbackResolutionDialog({
                 />
               </Form.Item>
             )}
-            <TextField name="testScope" label="复验场景" />
-            <TextField name="expected" label="期望结果" max={500} />
-            <TextField name="actual" label="实际结果" />
-            <TextField name="dataBasis" label="数据与复验依据" />
+            {!task &&
+              decision === 'FAILED' &&
+              returnStep === 'DOCUMENT' &&
+              (detail.knowledgeWorkflow?.chapters?.length ?? 0) > 0 && (
+                <Form.Item name="returnTarget" label="返工章节" rules={[{ required: true }]}>
+                  <Select
+                    options={detail.knowledgeWorkflow?.chapters?.map((item) => ({
+                      value: item.documentId + ':' + item.chapterIndex,
+                      label: item.title + ' · ' + item.sectionTitle,
+                    }))}
+                  />
+                </Form.Item>
+              )}
+            {/* 原问返回后先选结论，再展开正式登记需要的复验依据。 */}
+            {(!knowledgeReplay || decision) && (
+              <div className={knowledgeReplay ? 'feedback-verification-fields' : undefined}>
+                <TextField name="testScope" label="复验场景" />
+                <TextField name="expected" label="期望结果" max={500} />
+                <TextField name="actual" label="实际结果" />
+                <TextField name="dataBasis" label="数据与复验依据" />
+              </div>
+            )}
           </>
         )}
         {/* 说明结案需要明确原因，所有自由文本只在后台保存。 */}

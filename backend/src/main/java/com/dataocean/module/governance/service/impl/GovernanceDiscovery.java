@@ -318,6 +318,17 @@ public class GovernanceDiscovery {
         return PageVO.from(candidates.list(page.toFixedOrderMpPage(), source, object, kind), row -> view(row, origin));
     }
 
+    /** 反馈修订弹窗只回读当前绑定的候选，沿用列表相同的证据可见性。 */
+    @Transactional(readOnly = true)
+    public GovernanceCandidateVO detail(long source, long object, long id) {
+        var origin = catalog.source(source, false);
+        var candidate = candidates.readForObject(source, object, id);
+        if (candidate == null) {
+            throw BizIllegalException.missing();
+        }
+        return view(candidate, origin);
+    }
+
     /**
      * 人工新增独立于模型任务，首次提交同时固定来源、初始修订和审计。
      */

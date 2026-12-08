@@ -36,10 +36,10 @@ import com.dataocean.module.feedback.entity.dto.SubmitIssueResultDTO;
 import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
-import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
@@ -173,8 +173,19 @@ class FeedbackIssueServicesTest {
      * 用真实办理服务检查分派、核查、复验和结案规则。
      */
     private final FeedbackWorkServiceImpl work = new FeedbackWorkServiceImpl(
-            feedback, guard, permissions, queries, resolutions, notices, tasks, lifecycle, mutations, verification, workflows,
-            mock(com.dataocean.module.knowledge.service.KnowledgeDocuments.class));
+            feedback,
+            guard,
+            permissions,
+            queries,
+            resolutions,
+            notices,
+            tasks,
+            lifecycle,
+            mutations,
+            verification,
+            workflows,
+            mock(com.dataocean.module.knowledge.service.KnowledgeDocuments.class),
+            mock(com.dataocean.module.knowledge.service.impl.KnowledgePublicationBatches.class));
 
     /** 模拟真实登录主体，避免跨测试残留线程身份。 */
     @BeforeEach

@@ -1,5 +1,8 @@
 package com.dataocean.module.feedback.service;
 
+import com.dataocean.module.feedback.entity.dto.ChangeFeedbackTaskDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackChapterConfirmationDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackHandoffDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
@@ -35,8 +38,11 @@ public interface FeedbackKnowledgeWorkflowService {
     /** 由受派者提交实际核查结论。 */
     MutationVO submitCheck(String issue, int check, String command, FeedbackIssueReasonDTO input);
 
+    /** 取消负责人的补充核查并保留待接续的范围。 */
+    MutationVO cancelCheck(String issue, int check, String command, ChangeFeedbackTaskDTO input);
+
     /** 回读当前环节所选章节的实际正文和版本。 */
-    KnowledgeDocumentVO document(String issue);
+    KnowledgeDocumentVO document(String issue, String documentId, Integer chapterIndex);
 
     /**
      * 核对待进入或正在办理的章节及其当前治理依据。
@@ -44,7 +50,18 @@ public interface FeedbackKnowledgeWorkflowService {
     KnowledgeChapterBasisVO chapterBasis(String issue, String documentId, int chapterIndex);
 
     /** 为已经核对的章节受理一轮生成。 */
-    MutationVO generate(String issue, int scopeVersion, String revision, String command);
+    MutationVO generate(
+            String issue, int scopeVersion, String revision, String command, String documentId, Integer chapterIndex);
+
+    /**
+     * 确认实际修订并更新一项受影响章节的核对状态。
+     */
+    MutationVO confirmChapter(String issue, String command, FeedbackChapterConfirmationDTO input);
+
+    /**
+     * 登记移交，接手方确认后进入等待实际修复。
+     */
+    MutationVO handoff(String issue, String command, FeedbackHandoffDTO input);
 
     /** 回读本人的反馈章节建议任务。 */
     KnowledgeDraftGenerationVO generation(String issue, String task);

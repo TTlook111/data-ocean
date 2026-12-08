@@ -10,7 +10,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
-import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
@@ -34,6 +33,7 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Reference;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Row;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Section;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.AffectedChapter;
 import com.dataocean.module.knowledge.service.KnowledgeDocuments;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerations;
 import com.dataocean.module.knowledge.service.KnowledgeReferences;
@@ -86,6 +86,7 @@ class FeedbackKnowledgeWorkflowServiceTest {
     private final FeedbackKnowledgeWorkflowServiceImpl service = new FeedbackKnowledgeWorkflowServiceImpl(
             feedback,
             workflows,
+            mock(com.dataocean.module.feedback.mapper.FeedbackTaskMapper.class),
             commands,
             mock(FeedbackVerificationPolicy.class),
             permissions,
@@ -170,36 +171,54 @@ class FeedbackKnowledgeWorkflowServiceTest {
     }
 
     /**
-     * 章节依赖待复核时保留治理阶段及历史版本。
+     * 无实际引用时保留治理阶段，不把人工选择的单篇文档作为完整范围。
      */
     @Test
-    void pendingDependencyStopsAdvancementBeforeWrites() {
-        var document = affectedDocument();
-        when(references.refreshChapter(source, document, 0))
-                .thenThrow(new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "净能耗：指标的审核依据需要复核"));
+    void missingAffectedChaptersStopsAdvancementBeforeWrites() {
+        affectedDocument();
 
-        assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8, "30", 0)))
+        assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8)))
                 .isInstanceOf(BizIllegalException.class)
-                .hasMessageContaining("净能耗");
+                .hasMessageContaining("尚未找到引用");
         verify(workflows, never()).save(any());
         verify(feedback, never()).touchIssue(9L);
         verify(feedback, never()).appendActivity(any());
     }
 
     /**
-     * 依赖核齐后完成治理并追加非空说明。
+     * 完成治理后固定所有实际引用，并追加非空说明。
      */
     @Test
-    void readyChapterAdvancesWithRequiredActivityNote() {
+    void confirmedGovernanceCapturesEveryAffectedChapter() {
         affectedDocument();
+        when(documents.affectedChapters(amount))
+                .thenReturn(List.of(new AffectedChapter(30L, 0, 31L), new AffectedChapter(40L, 2, 41L)));
 
-        service.advance("9", "command", new FeedbackKnowledgeStepDTO(8, "30", 0));
+        service.advance("9", "command", new FeedbackKnowledgeStepDTO(8));
 
         verify(workflows).save(argThat(next -> "DOCUMENT".equals(next.stepCode()) && next.factRevisionId() == 74L));
+        verify(workflows).addChapter(9, 8, 30, 0, 31);
+        verify(workflows).addChapter(9, 8, 40, 2, 41);
         verify(feedback)
                 .appendActivity(argThat(event -> "STEP_COMPLETED".equals(event.action())
                         && event.note() != null
                         && !event.note().isBlank()));
+    }
+
+    /**
+     * 无章节范围的历史文档事项也不能走旧的手动发布捷径。
+     */
+    @Test
+    void documentStageCannotAdvanceWithoutChapterConfirmation() {
+        when(workflows.find(9L))
+                .thenReturn(new Workflow(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 25L, 0));
+        when(workflows.handler(9L, "DOCUMENT")).thenReturn(1L);
+
+        assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8)))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("当前环节请通过对应办理入口");
+        verify(workflows, never()).save(any());
+        verify(feedback, never()).touchIssue(9L);
     }
 
     /**

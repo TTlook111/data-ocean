@@ -15,4 +15,6 @@ public record FeedbackKnowledgeCheckDTO(
         /** 核查对象和须提供的证据。 */
         @NotBlank @Size(max = 600) String scope,
         /** 指定环节须等待结论，为空仅作参考。 */
-        @Size(max = 16) String requiredStep) {}
+        @Size(max = 16) String requiredStep,
+        /** 接续待办时使用服务器固定的范围和依赖。 */
+        @Positive Integer replacesCheckId) {}

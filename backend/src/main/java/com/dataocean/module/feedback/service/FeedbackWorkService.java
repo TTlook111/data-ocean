@@ -61,7 +61,7 @@ public interface FeedbackWorkService {
     /**
      * 保存源系统实际修正与生效事实，此操作只写入平台处理台账。
      */
-    MutationVO submitSourceData(String id, int taskId, String command, SourceDataResultDTO input);
+    MutationVO submitSourceData(String id, Integer taskId, String command, SourceDataResultDTO input);
 
     /**
      * 针对当前治理结果用原问题发起实际问数，复验人可在工作台查看结果。

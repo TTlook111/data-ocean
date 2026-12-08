@@ -20,9 +20,9 @@ import com.dataocean.module.access.entity.vo.AccessOriginVO;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
-import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.ResultRecord;
@@ -123,7 +123,7 @@ class FeedbackVerificationPolicy {
      */
     boolean canVerifyResult(Issue row, Task task, ResultRecord result, boolean valid, long actor) {
         return !row.pendingSupplement()
-                && TO_VERIFY.equals(row.status())
+                && readyForVerification(row, task)
                 && result != null
                 && (task == null || SUBMITTED.equals(task.status()))
                 && !valid
@@ -134,13 +134,22 @@ class FeedbackVerificationPolicy {
     }
 
     /**
+     * 独立修复已经生效时可先复验，主线继续保留自己的实际办理环节。
+     */
+    boolean readyForVerification(Issue row, Task task) {
+        return TO_VERIFY.equals(row.status())
+                || task != null && IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) != null;
+    }
+
+    /**
      * 治理负责人须具备已发布版本和原问的核查资格。
      */
     boolean canSubmitKnowledge(Issue row, Task task, long actor) {
         var flow = task == null ? workflows.find(row.id()) : null;
         boolean handler = flow == null
                 ? (task == null ? owner(row, actor) : canWork(row, task, actor))
-                : "RELEASE".equals(flow.stepCode()) && handler(row, "RELEASE") == actor
+                : Set.of("RELEASE", "EXISTING").contains(flow.stepCode())
+                        && handler(row, flow.stepCode()) == actor
                         && !workflows.waitingOnCheck(row.id());
         return handler
                 && "KNOWLEDGE".equals(task == null ? row.direction() : task.direction())
@@ -159,8 +168,11 @@ class FeedbackVerificationPolicy {
      */
     boolean canVerifyStep(Issue row, Task task, long actor) {
         var flow = task == null ? workflows.find(row.id()) : null;
-        return flow == null || ("VERIFY".equals(flow.stepCode()) && handler(row, "VERIFY") == actor
-                && !workflows.waitingOnCheck(row.id()));
+        return flow == null
+                || (Set.of("VERIFY", "EXTERNAL_VERIFY").contains(flow.stepCode())
+                        && handler(row, flow.stepCode()) == actor
+                        && !workflows.waitingOnCheck(row.id())
+                        && associatedVerified(row, false));
     }
 
     /**
@@ -172,11 +184,25 @@ class FeedbackVerificationPolicy {
     }
 
     /**
+     * 外部接手后才允许原环节办理人登记已经实际生效的修复。
+     */
+    boolean canRecordExternalResult(Issue row, long actor) {
+        var flow = workflows.find(row.id());
+        return flow != null
+                && "EXTERNAL_WAIT".equals(flow.stepCode())
+                && !row.pendingSupplement()
+                && handler(row, "HANDOFF") == actor
+                && !workflows.waitingOnCheck(row.id())
+                && permissions.has(PROCESS)
+                && access.findSource(actor, row.sourceId()).isPresent();
+    }
+    /**
      * 主线复验和结案之前，所有仍在必要范围内的关联修复必须具备有效复验。
      */
     boolean associatedVerified(Issue row, boolean lock) {
         var work = tasks.list(row.id(), lock);
-        return work.stream().noneMatch(FeedbackIssueRules::active) || verifiedTasks(row, work, lock);
+        return tasks.remainingImpacts(row.id()).isEmpty()
+                && (work.stream().noneMatch(FeedbackIssueRules::active) || verifiedTasks(row, work, lock));
     }
 
     /**
@@ -230,26 +256,40 @@ class FeedbackVerificationPolicy {
                         queries.feedbackRuleSignature(scope),
                         passed);
             }
-            var binding = publishedBinding(row.sourceId(), result.knowledgeBindingId(), lock);
-            if (lifecycle.usedBinding(row.id(), binding.id())) {
-                // 旧证据所用发布无法证明已经完成治理修正。
-                return false;
-            }
-            var after = replayAfter(task, result);
-            var earliest = binding.verifiedAt().isAfter(after) ? binding.verifiedAt() : after;
-            return queries.feedbackReplayMatches(
-                    request,
-                    row.requestId(),
-                    verifier,
-                    row.sourceId(),
-                    binding.id(),
-                    earliest,
-                    queries.feedbackRuleSignature(scope),
-                    passed);
+            var current = knowledgeBindings(row, result, lock);
+            var earliest = current.stream()
+                    .map(Binding::verifiedAt)
+                    .reduce(replayAfter(task, result), (left, right) -> left.isAfter(right) ? left : right);
+            var signature = queries.feedbackRuleSignature(scope);
+            // 命中当期任一生效成员均可作为原问执行证据，原回答已经使用的绑定除外。
+            return current.stream()
+                    .anyMatch(binding -> !lifecycle.usedBinding(row.id(), binding.id())
+                            && queries.feedbackReplayMatches(
+                                    request,
+                                    row.requestId(),
+                                    verifier,
+                                    row.sourceId(),
+                                    binding.id(),
+                                    earliest,
+                                    signature,
+                                    passed));
         } catch (BizIllegalException changed) {
             // 发布或源授权变更使这次复验依据失效，保留历史。
             return false;
         }
+    }
+
+    /**
+     * 核对全组发布仍生效，单文档处理结果仍使用原有固定绑定。
+     */
+    List<Binding> knowledgeBindings(Issue row, ResultRecord result, boolean lock) {
+        var ids = workflows.resultBindings(row.id(), result.version());
+        if (ids.isEmpty()) {
+            return List.of(publishedBinding(row.sourceId(), result.knowledgeBindingId(), lock));
+        }
+        return ids.stream()
+                .map(id -> publishedBinding(row.sourceId(), id, lock))
+                .toList();
     }
 
     /**
@@ -382,8 +422,11 @@ class FeedbackVerificationPolicy {
      * 没有必要任务仍在办且主负责人具备本期核查时，允许说明结案。
      */
     boolean canExplainClose(Issue row, List<Task> work) {
+        var flow = workflows.find(row.id());
         return IN_PROGRESS.equals(row.status())
+                && (flow == null || "EXPLAIN".equals(flow.stepCode()))
                 && !row.pendingSupplement()
+                && tasks.remainingImpacts(row.id()).isEmpty()
                 && work.stream().noneMatch(FeedbackIssueRules::active)
                 && row.assigneeId() != null
                 && feedback.hasCurrentReview(row.id(), row.assigneeId());

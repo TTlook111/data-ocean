@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
+import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
@@ -76,8 +77,24 @@ const workflow: KnowledgeWorkflow = {
 };
 
 const originalChapter = '按同一计量单位汇总带符号能耗。';
+/** 知识归因直接办理已确认的章节，草稿和确认都带本章地址。 */
+const chapterAddress = { documentId: '24', chapterIndex: 0 };
+const directWorkflow: KnowledgeWorkflow = {
+  ...workflow,
+  route: 'KNOWLEDGE',
+  chapters: [
+    {
+      ...chapterAddress,
+      title: '装配区能耗口径',
+      sectionTitle: '净能耗',
+      baselineRevisionId: '41',
+      confirmedRevisionId: null,
+      bindingId: null,
+    },
+  ],
+};
 const confirmedDocument = {
-  document: { id: '24', title: '装配区能耗口径' },
+  document: { id: '24', title: '装配区能耗口径', version: 8 },
   revisionId: '41',
   content: {
     title: '装配区能耗口径',
@@ -99,7 +116,14 @@ const session: Session = {
   displayName: '反馈处理员',
   version: 1,
   mustChangePassword: false,
-  permissionCodes: ['feedback.process', 'knowledge.edit', 'knowledge.generate', 'governance.view'],
+  permissionCodes: [
+    'feedback.process',
+    'knowledge.edit',
+    'knowledge.generate',
+    'governance.view',
+    'governance.edit',
+    'governance.confirm',
+  ],
   securityVersion: '1',
 };
 
@@ -114,6 +138,38 @@ beforeEach(() => {
 function mount(current: KnowledgeWorkflow | null = workflow) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const refresh = vi.fn().mockResolvedValue(undefined);
+  const onAction = vi.fn();
+
+  /** 测试与详情页一样，从任务表选中任务并切换实际办理入口。 */
+  function Workstation({ next }: { next: KnowledgeWorkflow | null }) {
+    const [taskId, selectTask] = useState<string>();
+    return (
+      <FeedbackKnowledgeWorkflow
+        detail={
+          next
+            ? {
+                ...detail,
+                latestReview: {
+                  version: 7,
+                  action: 'REVIEWED',
+                  actor: '反馈处理员',
+                  assignee: null,
+                  direction: null,
+                  note: '现场核对并确认治理归因。',
+                  rootCause: null,
+                  occurredAt: detail.issue.updatedAt,
+                },
+              }
+            : detail
+        }
+        workflow={next}
+        refresh={refresh}
+        onAction={onAction}
+        taskId={taskId}
+        onSelectTask={selectTask}
+      />
+    );
+  }
 
   /**
    * 保留登录布局与查询边界，避免在测试里直接变更内部表单。
@@ -125,7 +181,7 @@ function mount(current: KnowledgeWorkflow | null = workflow) {
           <QueryClientProvider client={client}>
             <SessionContext.Provider value={session}>
               <MemoryRouter>
-                <FeedbackKnowledgeWorkflow detail={detail} workflow={next} refresh={refresh} />
+                <Workstation next={next} />
               </MemoryRouter>
             </SessionContext.Provider>
           </QueryClientProvider>
@@ -135,8 +191,67 @@ function mount(current: KnowledgeWorkflow | null = workflow) {
   }
 
   const page = render(view(current));
-  return { refresh, show: (next: KnowledgeWorkflow) => page.rerender(view(next)) };
+  return { refresh, onAction, show: (next: KnowledgeWorkflow) => page.rerender(view(next)) };
 }
+
+/**
+ * 外部修复明确区分已移交、接手和登记实际生效。
+ */
+it('系统缺陷先登记移交，接手确认后再登记修复结果', async () => {
+  const active: KnowledgeWorkflow = {
+    ...workflow,
+    route: 'TECHNICAL',
+    currentStep: 'HANDOFF',
+    documentId: null,
+  };
+  const page = mount(active);
+  fireEvent.click(screen.getByRole('button', { name: '记录移交' }));
+  fireEvent.change(screen.getByLabelText('接手团队'), { target: { value: '查询运维' } });
+  fireEvent.change(screen.getByLabelText('交接依据或工单号'), { target: { value: 'IT-9' } });
+  confirm('记录移交与接手');
+  await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenLastCalledWith(
+    issuePath + '/handoffs',
+    'POST',
+    { expectedVersion: 8, team: '查询运维', reference: 'IT-9', accepted: false },
+    'feedback.process',
+    expect.any(String),
+  );
+
+  page.show({ ...active, handoff: { team: '查询运维', reference: 'IT-9', accepted: false } });
+  expect(screen.queryByRole('button', { name: '登记修复结果' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '更新交接记录' }));
+  expect(screen.getByLabelText('接手团队')).toHaveValue('查询运维');
+  fireEvent.click(screen.getByRole('checkbox', { name: '接手方已经确认' }));
+  confirm('记录移交与接手');
+  await waitFor(() => expect(page.refresh).toHaveBeenCalledTimes(2));
+  expect(mutation).toHaveBeenLastCalledWith(
+    issuePath + '/handoffs',
+    'POST',
+    { expectedVersion: 8, team: '查询运维', reference: 'IT-9', accepted: true },
+    'feedback.process',
+    expect.any(String),
+  );
+  page.show({ ...active, currentStep: 'EXTERNAL_WAIT' });
+  fireEvent.click(screen.getByRole('button', { name: '登记修复结果' }));
+  expect(page.onAction).toHaveBeenLastCalledWith('result');
+  page.show({ ...active, route: 'SOURCE_DATA', currentStep: 'EXTERNAL_WAIT' });
+  fireEvent.click(screen.getByRole('button', { name: '登记修复结果' }));
+  expect(page.onAction).toHaveBeenLastCalledWith('source');
+});
+
+/**
+ * 复用生效版本与说明结案各有自己的后续动作。
+ */
+it('已有覆盖版本进入关联核对，预期行为进入说明结案', () => {
+  const page = mount({ ...workflow, route: 'EXISTING', currentStep: 'EXISTING' });
+  fireEvent.click(screen.getByRole('button', { name: '核对已生效版本' }));
+  expect(page.onAction).toHaveBeenLastCalledWith('knowledge');
+  expect(screen.queryByRole('button', { name: '修订知识章节' })).not.toBeInTheDocument();
+  page.show({ ...workflow, route: 'EXPECTED', currentStep: 'EXPLAIN', canAssign: false });
+  fireEvent.click(screen.getByRole('button', { name: '说明并结案' }));
+  expect(page.onAction).toHaveBeenLastCalledWith('explain');
+});
 
 /**
  * 通过用户可见的控件选择、搜索候选并验证本轮选项。
@@ -165,8 +280,16 @@ function confirm(dialogName: string, name: string | RegExp = /^确\s*认$/) {
 /**
  * 章节候选与原文共用固定来源，其余端点由用例分别返回。
  */
-function chapterRead(path: string) {
-  if (path === issuePath + '/document') return confirmedDocument;
+function chapterRead(path: string, saved = false) {
+  if (path.startsWith(issuePath + '/document?')) {
+    return saved
+      ? {
+          ...confirmedDocument,
+          revisionId: '42',
+          document: { ...confirmedDocument.document, version: 9 },
+        }
+      : confirmedDocument;
+  }
   if (path.startsWith(issuePath + '/chapter-basis?')) return readyBasis;
   throw new Error('未预期的章节请求 ' + path);
 }
@@ -186,16 +309,13 @@ it('确认治理归因并绑定字段当前确认版本', async () => {
     };
   });
   const page = mount(null);
-  fireEvent.click(screen.getByRole('button', { name: '确认归因和对象' }));
-  await choose('问题归因', '治理定义缺失或有误');
-  await choose('治理对象', '计量记录值');
-  fireEvent.change(screen.getByLabelText('核实根因'), {
-    target: { value: '记录值的正负号含义未纳入治理。' },
-  });
-  fireEvent.change(screen.getByLabelText('核查依据'), {
+  fireEvent.click(screen.getByRole('button', { name: '核查并确认归因' }));
+  fireEvent.click(screen.getByRole('button', { name: '治理定义缺失或有误' }));
+  fireEvent.click(await screen.findByRole('radio', { name: /计量记录值/ }));
+  fireEvent.change(await screen.findByLabelText('核查结论与依据'), {
     target: { value: '对账原始计量记录后确认。' },
   });
-  confirm('核查并确认归因');
+  fireEvent.click(screen.getByRole('button', { name: '确认归因和对象' }));
 
   await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
   expect(mutation).toHaveBeenCalledWith(
@@ -205,7 +325,6 @@ it('确认治理归因并绑定字段当前确认版本', async () => {
       route: 'GOVERNANCE',
       review: {
         expectedVersion: 8,
-        rootCause: '记录值的正负号含义未纳入治理。',
         basis: '对账原始计量记录后确认。',
       },
       fact,
@@ -266,13 +385,13 @@ it('切换到原问引用的章节，确认撤回环节并选择保留核查', a
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith(sourcePath + '/documents/from-revision?revisionId=41'),
   );
-  await choose('同源知识文档', '装配区能耗口径（原问引用）');
+  fireEvent.click(await screen.findByRole('radio', { name: /装配区能耗口径/ }));
   await choose('修订章节', '净能耗');
-  fireEvent.change(screen.getByLabelText('核查依据'), {
+  fireEvent.change(await screen.findByLabelText('核查结论与依据'), {
     target: { value: '原问固定依据显示计量边界位于净能耗一节。' },
   });
   fireEvent.click(screen.getByRole('checkbox', { name: '查看已废弃的旧样表' }));
-  confirm('核查并确认归因');
+  fireEvent.click(screen.getByRole('button', { name: '确认归因和对象' }));
 
   const warningText = await screen.findByText('受影响的环节分派将撤回，原办理记录保留在事项历史。');
   const warning = within(warningText.closest<HTMLElement>('[role="dialog"]')!);
@@ -336,7 +455,8 @@ it('安排发布前补充核查并回读受派人提交的结论', async () => {
     return { items: [{ id: '12', displayName: '计量核查员' }] };
   });
   const page = mount();
-  fireEvent.click(screen.getByRole('button', { name: '新增补充核查' }));
+  fireEvent.click(screen.getByRole('button', { name: '新增关联任务' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: '补充核查' }));
   await choose('核查办理人', '计量核查员');
   await choose('结果用途', '发布生效前核齐');
   fireEvent.change(screen.getByLabelText('核查范围'), {
@@ -366,6 +486,7 @@ it('安排发布前补充核查并回读受派人提交的结论', async () => {
     canSubmit: true,
   };
   page.show({ ...workflow, canReview: false, checks: [assignedCheck] });
+  fireEvent.click(screen.getByRole('button', { name: '补充核查 · 任务 #15' }));
   fireEvent.click(screen.getByRole('button', { name: '提交核查结论' }));
   fireEvent.change(screen.getByLabelText('核查结论和依据'), {
     target: { value: '源计量记录均使用 kWh。' },
@@ -395,10 +516,114 @@ it('安排发布前补充核查并回读受派人提交的结论', async () => {
 });
 
 /**
+ * 确认指标时沿用原有技术规则，仅修订绑定对象的业务规则说明。
+ */
+it('原位修订指标候选并重试读取失败', async () => {
+  const current = {
+    ...workflow,
+    currentStep: 'GOVERNANCE',
+    fact: { objectId: '7', kind: 'METRIC', targetId: '53' },
+  } as const;
+  const path = '/governance/sources/2/objects/7/candidates/53';
+  const definition = {
+    name: '净能耗',
+    meaning: '业务日净值',
+    rule: '旧规则',
+    usage: '工业区',
+    metricRules: { unitMode: 'COLUMN' },
+  };
+  vi.mocked(api)
+    .mockRejectedValueOnce(new Error('暂时无法核对治理定义'))
+    .mockResolvedValue({ id: '53', version: 4, definition });
+  const page = mount(current);
+  fireEvent.click(screen.getByRole('button', { name: '修改治理条目' }));
+  await screen.findByText('暂时无法核对治理定义');
+  fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+  const editor = await screen.findByLabelText('修订后的治理定义');
+  fireEvent.change(editor, { target: { value: '同日同区同单位求净值' } });
+  confirm('修改治理条目', '确认治理修订');
+  await waitFor(() => expect(page.refresh).toHaveBeenCalled());
+  expect(api).toHaveBeenCalledWith(path, {
+    method: 'PUT',
+    body: expect.objectContaining({
+      version: 4,
+      action: 'CONFIRM',
+      ...definition,
+      rule: '同日同区同单位求净值',
+    }),
+  });
+  expect(mutation).toHaveBeenCalledWith(
+    issuePath + '/advancements',
+    'POST',
+    { expectedVersion: 8 },
+    'feedback.process',
+    expect.any(String),
+  );
+});
+
+/**
+ * 必要核查取消后，通过原位待办接续同一范围，主环节保持受阻。
+ */
+it('取消必要核查后由反馈负责人接续原影响', async () => {
+  vi.mocked(api).mockResolvedValue({ items: [{ id: '12', displayName: '接续处理员' }] });
+  const check = {
+    id: 15,
+    scope: '核对计量日期',
+    handlerName: '源负责人',
+    requiredStep: 'DOCUMENT' as const,
+    state: 'OPEN',
+    canSubmit: false,
+    canCancel: true,
+  };
+  const page = mount({ ...workflow, canWork: false, checks: [check] });
+  fireEvent.click(screen.getByRole('button', { name: '查看任务 #15' }));
+  fireEvent.click(screen.getByRole('button', { name: '取消关联任务' }));
+  fireEvent.change(screen.getByLabelText('取消原因'), { target: { value: '原办理人无法继续' } });
+  confirm('取消关联任务', '确认取消');
+  await waitFor(() => expect(page.refresh).toHaveBeenCalled());
+  expect(mutation).toHaveBeenLastCalledWith(
+    issuePath + '/checks/15/cancellations',
+    'POST',
+    {
+      expectedVersion: 8,
+      status: 'CANCELLED',
+      reason: '原办理人无法继续',
+      remainingImpact: '核对计量日期',
+      remainingImpactCovered: false,
+    },
+    'feedback.process',
+    expect.any(String),
+  );
+  page.show({
+    ...workflow,
+    canWork: false,
+    checks: [{ ...check, state: 'CANCELLED', canCancel: false, hasRemainingImpact: true }],
+  });
+  fireEvent.click(await screen.findByRole('button', { name: '安排剩余影响' }));
+  await choose('核查办理人', '接续处理员');
+  confirm('安排剩余影响', '确认接续');
+  await waitFor(() =>
+    expect(mutation).toHaveBeenLastCalledWith(
+      issuePath + '/checks',
+      'POST',
+      expect.objectContaining({
+        handlerId: '12',
+        requiredStep: 'DOCUMENT',
+        scope: '核对计量日期',
+        replacesCheckId: 15,
+      }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
+});
+
+/**
  * 网络回包不明时按原命令重查，建议返回后仍需人工选择采纳。
  */
 it('重试生成并按原文修订采纳核对后的模型建议', async () => {
   let polls = 0;
+  let saved = false;
   const proposed = '保留正负符号并按计量单位汇总净值。';
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === issuePath + '/suggestions/task-1') {
@@ -408,13 +633,18 @@ it('重试生成并按原文修订采纳核对后的模型建议', async () => {
         ? { state: 'QUEUED', changes: [] }
         : { state: 'SUCCEEDED', changes: [{ proposed: { title: '净能耗', body: proposed } }] };
     }
-    return chapterRead(path);
+    return chapterRead(path, saved);
   });
   vi.mocked(mutation)
     .mockRejectedValueOnce(new Error('暂时无法核实生成请求'))
-    .mockResolvedValueOnce({ targetId: 'task-1', version: 1 });
-  const page = mount();
+    .mockResolvedValueOnce({ targetId: 'task-1', version: 1 })
+    .mockImplementation(async (path) => {
+      if (path.endsWith('/adoptions')) saved = true;
+      return { targetId: '24', version: 9 };
+    });
+  const page = mount(directWorkflow);
   fireEvent.click(screen.getByRole('button', { name: '修订知识章节' }));
+  fireEvent.click(await screen.findByRole('button', { name: '手工修订' }));
   const editor = await screen.findByRole('textbox', { name: '修订正文' });
   fireEvent.change(editor, { target: { value: '先保留人工核对稿。' } });
   const generate = screen.getByRole('button', { name: '生成更新建议' });
@@ -430,7 +660,7 @@ it('重试生成并按原文修订采纳核对后的模型建议', async () => {
   expect(vi.mocked(mutation).mock.calls[1]).toEqual(vi.mocked(mutation).mock.calls[0]);
   expect(mutation).toHaveBeenNthCalledWith(
     1,
-    issuePath + '/suggestions?scopeVersion=6&revision=41',
+    issuePath + '/suggestions?scopeVersion=6&revision=41&documentId=24&chapterIndex=0',
     'POST',
     undefined,
     'knowledge.generate',
@@ -440,11 +670,18 @@ it('重试生成并按原文修订采纳核对后的模型建议', async () => {
   fireEvent.click(screen.getByRole('checkbox', { name: '已核对修订正文与治理依据' }));
   confirm('修订知识章节', '确认章节修订');
   await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
-  expect(mutation).toHaveBeenLastCalledWith(
+  expect(mutation).toHaveBeenCalledWith(
     issuePath + '/suggestions/task-1/adoptions',
     'POST',
-    { scopeVersion: 6, documentRevisionId: '41', body: proposed },
+    { scopeVersion: 6, documentRevisionId: '41', ...chapterAddress, body: proposed },
     'knowledge.edit',
+    expect.any(String),
+  );
+  expect(mutation).toHaveBeenLastCalledWith(
+    issuePath + '/chapter-confirmations',
+    'POST',
+    { expectedVersion: 8, ...chapterAddress, revisionId: '42' },
+    'feedback.process',
     expect.any(String),
   );
 });
@@ -456,63 +693,66 @@ it.each([
   { resultFailed: true, notice: '建议生成未完成，可继续手工修订' },
   { resultFailed: false, notice: '服务暂时不可用，请稍后重试' },
 ])('模型建议不可用时继续手工核对（$notice）', async ({ resultFailed, notice }) => {
+  let saved = false;
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === issuePath + '/suggestions/task-2') {
       if (!resultFailed) throw new ApiError(503001, notice);
       return { state: 'FAILED', changes: [] };
     }
-    return chapterRead(path);
+    return chapterRead(path, saved);
   });
-  vi.mocked(mutation).mockResolvedValueOnce({ targetId: 'task-2', version: 1 });
-  const page = mount();
+  vi.mocked(mutation)
+    .mockResolvedValueOnce({ targetId: 'task-2', version: 1 })
+    .mockImplementation(async (path) => {
+      if (path.endsWith('/chapter-drafts')) saved = true;
+      return { targetId: '24', version: 9 };
+    });
+  const page = mount(directWorkflow);
   fireEvent.click(screen.getByRole('button', { name: '修订知识章节' }));
   const generate = await screen.findByRole('button', { name: '生成更新建议' });
   await waitFor(() => expect(generate).toBeEnabled());
   fireEvent.click(generate);
   expect(await screen.findByText(notice)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '手工修订' }));
   fireEvent.change(screen.getByRole('textbox', { name: '修订正文' }), {
     target: { value: '单独按原始读数核对净能耗。' },
   });
   fireEvent.click(screen.getByRole('checkbox', { name: '已核对修订正文与治理依据' }));
   confirm('修订知识章节', '确认章节修订');
   await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
-  expect(mutation).toHaveBeenLastCalledWith(
+  expect(mutation).toHaveBeenCalledWith(
     issuePath + '/chapter-drafts',
     'POST',
-    { scopeVersion: 6, documentRevisionId: '41', body: '单独按原始读数核对净能耗。' },
+    {
+      scopeVersion: 6,
+      documentRevisionId: '41',
+      ...chapterAddress,
+      body: '单独按原始读数核对净能耗。',
+    },
     'knowledge.edit',
     expect.any(String),
   );
 });
 
 /**
- * 进入发布前保留后台给出的确认阻断，条件齐备后保持发布入口及结案回看。
+ * 缺少章节清单时没有旧跳转入口，正式发布从已确认的范围进入。
  */
-it('文档先正式确认再进入发布，结案后收起办理动作', async () => {
-  vi.mocked(mutation).mockRejectedValueOnce(new ApiError(409005, '请先确认已修订的章节版本'));
+it('缺少本轮章节不显示旧的直达发布入口，结案后仍可回看', () => {
   const page = mount();
-  expect(screen.getByRole('link', { name: '核对并确认文档' })).toHaveAttribute(
-    'href',
-    '/knowledge/24?source=2',
-  );
-  fireEvent.click(screen.getByRole('button', { name: '进入发布' }));
-  expect(await screen.findByText('请先确认已修订的章节版本')).toBeInTheDocument();
-  expect(page.refresh).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '进入发布' }));
-  await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
-  expect(mutation).toHaveBeenLastCalledWith(
-    issuePath + '/advancements',
-    'POST',
-    { expectedVersion: 8 },
-    'feedback.process',
-    expect.any(String),
-  );
-
+  expect(screen.queryByRole('link', { name: '核对并确认文档' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '进入发布' })).not.toBeInTheDocument();
   page.show({ ...workflow, currentStep: 'RELEASE' });
-  expect(screen.getByRole('link', { name: '发布与版本' })).toHaveAttribute(
-    'href',
-    '/releases?source=2',
-  );
+  expect(screen.queryByRole('link', { name: '发布与版本' })).not.toBeInTheDocument();
+  page.show({
+    ...directWorkflow,
+    currentStep: 'RELEASE',
+    chapters: directWorkflow.chapters?.map((chapter) => ({
+      ...chapter,
+      confirmedRevisionId: '42',
+    })),
+  });
+  expect(screen.getByRole('button', { name: '核对并发布' })).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
   page.show({ ...workflow, currentStep: 'CLOSE', canReview: false });
   expect(screen.queryByRole('button', { name: '分派环节' })).not.toBeInTheDocument();
   page.show({
@@ -533,20 +773,7 @@ it('核对读取恢复后定位待复核的关联，再次核对时保留已选�
   let reads = 0;
   const relation = { objectId: '8', targetId: '53', kind: 'RELATION' };
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path.startsWith(sourcePath + '/affected-documents?'))
-      return { items: [confirmedDocument.document] };
-    if (path === sourcePath + '/documents/24') {
-      return {
-        ...confirmedDocument,
-        content: {
-          ...confirmedDocument.content,
-          sections: [
-            ...confirmedDocument.content.sections,
-            { title: '其他未引用计量值的章节', body: '另表说明。' },
-          ],
-        },
-      };
-    }
+    if (path.startsWith(issuePath + '/document?')) return confirmedDocument;
     if (path.startsWith(issuePath + '/chapter-basis?')) {
       // 首次读取失败，复核成功后模拟提交时治理关联重新进入待复核。
       reads++;
@@ -561,27 +788,41 @@ it('核对读取恢复后定位待复核的关联，再次核对时保留已选�
     throw new Error('未预期的章节请求 ' + path);
   });
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(409301, '提交前治理依据已变化'));
-  const page = mount({ ...workflow, currentStep: 'GOVERNANCE' });
+  const page = mount({
+    ...workflow,
+    chapters: [
+      {
+        documentId: '24',
+        chapterIndex: 0,
+        title: '装配区能耗口径',
+        sectionTitle: '净能耗',
+        baselineRevisionId: '41',
+        confirmedRevisionId: null,
+        bindingId: null,
+      },
+    ],
+  });
   fireEvent.click(screen.getByRole('button', { name: '核对受影响文档' }));
-  await choose('同源知识文档', '装配区能耗口径');
-  await choose('修订章节', '净能耗');
-  expect(screen.queryByText('其他未引用计量值的章节')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '处理章节' }));
   expect(await screen.findByText('服务暂时不可用，请稍后重试')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '重新核对' }));
-  const impact = within(screen.getByRole('dialog', { name: '核对受影响文档' }));
-  await waitFor(() => expect(impact.getByRole('button', { name: /^确\s*认$/ })).toBeEnabled());
-  confirm('核对受影响文档');
+  const impact = within(screen.getByRole('dialog', { name: '修订知识章节' }));
+  fireEvent.click(impact.getByRole('button', { name: '手工修订' }));
+  fireEvent.change(impact.getByRole('textbox', { name: '修订正文' }), {
+    target: { value: '重新核对计量区域与净值。' },
+  });
+  const checked = impact.getByRole('checkbox', { name: '已核对修订正文与治理依据' });
+  await waitFor(() => expect(checked).toBeEnabled());
+  fireEvent.click(checked);
+  confirm('修订知识章节', '确认章节修订');
 
   expect(await impact.findByText('计量区域关联需先核对')).toBeInTheDocument();
   expect(impact.getByRole('link', { name: '打开治理条目' })).toHaveAttribute(
     'href',
     '/governance/8?source=2&entry=table&section=relations&candidate=53',
   );
-  expect(impact.getByRole('combobox', { name: '修订章节' }).closest('[title]')).toHaveAttribute(
-    'title',
-    '净能耗',
-  );
-  expect(impact.getByRole('button', { name: /^确\s*认$/ })).toBeDisabled();
+  expect(impact.getByText('装配区能耗口径 · 净能耗')).toBeInTheDocument();
+  expect(impact.getByRole('button', { name: '确认章节修订' })).toBeDisabled();
   expect(page.refresh).not.toHaveBeenCalled();
 });
 
@@ -590,8 +831,15 @@ it('核对读取恢复后定位待复核的关联，再次核对时保留已选�
  */
 it('依据版本冲突后清空确认，以刷新后的版本重新提交', async () => {
   let latest = false;
+  let saved = false;
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === issuePath + '/document') {
+    if (path.startsWith(issuePath + '/document?')) {
+      if (saved)
+        return {
+          ...confirmedDocument,
+          revisionId: '43',
+          document: { ...confirmedDocument.document, version: 9 },
+        };
       return latest ? { ...confirmedDocument, revisionId: '42' } : confirmedDocument;
     }
     if (path.startsWith(issuePath + '/chapter-basis?')) {
@@ -618,18 +866,23 @@ it('依据版本冲突后清空确认，以刷新后的版本重新提交', asyn
     }
     throw new Error('未预期的章节请求 ' + path);
   });
-  vi.mocked(mutation).mockImplementationOnce(async () => {
-    // 另一个办理人已保存新文档及治理依据，旧核对不能覆盖。
-    latest = true;
-    throw new ApiError(409301, '章节治理依据已变化，请重新核对');
-  });
-  const page = mount();
+  vi.mocked(mutation)
+    .mockImplementation(async (path) => {
+      if (path.endsWith('/chapter-drafts')) saved = true;
+      return { targetId: '24', version: 9 };
+    })
+    .mockImplementationOnce(async () => {
+      // 另一个办理人已保存新文档及治理依据，旧核对不能覆盖。
+      latest = true;
+      throw new ApiError(409301, '章节治理依据已变化，请重新核对');
+    });
+  const page = mount(directWorkflow);
   fireEvent.click(screen.getByRole('button', { name: '修订知识章节' }));
   expect(await screen.findByText('旧映射表 · 80 → 移除')).toBeInTheDocument();
   expect(screen.getByText('新区域说明 · 新增 → 90')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('checkbox', { name: '只更新治理依据' }));
   fireEvent.click(screen.getByRole('checkbox', { name: '已核对新的治理依据' }));
-  confirm('修订知识章节', '确认更新依据');
+  confirm('核对章节依据', '确认更新依据');
 
   expect(await screen.findByText('章节治理依据已变化，请重新核对')).toBeInTheDocument();
   expect(await screen.findByText('新区域说明 · 新增 → 91')).toBeInTheDocument();
@@ -637,12 +890,17 @@ it('依据版本冲突后清空确认，以刷新后的版本重新提交', asyn
   expect(checked).not.toBeChecked();
   expect(screen.getByRole('button', { name: '确认更新依据' })).toBeDisabled();
   fireEvent.click(checked);
-  confirm('修订知识章节', '确认更新依据');
+  confirm('核对章节依据', '确认更新依据');
   await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
-  expect(mutation).toHaveBeenLastCalledWith(
+  expect(mutation).toHaveBeenCalledWith(
     issuePath + '/chapter-drafts',
     'POST',
-    { scopeVersion: 6, documentRevisionId: '42', basisFingerprint: 'b'.repeat(64) },
+    {
+      scopeVersion: 6,
+      documentRevisionId: '42',
+      ...chapterAddress,
+      basisFingerprint: 'b'.repeat(64),
+    },
     'knowledge.edit',
     expect.any(String),
   );

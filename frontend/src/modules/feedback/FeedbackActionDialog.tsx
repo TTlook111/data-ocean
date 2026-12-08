@@ -62,13 +62,32 @@ export function FeedbackActionDialog({
   const confirmButton = useRef<ComponentRef<typeof Button>>(null);
   const adding = kind === 'add-task';
   const assigningTask = kind === 'assign-task';
+  const replacing = assigningTask && Boolean(task?.hasRemainingImpact);
   const disposition = kind === 'task-status';
   const assigning = kind === 'assign' || adding || assigningTask;
   const reassigning = assigningTask || (kind === 'assign' && Boolean(detail.issue.assigneeId));
+  const transferring = kind === 'assign' && reassigning;
+  const initialAssignment = kind === 'assign' && !reassigning;
+  const transferAssignee = Form.useWatch('assigneeId', form);
+  const transferReason = Form.useWatch('reason', form);
   const exited = task?.status === 'NO_CHANGE' || task?.status === 'CANCELLED';
   const [restoring] = useState(exited);
-  const dispositionLabel = restoring ? '恢复办理' : '退出任务';
-  const reasonLabel = adding ? '任务范围' : disposition ? '办理依据' : '分派依据';
+  const guidedCancellation = disposition && !restoring && Boolean(detail.knowledgeWorkflow);
+  const dispositionLabel = restoring
+    ? '恢复办理'
+    : guidedCancellation
+      ? '取消关联任务'
+      : '退出任务';
+  const reasonLabel = adding
+    ? '任务范围'
+    : disposition
+      ? guidedCancellation
+        ? '取消原因'
+        : '办理依据'
+      : transferring
+        ? '转派依据'
+        : '分派依据';
+  const assigneeLabel = transferring ? '接手人' : initialAssignment ? '反馈负责人' : '负责人';
   const directionLabel = adding || assigningTask ? '任务类型' : '初步方向';
   const canSave = disposition
     ? Boolean(task?.canChangeStatus && exited === restoring)
@@ -89,13 +108,17 @@ export function FeedbackActionDialog({
   const authority =
     assigning || (disposition && detail.canAssign) ? 'feedback.assign' : 'feedback.process';
   const title = adding
-    ? '新增处理任务'
+    ? '新增关联任务'
     : disposition
       ? dispositionLabel
       : reassigning
-        ? '重新分派'
+        ? assigningTask
+          ? replacing
+            ? '安排剩余影响'
+            : '重新分派任务'
+          : '转派反馈'
         : assigning
-          ? '分派事项'
+          ? '分派反馈负责人'
           : '记录核查';
   const candidates = useQuery({
     queryKey: ['feedback-assignees', search],
@@ -110,7 +133,9 @@ export function FeedbackActionDialog({
         value: person.id,
         label: `${person.displayName}（${person.username}）`,
       }))
-      .filter((option) => !assigningTask || option.value !== task?.assigneeId) ?? [];
+      .filter(
+        (option) => !reassigning || option.value !== (task?.assigneeId ?? detail.issue.assigneeId),
+      ) ?? [];
   if (assignee && !options.some((option) => option.value === assignee.value)) {
     // 搜索其他人员时保留当前已选人员的显示名称。
     options.unshift(assignee);
@@ -136,8 +161,18 @@ export function FeedbackActionDialog({
         ? {
             expectedVersion: version,
             assigneeId: fields.assigneeId,
-            direction: fields.direction,
-            reason: fields.reason?.trim(),
+            direction: initialAssignment
+              ? 'UNDETERMINED'
+              : transferring
+                ? detail.direction
+                : replacing
+                  ? task?.direction
+                  : fields.direction,
+            reason: initialAssignment
+              ? '首次分派反馈负责人'
+              : replacing
+                ? '接续取消任务后仍须办理的影响'
+                : fields.reason?.trim(),
           }
         : {
             expectedVersion: version,
@@ -217,8 +252,9 @@ export function FeedbackActionDialog({
     <Modal
       centered
       open
-      width={620}
-      className="operation-dialog"
+      width={560}
+      rootClassName="feedback-dialog-root"
+      className="operation-dialog feedback-reference-dialog"
       title={preview ? '核对分派' : title + (task ? ` · 任务 #${task.id}` : '')}
       closable={!busy}
       mask={{ closable: false }}
@@ -232,20 +268,34 @@ export function FeedbackActionDialog({
           type="primary"
           ref={confirmButton}
           loading={busy}
-          disabled={conflict || !canSave}
+          disabled={
+            conflict ||
+            !canSave ||
+            (!uncertain &&
+              ((transferring && !(transferAssignee && transferReason?.trim())) ||
+                ((initialAssignment || replacing) && !transferAssignee)))
+          }
           onClick={confirm}
         >
           {uncertain
             ? '核对并重试'
             : preview
               ? '确认分派'
-              : assigning
-                ? '核对分派'
-                : disposition
-                  ? restoring
-                    ? '恢复办理'
-                    : '确认退出'
-                  : '保存核查'}
+              : transferring
+                ? '确认转派'
+                : replacing
+                  ? '确认接续'
+                  : initialAssignment
+                    ? '确认分派'
+                    : assigning
+                      ? '核对分派'
+                      : disposition
+                        ? restoring
+                          ? '恢复办理'
+                          : guidedCancellation
+                            ? '确认取消'
+                            : '确认退出'
+                        : '保存核查'}
         </Button>,
       ]}
     >
@@ -297,37 +347,82 @@ export function FeedbackActionDialog({
         scrollToFirstError={{ focus: true }}
         initialValues={{
           direction: task?.direction ?? (adding ? undefined : detail.direction),
-          status: 'NO_CHANGE',
+          status: guidedCancellation ? 'CANCELLED' : 'NO_CHANGE',
+          remainingImpact: guidedCancellation ? task?.scope : undefined,
         }}
         onFinish={(fields) => {
-          // 表单只展示动作需要的字段，分派保留单独确认。
+          // 整条反馈的转派沿用当前归因，在同一个弹窗确认新负责人。
           setError(null);
-          if (assigning) setPreview(fields);
+          if (assigning && !transferring && !initialAssignment && !replacing) setPreview(fields);
           else void submit(fields);
         }}
       >
         {/* 负责人候选受服务端过滤，转派时明确选择本次人员。 */}
         {assigning ? (
           <>
-            <div className="feedback-assignment-fields">
+            {(initialAssignment || transferring) && (
+              <>
+                <div className="feedback-assignment-context">
+                  <small>事项 #{detail.issue.id}</small>
+                  <strong>
+                    {(!detail.evidenceRestricted && detail.question?.question) ||
+                      detail.issue.summary}
+                  </strong>
+                </div>
+                {transferring && (
+                  <>
+                    <dl className="feedback-publication-facts">
+                      <div>
+                        <dt>当前反馈负责人</dt>
+                        <dd>{detail.issue.assigneeName}</dd>
+                      </div>
+                    </dl>
+                    <p className="feedback-assignment-note">
+                      新负责人会接手续办，已办进度和协作任务保留。
+                    </p>
+                  </>
+                )}
+              </>
+            )}
+            {replacing && (
+              <dl className="feedback-publication-facts">
+                <div>
+                  <dt>接续任务</dt>
+                  <dd>任务 #{task?.id}</dd>
+                </div>
+                <div>
+                  <dt>剩余影响</dt>
+                  <dd className="feedback-text">{task?.remainingImpact ?? '影响正文受限'}</dd>
+                </div>
+              </dl>
+            )}
+            <div
+              className={
+                transferring || initialAssignment || replacing
+                  ? undefined
+                  : 'feedback-assignment-fields'
+              }
+            >
+              {!transferring && !initialAssignment && !replacing && (
+                <Form.Item
+                  label={directionLabel}
+                  name="direction"
+                  rules={[{ required: true, message: `请选择${directionLabel}` }]}
+                >
+                  <Select
+                    virtual={false}
+                    disabled={assigningTask}
+                    options={Object.entries(directions)
+                      .filter(
+                        ([value]) =>
+                          !adding || ['KNOWLEDGE', 'TECHNICAL', 'SOURCE_DATA'].includes(value),
+                      )
+                      .map(([value, label]) => ({ value, label }))}
+                  />
+                </Form.Item>
+              )}
               <Form.Item
-                label={directionLabel}
-                name="direction"
-                rules={[{ required: true, message: `请选择${directionLabel}` }]}
-              >
-                <Select
-                  virtual={false}
-                  disabled={assigningTask}
-                  options={Object.entries(directions)
-                    .filter(
-                      ([value]) =>
-                        !adding || ['KNOWLEDGE', 'TECHNICAL', 'SOURCE_DATA'].includes(value),
-                    )
-                    .map(([value, label]) => ({ value, label }))}
-                />
-              </Form.Item>
-              <Form.Item
-                label="负责人"
+                label={assigneeLabel}
                 name="assigneeId"
                 rules={[{ required: true, message: '请选择负责人' }]}
               >
@@ -355,13 +450,15 @@ export function FeedbackActionDialog({
                 重新读取负责人
               </Button>
             )}
-            <Form.Item
-              label={reasonLabel}
-              name="reason"
-              rules={[{ required: true, whitespace: true, message: `请填写${reasonLabel}` }]}
-            >
-              <Input.TextArea rows={3} maxLength={1000} />
-            </Form.Item>
+            {!initialAssignment && !replacing && (
+              <Form.Item
+                label={reasonLabel}
+                name="reason"
+                rules={[{ required: true, whitespace: true, message: `请填写${reasonLabel}` }]}
+              >
+                <Input.TextArea rows={3} maxLength={1000} />
+              </Form.Item>
+            )}
           </>
         ) : disposition ? (
           <>
@@ -372,7 +469,12 @@ export function FeedbackActionDialog({
               showIcon
               title={restoring ? '恢复后需要重新处理和复验' : '退出会使已有复验失效'}
             />
-            {!restoring && (
+            {guidedCancellation && (
+              <Form.Item name="status" hidden>
+                <Input />
+              </Form.Item>
+            )}
+            {!restoring && !guidedCancellation && (
               <Form.Item label="退出类型" name="status">
                 <Select
                   virtual={false}
@@ -402,14 +504,18 @@ export function FeedbackActionDialog({
                 <Form.Item
                   name="remainingImpactCovered"
                   valuePropName="checked"
-                  rules={[
-                    {
-                      validator: async (_, value) => {
-                        // 未覆盖影响需保留在办任务。
-                        if (!value) throw new Error('请先确认没有未覆盖的影响');
-                      },
-                    },
-                  ]}
+                  rules={
+                    guidedCancellation
+                      ? []
+                      : [
+                          {
+                            validator: async (_, value) => {
+                              // 未覆盖影响需保留在办任务。
+                              if (!value) throw new Error('请先确认没有未覆盖的影响');
+                            },
+                          },
+                        ]
+                  }
                 >
                   <Checkbox>已确认没有未覆盖的影响</Checkbox>
                 </Form.Item>

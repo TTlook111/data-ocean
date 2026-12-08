@@ -25,6 +25,7 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeRevisionConfirmDTO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.AffectedChapter;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Document;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 
@@ -115,8 +116,15 @@ public class KnowledgeDocuments {
     public PageVO<KnowledgeDocumentVO.Row> affected(GovernanceTarget target, String keyword, PageQuery query) {
         var source = catalog.source(target.source(), false);
         governance.require(source, target);
-        return PageVO.from(documents.affected(query.toFixedOrderMpPage(), target.source(), target.object(),
-                target.kind(), target.target(), keyword), row -> row(row, state(row)));
+        return PageVO.from(
+                documents.affected(
+                        query.toFixedOrderMpPage(),
+                        target.source(),
+                        target.object(),
+                        target.kind(),
+                        target.target(),
+                        keyword),
+                row -> row(row, state(row)));
     }
 
     /**
@@ -134,7 +142,15 @@ public class KnowledgeDocuments {
      */
     public boolean stalePublishedFact(GovernanceTarget target, long factRevision) {
         catalog.source(target.source(), false);
-        return documents.stalePublishedFact(target.source(), target.object(), target.kind(), target.target(), factRevision);
+        return documents.stalePublishedFact(
+                target.source(), target.object(), target.kind(), target.target(), factRevision);
+    }
+
+    /**
+     * 正式反馈办理固定头部文档和当前生效版本中的完整影响范围。
+     */
+    public List<AffectedChapter> affectedChapters(GovernanceTarget target) {
+        return documents.affectedChapters(target.source(), target.object(), target.kind(), target.target());
     }
 
     /**

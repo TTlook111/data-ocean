@@ -276,7 +276,9 @@ export function FeedbackLifecycleDialog({
     <Modal
       centered
       open
+      rootClassName="feedback-dialog-root"
       width={640}
+      className="feedback-reference-dialog"
       title={proposal ? '核对合并范围' : action.label}
       onCancel={busy ? undefined : close}
       mask={{ closable: false }}

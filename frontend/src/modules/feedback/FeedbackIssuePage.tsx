@@ -1,10 +1,9 @@
-import { Alert, Button, Descriptions, Empty, Space, Tabs } from 'antd';
+import { Alert, Button, Descriptions, Empty, Modal, Space, Tabs } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api } from '../../shared/api';
-import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { displayTime, ReadState, Status } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
 import { FeedbackActionDialog, type FeedbackAction } from './FeedbackActionDialog';
@@ -29,6 +28,7 @@ import {
 } from './types';
 import './feedback.css';
 import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import { workState, workStatus, type FeedbackTaskEntry } from './FeedbackWorkPanel';
 
 /** 处理与回告分别显示事实名称，旧记录继续按原动作读取。 */
 const activityLabels: Record<Activity['action'], string> = {
@@ -70,7 +70,7 @@ const activityNoteLabels: Record<Activity['action'], string> = {
   STEP_COMPLETED: '环节确认',
   CHECK_ASSIGNED: '补充核查范围',
   CHECK_SUBMITTED: '核查结论',
-  CHECK_CANCELLED: '取消依据',
+  CHECK_CANCELLED: '取消原因',
   REVIEWED: '核查依据',
   RESULT_SUBMITTED: '处理说明',
   VERIFIED: '实际结果',
@@ -126,110 +126,191 @@ function IssueHistory({ detail }: { detail: IssueDetail }) {
   const rounds = detail.lifecycle?.noticeRounds ?? [];
   const showRounds =
     rounds.length > 1 || rounds.some((round) => round.total > 1) || (!notice && rounds.length > 0);
+  const [selectedRecord, selectRecord] = useState<Activity>();
+  const [columns, setColumns] = useState(4);
+  const track = useRef<HTMLDivElement>(null);
+  const entry = detail.activities.find(
+    (item) =>
+      item.version === selectedRecord?.version &&
+      item.action === selectedRecord?.action &&
+      item.taskId === selectedRecord?.taskId &&
+      item.completionRound === selectedRecord?.completionRound,
+  );
+  const chronological = [...detail.activities].reverse();
+  const rows = Array.from({ length: Math.ceil(chronological.length / columns) }, (_, index) =>
+    chronological.slice(index * columns, (index + 1) * columns),
+  );
+
+  useEffect(() => {
+    // 缩放后从当前正文宽度计算节点数，保持换行后的顺序。
+    const element = track.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([measurement]) => {
+      setColumns(Math.max(1, Math.min(4, Math.floor((measurement.contentRect.width + 32) / 218))));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <>
-      {/* 回告送达情况与各次操作记录独立展示。 */}
-      {notice && !showRounds && (
-        <div className="feedback-notice-summary" role="status">
-          <strong>回告状态</strong>
-          <span>{noticeLabels[notice.state]}</span>
-          {notice.readAt && <time dateTime={notice.readAt}>已读 {displayTime(notice.readAt)}</time>}
-        </div>
-      )}
-      {showRounds && (
-        <section className="feedback-notice-summary" aria-label="按轮次查看回告">
-          {rounds.map((round) => (
-            <div key={round.round}>
-              <strong>第 {round.round} 轮回告</strong>
-              <span>
-                送达 {round.delivered}/{round.total}，已读 {round.readCount}
-              </span>
-              {round.pending > 0 && <span>待投递 {round.pending}</span>}
-              {round.restricted > 0 && <span>受限 {round.restricted}</span>}
-              {round.suppressed > 0 && <span>无法投递 {round.suppressed}</span>}
+    <section className="feedback-history" aria-label="处理记录">
+      <header className="feedback-history-top">
+        <h3>处理记录</h3>
+        <aside className="feedback-history-notice" aria-label="回告原提问人">
+          <div className="feedback-history-notice-title">
+            <h4>回告原提问人</h4>
+            <span className="feedback-notice-badge" data-delivered={notice?.state === 'DELIVERED'}>
+              {notice?.state === 'DELIVERED' ? '已回告' : '待回告'}
+            </span>
+          </div>
+          {notice && !showRounds && (
+            <div className="feedback-notice-summary" role="status">
+              <strong>回告状态</strong>
+              <span>{noticeLabels[notice.state]}</span>
+              {notice.readAt && (
+                <time dateTime={notice.readAt}>已读 {displayTime(notice.readAt)}</time>
+              )}
             </div>
-          ))}
-        </section>
-      )}
-      {detail.activities.length ? (
-        <ol className="feedback-entries feedback-history-list" aria-label="操作记录">
-          {detail.activities.map((entry) => (
-            <li key={entry.version}>
-              {/* 操作名称和发生时间构成每条记录的入口。 */}
-              <div className="feedback-history-heading">
-                <strong>
-                  {activityLabels[entry.action]}
-                  {entry.taskId != null && ` · 任务 #${entry.taskId}`}
-                  {entry.completionRound &&
-                    entry.completionRound > 1 &&
-                    ` · 第 ${entry.completionRound} 轮`}
-                </strong>
-                <time dateTime={entry.occurredAt}>{displayTime(entry.occurredAt)}</time>
-              </div>
-              {/* 明确区分操作者、接手负责人和自由文本依据。 */}
-              <dl className="feedback-history-fields">
-                <div>
-                  <dt>操作人</dt>
-                  <dd>{entry.actor}</dd>
+          )}
+          {showRounds && (
+            <section className="feedback-notice-summary" aria-label="按轮次查看回告">
+              {rounds.map((round) => (
+                <div key={round.round}>
+                  <strong>第 {round.round} 轮回告</strong>
+                  <span>
+                    送达 {round.delivered}/{round.total}，已读 {round.readCount}
+                  </span>
+                  {round.pending > 0 && <span>待投递 {round.pending}</span>}
+                  {round.restricted > 0 && <span>受限 {round.restricted}</span>}
+                  {round.suppressed > 0 && <span>无法投递 {round.suppressed}</span>}
                 </div>
-                {entry.assignee && (
-                  <div>
-                    <dt>负责人</dt>
-                    <dd>{entry.assignee}</dd>
-                  </div>
-                )}
-                {entry.relatedIssueId && (
-                  <div>
-                    <dt>关联事项</dt>
-                    <dd>
-                      <Link to={`/feedback/${entry.relatedIssueId}`}>#{entry.relatedIssueId}</Link>
-                    </dd>
-                  </div>
-                )}
-                {entry.note && (
-                  <div>
-                    <dt>{activityNoteLabels[entry.action]}</dt>
-                    <dd className="feedback-text">{entry.note}</dd>
-                  </div>
-                )}
-                {/* 任务退出保留当时的影响判断与跟进安排。 */}
-                {entry.taskId != null && entry.rootCause && (
-                  <div>
-                    <dt>
-                      {entry.action === 'TASK_REVIEWED'
-                        ? '核实根因'
-                        : followUpActions.has(entry.action)
-                          ? '下一步安排'
-                          : '剩余影响及安排'}
-                    </dt>
-                    <dd className="feedback-text">{entry.rootCause}</dd>
-                  </div>
-                )}
-                {/* 各轮次回显当时的结案分类，后续重开不会覆盖。 */}
-                {entry.closureCode && (
-                  <div>
-                    <dt>结案结果</dt>
-                    <dd>
-                      {entry.closureCode === 'RESOLVED'
-                        ? statusLabels.RESOLVED
-                        : closeReasons[entry.closureCode]}
-                    </dd>
-                  </div>
-                )}
-                {entry.conclusion && (
-                  <div>
-                    <dt>结案结论</dt>
-                    <dd className="feedback-text">{entry.conclusion}</dd>
-                  </div>
-                )}
-              </dl>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无处理记录" />
+              ))}
+            </section>
+          )}
+        </aside>
+      </header>
+      <div
+        ref={track}
+        className="feedback-record-track"
+        style={{ '--feedback-record-columns': columns } as CSSProperties}
+      >
+        {rows.map((row, index) => (
+          <ol
+            key={index}
+            className={index % 2 ? 'feedback-record-row is-reverse' : 'feedback-record-row'}
+            aria-label={index === 0 ? '操作记录' : undefined}
+          >
+            {row.map((item, offset) => (
+              <li key={index * columns + offset}>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-label={[
+                    activityLabels[item.action],
+                    item.taskId != null && '任务 #' + item.taskId,
+                    item.completionRound && '第 ' + item.completionRound + ' 轮',
+                    displayTime(item.occurredAt),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  onClick={() => selectRecord(item)}
+                  className={
+                    item === detail.activities[0]
+                      ? 'feedback-record-node is-latest'
+                      : 'feedback-record-node'
+                  }
+                >
+                  <time dateTime={item.occurredAt}>
+                    {displayTime(item.occurredAt).replaceAll('-', '/')}
+                  </time>
+                  <strong>
+                    {activityLabels[item.action]}
+                    {item.taskId != null && ' · 任务 #' + item.taskId}
+                  </strong>
+                  <span>
+                    {item.completionRound ? '第 ' + item.completionRound + ' 轮' : '事项记录'}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        ))}
+        {!rows.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无处理记录" />}
+      </div>
+      {entry && (
+        <Modal
+          open
+          centered
+          rootClassName="feedback-dialog-root"
+          width={600}
+          className="feedback-reference-dialog"
+          title="处理记录详情"
+          onCancel={() => selectRecord(undefined)}
+          footer={<Button onClick={() => selectRecord(undefined)}>关闭</Button>}
+        >
+          <header className="feedback-history-heading">
+            <strong>{activityLabels[entry.action]}</strong>
+            <time dateTime={entry.occurredAt}>{displayTime(entry.occurredAt)}</time>
+          </header>
+          <dl className="feedback-history-fields">
+            <div>
+              <dt>操作人</dt>
+              <dd>{entry.actor}</dd>
+            </div>
+            {entry.assignee && (
+              <div>
+                <dt>负责人</dt>
+                <dd>{entry.assignee}</dd>
+              </div>
+            )}
+            {entry.relatedIssueId && (
+              <div>
+                <dt>关联事项</dt>
+                <dd>
+                  <Link to={`/feedback/${entry.relatedIssueId}`}>#{entry.relatedIssueId}</Link>
+                </dd>
+              </div>
+            )}
+            {entry.note && (
+              <div>
+                <dt>{activityNoteLabels[entry.action]}</dt>
+                <dd className="feedback-text">{entry.note}</dd>
+              </div>
+            )}
+            {/* 任务退出保留当时的影响判断与跟进安排。 */}
+            {entry.rootCause && (
+              <div>
+                <dt>
+                  {entry.action === 'TASK_REVIEWED' || entry.action === 'REVIEWED'
+                    ? '核实根因'
+                    : followUpActions.has(entry.action)
+                      ? '下一步安排'
+                      : '剩余影响及安排'}
+                </dt>
+                <dd className="feedback-text">{entry.rootCause}</dd>
+              </div>
+            )}
+            {/* 各轮次回显当时的结案分类，后续重开不会覆盖。 */}
+            {entry.closureCode && (
+              <div>
+                <dt>结案结果</dt>
+                <dd>
+                  {entry.closureCode === 'RESOLVED'
+                    ? statusLabels.RESOLVED
+                    : closeReasons[entry.closureCode]}
+                </dd>
+              </div>
+            )}
+            {entry.conclusion && (
+              <div>
+                <dt>结案结论</dt>
+                <dd className="feedback-text">{entry.conclusion}</dd>
+              </div>
+            )}
+          </dl>
+        </Modal>
       )}
-    </>
+    </section>
   );
 }
 
@@ -250,7 +331,6 @@ function LifecyclePanel({
   const actions: { key: LifecycleAction; label: string; visible: boolean }[] = [
     { key: 'supplement', label: '请求用户补充', visible: lifecycle.supplementTargets.length > 0 },
     { key: 'unmerge', label: '纠正合并', visible: lifecycle.canUnmerge },
-    { key: 'reopen', label: '凭新证据重开', visible: lifecycle.canReopen },
   ];
   return (
     <>
@@ -458,161 +538,142 @@ function ResolutionDetails({ detail, task }: { detail: IssueDetail; task?: Feedb
   );
 }
 
-/**
- * 保留事项页原有分区，每个处理任务独立标注负责人、状态和可执行动作。
- */
-function TaskWork({
-  detail,
-  onAction,
-  guided,
-}: {
-  detail: IssueDetail;
-  onAction: (action: WorkAction) => void;
-  /** 知识主线统一显示反馈负责人和独立关联工作。 */
-  guided?: boolean;
-}) {
-  const canAdd = detail.canAssign && Boolean(detail.issue.assigneeId);
-  const work = detail.tasks ?? [];
-  // 没有任务或分派能力时，单任务页面继续使用原有处理区。
-  if (!canAdd && work.length === 0) return null;
-
-  return (
-    <section className="feedback-work-section" aria-label="处理任务">
-      {/* 主事项负责人确定后可以继续增加处理任务。 */}
-      <div className="feedback-task-heading">
-        <h3>处理任务</h3>
-        {canAdd && (
-          <Button onClick={() => onAction({ kind: 'add-task' })}>
-            {guided ? '新增关联任务' : '新增任务'}
-          </Button>
-        )}
-      </div>
-      {work.length > 0 && (
-        <ul className="feedback-entries" aria-label="事项任务">
-          {work.map((task) => {
-            // 每个任务只展示当前账号可用的动作。
-            const resolution = task.resolution;
-            const progress = task.progress;
-            const processLabel = resolution.result
-              ? '修订处理结果'
-              : progress
-                ? '更新进展'
-                : '记录处理进展';
-            const actions: { kind: WorkAction['kind']; label: string }[] = [
-              ...(resolution.canSaveSourceData
-                ? [{ kind: 'source' as const, label: processLabel }]
-                : []),
-              ...(resolution.canSubmitResult
-                ? [{ kind: 'result' as const, label: processLabel }]
-                : []),
-              ...(task.canReview ? [{ kind: 'review' as const, label: '记录核查' }] : []),
-              ...(resolution.canSubmitKnowledge
-                ? [
-                    {
-                      kind: 'knowledge' as const,
-                      label: task.status === 'SUBMITTED' ? '修订治理结果' : '提交治理结果',
-                    },
-                  ]
-                : []),
-              ...(resolution.canVerify
-                ? [
-                    {
-                      kind: 'verify' as const,
-                      label:
-                        task.direction === 'KNOWLEDGE'
-                          ? '用原问题复验'
-                          : task.direction === 'SOURCE_DATA'
-                            ? '登记只读复验'
-                            : '登记人工复验',
-                    },
-                  ]
-                : []),
-              ...(task.canAssign && !guided
-                ? [{ kind: 'assign-task' as const, label: '重新分派' }]
-                : []),
-              ...(task.canChangeStatus
-                ? [
-                    {
-                      kind: 'task-status' as const,
-                      label:
-                        task.status === 'IN_PROGRESS' || task.status === 'SUBMITTED'
-                          ? '退出任务'
-                          : '恢复办理',
-                    },
-                  ]
-                : []),
-            ];
-            return (
-              <li key={task.id} aria-label={`任务 #${task.id} ${directions[task.direction]}`}>
-                {/* 任务标题和负责人在收起处理详情时仍可见。 */}
-                <div className="feedback-task-heading">
-                  <div>
-                    <strong>
-                      {directions[task.direction]} · 任务 #{task.id}
-                    </strong>
-                    <div className="feedback-meta">{task.assigneeName}</div>
-                  </div>
-                  <Status
-                    value={task.status}
-                    label={
-                      task.waitingExternal
-                        ? task.direction === 'SOURCE_DATA'
-                          ? '等待源系统修正或同步'
-                          : '等待修复生效'
-                        : task.status === 'SUBMITTED' && resolution.verification?.valid
-                          ? '复验通过'
-                          : taskStatusLabels[task.status]
-                    }
-                  />
+/** 关联修复直接进入原型的统一任务表，处理内容随任务选择切换。 */
+function repairEntries(
+  detail: IssueDetail,
+  onAction: (action: WorkAction) => void,
+): FeedbackTaskEntry[] {
+  const paused =
+    detail.knowledgeWorkflow?.route === 'UNLOCATED' || detail.issue.status === 'PENDING_SUPPLEMENT';
+  return (detail.tasks ?? []).map((task) => {
+    // 每个任务只展示当前账号可用的动作。
+    const resolution = task.resolution;
+    const progress = task.progress;
+    const processLabel = resolution.result
+      ? '修订处理结果'
+      : progress
+        ? '更新进展'
+        : '记录处理进展';
+    const actions: { kind: WorkAction['kind']; label: string }[] = [
+      ...(resolution.canSaveSourceData ? [{ kind: 'source' as const, label: processLabel }] : []),
+      ...(resolution.canSubmitResult ? [{ kind: 'result' as const, label: processLabel }] : []),
+      ...(task.canReview ? [{ kind: 'review' as const, label: '记录核查' }] : []),
+      ...(resolution.canSubmitKnowledge
+        ? [
+            {
+              kind: 'knowledge' as const,
+              label: task.status === 'SUBMITTED' ? '修订治理结果' : '提交治理结果',
+            },
+          ]
+        : []),
+      ...(resolution.canVerify
+        ? [
+            {
+              kind: 'verify' as const,
+              label:
+                task.direction === 'KNOWLEDGE'
+                  ? '用原问题复验'
+                  : task.direction === 'SOURCE_DATA'
+                    ? '登记只读复验'
+                    : '登记人工复验',
+            },
+          ]
+        : []),
+      ...(task.canAssign
+        ? [
+            {
+              kind: 'assign-task' as const,
+              label: task.hasRemainingImpact ? '安排剩余影响' : '重新分派',
+            },
+          ]
+        : []),
+      ...(task.canChangeStatus
+        ? [
+            {
+              kind: 'task-status' as const,
+              label:
+                task.status === 'IN_PROGRESS' || task.status === 'SUBMITTED'
+                  ? detail.knowledgeWorkflow
+                    ? '取消关联任务'
+                    : '退出任务'
+                  : '恢复办理',
+            },
+          ]
+        : []),
+    ];
+    const primary = paused
+      ? undefined
+      : (actions.find((action) => action.kind === 'verify') ?? actions[0]);
+    const secondary = paused ? [] : actions.filter((action) => action !== primary);
+    return {
+      id: 'repair:' + task.id,
+      title: `${directions[task.direction]} · 任务 #${task.id}`,
+      owner: task.assigneeName,
+      state: task.status,
+      status:
+        paused && ['IN_PROGRESS', 'SUBMITTED'].includes(task.status)
+          ? '暂停'
+          : task.hasRemainingImpact
+            ? '影响待接续'
+            : task.waitingExternal
+              ? task.direction === 'SOURCE_DATA'
+                ? '等待源系统修正或同步'
+                : '等待修复生效'
+              : task.status === 'SUBMITTED' && resolution.verification?.valid
+                ? '复验通过'
+                : taskStatusLabels[task.status],
+      note: task.remainingImpact ?? task.scope,
+      primary: primary && (
+        <Button type="primary" onClick={() => onAction({ kind: primary.kind, taskId: task.id })}>
+          {primary.label}
+        </Button>
+      ),
+      body: (
+        <>
+          {/* 已做工作与下一步并排展示，只使用各自可见的正文。 */}
+          {(progress?.workDone || progress?.nextStep) && (
+            <dl className="feedback-task-progress">
+              {progress.workDone && (
+                <div>
+                  <dt>已做工作</dt>
+                  <dd className="feedback-text">{progress.workDone}</dd>
                 </div>
-                {task.scope && <div className="feedback-text">{task.scope}</div>}
-                {/* 已做工作与下一步并排展示，只使用各自可见的正文。 */}
-                {(progress?.workDone || progress?.nextStep) && (
-                  <dl className="feedback-task-progress">
-                    {progress.workDone && (
-                      <div>
-                        <dt>已做工作</dt>
-                        <dd className="feedback-text">{progress.workDone}</dd>
-                      </div>
-                    )}
-                    {progress.nextStep && (
-                      <div>
-                        <dt>下一步安排</dt>
-                        <dd className="feedback-text">{progress.nextStep}</dd>
-                      </div>
-                    )}
-                  </dl>
-                )}
-                {actions.length > 0 && (
-                  <Space wrap>
-                    {actions.map(({ kind, label }) => (
-                      <Button key={kind} onClick={() => onAction({ kind, taskId: task.id })}>
-                        {label}
-                      </Button>
-                    ))}
-                  </Space>
-                )}
-                {resolution.canSubmitKnowledge && (
-                  <div className="feedback-work-links">
-                    <Link to={`/knowledge?source=${detail.issue.sourceId}`}>知识文档</Link>
-                    <Link to={`/test-cases?source=${detail.issue.sourceId}`}>标准题单</Link>
-                    <Link to={`/releases?source=${detail.issue.sourceId}`}>发布与版本</Link>
-                  </div>
-                )}
-                {/* 已提交的内容按任务独立回看，表单入口继续保留在任务上。 */}
-                {(resolution.result || resolution.verification) && (
-                  <details className="feedback-sql">
-                    <summary>查看处理记录</summary>
-                    <ResolutionDetails detail={detail} task={task} />
-                  </details>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
+              )}
+              {progress.nextStep && (
+                <div>
+                  <dt>下一步安排</dt>
+                  <dd className="feedback-text">{progress.nextStep}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          {secondary.length > 0 && (
+            <Space wrap>
+              {secondary.map(({ kind, label }) => (
+                <Button key={kind} type="link" onClick={() => onAction({ kind, taskId: task.id })}>
+                  {label}
+                </Button>
+              ))}
+            </Space>
+          )}
+          {resolution.canSubmitKnowledge && (
+            <div className="feedback-work-links">
+              <Link to={`/knowledge?source=${detail.issue.sourceId}`}>知识文档</Link>
+              <Link to={`/test-cases?source=${detail.issue.sourceId}`}>标准题单</Link>
+              <Link to={`/releases?source=${detail.issue.sourceId}`}>发布与版本</Link>
+            </div>
+          )}
+          {/* 已提交的内容按任务独立回看，表单入口继续保留在任务上。 */}
+          {(resolution.result || resolution.verification) && (
+            <details className="feedback-sql">
+              <summary>查看处理记录</summary>
+              <ResolutionDetails detail={detail} task={task} />
+            </details>
+          )}
+        </>
+      ),
+    };
+  });
 }
 
 /** 诊断来自固定服务端分类，详情不输出调用或数据库原始异常。 */
@@ -691,47 +752,60 @@ function IssueEvidence({ detail }: { detail: IssueDetail }) {
     );
   }
   return (
-    <>
-      {/* 先展示原问题和用户反馈，再给出用于核对的执行依据。 */}
-      <section className="feedback-evidence-section" aria-label="原问题">
-        <h3>原问题</h3>
-        <p className="feedback-text">{question.question ?? '原问题受限'}</p>
-        {question.supplement && (
-          <Descriptions
-            size="small"
-            column={1}
-            items={[
-              {
-                key: 'supplement',
-                label: '用户补充',
-                children: <span className="feedback-text">{question.supplement}</span>,
-              },
-            ]}
-          />
-        )}
-      </section>
-      {automatic ? (
-        <QueryIncidents incidents={detail.incidents} />
-      ) : (
-        <section className="feedback-evidence-section" aria-label="点踩原因">
-          <h3>点踩原因</h3>
-          {detail.reports.length ? (
-            <ul className="feedback-entries">
-              {detail.reports.map((report) => (
-                <li key={report.id}>
-                  <p className="feedback-text">{report.reason ?? '原文受限或已到期'}</p>
-                  <time dateTime={report.occurredAt}>{displayTime(report.occurredAt)}</time>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="feedback-meta">暂无点踩记录</p>
+    <div className="feedback-evidence-grid">
+      <div className="feedback-evidence-main">
+        {/* 先展示原问题和用户反馈，再给出用于核对的执行依据。 */}
+        <section className="feedback-evidence-section" aria-label="原问题">
+          <h3>问答原文</h3>
+          <dl className="feedback-question-thread">
+            <div>
+              <dt>原问题</dt>
+              <dd className="feedback-text">{question.question ?? '原问题受限'}</dd>
+            </div>
+            {detail.incidents?.length ? (
+              <div>
+                <dt>当时的回答</dt>
+                <dd>{diagnostics[detail.incidents[0].diagnostic] ?? '当次问数未完成'}</dd>
+              </div>
+            ) : null}
+          </dl>
+          {question.supplement && (
+            <Descriptions
+              size="small"
+              column={1}
+              items={[
+                {
+                  key: 'supplement',
+                  label: '用户补充',
+                  children: <span className="feedback-text">{question.supplement}</span>,
+                },
+              ]}
+            />
           )}
         </section>
-      )}
+        {automatic ? (
+          <QueryIncidents incidents={detail.incidents} />
+        ) : (
+          <section className="feedback-evidence-section" aria-label="点踩原因">
+            <h3>点踩原因</h3>
+            {detail.reports.length ? (
+              <ul className="feedback-entries">
+                {detail.reports.map((report) => (
+                  <li key={report.id}>
+                    <p className="feedback-text">{report.reason ?? '原文受限或已到期'}</p>
+                    <time dateTime={report.occurredAt}>{displayTime(report.occurredAt)}</time>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="feedback-meta">暂无点踩记录</p>
+            )}
+          </section>
+        )}
+      </div>
       {(!automatic || question.evidence) && (
-        <section className="feedback-evidence-section" aria-label="当次查询依据">
-          <h3>当次查询依据</h3>
+        <aside className="feedback-evidence-reference" aria-label="当次查询依据">
+          <h3>原回答引用</h3>
           {question.incomplete && (
             <Alert showIcon type="info" title="证据不完整" className="form-alert" />
           )}
@@ -767,9 +841,9 @@ function IssueEvidence({ detail }: { detail: IssueDetail }) {
               <pre>{question.sql}</pre>
             </details>
           )}
-        </section>
+        </aside>
       )}
-    </>
+    </div>
   );
 }
 
@@ -783,6 +857,11 @@ export function FeedbackIssuePage() {
   const parent = workspaceParent('/feedback/:id', location, session?.permissionCodes ?? []);
   const backLabel = parent?.label === '反馈概览' ? '返回概览' : '返回队列';
   const [action, setAction] = useState<WorkAction>();
+  const workspaceRoot = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState('work');
+  const [taskSelection, setTaskSelection] = useState<{ issueId: string; taskId?: string }>();
+  const taskId = taskSelection?.issueId === id ? (taskSelection?.taskId ?? 'main') : undefined;
+  const [primarySlot, setPrimarySlot] = useState<HTMLDivElement | null>(null);
   const [lifecycleAction, setLifecycleAction] = useState<{
     kind: LifecycleAction;
     supplementId?: string;
@@ -844,126 +923,98 @@ export function FeedbackIssuePage() {
     );
   }
   const issue = row.issue;
-  const last = row.latestReview;
-  const resolution = row.resolution;
   const selectedTask = row.tasks?.find((task) => task.id === action?.taskId);
   const actionKind = action?.kind;
-  const next = resolution?.canResolve
-    ? { key: 'resolve' as const, label: '验证结案并回告' }
-    : resolution?.canVerify
-      ? {
-          key: 'verify' as const,
-          label: resolution.result?.impact === 'KNOWLEDGE' ? '用原问题复验' : '登记人工复验',
-        }
-      : resolution?.canSubmitResult
-        ? { key: 'result' as const, label: resolution.result ? '修订处理结果' : '记录处理进展' }
-        : resolution?.canSubmitKnowledge
-          ? { key: 'knowledge' as const, label: '提交治理结果' }
-          : null;
-  const secondary = [
-    ...(row.canAssign && (!guided || !issue.assigneeId)
-      ? [{ key: 'assign' as const, label: issue.assigneeId ? '重新分派' : '分派负责人' }]
-      : []),
-    ...(row.canReview && !guided ? [{ key: 'review' as const, label: '记录核查' }] : []),
-    ...(resolution?.canSubmitResult && next?.key !== 'result'
-      ? [{ key: 'result' as const, label: '修订处理结果' }]
-      : []),
-    ...(resolution?.canCloseOther ? [{ key: 'explain' as const, label: '说明并结案' }] : []),
-  ];
   return (
-    <article className="panel feedback-detail" aria-labelledby="feedback-detail-title">
+    <article
+      ref={workspaceRoot}
+      className="panel feedback-detail"
+      aria-labelledby="feedback-detail-title"
+    >
       {/* 页首固定责任和状态，业务正文在各自页签内阅读。 */}
       <header className="feedback-detail-header">
         <div className="feedback-heading">
           <div className="feedback-identity">
             <h2 id="feedback-detail-title" tabIndex={-1}>
-              {issue.summary ?? '事项 #' + issue.id}
+              {issue.summary
+                ? (!row.evidenceRestricted && row.question?.question) || issue.summary
+                : '事项 #' + issue.id}
             </h2>
-            {issue.summary && <span className="feedback-meta">事项 #{issue.id}</span>}
           </div>
-          <Status value={issue.status} label={statusLabels[issue.status]} />
+          <Status
+            value={issue.status}
+            label={workStatus(row, guided) ?? statusLabels[issue.status]}
+          />
         </div>
-        <Descriptions
-          size="small"
-          column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 4, xxl: 4 }}
-          items={[
-            { key: 'source', label: '数据源', children: issue.sourceName },
-            {
-              key: 'origin',
-              label: '来源',
-              children: originLabels[issue.origin] ?? issue.origin,
-            },
-            {
-              key: 'owner',
-              label: guided ? '反馈负责人' : '负责人',
-              children: (
-                <>
-                  {issue.assigneeName ?? '待分派'}
-                  {guided && row.canAssign && issue.assigneeId && (
-                    <Button type="link" onClick={() => setAction({ kind: 'assign' })}>
-                      转派反馈
-                    </Button>
-                  )}
-                </>
-              ),
-            },
-            { key: 'updated', label: '最近更新', children: displayTime(issue.updatedAt) },
-          ]}
-        />
+        <dl className="feedback-issue-meta">
+          <div>
+            <dt>数据源</dt>
+            <dd>{issue.sourceName}</dd>
+          </div>
+          <div>
+            <dt>来源</dt>
+            <dd>{originLabels[issue.origin] ?? issue.origin}</dd>
+          </div>
+          {issue.assigneeId && (
+            <div>
+              <dt>反馈负责人</dt>
+              <dd>
+                {issue.assigneeName ?? '待分派'}
+                {row.canAssign && (
+                  <Button type="link" onClick={() => setAction({ kind: 'assign' })}>
+                    转派反馈
+                  </Button>
+                )}
+              </dd>
+            </div>
+          )}
+        </dl>
       </header>
       <Tabs
         className="feedback-detail-tabs"
+        activeKey={tab}
+        onChange={setTab}
         items={[
           {
             key: 'work',
-            label: guided ? '办理' : '核查与处理',
+            label: '办理',
             children: (
               <section aria-label="核查结论">
-                <h3>核查结论</h3>
-                <Descriptions
-                  column={1}
-                  items={[
-                    {
-                      key: 'direction',
-                      label: '初步方向',
-                      children: directions[row.direction as keyof typeof directions] ?? '待核实',
-                    },
-                    {
-                      key: 'root',
-                      label: '核实根因',
-                      children: (
-                        <span className="feedback-text">
-                          {last?.rootCause ?? (row.evidenceRestricted && last ? '受限' : '待核实')}
-                        </span>
-                      ),
-                    },
-                    {
-                      key: 'basis',
-                      label: '核查依据',
-                      children: (
-                        <span className="feedback-text">{last?.note ?? (last ? '受限' : '—')}</span>
-                      ),
-                    },
-                  ]}
-                />
-                <FeedbackKnowledgeWorkflow detail={row} workflow={guided} refresh={refresh} />
-                {resolution?.canSubmitKnowledge && !guided && (
-                  <section className="feedback-work-section" aria-label="知识治理">
-                    <h3>知识治理</h3>
-                    <div className="feedback-work-links">
-                      <Link to={`/knowledge?source=${issue.sourceId}`}>知识文档</Link>
-                      <Link to={`/test-cases?source=${issue.sourceId}`}>标准题单</Link>
-                      <Link to={`/releases?source=${issue.sourceId}`}>发布与版本</Link>
-                    </div>
-                  </section>
-                )}
-                <ResolutionDetails detail={row} />
-                <LifecyclePanel
+                <FeedbackKnowledgeWorkflow
                   detail={row}
-                  search={location.search}
-                  onAction={(kind, supplementId) => setLifecycleAction({ kind, supplementId })}
-                />
-                <TaskWork detail={row} onAction={setAction} guided={Boolean(guided)} />
+                  workflow={guided}
+                  refresh={refresh}
+                  workspaceRoot={workspaceRoot}
+                  onAction={(kind) => setAction({ kind })}
+                  primarySlot={tab === 'work' ? primarySlot : undefined}
+                  repairTasks={repairEntries(row, setAction)}
+                  taskId={taskId}
+                  openMyTask={
+                    (location.state as { feedbackFromTodo?: boolean } | null)?.feedbackFromTodo ===
+                    true
+                  }
+                  onSelectTask={(selected) =>
+                    setTaskSelection({ issueId: issue.id, taskId: selected })
+                  }
+                  addRepair={row.canAssign ? () => setAction({ kind: 'add-task' }) : undefined}
+                  originalResponse={
+                    row.incidents?.length ? diagnostics[row.incidents[0].diagnostic] : undefined
+                  }
+                  viewRecords={() => setTab('history')}
+                  viewEvidence={() => setTab('evidence')}
+                  requestSupplement={
+                    row.lifecycle?.supplementTargets.length
+                      ? () => setLifecycleAction({ kind: 'supplement' })
+                      : undefined
+                  }
+                >
+                  <ResolutionDetails detail={row} />
+                  <LifecyclePanel
+                    detail={row}
+                    search={location.search}
+                    onAction={(kind, supplementId) => setLifecycleAction({ kind, supplementId })}
+                  />
+                </FeedbackKnowledgeWorkflow>
               </section>
             ),
           },
@@ -983,38 +1034,18 @@ export function FeedbackIssuePage() {
           {row.lifecycle?.canMerge && (
             <Button onClick={() => setLifecycleAction({ kind: 'merge' })}>合并重复事项</Button>
           )}
-          {next && secondary.length > 1 ? (
-            <ActionMenuButton
-              placement="topRight"
-              menu={{
-                items: secondary,
-                onClick: ({ key }) => {
-                  // 菜单仅使用当前可见的事项操作。
-                  const item = secondary.find((entry) => entry.key === key);
-                  if (item) setAction({ kind: item.key });
-                },
-              }}
-            >
-              更多
-            </ActionMenuButton>
-          ) : (
-            secondary.map((item) => (
-              <Button
-                key={item.key}
-                type={
-                  !next && (item.key === 'review' || secondary.length === 1) ? 'primary' : 'default'
-                }
-                onClick={() => setAction({ kind: item.key })}
-              >
-                {item.label}
-              </Button>
-            ))
-          )}
-          {next && (
-            <Button type="primary" onClick={() => setAction({ kind: next.key })}>
-              {next.label}
+          {/* 分派完成后，由当前环节统一提供底栏办理动作。 */}
+          {row.canAssign && workState(row, guided) === 'ASSIGN' && (
+            <Button type="primary" onClick={() => setAction({ kind: 'assign' })}>
+              分派负责人
             </Button>
           )}
+          {tab === 'history' && workState(row, guided) === 'DONE' && row.lifecycle?.canReopen && (
+            <Button type="primary" onClick={() => setLifecycleAction({ kind: 'reopen' })}>
+              凭新证据重开
+            </Button>
+          )}
+          <div className="feedback-footer-primary" ref={setPrimarySlot} />
         </div>
       </footer>
       {/* 事项关系与补充弹窗独立承接原页面上下文。 */}
@@ -1048,7 +1079,11 @@ export function FeedbackIssuePage() {
             kind={actionKind}
             detail={row}
             task={selectedTask}
-            knowledgeRoute={guided?.route}
+            knowledgeRoute={
+              guided?.route === 'GOVERNANCE' || guided?.route === 'KNOWLEDGE'
+                ? guided.route
+                : undefined
+            }
             refresh={refresh}
             close={() => setAction(undefined)}
           />

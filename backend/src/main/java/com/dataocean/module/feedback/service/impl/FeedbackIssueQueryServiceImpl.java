@@ -34,9 +34,8 @@ import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO.Report;
 import com.dataocean.module.feedback.entity.vo.FeedbackTaskVO;
-import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
-import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
+import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
@@ -44,6 +43,7 @@ import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Progress;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
 import com.dataocean.module.feedback.service.FeedbackIssueQueryService;
+import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.iam.mapper.GuardMapper;
@@ -234,12 +234,22 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         if (codes.containsAll(Set.of("releases.view", "releases.publish"))) {
             steps.add("RELEASE");
         }
-        var sources = access.current(actor).stream().map(item -> Ids.parse(item.getSource().getId())).toList();
+        if (codes.contains("releases.view")) {
+            steps.add("EXISTING");
+        }
+        steps.add("HANDOFF");
+        if (codes.contains(CLOSE)) {
+            steps.add("EXPLAIN");
+        }
+        var sources = access.current(actor).stream()
+                .map(item -> Ids.parse(item.getSource().getId()))
+                .toList();
         if (sources.isEmpty()) {
             return List.of();
         }
         var work = steps.isEmpty() ? List.<Long>of() : workflows.todos(actor, steps, sources);
-        return java.util.stream.Stream.concat(work.stream(), workflows.checkTodos(actor, sources).stream())
+        return java.util.stream.Stream.of(work, workflows.checkTodos(actor, sources), tasks.remainingImpactTodos(actor, sources))
+                .flatMap(List::stream)
                 .distinct()
                 .toList();
     }
@@ -250,7 +260,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     private boolean verificationTodo(Issue row, long actor, boolean canClose) {
         var work = tasks.list(row.id(), false);
         if (workflows.find(row.id()) != null) {
-            boolean valid = verification.validVerification(row, null, verification.currentVerification(row, null), false);
+            boolean valid =
+                    verification.validVerification(row, null, verification.currentVerification(row, null), false);
             if ((canClose && valid && verification.associatedVerified(row, false))
                     || verification.canVerifyResult(row, null, verification.currentResult(row, null), valid, actor)) {
                 return true;
@@ -352,6 +363,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 : tasks.currentProgress(row.id(), evidenceAllowed).stream()
                         .collect(Collectors.toMap(Progress::taskId, Function.identity()));
         var flow = workflows.find(row.id());
+        var remaining = work.isEmpty() ? Map.<Integer, String>of() : tasks.remainingImpacts(row.id()).stream()
+                .collect(Collectors.toMap(FeedbackTaskMapper.RemainingImpact::taskId, FeedbackTaskMapper.RemainingImpact::note));
         return new FeedbackIssueDetailVO(
                 summary(row, flow),
                 row.version(),
@@ -367,10 +380,10 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 resolution(row, null, actor, visibleScope, work),
                 work.stream()
                         // 按任务逐项投影，沿用同一原问证据的裁剪结果。
-                        .map(task -> taskDetail(row, task, progress.get(task.taskId()), actor, visibleScope))
+                        .map(task -> taskDetail(row, task, progress.get(task.taskId()), actor, visibleScope, flow != null, remaining.get(task.taskId())))
                         .toList(),
                 lifecycleService.lifecycleDetail(row, actor, scope, work),
-                flow == null ? null : knowledgeWorkflow.detail(id));
+                knowledgeWorkflow.detail(id));
     }
 
     /**
@@ -393,13 +406,21 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 switch (status) {
                     case PENDING -> "分派负责人";
                     case WAITING -> "等待用户补充";
-                    case IN_PROGRESS -> flow == null ? "核查与处理" : switch (flow.stepCode()) {
-                        case "GOVERNANCE" -> "修正治理";
-                        case "DOCUMENT" -> "更新知识章节";
-                        case "RELEASE" -> "核对发布结果";
-                        default -> "核查与处理";
-                    };
-                    case TO_VERIFY -> row.verificationVersion() == null ? "复验处理结果" : "核对复验与结案";
+                    case IN_PROGRESS, TO_VERIFY -> flow == null
+                            ? "核查并确认归因"
+                            : switch (flow.stepCode()) {
+                                case "GOVERNANCE" -> "修改治理条目";
+                                case "DOCUMENT" -> "GOVERNANCE".equals(flow.route()) ? "核对受影响文档" : "修订知识章节";
+                                case "RELEASE" -> "核对并发布";
+                                case "EXISTING" -> "核对已生效版本";
+                                case "HANDOFF" -> "记录移交";
+                                case "EXTERNAL_WAIT" -> "登记修复结果";
+                                case "EXTERNAL_VERIFY" -> "复验实际修复";
+                                case "VERIFY" -> "用原问题复验";
+                                case "CLOSE" -> "结案并回告";
+                                case "EXPLAIN" -> "说明并结案";
+                                default -> "核查并确认归因";
+                            };
                     case MERGED -> "查看主事项";
                     default -> "查看结果";
                 });
@@ -437,17 +458,21 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      */
     private FeedbackIssueDetailVO.Resolution resolution(
             Issue row, Task task, long actor, AccessScopeVO scope, List<Task> work) {
-        boolean separate = task == null && !work.isEmpty();
+        boolean separate = task == null && !work.isEmpty() && workflows.find(row.id()) == null;
         var result = separate ? null : verification.currentResult(row, task);
         var record = separate ? null : verification.currentVerification(row, task);
         boolean valid = verification.validVerification(row, task, record, false);
         boolean canClose = task == null && permissions.has(CLOSE);
         String direction = task == null ? row.direction() : task.direction();
-        boolean canSubmit = !separate
-                && (task == null ? ownsOpenWork(row, actor) : canWork(row, task, actor))
-                && "TECHNICAL".equals(direction)
-                && permissions.has(PROCESS)
-                && (task == null ? feedback.hasCurrentReview(row.id(), actor) : task.reviewed());
+        boolean external = task == null && verification.canRecordExternalResult(row, actor);
+        boolean canSubmit = external && "TECHNICAL".equals(direction)
+                || !separate
+                        && (task == null ? ownsOpenWork(row, actor) : canWork(row, task, actor))
+                        && "TECHNICAL".equals(direction)
+                        && permissions.has(PROCESS)
+                        && (task == null
+                                ? workflows.find(row.id()) == null && feedback.hasCurrentReview(row.id(), actor)
+                                : task.reviewed());
         boolean canVerify = verification.canVerifyResult(row, task, result, valid, actor);
         boolean canReplay = canVerify
                 && scope != null
@@ -505,18 +530,22 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 canReplay
                         ? queries.latestFeedbackReplay(row.requestId(), verification.replayAfter(task, result))
                         : null,
-                task != null
-                        && SOURCE_DATA.equals(task.direction())
-                        && canWork(row, task, actor)
-                        && task.reviewed()
-                        && permissions.has(PROCESS));
+                external && SOURCE_DATA.equals(direction)
+                        || task != null
+                                && SOURCE_DATA.equals(task.direction())
+                                && canWork(row, task, actor)
+                                && task.reviewed()
+                                && permissions.has(PROCESS));
     }
 
     /**
      * 展示单个任务的责任、当前结果及协调操作，正文仍受原问证据授权约束。
      */
-    private FeedbackTaskVO taskDetail(Issue row, Task task, Progress progress, long actor, AccessScopeVO scope) {
-        boolean canAssign = assignable(row) && permissions.has(ASSIGN);
+    private FeedbackTaskVO taskDetail(Issue row, Task task, Progress progress, long actor, AccessScopeVO scope,
+            boolean guided, String remainingImpact) {
+        boolean owns = Objects.equals(row.assigneeId(), actor);
+        boolean open = assignable(row) && (!guided || !row.pendingSupplement());
+        boolean canAssign = open && permissions.has(ASSIGN) && (!guided || owns && remainingImpact != null);
         return new FeedbackTaskVO(
                 task.taskId(),
                 task.direction(),
@@ -526,12 +555,14 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 task.status(),
                 canWork(row, task, actor) && IN_PROGRESS.equals(task.status()) && permissions.has(PROCESS),
                 canAssign,
-                !task.waitingExternal()
+                remainingImpact == null && (!task.waitingExternal() || guided)
                         && (canAssign
-                                || (assignable(row)
-                                        && Objects.equals(row.assigneeId(), actor)
+                                || (open
+                                        && owns
                                         && permissions.has(PROCESS))),
                 task.waitingExternal(),
+                remainingImpact != null,
+                visibleText(scope, remainingImpact),
                 progress == null
                         ? null
                         : new FeedbackTaskVO.Progress(

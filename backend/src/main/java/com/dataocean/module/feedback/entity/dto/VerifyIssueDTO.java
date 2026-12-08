@@ -2,6 +2,7 @@ package com.dataocean.module.feedback.entity.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 import lombok.AllArgsConstructor;
@@ -69,10 +70,27 @@ public class VerifyIssueDTO {
     private String returnStep;
 
     /**
+     * 定向退回的文档稳定标识。
+     */
+    private String returnDocumentId;
+
+    /**
+     * 仅撤回该章节的办理确认。
+     */
+    @PositiveOrZero
+    private Integer returnChapterIndex;
+
+    /**
      * 其他既有办理分支仍按结果类型决定返工路径。
      */
-    public VerifyIssueDTO(int expectedVersion, String decision, String testScope, String expected,
-            String actual, String dataBasis, String recheckRequestId) {
-        this(expectedVersion, decision, testScope, expected, actual, dataBasis, recheckRequestId, null);
+    public VerifyIssueDTO(
+            int expectedVersion,
+            String decision,
+            String testScope,
+            String expected,
+            String actual,
+            String dataBasis,
+            String recheckRequestId) {
+        this(expectedVersion, decision, testScope, expected, actual, dataBasis, recheckRequestId, null, null, null);
     }
 }

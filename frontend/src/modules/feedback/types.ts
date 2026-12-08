@@ -207,6 +207,9 @@ export type FeedbackTask = {
   canChangeStatus: boolean;
   /** 等待技术修复生效、源系统修正或同步期间继续保留跟进责任。 */
   waitingExternal?: boolean;
+  /** 已取消任务的剩余影响必须接续后才能完成主事项。 */
+  hasRemainingImpact?: boolean;
+  remainingImpact?: string | null;
   /** 本轮仍有效的进展，正文按原问证据权限裁剪。 */
   progress: {
     /** 已完成的排查、沟通或核对工作。 */

@@ -1,6 +1,9 @@
 package com.dataocean.module.feedback.controller;
 
 import com.dataocean.common.result.Result;
+import com.dataocean.module.feedback.entity.dto.ChangeFeedbackTaskDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackChapterConfirmationDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackHandoffDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
@@ -114,13 +117,25 @@ public class FeedbackKnowledgeWorkflowController {
         return Result.success(workflow.submitCheck(id, check, command, input));
     }
 
+    /** 取消本轮核查并核对剩余影响。 */
+    @PostMapping("/checks/{check}/cancellations")
+    @RequirePermission("feedback.process")
+    public Result<MutationVO> cancelCheck(@PathVariable String id, @PathVariable @Positive int check,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody ChangeFeedbackTaskDTO input) {
+        return Result.success(workflow.cancelCheck(id, check, command, input));
+    }
+
     /**
      * 读取已选章节的真实文档，由知识模块核对正文权限。
      */
     @GetMapping("/document")
     @RequirePermission("feedback.view")
-    public Result<KnowledgeDocumentVO> document(@PathVariable String id) {
-        return Result.success(workflow.document(id));
+    public Result<KnowledgeDocumentVO> document(
+            @PathVariable String id,
+            @RequestParam(required = false) String documentId,
+            @RequestParam(required = false) @PositiveOrZero Integer chapterIndex) {
+        return Result.success(workflow.document(id, documentId, chapterIndex));
     }
 
     /**
@@ -142,8 +157,35 @@ public class FeedbackKnowledgeWorkflowController {
             @PathVariable String id,
             @RequestHeader("Idempotency-Key") String command,
             @RequestParam @Positive int scopeVersion,
-            @RequestParam String revision) {
-        return ResponseEntity.accepted().body(Result.success(workflow.generate(id, scopeVersion, revision, command)));
+            @RequestParam String revision,
+            @RequestParam(required = false) String documentId,
+            @RequestParam(required = false) @PositiveOrZero Integer chapterIndex) {
+        return ResponseEntity.accepted()
+                .body(Result.success(workflow.generate(id, scopeVersion, revision, command, documentId, chapterIndex)));
+    }
+
+    /**
+     * 在反馈办理中逐章确认正式文档修订。
+     */
+    @PostMapping("/chapter-confirmations")
+    @RequirePermission("feedback.process")
+    public Result<MutationVO> confirmChapter(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody FeedbackChapterConfirmationDTO input) {
+        return Result.success(workflow.confirmChapter(id, command, input));
+    }
+
+    /**
+     * 记录接手方是否接受外部修复。
+     */
+    @PostMapping("/handoffs")
+    @RequirePermission("feedback.process")
+    public Result<MutationVO> handoff(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody FeedbackHandoffDTO input) {
+        return Result.success(workflow.handoff(id, command, input));
     }
 
     /**

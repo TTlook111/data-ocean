@@ -86,6 +86,13 @@ public interface GovernanceDiscoveryMapper {
             """)
     Candidate lock(@Param("source") long source, @Param("object") long object, @Param("id") long id);
 
+    /** 按页面所在关系端读取，不占用候选写锁。 */
+    @Select(CURRENT + """
+            JOIN gov_discovery_object o ON o.candidate_id=c.id
+            WHERE c.source_id=#{source} AND o.object_id=#{object} AND c.id=#{id}
+            """)
+    Candidate readForObject(@Param("source") long source, @Param("object") long object, @Param("id") long id);
+
     /**
      * 供知识交接读取指定对象内的实际审核记录，读操作不占写锁。
      */

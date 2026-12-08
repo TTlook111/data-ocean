@@ -82,6 +82,29 @@ public interface FeedbackTaskMapper {
             """)
     List<Task> list(long issue, boolean lock);
 
+    /** 已取消任务仍待接续的实际影响。 */
+    record RemainingImpact(int taskId, String note) {}
+
+    /** 在主事项锁内按同一任务记录剩余影响，接续成功后清空。 */
+    @Update("UPDATE fb_issue_task SET remaining_impact=#{note} WHERE issue_id=#{issue} AND task_id=#{task}")
+    void setRemainingImpact(long issue, int task, String note);
+
+    /** 回读本事项需要负责人接续的影响。 */
+    @Select("SELECT task_id,remaining_impact AS note FROM fb_issue_task WHERE issue_id=#{issue} AND remaining_impact IS NOT NULL ORDER BY task_id")
+    List<RemainingImpact> remainingImpacts(long issue);
+
+    /** 取消后的剩余影响由反馈负责人接续，纳入本人待办。 */
+    @Select("""
+            <script>
+            SELECT DISTINCT i.id FROM fb_issue i JOIN fb_issue_task t ON t.issue_id=i.id
+            JOIN fb_issue_knowledge_workflow w ON w.issue_id=i.id
+            WHERE i.assignee_id=#{actor} AND i.status IN ('IN_PROGRESS','PENDING_VERIFICATION')
+                AND t.remaining_impact IS NOT NULL AND i.source_id IN
+            <foreach collection="sources" item="source" open="(" close=")" separator=",">#{source}</foreach>
+            </script>
+            """)
+    List<Long> remainingImpactTodos(long actor, List<Long> sources);
+
     /**
      * 从事项台账取得每条任务当期的跟进内容。
      */
