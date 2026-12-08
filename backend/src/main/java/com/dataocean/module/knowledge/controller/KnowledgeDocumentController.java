@@ -19,6 +19,7 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO;
 import com.dataocean.module.knowledge.service.KnowledgeDocuments;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerations;
 import com.dataocean.module.knowledge.service.KnowledgePlans;
+import com.dataocean.module.governance.service.GovernanceTarget;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
@@ -143,6 +144,31 @@ public class KnowledgeDocumentController {
             @RequestParam(required = false) @Size(max = 120) String keyword,
             PageQuery page) {
         return Result.success(documents.list(Ids.parse(source), keyword, page));
+    }
+
+    /**
+     * 从确切历史引用定位当前源的候选文档。
+     */
+    @GetMapping("/documents/from-revision")
+    @RequirePermission("knowledge.view")
+    public Result<KnowledgeDocumentVO.Row> fromRevision(@PathVariable String source, @RequestParam String revisionId) {
+        return Result.success(documents.fromRevision(Ids.parse(source), Ids.parse(revisionId)));
+    }
+
+    /**
+     * 治理影响核对只列出当前确实引用该事实的文档。
+     */
+    @GetMapping("/affected-documents")
+    @RequirePermission("knowledge.view")
+    public Result<PageVO<KnowledgeDocumentVO.Row>> affected(
+            @PathVariable String source,
+            @RequestParam String objectId,
+            @RequestParam String kind,
+            @RequestParam String targetId,
+            @RequestParam(required = false) @Size(max = 120) String keyword,
+            PageQuery page) {
+        return Result.success(documents.affected(new GovernanceTarget(
+                Ids.parse(source), Ids.parse(objectId), kind, Ids.parse(targetId)), keyword, page));
     }
 
     /**

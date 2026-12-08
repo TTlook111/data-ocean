@@ -32,6 +32,7 @@ import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Origin;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
@@ -115,6 +116,11 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      * 在办理事务中统一锁定、去重和审计。
      */
     private final FeedbackIssueCommands mutations;
+
+    /**
+     * 重开时撤下上一轮已确认的知识范围和分派。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows;
 
     /**
      * 原问题分别核权后才返回接收人或补充正文，成员编号保留独立进入入口。
@@ -494,6 +500,8 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
                         throw BizIllegalException.conflict();
                     }
                     tasks.reopen(row.id());
+                    workflows.clearAssignments(row.id());
+                    workflows.clear(row.id());
                     lifecycle.activity(row.id(), row.version() + 1, actor, "REOPENED", normalized.getReason(), null);
                     return List.of(
                             new ChangeVO("status", "状态", row.status(), IN_PROGRESS),

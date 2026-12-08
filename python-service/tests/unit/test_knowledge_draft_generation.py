@@ -5,6 +5,7 @@
 import json
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -12,7 +13,11 @@ from dataocean_ai.adapters import model_receipts
 from dataocean_ai.knowledge import draft_generation
 
 
-def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch):
+@pytest.mark.parametrize(
+    ("feedback", "usage"),
+    [(False, ("KNOWLEDGE", "document-write")), (True, ("FEEDBACK", "feedback-chapter-revision"))],
+)
+def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, usage):
     """
     原章节只作比对资料，出站调用绑定正文模型与实际任务。
     """
@@ -25,11 +30,10 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch):
         """
         核对实际出站身份、确认修订和输出契约。
         """
-        assert model_receipts._scope.get() == model_receipts.CallScope(
-            "KNOWLEDGE", "document-write", "201"
-        )
+        assert model_receipts._scope.get() == model_receipts.CallScope(*usage, "201")
         assert config.revision_id == "61"
         assert "零起始序号" in system
+        assert ("只允许建议替换" in system) == feedback
         assert "单测密钥" not in data
         actual = json.loads(data)
         assert actual["original"] == [
@@ -42,6 +46,7 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch):
     monkeypatch.setattr(draft_generation, "generate", generate)
     job = {
         "taskId": "201",
+        "feedbackChapter": feedback,
         "model": {
             "revisionId": "61",
             "protocol": "OPENAI_CHAT_COMPLETIONS",
@@ -77,6 +82,10 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch):
         path = "/internal/v1/knowledge/document-drafts"
         response = client.post(path, json=job)
         invalid = client.post(path, json={**job, "taskId": "0"})
+        if feedback:
+            # 单章范围不能在提交正文时扩大为多章。
+            cross_chapter = client.post(path, json={**job, "original": job["original"] * 2})
+            assert cross_chapter.status_code == 422
     assert response.status_code == 200
     assert response.json() == {"changes": [change]}
     assert invalid.status_code == 422

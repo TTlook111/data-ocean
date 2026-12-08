@@ -248,7 +248,7 @@ public class KnowledgePlans {
             return;
         }
         var job = plans.get(id);
-        if ("WRITE".equals(job.operation())) {
+        if ("WRITE".equals(job.operation()) || "FEEDBACK_WRITE".equals(job.operation())) {
             // 正文和规划各自解析固定输入，领取与终态保护共用。
             drafts.dispatch(job, client);
             return;

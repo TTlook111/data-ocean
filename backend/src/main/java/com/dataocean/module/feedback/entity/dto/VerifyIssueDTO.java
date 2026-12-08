@@ -61,4 +61,18 @@ public class VerifyIssueDTO {
      */
     @Size(max = 36)
     private String recheckRequestId;
+
+    /**
+     * 知识事项未通过时由复验人选择的返工环节。
+     */
+    @Size(max = 16)
+    private String returnStep;
+
+    /**
+     * 其他既有办理分支仍按结果类型决定返工路径。
+     */
+    public VerifyIssueDTO(int expectedVersion, String decision, String testScope, String expected,
+            String actual, String dataBasis, String recheckRequestId) {
+        this(expectedVersion, decision, testScope, expected, actual, dataBasis, recheckRequestId, null);
+    }
 }

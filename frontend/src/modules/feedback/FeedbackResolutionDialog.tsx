@@ -88,6 +88,8 @@ type Values = {
   expected?: string;
   actual?: string;
   dataBasis?: string;
+  /** 指定知识主线的实际返工环节。 */
+  returnStep?: 'GOVERNANCE' | 'DOCUMENT';
   reason?: string;
   conclusion?: string;
   basis?: string;
@@ -152,18 +154,22 @@ export function FeedbackResolutionDialog({
   kind,
   detail,
   task,
+  knowledgeRoute,
   refresh,
   close,
 }: {
   kind: ResolutionAction;
   detail: IssueDetail;
   task?: FeedbackTask;
+  /** 只有在事项知识主线复验失败时才显示定向退回。 */
+  knowledgeRoute?: 'GOVERNANCE' | 'KNOWLEDGE';
   /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
   refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
   close: () => void;
 }) {
   useReturnFocus();
   const [form] = Form.useForm<Values>();
+  const decision = Form.useWatch('decision', form);
   const { message } = App.useApp();
   const [version, setVersion] = useState(detail.version);
   const [preview, setPreview] = useState<{ notice: Preview; values: Values }>();
@@ -672,6 +678,18 @@ export function FeedbackResolutionDialog({
                 ]}
               />
             </Form.Item>
+            {!task && knowledgeRoute && decision === 'FAILED' && (
+              <Form.Item name="returnStep" label="退回环节" rules={[{ required: true }]}>
+                <Select
+                  options={[
+                    ...(knowledgeRoute === 'GOVERNANCE'
+                      ? [{ value: 'GOVERNANCE', label: '修正治理' }]
+                      : []),
+                    { value: 'DOCUMENT', label: '更新知识章节' },
+                  ]}
+                />
+              </Form.Item>
+            )}
             <TextField name="testScope" label="复验场景" />
             <TextField name="expected" label="期望结果" max={500} />
             <TextField name="actual" label="实际结果" />

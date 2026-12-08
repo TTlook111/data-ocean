@@ -28,10 +28,16 @@ import {
   type QueryIncident,
 } from './types';
 import './feedback.css';
+import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
 
 /** 处理与回告分别显示事实名称，旧记录继续按原动作读取。 */
 const activityLabels: Record<Activity['action'], string> = {
   ASSIGNED: '分派事项',
+  STEP_ASSIGNED: '分派环节',
+  STEP_COMPLETED: '完成环节',
+  CHECK_ASSIGNED: '安排补充核查',
+  CHECK_SUBMITTED: '提交补充核查',
+  CHECK_CANCELLED: '取消补充核查',
   REVIEWED: '记录核查',
   RESULT_SUBMITTED: '提交处理结果',
   VERIFIED: '人工复验通过',
@@ -60,6 +66,11 @@ const activityLabels: Record<Activity['action'], string> = {
 /** 记录正文在不同操作中有不同来源，按当时保存的业务含义标注。 */
 const activityNoteLabels: Record<Activity['action'], string> = {
   ASSIGNED: '分派依据',
+  STEP_ASSIGNED: '环节分派',
+  STEP_COMPLETED: '环节确认',
+  CHECK_ASSIGNED: '补充核查范围',
+  CHECK_SUBMITTED: '核查结论',
+  CHECK_CANCELLED: '取消依据',
   REVIEWED: '核查依据',
   RESULT_SUBMITTED: '处理说明',
   VERIFIED: '实际结果',
@@ -453,9 +464,12 @@ function ResolutionDetails({ detail, task }: { detail: IssueDetail; task?: Feedb
 function TaskWork({
   detail,
   onAction,
+  guided,
 }: {
   detail: IssueDetail;
   onAction: (action: WorkAction) => void;
+  /** 知识主线统一显示反馈负责人和独立关联工作。 */
+  guided?: boolean;
 }) {
   const canAdd = detail.canAssign && Boolean(detail.issue.assigneeId);
   const work = detail.tasks ?? [];
@@ -467,7 +481,11 @@ function TaskWork({
       {/* 主事项负责人确定后可以继续增加处理任务。 */}
       <div className="feedback-task-heading">
         <h3>处理任务</h3>
-        {canAdd && <Button onClick={() => onAction({ kind: 'add-task' })}>新增任务</Button>}
+        {canAdd && (
+          <Button onClick={() => onAction({ kind: 'add-task' })}>
+            {guided ? '新增关联任务' : '新增任务'}
+          </Button>
+        )}
       </div>
       {work.length > 0 && (
         <ul className="feedback-entries" aria-label="事项任务">
@@ -509,7 +527,9 @@ function TaskWork({
                     },
                   ]
                 : []),
-              ...(task.canAssign ? [{ kind: 'assign-task' as const, label: '重新分派' }] : []),
+              ...(task.canAssign && !guided
+                ? [{ kind: 'assign-task' as const, label: '重新分派' }]
+                : []),
               ...(task.canChangeStatus
                 ? [
                     {
@@ -777,6 +797,8 @@ export function FeedbackIssuePage() {
     refetchOnWindowFocus: 'always',
   });
   const row = detail.isError ? undefined : detail.data;
+  // 同一详情响应固定事项版本与已经确认的办理主线。
+  const guided = row?.knowledgeWorkflow ?? undefined;
 
   useEffect(() => {
     // 同一事项刷新证据时不抢焦点，仅进入详情时定位标题。
@@ -839,10 +861,10 @@ export function FeedbackIssuePage() {
           ? { key: 'knowledge' as const, label: '提交治理结果' }
           : null;
   const secondary = [
-    ...(row.canAssign
+    ...(row.canAssign && (!guided || !issue.assigneeId)
       ? [{ key: 'assign' as const, label: issue.assigneeId ? '重新分派' : '分派负责人' }]
       : []),
-    ...(row.canReview ? [{ key: 'review' as const, label: '记录核查' }] : []),
+    ...(row.canReview && !guided ? [{ key: 'review' as const, label: '记录核查' }] : []),
     ...(resolution?.canSubmitResult && next?.key !== 'result'
       ? [{ key: 'result' as const, label: '修订处理结果' }]
       : []),
@@ -871,7 +893,20 @@ export function FeedbackIssuePage() {
               label: '来源',
               children: originLabels[issue.origin] ?? issue.origin,
             },
-            { key: 'owner', label: '负责人', children: issue.assigneeName ?? '待分派' },
+            {
+              key: 'owner',
+              label: guided ? '反馈负责人' : '负责人',
+              children: (
+                <>
+                  {issue.assigneeName ?? '待分派'}
+                  {guided && row.canAssign && issue.assigneeId && (
+                    <Button type="link" onClick={() => setAction({ kind: 'assign' })}>
+                      转派反馈
+                    </Button>
+                  )}
+                </>
+              ),
+            },
             { key: 'updated', label: '最近更新', children: displayTime(issue.updatedAt) },
           ]}
         />
@@ -881,7 +916,7 @@ export function FeedbackIssuePage() {
         items={[
           {
             key: 'work',
-            label: '核查与处理',
+            label: guided ? '办理' : '核查与处理',
             children: (
               <section aria-label="核查结论">
                 <h3>核查结论</h3>
@@ -911,7 +946,8 @@ export function FeedbackIssuePage() {
                     },
                   ]}
                 />
-                {resolution?.canSubmitKnowledge && (
+                <FeedbackKnowledgeWorkflow detail={row} workflow={guided} refresh={refresh} />
+                {resolution?.canSubmitKnowledge && !guided && (
                   <section className="feedback-work-section" aria-label="知识治理">
                     <h3>知识治理</h3>
                     <div className="feedback-work-links">
@@ -927,7 +963,7 @@ export function FeedbackIssuePage() {
                   search={location.search}
                   onAction={(kind, supplementId) => setLifecycleAction({ kind, supplementId })}
                 />
-                <TaskWork detail={row} onAction={setAction} />
+                <TaskWork detail={row} onAction={setAction} guided={Boolean(guided)} />
               </section>
             ),
           },
@@ -1012,6 +1048,7 @@ export function FeedbackIssuePage() {
             kind={actionKind}
             detail={row}
             task={selectedTask}
+            knowledgeRoute={guided?.route}
             refresh={refresh}
             close={() => setAction(undefined)}
           />

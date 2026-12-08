@@ -87,6 +87,11 @@ public class FeedbackIssueDetailVO {
     private FeedbackLifecycleVO lifecycle;
 
     /**
+     * 同一详情读取中附带本人可见的已确认知识办理主线。
+     */
+    private FeedbackKnowledgeWorkflowVO knowledgeWorkflow;
+
+    /**
      * 附于原事项的点踩历史，原因到期时只保留时间和引用。
      */
     @Data

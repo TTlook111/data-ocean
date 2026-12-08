@@ -330,8 +330,9 @@ public interface FeedbackMapper {
                     + """
                 <if test="scope == 'OWNED'">
                     AND i.status IN ('IN_PROGRESS','PENDING_VERIFICATION') AND (i.assignee_id=#{actor}
-                        OR EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id AND t.assignee_id=#{actor}
-                            AND t.status IN ('IN_PROGRESS','SUBMITTED')))
+                        OR (NOT EXISTS(SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
+                            AND EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id AND t.assignee_id=#{actor}
+                                AND t.status IN ('IN_PROGRESS','SUBMITTED'))))
                 </if>
                 <if test="scope == 'CLOSED'">AND i.status IN ('RESOLVED','CLOSED_OTHER','MERGED')</if>
                 <if test="scope == 'MERGE'">AND i.status IN ('PENDING_ASSIGNMENT','IN_PROGRESS','PENDING_VERIFICATION')</if>
@@ -342,6 +343,7 @@ public interface FeedbackMapper {
                     + """
                     AND ((#{canAssign} AND i.status='PENDING_ASSIGNMENT')
                         OR (#{canReview} AND i.assignee_id=#{actor} AND i.status='IN_PROGRESS'
+                            AND NOT EXISTS(SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
                             AND NOT EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id
                                 AND t.assignee_id=#{actor} AND t.waiting_external=TRUE)
                             AND (NOT EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id)
@@ -353,6 +355,10 @@ public interface FeedbackMapper {
                         OR (#{canReview} AND i.status='IN_PROGRESS' AND EXISTS(SELECT 1 FROM fb_issue_task t
                             WHERE t.issue_id=i.id AND t.assignee_id=#{actor} AND t.status='IN_PROGRESS'
                                 AND t.waiting_external=FALSE))
+                        <if test="knowledgeTodoIds.size() &gt; 0">
+                            OR i.id IN
+                            <foreach collection="knowledgeTodoIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                        </if>
                         <if test="verificationTodoIds.size() &gt; 0">
                             OR i.id IN
                             <foreach collection="verificationTodoIds" item="id" open="(" separator="," close=")">#{id}</foreach>
@@ -380,6 +386,7 @@ public interface FeedbackMapper {
             long actor,
             boolean canAssign,
             boolean canReview,
+            List<Long> knowledgeTodoIds,
             List<Long> verificationTodoIds,
             boolean canClose);
 

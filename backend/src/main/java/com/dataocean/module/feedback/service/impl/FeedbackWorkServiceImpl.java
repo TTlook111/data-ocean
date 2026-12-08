@@ -33,6 +33,9 @@ import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
+import com.dataocean.module.governance.service.GovernanceTarget;
+import com.dataocean.module.knowledge.service.KnowledgeDocuments;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Activity;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper;
@@ -117,6 +120,16 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
     private final FeedbackVerificationPolicy verification;
 
     /**
+     * 已确认知识范围与阶段办理归属。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows;
+
+    /**
+     * 使用知识模块的生效关系核对其他受影响文档。
+     */
+    private final KnowledgeDocuments knowledgeDocuments;
+
+    /**
      * 技术修复可登记的影响类别。
      */
     private static final Set<String> IMPACTS = Set.of("DISPLAY", "CONNECTION", "QUERY_SAFETY");
@@ -155,11 +168,20 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 throw BizIllegalException.state("当前状态不能分派");
             }
             verification.requireCandidate(assignee);
+            var flow = workflows.find(row.id());
+            if (flow != null && !"KNOWLEDGE".equals(normalized.getDirection())) {
+                // 整条反馈转派只交接责任，归因改变须在核查中明确确认。
+                throw BizIllegalException.state("请在核查中确认归因变化后再转派");
+            }
             var work = tasks.list(row.id(), true);
             String status = taskStatus(work);
             if (feedback.assign(row.id(), row.version(), assignee, normalized.getDirection(), status) != 1) {
                 // 分派与版本更新必须同时成功。
                 throw BizIllegalException.conflict();
+            }
+            if (flow != null && Set.of("VERIFY", "CLOSE").contains(flow.stepCode())) {
+                // 原分派命令撤回当期结果引用，发布版本仍可由新责任接续核对。
+                workflows.step(row.id(), "RELEASE");
             }
             // 单独分流到源数据时直接建任务，避免再分派一次相同责任。
             if (work.isEmpty() && SOURCE_DATA.equals(normalized.getDirection())) {
@@ -238,12 +260,17 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                         // 先存在可办理的主事项责任，才能分派其独立任务。
                         throw BizIllegalException.state("请先确认主事项负责人和当前办理状态");
                     }
+                    if (taskId != null && workflows.find(row.id()) != null) {
+                        // 新主线的办理环节单独分派，关联修复的未解决影响须按任务处置重新安排。
+                        throw BizIllegalException.state("请按关联任务处置重新安排该影响");
+                    }
                     verification.requireCandidate(assignee);
                     var work = tasks.list(row.id(), true);
                     int target;
                     if (taskId == null) {
                         // 首次拆分用初始事项版本标识原任务，带入核查和处理结果后重做复验。
                         if (work.isEmpty()
+                                && workflows.find(row.id()) == null
                                 && TASK_DIRECTIONS.contains(row.direction())
                                 && !SOURCE_DATA.equals(row.direction())) {
                             // 拆分时先迁入已有单任务的责任、结果和核查。
@@ -436,6 +463,10 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                         // 单事项核查由当前主负责人办理。
                         throw BizIllegalException.denied();
                     }
+                    if (workflows.find(row.id()) != null) {
+                        // 归因变更与旧步骤撤回必须通过同一确认操作。
+                        throw BizIllegalException.state("请通过核查与对象入口更新知识事项");
+                    }
                     if (feedback.review(row.id(), row.version(), actor) != 1) {
                         // 未能推进事项版本时回滚核查。
                         throw BizIllegalException.conflict();
@@ -535,10 +566,29 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                         // 结果提交依赖原问和正式发布的当前权限。
                         throw BizIllegalException.denied();
                     }
-                    verification.publishedBinding(row.sourceId(), binding, true);
+                    var published = verification.publishedBinding(row.sourceId(), binding, true);
+                    var flow = task == null ? workflows.find(row.id()) : null;
+                    if (flow != null && (!Objects.equals(flow.documentId(), published.documentId())
+                            || !Objects.equals(flow.documentRevisionId(), published.documentRevisionId())
+                            || !verification.associatedVerified(row, true))) {
+                        // 必要关联修复未齐或绑定不对应已核对的章节时，不进入原问复验。
+                        throw BizIllegalException.state("请核对当前文档发布版本及必要关联修复");
+                    }
+                    if (flow != null && "GOVERNANCE".equals(flow.route())
+                            && knowledgeDocuments.stalePublishedFact(new GovernanceTarget(row.sourceId(), flow.objectId(),
+                                    flow.factKind(), flow.factTargetId()), flow.factRevisionId())) {
+                        // 其他仍在生效的旧章节需要更新依据，不能只验证当前一篇。
+                        throw BizIllegalException.state("仍有生效文档引用旧治理依据，请核对受影响文档");
+                    }
                     if (lifecycle.usedBinding(row.id(), binding)) {
                         // 避免把原问题已经用过的发布登记为新修复。
                         throw BizIllegalException.state("该发布仍是关联原问题所质疑的版本");
+                    }
+                    String retryEvidence = normalized.getCheckMethod().replaceAll("\\s+", " ");
+                    if (resolutions.failedKnowledgeEvidence(row.id(), binding).stream()
+                            .anyMatch(previous -> previous.strip().replaceAll("\\s+", " ").equals(retryEvidence))) {
+                        // 同版失败后的重试须核实新的实际范围或数据条件。
+                        throw BizIllegalException.state("该版本曾复验未通过，请补充新的复验依据");
                     }
                     int next = row.version() + 1;
                     resolutions.appendResult(new ResultRecord(
@@ -553,7 +603,11 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                             null,
                             binding,
                             null));
-                    return acceptResult(row, task, next, actor);
+                    var changes = acceptResult(row, task, next, actor);
+                    if (flow != null) {
+                        workflows.step(row.id(), "VERIFY");
+                    }
+                    return changes;
                 });
     }
 
@@ -752,6 +806,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 || !TO_VERIFY.equals(row.status())
                 || result == null
                 || !verification.supportsReplay(result)
+                || !verification.canVerifyStep(row, task, UserContext.getUser())
                 || !verification.eligibleHandler(row, task)
                 || verification.validVerification(row, task, verification.currentVerification(row, task), false)) {
             // 没有待核对结果或已有有效复验时无需重跑。
@@ -789,6 +844,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 requiredText(input.getActual(), "请填写实际结果"),
                 requiredText(input.getDataBasis(), "请填写数据与复验依据"),
                 optionalText(input.getRecheckRequestId()));
+        normalized.setReturnStep(optionalText(input.getReturnStep()));
         return mutations.change(id, command, VERIFY, input.getExpectedVersion(), taskInput(taskId, normalized), row -> {
             // 复验绑定已核对的事项版本、当前结果和复验人。
             verification.requireCompleteEvidence(row);
@@ -802,6 +858,9 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 throw BizIllegalException.state("当前处理结果或负责人资格已变化，请重新核查");
             }
             long verifier = UserContext.getUser();
+            if (!verification.canVerifyStep(row, task, verifier)) {
+                throw BizIllegalException.denied();
+            }
             var context = verification.verificationContext(verifier, row.sourceId());
             if (context == null) {
                 // 权限撤回后不使用历史源授权代替当前资格。
@@ -860,6 +919,13 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 // 单事项的复验引用和阶段同时更新。
                 throw BizIllegalException.conflict();
             }
+            var flow = workflows.find(row.id());
+            if (flow != null) {
+                String selected = normalized.getReturnStep();
+                String step = passed ? "CLOSE" : ("GOVERNANCE".equals(selected) && "GOVERNANCE".equals(flow.route())
+                        ? "GOVERNANCE" : "DOCUMENT");
+                workflows.step(row.id(), step);
+            }
             feedback.appendActivity(new Activity(
                     row.id(), next, verifier, passed ? "VERIFIED" : "RECHECK_FAILED", null, null, "已登记复验", null, null));
             return List.of(
@@ -884,7 +950,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
             // 明确指定任务时只从本事项的任务中查找。
             return requireTask(work, taskId);
         }
-        if (!work.isEmpty()) {
+        if (!work.isEmpty() && workflows.find(row.id()) == null) {
             // 已拆分的事项不得回写旧单任务引用。
             throw BizIllegalException.state("请选择反馈处理任务");
         }

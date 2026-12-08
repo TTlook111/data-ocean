@@ -22,6 +22,7 @@ import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.ResultRecord;
@@ -113,6 +114,11 @@ class FeedbackVerificationPolicy {
     private final FeedbackLifecycleMapper lifecycle;
 
     /**
+     * 新知识主线的当前环节及明确分派。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows;
+
+    /**
      * 已通过当前复验的结果退出复验待办，资格或依据变化后可以重新登记。
      */
     boolean canVerifyResult(Issue row, Task task, ResultRecord result, boolean valid, long actor) {
@@ -122,6 +128,7 @@ class FeedbackVerificationPolicy {
                 && (task == null || SUBMITTED.equals(task.status()))
                 && !valid
                 && permissions.has(VERIFY)
+                && canVerifyStep(row, task, actor)
                 && eligibleHandler(row, task)
                 && verificationContext(actor, row.sourceId()) != null;
     }
@@ -130,16 +137,46 @@ class FeedbackVerificationPolicy {
      * 治理负责人须具备已发布版本和原问的核查资格。
      */
     boolean canSubmitKnowledge(Issue row, Task task, long actor) {
-        return (task == null ? owner(row, actor) : canWork(row, task, actor))
+        var flow = task == null ? workflows.find(row.id()) : null;
+        boolean handler = flow == null
+                ? (task == null ? owner(row, actor) : canWork(row, task, actor))
+                : "RELEASE".equals(flow.stepCode()) && handler(row, "RELEASE") == actor
+                        && !workflows.waitingOnCheck(row.id());
+        return handler
                 && "KNOWLEDGE".equals(task == null ? row.direction() : task.direction())
                 && permissions.has(PROCESS)
                 && permissions.has("releases.view")
                 && permissions.has("feedback.evidence")
                 && permissions.has("query.view")
-                && (task == null ? feedback.hasCurrentReview(row.id(), actor) : task.reviewed())
+                && (flow != null || (task == null ? feedback.hasCurrentReview(row.id(), actor) : task.reviewed()))
                 && access.findSource(actor, row.sourceId())
                         .map(scope -> queries.feedbackQuestion(row.requestId(), scope) != null)
                         .orElse(false);
+    }
+
+    /**
+     * 指定复验办理人仅能操作当前知识主线；独立任务继续复用原资格规则。
+     */
+    boolean canVerifyStep(Issue row, Task task, long actor) {
+        var flow = task == null ? workflows.find(row.id()) : null;
+        return flow == null || ("VERIFY".equals(flow.stepCode()) && handler(row, "VERIFY") == actor
+                && !workflows.waitingOnCheck(row.id()));
+    }
+
+    /**
+     * 明确分派优先，未分派则由反馈负责人办理。
+     */
+    private long handler(Issue row, String step) {
+        Long selected = workflows.handler(row.id(), step);
+        return selected == null ? row.assigneeId() : selected;
+    }
+
+    /**
+     * 主线复验和结案之前，所有仍在必要范围内的关联修复必须具备有效复验。
+     */
+    boolean associatedVerified(Issue row, boolean lock) {
+        var work = tasks.list(row.id(), lock);
+        return work.stream().noneMatch(FeedbackIssueRules::active) || verifiedTasks(row, work, lock);
     }
 
     /**
@@ -358,11 +395,19 @@ class FeedbackVerificationPolicy {
     String closureTemplate(Issue row, String outcome, String reason, boolean lock) {
         requireCompleteEvidence(row);
         var work = tasks.list(row.id(), lock);
+        if (workflows.waitingOnCheck(row.id())) {
+            throw BizIllegalException.state("请先核齐当前环节需要的补充核查");
+        }
         if (RESOLVED.equals(outcome)) {
             // 按当前事项或所有独立任务核对已通过的复验。
             boolean verified = work.isEmpty()
                     ? validVerification(row, null, currentVerification(row, null), lock)
                     : verifiedTasks(row, work, lock);
+            if (workflows.find(row.id()) != null) {
+                // 新主线既要自己的原问复验，也要覆盖仍必要的关联修复。
+                verified = validVerification(row, null, currentVerification(row, null), lock)
+                        && associatedVerified(row, lock);
+            }
             if (!TO_VERIFY.equals(row.status()) || !verified) {
                 // 有效复验和事项阶段都必须支持已解决结案。
                 throw BizIllegalException.state("当前处理结果尚未通过有效复验");

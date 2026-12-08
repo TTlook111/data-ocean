@@ -112,6 +112,50 @@ beforeEach(() => {
   vi.mocked(mutation).mockReset();
 });
 
+/**
+ * 已确认的知识事项在正式页面区分反馈责任、阶段办理和补充核查。
+ */
+it('展示已确认知识主线及独立补充核查', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...assigned,
+    knowledgeWorkflow: {
+      route: 'GOVERNANCE',
+      scopeVersion: 4,
+      currentStep: 'DOCUMENT',
+      canWork: false,
+      canAssign: true,
+      canReview: true,
+      documentId: '24',
+      chapterIndex: 0,
+      steps: [
+        { code: 'GOVERNANCE', handlerId: '4', handlerName: '治理办理人', delegated: false },
+        { code: 'DOCUMENT', handlerId: '5', handlerName: '章节办理人', delegated: true },
+        { code: 'RELEASE', handlerId: '6', handlerName: '发布办理人', delegated: true },
+      ],
+      checks: [
+        {
+          id: 17,
+          handlerName: '核查办理人',
+          requiredStep: 'RELEASE',
+          scope: '核对跨月退货日期',
+          state: 'OPEN',
+          canSubmit: true,
+        },
+      ],
+    },
+  });
+  mount('/feedback/21');
+  expect(await screen.findByRole('tab', { name: /^办理$/ })).toBeVisible();
+  expect(screen.getByRole('button', { name: '转派反馈' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '分派环节' })).toBeVisible();
+  expect(
+    within(screen.getByRole('complementary', { name: '办理进度' })).getByText('章节办理人'),
+  ).toBeVisible();
+  expect(screen.getByText('核对跨月退货日期')).toBeVisible();
+  expect(screen.getByRole('button', { name: '提交核查结论' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '修订知识章节' })).not.toBeInTheDocument();
+});
+
 /** 分组、查询和换页均交给服务端，查看后返回原筛选、页码和焦点。 */
 it('在队列筛选、分页并通过同一编号返回', async () => {
   vi.mocked(api).mockImplementation(async (path) => {

@@ -1,6 +1,7 @@
 package com.dataocean.module.feedback.mapper;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Select;
@@ -50,6 +51,20 @@ public interface FeedbackResolutionMapper {
     /** 查看确切人工复验修订。 */
     @Select("SELECT * FROM fb_issue_verification WHERE issue_id=#{issue} AND version=#{version}")
     Verification verification(long issue, int version);
+
+    /**
+     * 找出同一生效绑定以前已经失败的覆盖及复验依据。
+     */
+    @Select("""
+            SELECT r.check_method FROM fb_issue_result r
+            JOIN fb_issue_verification v ON v.issue_id=r.issue_id AND v.result_version=r.version
+            WHERE r.issue_id=#{issue} AND r.knowledge_binding_id=#{binding} AND v.decision='FAILED'
+            UNION
+            SELECT v.data_basis FROM fb_issue_result r
+            JOIN fb_issue_verification v ON v.issue_id=r.issue_id AND v.result_version=r.version
+            WHERE r.issue_id=#{issue} AND r.knowledge_binding_id=#{binding} AND v.decision='FAILED'
+            """)
+    List<String> failedKnowledgeEvidence(long issue, long binding);
 
     /** 原处理结果在重试或转派后仍能按版本回查。 */
     @Insert(

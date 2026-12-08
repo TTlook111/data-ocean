@@ -39,6 +39,7 @@ import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
@@ -118,6 +119,11 @@ class FeedbackIssueServicesTest {
     private final JsonCodec json = mock(JsonCodec.class);
 
     /**
+     * 已有反馈分支默认没有显式的知识修订主线。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows = mock(FeedbackKnowledgeWorkflowMapper.class);
+
+    /**
      * 命令回执和审计在两个办理服务中沿用相同实现。
      */
     private final FeedbackIssueCommands mutations = new FeedbackIssueCommands(
@@ -137,13 +143,14 @@ class FeedbackIssueServicesTest {
             knowledge,
             mock(GovernanceCatalog.class),
             tasks,
-            lifecycle);
+            lifecycle,
+            workflows);
 
     /**
      * 补充和主从关系使用与办理入口相同的权限及事务依赖。
      */
     private final FeedbackIssueLifecycleServiceImpl lifecycleWork = new FeedbackIssueLifecycleServiceImpl(
-            feedback, guard, permissions, users, access, queries, notices, tasks, lifecycle, mutations);
+            feedback, guard, permissions, users, access, queries, notices, tasks, lifecycle, mutations, workflows);
 
     /**
      * 用真实读取服务组装当前队列和事项详情。
@@ -158,13 +165,16 @@ class FeedbackIssueServicesTest {
             notices,
             tasks,
             verification,
-            lifecycleWork);
+            lifecycleWork,
+            workflows,
+            mock(com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService.class));
 
     /**
      * 用真实办理服务检查分派、核查、复验和结案规则。
      */
     private final FeedbackWorkServiceImpl work = new FeedbackWorkServiceImpl(
-            feedback, guard, permissions, queries, resolutions, notices, tasks, lifecycle, mutations, verification);
+            feedback, guard, permissions, queries, resolutions, notices, tasks, lifecycle, mutations, verification, workflows,
+            mock(com.dataocean.module.knowledge.service.KnowledgeDocuments.class));
 
     /** 模拟真实登录主体，避免跨测试残留线程身份。 */
     @BeforeEach
@@ -523,6 +533,7 @@ class FeedbackIssueServicesTest {
                         eq(ACTOR),
                         eq(false),
                         eq(false),
+                        eq(List.of()),
                         any(),
                         eq(false)))
                 .thenReturn(new Page<>());
@@ -549,6 +560,7 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(false),
                         eq(List.of()),
+                        eq(List.of()),
                         eq(false));
         verify(feedback)
                 .list(
@@ -563,6 +575,7 @@ class FeedbackIssueServicesTest {
                         eq(ACTOR),
                         eq(false),
                         eq(false),
+                        eq(List.of()),
                         eq(List.of(3L)),
                         eq(false));
     }

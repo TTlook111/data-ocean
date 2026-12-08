@@ -1,3 +1,5 @@
+import type { KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+
 /** 队列的基础事项与当前责任。 */
 export type Issue = {
   id: string;
@@ -19,6 +21,11 @@ export type Activity = {
   version: number;
   action:
     | 'ASSIGNED'
+    | 'STEP_ASSIGNED'
+    | 'STEP_COMPLETED'
+    | 'CHECK_ASSIGNED'
+    | 'CHECK_SUBMITTED'
+    | 'CHECK_CANCELLED'
     | 'REVIEWED'
     | 'RESULT_SUBMITTED'
     | 'VERIFIED'
@@ -82,7 +89,7 @@ export type IssueDetail = {
     question: string | null;
     supplement: string | null;
     executedAt: string | null;
-    evidence: { title: string; revision: number; fragment: number } | null;
+    evidence: { title: string; revision: number; fragment: number; revisionId?: string } | null;
     scope: string | null;
     sql: string | null;
     incomplete: boolean;
@@ -97,6 +104,8 @@ export type IssueDetail = {
   tasks?: FeedbackTask[];
   /** 原问题补充和主从记录仍保留各自归属。 */
   lifecycle?: FeedbackLifecycle;
+  /** 与当前详情版本一起返回的知识主线。 */
+  knowledgeWorkflow?: KnowledgeWorkflow | null;
 };
 
 /**

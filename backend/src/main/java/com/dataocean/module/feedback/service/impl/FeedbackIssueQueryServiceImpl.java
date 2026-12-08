@@ -35,6 +35,8 @@ import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO.Report;
 import com.dataocean.module.feedback.entity.vo.FeedbackTaskVO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
+import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
@@ -127,6 +129,16 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     private final FeedbackIssueLifecycleServiceImpl lifecycleService;
 
     /**
+     * 知识主线队列在分页前按实际阶段和资格查找。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows;
+
+    /**
+     * 详情同步回读知识主线，避免界面拼接两份事项版本。
+     */
+    private final FeedbackKnowledgeWorkflowService knowledgeWorkflow;
+
+    /**
      * 待验证事项先按当前复验资格筛选，列表和计数共享同一读快照。
      */
     @Override
@@ -194,9 +206,42 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 actor,
                 permissions.has(ASSIGN),
                 permissions.has(PROCESS),
+                mine ? knowledgeTodoIds(actor) : List.of(),
                 verificationTodoIds,
                 canClose);
-        return PageVO.from(page, this::summary);
+        var workflowByIssue = page.getRecords().isEmpty()
+                ? Map.<Long, FeedbackKnowledgeWorkflowMapper.Workflow>of()
+                : workflows.byIssues(page.getRecords().stream().map(Issue::id).toList()).stream()
+                        .collect(Collectors.toMap(FeedbackKnowledgeWorkflowMapper.Workflow::issueId, value -> value));
+        return PageVO.from(page, row -> summary(row, workflowByIssue.get(row.id())));
+    }
+
+    /**
+     * 阶段待办先核对角色具备的原有治理、知识及发布功能。
+     */
+    private List<Long> knowledgeTodoIds(long actor) {
+        var codes = permissions.effective(actor);
+        if (!codes.containsAll(Set.of(PROCESS, "feedback.evidence", "query.view"))) {
+            return List.of();
+        }
+        var steps = new java.util.ArrayList<String>();
+        if (codes.containsAll(Set.of("governance.view", "governance.confirm"))) {
+            steps.add("GOVERNANCE");
+        }
+        if (codes.containsAll(Set.of("knowledge.edit", "knowledge.view"))) {
+            steps.add("DOCUMENT");
+        }
+        if (codes.containsAll(Set.of("releases.view", "releases.publish"))) {
+            steps.add("RELEASE");
+        }
+        var sources = access.current(actor).stream().map(item -> Ids.parse(item.getSource().getId())).toList();
+        if (sources.isEmpty()) {
+            return List.of();
+        }
+        var work = steps.isEmpty() ? List.<Long>of() : workflows.todos(actor, steps, sources);
+        return java.util.stream.Stream.concat(work.stream(), workflows.checkTodos(actor, sources).stream())
+                .distinct()
+                .toList();
     }
 
     /**
@@ -204,6 +249,15 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      */
     private boolean verificationTodo(Issue row, long actor, boolean canClose) {
         var work = tasks.list(row.id(), false);
+        if (workflows.find(row.id()) != null) {
+            boolean valid = verification.validVerification(row, null, verification.currentVerification(row, null), false);
+            if ((canClose && valid && verification.associatedVerified(row, false))
+                    || verification.canVerifyResult(row, null, verification.currentResult(row, null), valid, actor)) {
+                return true;
+            }
+            // 知识主线尚未通过时不以关联任务的复验替代事项结案资格。
+            canClose = false;
+        }
         if (work.isEmpty()) {
             // 旧单任务使用事项当前结果和复验引用。
             boolean valid =
@@ -297,8 +351,9 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 ? Map.<Integer, Progress>of()
                 : tasks.currentProgress(row.id(), evidenceAllowed).stream()
                         .collect(Collectors.toMap(Progress::taskId, Function.identity()));
+        var flow = workflows.find(row.id());
         return new FeedbackIssueDetailVO(
-                summary(row),
+                summary(row, flow),
                 row.version(),
                 row.direction(),
                 assignable(row) && permissions.has(ASSIGN),
@@ -314,13 +369,14 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                         // 按任务逐项投影，沿用同一原问证据的裁剪结果。
                         .map(task -> taskDetail(row, task, progress.get(task.taskId()), actor, visibleScope))
                         .toList(),
-                lifecycleService.lifecycleDetail(row, actor, scope, work));
+                lifecycleService.lifecycleDetail(row, actor, scope, work),
+                flow == null ? null : knowledgeWorkflow.detail(id));
     }
 
     /**
      * 基础信息在列表和详情保持一致。
      */
-    private IssueRow summary(Issue row) {
+    private IssueRow summary(Issue row, FeedbackKnowledgeWorkflowMapper.Workflow flow) {
         String status = displayStatus(row);
         return new IssueRow(
                 Ids.text(row.id()),
@@ -337,7 +393,12 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 switch (status) {
                     case PENDING -> "分派负责人";
                     case WAITING -> "等待用户补充";
-                    case IN_PROGRESS -> "核查与处理";
+                    case IN_PROGRESS -> flow == null ? "核查与处理" : switch (flow.stepCode()) {
+                        case "GOVERNANCE" -> "修正治理";
+                        case "DOCUMENT" -> "更新知识章节";
+                        case "RELEASE" -> "核对发布结果";
+                        default -> "核查与处理";
+                    };
                     case TO_VERIFY -> row.verificationVersion() == null ? "复验处理结果" : "核对复验与结案";
                     case MERGED -> "查看主事项";
                     default -> "查看结果";

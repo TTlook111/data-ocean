@@ -212,6 +212,48 @@
   border-top: 1px solid var(--do-line);
 }
 
+/* 反馈主线在当前办理内容右侧展示，窄桌面时与操作区顺序堆叠。 */
+.feedback-workflow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(224px, 30%);
+  gap: 24px;
+  margin-block: 16px 24px;
+}
+
+.feedback-workflow aside {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--color-page-bg, #f5f7fa);
+}
+
+.feedback-workflow button {
+  margin: 8px 8px 0 0;
+}
+
+/* 修订前后统一阅读尺度，确认动作由原生弹窗底栏承接。 */
+.feedback-chapter {
+  display: grid;
+  gap: 16px;
+}
+
+.feedback-chapter-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 900px) {
+  .feedback-workflow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 780px) {
+  .feedback-chapter-comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 警示与详情正文之间保留可扫读的空间。 */
 /* 任务标题与当前动作在窄工作区自然换行。 */
 .feedback-task-heading {

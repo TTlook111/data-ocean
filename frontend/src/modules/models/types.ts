@@ -119,6 +119,12 @@ export const modelNodeInfo: Record<string, { name: string; description: string; 
       module: '反馈处理',
       description: '向量化反馈，用于召回相似候选。',
     },
+    // 正文生成能力沿用知识模块，反馈章节建议独立分配和计次。
+    'feedback-chapter-revision': {
+      name: '反馈章节修订建议',
+      module: '反馈处理',
+      description: '依据已确认的治理修订，为选定章节生成更新建议。',
+    },
   };
 
 /**

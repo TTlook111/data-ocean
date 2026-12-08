@@ -109,6 +109,35 @@ public class KnowledgeDocuments {
     }
 
     /**
+     * 已确认治理对象的反查只返回当前来源中确实引用该对象的文档。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageVO<KnowledgeDocumentVO.Row> affected(GovernanceTarget target, String keyword, PageQuery query) {
+        var source = catalog.source(target.source(), false);
+        governance.require(source, target);
+        return PageVO.from(documents.affected(query.toFixedOrderMpPage(), target.source(), target.object(),
+                target.kind(), target.target(), keyword), row -> row(row, state(row)));
+    }
+
+    /**
+     * 原问所用历史版本只用于定位现行文档，在当前来源内解析。
+     */
+    @Transactional(readOnly = true)
+    public KnowledgeDocumentVO.Row fromRevision(long source, long revision) {
+        catalog.source(source, false);
+        var row = documents.documentFromRevision(source, revision);
+        return row == null ? null : row(row, state(row));
+    }
+
+    /**
+     * 基于真实生效发布核对其他依赖文档是否仍引用旧治理内容。
+     */
+    public boolean stalePublishedFact(GovernanceTarget target, long factRevision) {
+        catalog.source(target.source(), false);
+        return documents.stalePublishedFact(target.source(), target.object(), target.kind(), target.target(), factRevision);
+    }
+
+    /**
      * 详情返回一次真实读取看到的正文、依赖与聚合状态。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
