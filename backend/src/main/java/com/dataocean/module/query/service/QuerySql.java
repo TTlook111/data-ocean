@@ -143,7 +143,8 @@ final class QuerySql {
         }
         if ("SUM".equals(plan.operation())
                 && plan.fields() != null
-                && plan.fields().size() == 2) {
+                && plan.fields().size() == 2
+                && !includesGroupingField(plan)) {
             return new Plan(
                     plan.decision(),
                     plan.clarification(),
@@ -153,23 +154,24 @@ final class QuerySql {
                     plan.unit(),
                     plan.fields(),
                     plan.filters(),
-                    plan.time());
+                    plan.time(),
+                    plan.grouping());
         }
         return plan;
     }
 
     /**
-     * 模型遗漏聚合字段时，只根据已选发布中唯一的同名指标恢复原公式列。
+     * 模型遗漏聚合字段或把分组列放进公式时，只根据已选发布中唯一的同名指标恢复计算列。
      */
     Plan completeMetricFields(Plan plan, List<Basis> bases) {
         if (plan == null
                 || !"READY".equals(plan.decision())
                 || plan.operation() == null
                 || !ARITY.containsKey(plan.operation())
-                || plan.fields() != null && !plan.fields().isEmpty()
+                || plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan)
                 || plan.metric() == null
                 || plan.metric().isBlank()) {
-            // 明细、非执行提议及模型明确给出的字段继续由原规则处理。
+            // 明细、非执行提议及与分组无关的明确计算字段继续由原规则处理。
             return plan;
         }
         var selected = bases.stream()
@@ -207,6 +209,18 @@ final class QuerySql {
             // 只有唯一有完整来源依据的有序字段集合才能进入后续核验。
             return plan;
         }
+        var confirmed = inputs.get(0);
+        if (includesGroupingField(plan)) {
+            // 只移除误填的分组列。已给出的其他计算字段须与实际公式一致。
+            var dimension = plan.grouping().field();
+            var proposed = plan.fields().stream()
+                    .filter(field -> !dimension.equals(field))
+                    .toList();
+            if (confirmed.contains(dimension) || !proposed.isEmpty() && !proposed.equals(confirmed)) {
+                // 分组列本身也是公式输入或另有计算冲突时，沿用正常校验。
+                return plan;
+            }
+        }
         return new Plan(
                 plan.decision(),
                 plan.clarification(),
@@ -214,9 +228,20 @@ final class QuerySql {
                 plan.operation(),
                 plan.metric(),
                 plan.unit(),
-                inputs.get(0),
+                confirmed,
                 plan.filters(),
-                plan.time());
+                plan.time(),
+                plan.grouping());
+    }
+
+    /**
+     * 检查模型是否把同一个物理列同时放入计算与结果分组。
+     */
+    private static boolean includesGroupingField(Plan plan) {
+        return plan.grouping() != null
+                && plan.grouping().field() != null
+                && plan.fields() != null
+                && plan.fields().contains(plan.grouping().field());
     }
 
     /**
@@ -947,7 +972,8 @@ final class QuerySql {
                 plan.unit(),
                 plan.fields(),
                 filters,
-                time);
+                time,
+                plan.grouping());
     }
 
     /**
@@ -1170,6 +1196,34 @@ final class QuerySql {
         var time = plan.time();
         boolean trend = time != null && "TREND".equals(time.mode());
         var comparison = QueryMonthComparison.from(time);
+        var grouping = plan.grouping();
+        if (grouping != null) {
+            // 使用同一片段的已确认列，并继续执行正常的关联基数与输出权限检查。
+            if (arity == null
+                    || trend
+                    || comparison != null
+                    || grouping.order() != null && !Set.of("ASC", "DESC").contains(grouping.order())
+                    || grouping.limit() != null
+                            && (grouping.order() == null
+                                    || grouping.limit() < 1
+                                    || grouping.limit() > QueryJdbc.MAX_RESULT_ROWS)) {
+                throw QueryFailure.knowledge();
+            }
+            checkField(basis, grouping.field());
+            var measuredUnitField = unitField;
+            if (grouping.order() != null
+                    && measuredUnitField != null
+                    && filters.stream()
+                            .noneMatch(filter -> measuredUnitField.equals(filter.field()) && !filter.excluded())) {
+                // 排名涉及所有候选组，结果前几行的单位一致不足以证明组间可以比较。
+                throw QueryFailure.knowledge();
+            }
+            required.add(grouping.field().table());
+            projection.add(grouping.field());
+            usage.field(grouping.field(), "SELECT");
+            usage.field(grouping.field(), "GROUP");
+            usage.field(grouping.field(), "ORDER");
+        }
         if (comparison != null
                 && (arity == null
                         || time.field() == null
@@ -1196,6 +1250,8 @@ final class QuerySql {
         var selected =
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
         String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected);
+        String dimension = grouping == null ? null : sqlField(grouping.field(), aliases, mysql);
+        String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
         var parameters = new ArrayList<Object>();
         if (trend) {
@@ -1209,6 +1265,13 @@ final class QuerySql {
             parameters.addAll(List.of(
                     comparison.base().atDay(1), comparison.base().atEndOfMonth(),
                     comparison.base().toString(), comparison.target().toString()));
+        } else if (grouping != null) {
+            // 表头与实际分组列对应，指标保持独立的业务名称和单位。
+            columns.add(
+                    0,
+                    new QueryColumnVO(
+                            "dimension", detailColumn(basis, grouping.field()).getLabel()));
+            select = dimension + ", " + select;
         }
         if (unitField != null) {
             // SUM、差额和及 COUNT DISTINCT 都忽略空操作数，单位校验使用相同的参与行。
@@ -1270,6 +1333,25 @@ final class QuerySql {
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
         } else if (comparison != null) {
             sql.append(" GROUP BY 1 ORDER BY 1");
+        } else if (grouping != null) {
+            // 固定空指标排后，以维度作为并列结果的稳定顺序。
+            sql.append(" GROUP BY ").append(dimension).append(" ORDER BY ");
+            scope.add("按" + columns.get(0).getLabel() + "分组");
+            if (grouping.order() != null) {
+                // 排序取指标投影，维度值只用于消除并列顺序的不确定性。
+                sql.append("CASE WHEN ")
+                        .append(measure)
+                        .append(" IS NULL THEN 1 ELSE 0 END, 2 ")
+                        .append(grouping.order())
+                        .append(", ");
+            }
+            sql.append("1 ASC");
+            if (grouping.limit() != null) {
+                // 只绑定有界整数，截取作用在已分组并排序的数据库结果上。
+                sql.append(" LIMIT ?");
+                parameters.add(grouping.limit());
+                scope.add("取前 " + grouping.limit() + " 组");
+            }
         }
         var scopeText = scope.isEmpty() ? meaning : String.join("、", scope) + "。 " + meaning;
         return new Compiled(

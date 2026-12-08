@@ -294,7 +294,24 @@ public final class QueryProtocol {
             String unit,
             List<Field> fields,
             List<Condition> filters,
-            TimeSelection time) {
+            TimeSelection time,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping) {
+        /**
+         * 保留已落盘的单值、明细及时间分组计划的形状。
+         */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time) {
+            this(decision, clarification, binding, operation, metric, unit, fields, filters, time, null);
+        }
+
         /** 允许已有的不带时间维度的计划和验收用例继续使用。 */
         public Plan(
                 String decision,
@@ -308,6 +325,15 @@ public final class QueryProtocol {
             this(decision, clarification, binding, operation, metric, unit, fields, filters, null);
         }
     }
+
+    /**
+     * 按已确认的一个业务维度聚合，并在需要时限制聚合后的行数。
+     *
+     * @param field 参与分组并返回给用户的已确认目录列
+     * @param order 聚合值升降序，未指定时按维度值排序
+     * @param limit 聚合和排序之后取前几组，未指定时沿用查询结果上限
+     */
+    public record Grouping(Field field, String order, Integer limit) {}
 
     /** 绑定可信目录的业务日期，默认标识由 Java 计算。 */
     public record TimeSelection(Field field, String mode, String start, String end, Boolean defaulted) {}

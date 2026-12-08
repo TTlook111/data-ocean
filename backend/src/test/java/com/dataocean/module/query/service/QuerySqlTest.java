@@ -21,6 +21,7 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
@@ -47,6 +48,60 @@ import tools.jackson.databind.node.ObjectNode;
  * 校验首条库存场景中暴露的双列运算偏差及实际目录边界。
  */
 class QuerySqlTest {
+
+    /**
+     * 使用已确认的维度列编译聚合，校验方言、参数顺序和结果投影。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void groupsAndRanksAnApprovedBusinessDimension(boolean mysql) {
+        var basis = orderBasis();
+        var amount = new Field("orders", "amount");
+        var dimension = new Field("orders", "outlet_label");
+        var compiler = new QuerySql();
+        var proposal = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                List.of(),
+                null,
+                new Grouping(dimension, "DESC", 5));
+        var plan = compiler.withTime(proposal, List.of(), null);
+        var compiled = compiler.compile(basis, plan, mysql, "sales");
+        var quoted = mysql ? "t0.`outlet_label`" : "t0.\"outlet_label\"";
+        assertThat(compiled.sql()).contains("GROUP BY " + quoted).endsWith("2 DESC, 1 ASC LIMIT ?");
+        assertThat(compiled.parameters()).containsExactly(5);
+        assertThat(compiled.columns())
+                .containsExactly(new QueryColumnVO("dimension", "outlet_label"), new QueryColumnVO("value", "订单金额"));
+        assertThat(compiled.projection()).contains(dimension);
+        assertThat(plan.grouping()).isEqualTo(proposal.grouping());
+    }
+
+    /**
+     * 分组须来自本版依据，排序和上限不接受模型自由文本或越界值。
+     */
+    @Test
+    void rejectsUnconfirmedGroupingOrUnboundedRanking() {
+        var basis = orderBasis();
+        var amount = new Field("orders", "amount");
+        var dimension = new Field("orders", "outlet_label");
+        var compiler = new QuerySql();
+        var invalid = List.of(
+                new Grouping(new Field("orders", "unconfirmed"), "DESC", 5),
+                new Grouping(dimension, "OTHER", 5),
+                new Grouping(dimension, null, 5),
+                new Grouping(dimension, "DESC", QueryJdbc.MAX_RESULT_ROWS + 1));
+        for (var grouping : invalid) {
+            // 校验必须在可派发 SQL 生成之前完成。
+            var plan = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of(), null, grouping);
+            assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
 
     /** 双列提议只有匹配已确认的相减公式才可以绑定并生成 SQL。 */
     @Test
@@ -344,6 +399,37 @@ class QuerySqlTest {
         assertThat(sql.completeMetricFields(omitted, List.of(exact))).isSameAs(omitted);
         assertThat(sql.completeMetricFields(differentOperation, List.of(exact))).isSameAs(differentOperation);
         assertThat(sql.completeMetricFields(supplied, List.of(exact))).isSameAs(supplied);
+
+        // 分组列误填为求和列时，只能从当前发布的唯一已确认公式补回。
+        var dimension = new Field("orders", "outlet_label");
+        var proposal = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(dimension),
+                List.of(),
+                null,
+                new Grouping(dimension, "DESC", 5));
+        assertThat(sql.completeMetricFields(proposal, List.of(exact)).fields()).containsExactly(order);
+        assertThat(sql.completeMetricFields(proposal, List.of(exact)).grouping())
+                .isEqualTo(proposal.grouping());
+        assertThat(sql.completeMetricFields(proposal, List.of(ambiguous))).isSameAs(proposal);
+        var wrongInput = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(dimension, new Field("orders", "gross_amount")),
+                List.of(),
+                null,
+                proposal.grouping());
+        assertThat(sql.completeMetricFields(QuerySql.normalize(wrongInput), List.of(exact)))
+                .isSameAs(wrongInput);
     }
 
     /**

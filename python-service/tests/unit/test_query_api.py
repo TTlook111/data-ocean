@@ -138,6 +138,64 @@ def test_intent_discards_only_an_unspoken_dimension():
     assert api.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
+def test_intent_keeps_natural_month_out_of_business_filters():
+    """
+    规范年月不阻断分组规划，同时保留明确的业务范围和歧义。
+    """
+    question = "2026 年 11 月，各设备组的停机时长从高到低列出，仅统计生产线甲"
+    repeated_month = api.RequestedTerm(phrase="2026 年 11 月", value="2026-11", mode="INCLUDE")
+    business = api.RequestedTerm(phrase="仅统计生产线甲", value="生产线甲", mode="INCLUDE")
+    intent = api.Intent(
+        retrievalQuery=question, conditions=[repeated_month, business], ambiguous=False
+    )
+
+    restored = api.restore_question_clauses(intent, [question])
+    assert restored.ambiguous is False
+    assert restored.conditions == [business.model_copy(update={"phrase": question})]
+    literal = repeated_month.model_copy(update={"phrase": question, "value": "2026 年 11 月"})
+    assert (
+        api.restore_question_clauses(
+            intent.model_copy(update={"conditions": [literal, business]}), [question]
+        ).conditions
+        == restored.conditions
+    )
+    assert api.restore_question_clauses(
+        intent.model_copy(update={"ambiguous": True}), [question]
+    ).ambiguous
+
+
+def test_plan_preserves_legacy_receipt_when_grouping_is_absent():
+    """
+    历史计划序列化保持原样，新计划输出明确的分组与名次上限。
+    """
+    original = api.Plan(decision="READY")
+    assert "grouping" not in original.model_dump()
+    grouped = api.Plan(
+        decision="READY",
+        grouping=api.Grouping(
+            field=api.Column(table="runs", column="station"), order="DESC", limit=5
+        ),
+    )
+    assert grouped.model_dump()["grouping"] == {
+        "field": {"table": "runs", "column": "station"},
+        "order": "DESC",
+        "limit": 5,
+    }
+
+
+@pytest.mark.parametrize("change", [{"mode": "EXCLUDE"}, {"field": "账期"}, {"value": "2026-10"}])
+def test_intent_does_not_drop_other_types_of_month_conditions(change):
+    """
+    排除、指定业务列和与原话冲突的年月继续接受原先的范围核对。
+    """
+    clause = "2026 年 11 月"
+    term = api.RequestedTerm(phrase=clause, value="2026-11", mode="INCLUDE").model_copy(
+        update=change
+    )
+    intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    assert api.restore_question_clauses(intent, [clause]).ambiguous is True
+
+
 @pytest.mark.parametrize("value", ["库存不足", "原料不足"])
 def test_intent_preserves_scope_in_different_domains(value):
     """恢复原话时，同一类业务状态不会因为行业名称翻转方向。"""
