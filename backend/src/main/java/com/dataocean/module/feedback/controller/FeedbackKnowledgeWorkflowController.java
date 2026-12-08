@@ -1,21 +1,23 @@
 package com.dataocean.module.feedback.controller;
 
 import com.dataocean.common.result.Result;
-import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
-import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO;
 import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.iam.entity.vo.MutationVO;
+import com.dataocean.module.iam.security.RequirePermission;
 import com.dataocean.module.knowledge.entity.dto.FeedbackChapterDraftDTO;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
-import com.dataocean.module.iam.security.RequirePermission;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -56,7 +58,9 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/reviews")
     @RequirePermission("feedback.process")
-    public Result<MutationVO> confirm(@PathVariable String id, @RequestHeader("Idempotency-Key") String command,
+    public Result<MutationVO> confirm(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody FeedbackKnowledgeReviewDTO input) {
         return Result.success(workflow.confirm(id, command, input));
     }
@@ -66,7 +70,9 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/assignments")
     @RequirePermission("feedback.assign")
-    public Result<MutationVO> assign(@PathVariable String id, @RequestHeader("Idempotency-Key") String command,
+    public Result<MutationVO> assign(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody FeedbackStepAssignmentDTO input) {
         return Result.success(workflow.assign(id, command, input));
     }
@@ -76,7 +82,9 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/advancements")
     @RequirePermission("feedback.process")
-    public Result<MutationVO> advance(@PathVariable String id, @RequestHeader("Idempotency-Key") String command,
+    public Result<MutationVO> advance(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody FeedbackKnowledgeStepDTO input) {
         return Result.success(workflow.advance(id, command, input));
     }
@@ -86,7 +94,9 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/checks")
     @RequirePermission("feedback.process")
-    public Result<MutationVO> addCheck(@PathVariable String id, @RequestHeader("Idempotency-Key") String command,
+    public Result<MutationVO> addCheck(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody FeedbackKnowledgeCheckDTO input) {
         return Result.success(workflow.addCheck(id, command, input));
     }
@@ -96,8 +106,11 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/checks/{check}/results")
     @RequirePermission("feedback.process")
-    public Result<MutationVO> submitCheck(@PathVariable String id, @PathVariable @Positive int check,
-            @RequestHeader("Idempotency-Key") String command, @Valid @RequestBody FeedbackIssueReasonDTO input) {
+    public Result<MutationVO> submitCheck(
+            @PathVariable String id,
+            @PathVariable @Positive int check,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody FeedbackIssueReasonDTO input) {
         return Result.success(workflow.submitCheck(id, check, command, input));
     }
 
@@ -111,13 +124,25 @@ public class FeedbackKnowledgeWorkflowController {
     }
 
     /**
+     * 提前定位待复核的治理条目，并回读即将采用的新依据版本。
+     */
+    @GetMapping("/chapter-basis")
+    @RequirePermission("feedback.process")
+    public Result<KnowledgeChapterBasisVO> chapterBasis(
+            @PathVariable String id, @RequestParam String documentId, @RequestParam @PositiveOrZero int chapterIndex) {
+        return Result.success(workflow.chapterBasis(id, documentId, chapterIndex));
+    }
+
+    /**
      * 受理章节建议并返回可回读的任务编号。
      */
     @PostMapping("/suggestions")
     @RequirePermission("knowledge.generate")
     public ResponseEntity<Result<MutationVO>> generate(
-            @PathVariable String id, @RequestHeader("Idempotency-Key") String command,
-            @RequestParam @Positive int scopeVersion, @RequestParam String revision) {
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @RequestParam @Positive int scopeVersion,
+            @RequestParam String revision) {
         return ResponseEntity.accepted().body(Result.success(workflow.generate(id, scopeVersion, revision, command)));
     }
 
@@ -135,8 +160,11 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/suggestions/{task}/adoptions")
     @RequirePermission("knowledge.edit")
-    public Result<MutationVO> adopt(@PathVariable String id, @PathVariable String task,
-            @RequestHeader("Idempotency-Key") String command, @Valid @RequestBody FeedbackChapterDraftDTO input) {
+    public Result<MutationVO> adopt(
+            @PathVariable String id,
+            @PathVariable String task,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody FeedbackChapterDraftDTO input) {
         return Result.success(workflow.adopt(id, task, command, input));
     }
 
@@ -145,7 +173,9 @@ public class FeedbackKnowledgeWorkflowController {
      */
     @PostMapping("/chapter-drafts")
     @RequirePermission("knowledge.edit")
-    public Result<MutationVO> manual(@PathVariable String id, @RequestHeader("Idempotency-Key") String command,
+    public Result<MutationVO> manual(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody FeedbackChapterDraftDTO input) {
         return Result.success(workflow.manual(id, command, input));
     }

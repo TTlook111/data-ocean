@@ -1,13 +1,14 @@
 package com.dataocean.module.feedback.service;
 
-import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
-import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.knowledge.entity.dto.FeedbackChapterDraftDTO;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
 
@@ -36,6 +37,11 @@ public interface FeedbackKnowledgeWorkflowService {
 
     /** 回读当前环节所选章节的实际正文和版本。 */
     KnowledgeDocumentVO document(String issue);
+
+    /**
+     * 核对待进入或正在办理的章节及其当前治理依据。
+     */
+    KnowledgeChapterBasisVO chapterBasis(String issue, String documentId, int chapterIndex);
 
     /** 为已经核对的章节受理一轮生成。 */
     MutationVO generate(String issue, int scopeVersion, String revision, String command);

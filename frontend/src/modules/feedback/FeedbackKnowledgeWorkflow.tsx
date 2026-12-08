@@ -2,7 +2,7 @@ import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Space, Steps 
 import { useQuery } from '@tanstack/react-query';
 import { useContext, useDeferredValue, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { api, mutation, queryString } from '../../shared/api';
+import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
 import type { Page } from '../iam/types';
@@ -71,6 +71,22 @@ type ChapterSuggestion = {
   changes: { proposed: { title: string; body: string } }[];
 };
 
+/** 章节核对绑定原文版本与用户实际看到的治理版本。 */
+type ChapterBasis = {
+  /** 已核对的正文和可提交的依据指纹。 */
+  documentRevisionId: string;
+  fingerprint: string | null;
+  /** 引用新增、更新或移除时展示实际版本。 */
+  changes: {
+    target: KnowledgeFact['target'];
+    label: string;
+    previousRevisionId: string | null;
+    currentRevisionId: string | null;
+  }[];
+  /** 无法采用的具体治理条目与原因。 */
+  blocker: { target: KnowledgeFact['target']; label: string; reason: string } | null;
+};
+
 /** 页面上的阶段名沿用已评审原型。 */
 const stepLabels: Record<StepCode, string> = {
   GOVERNANCE: '修正治理',
@@ -105,15 +121,18 @@ export function FeedbackKnowledgeWorkflow({
   const [task, setTask] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [checked, setChecked] = useState(false);
+  const [checkedFingerprint, setCheckedFingerprint] = useState<string>();
+  const [basisOnly, setBasisOnly] = useState(false);
   const [form] = Form.useForm<Fields>();
   const route = Form.useWatch('route', form);
   const selectedDocument = Form.useWatch('documentId', form);
+  const selectedChapter = Form.useWatch('chapterIndex', form);
   const search = useDeferredValue(keyword);
   const handlerSearch = useDeferredValue(person);
   const { message, modal } = App.useApp();
   const session = useContext(SessionContext);
   const canGenerate = Boolean(session?.permissionCodes.includes('knowledge.generate'));
+  const canOpenGovernance = Boolean(session?.permissionCodes.includes('governance.view'));
   const command = useFeedbackCommand(refresh);
   const generationCommand = useRef<string | undefined>(undefined);
   const base = '/feedback/issues/' + detail.issue.id + '/knowledge-workflow';
@@ -161,6 +180,29 @@ export function FeedbackKnowledgeWorkflow({
     enabled: Boolean(workflow?.documentId) && mode === 'chapter',
     retry: false,
   });
+  const basisDocument = mode === 'chapter' ? workflow?.documentId : selectedDocument;
+  const basisIndex = mode === 'chapter' ? workflow?.chapterIndex : selectedChapter;
+  const hasBasisTarget =
+    (mode === 'impact' || mode === 'chapter') && Boolean(basisDocument) && basisIndex != null;
+  const basis = useQuery({
+    queryKey: [
+      'feedback-chapter-basis',
+      detail.issue.id,
+      workflow?.scopeVersion,
+      mode,
+      basisDocument,
+      basisIndex,
+    ],
+    queryFn: () =>
+      api<ChapterBasis>(
+        base +
+          '/chapter-basis?' +
+          queryString({ documentId: basisDocument, chapterIndex: basisIndex }),
+      ),
+    enabled: hasBasisTarget,
+    retry: false,
+    refetchOnMount: 'always',
+  });
   const suggestions = useQuery({
     queryKey: ['feedback-knowledge-suggestion', detail.issue.id, task],
     queryFn: () => api<ChapterSuggestion>(base + '/suggestions/' + task),
@@ -206,6 +248,67 @@ export function FeedbackKnowledgeWorkflow({
   const original = chapter.data?.content.sections[workflow?.chapterIndex ?? -1];
   const proposed = suggestions.data?.changes[0]?.proposed.body;
   const draft = body ?? proposed ?? original?.body ?? '';
+  const readyBasis =
+    basis.isSuccess && !basis.isFetching && Boolean(basis.data.fingerprint) && !basis.data.blocker;
+  const sameDocument = basis.data?.documentRevisionId === chapter.data?.revisionId;
+  const changedBasis = Boolean(basis.data?.changes.length);
+  const checked = Boolean(checkedFingerprint && checkedFingerprint === basis.data?.fingerprint);
+  const canSaveChapter =
+    readyBasis &&
+    sameDocument &&
+    checked &&
+    (basisOnly ? changedBasis : Boolean(draft.trim()) && draft.trim() !== original?.body.trim());
+
+  /**
+   * 指向同源治理详情，保留待办弹窗中的目标章节。
+   */
+  function governanceLink(target: KnowledgeFact['target']) {
+    const section =
+      target.kind === 'METRIC' ? 'metrics' : target.kind === 'RELATION' ? 'relations' : undefined;
+    return (
+      '/governance/' +
+      target.objectId +
+      '?' +
+      queryString({
+        source: detail.issue.sourceId,
+        entry: target.kind === 'COLUMN' ? target.targetId : 'table',
+        section,
+        candidate: section ? target.targetId : undefined,
+      })
+    );
+  }
+
+  /**
+   * 当前步骤先说明待办条目，并允许刷新正式确认的结果。
+   */
+  function basisNotice() {
+    if (!hasBasisTarget) return null;
+    if (basis.isFetching) return <div role="status">正在核对治理依据…</div>;
+    const retry = <Button onClick={() => void basis.refetch()}>重新核对</Button>;
+    if (basis.isError) {
+      return <Alert type="error" showIcon title={readErrorMessage(basis.error)} action={retry} />;
+    }
+    const blocked = basis.data?.blocker;
+    if (!blocked) return null;
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title={blocked.label + '需先核对'}
+        description={
+          <Space direction="vertical">
+            <span>{blocked.reason}</span>
+            {canOpenGovernance && (
+              <Link to={governanceLink(blocked.target)} target="_blank" rel="noreferrer">
+                打开治理条目
+              </Link>
+            )}
+          </Space>
+        }
+        action={retry}
+      />
+    );
+  }
 
   /**
    * 按照打开场景恢复当前核查或显式安排的办理人。
@@ -217,7 +320,8 @@ export function FeedbackKnowledgeWorkflow({
     setPerson('');
     setBody(undefined);
     setTask(undefined);
-    setChecked(false);
+    setCheckedFingerprint(undefined);
+    setBasisOnly(false);
     generationCommand.current = undefined;
     form.resetFields();
     if (next === 'review') {
@@ -341,6 +445,10 @@ export function FeedbackKnowledgeWorkflow({
       void message.success('已保存');
     } catch (failure) {
       setError(failure instanceof Error ? readErrorMessage(failure) : '办理请求失败');
+      if (mode === 'impact' && failure instanceof ApiError) {
+        // 重新核对提交期间变化的依赖，保留用户已选章节。
+        void basis.refetch();
+      }
     } finally {
       setBusy(false);
     }
@@ -350,7 +458,7 @@ export function FeedbackKnowledgeWorkflow({
    * 生成在后台完成，网络不明时继续核对原命令。
    */
   async function generate() {
-    if (!chapter.data || !workflow) return;
+    if (!chapter.data || !workflow || !readyBasis || !sameDocument || basisOnly) return;
     setBusy(true);
     setError('');
     generationCommand.current ??= crypto.randomUUID();
@@ -369,7 +477,7 @@ export function FeedbackKnowledgeWorkflow({
       );
       setTask(receipt.targetId);
       generationCommand.current = undefined;
-      setChecked(false);
+      setCheckedFingerprint(undefined);
     } catch (failure) {
       setError(failure instanceof Error ? readErrorMessage(failure) : '生成请求失败');
     } finally {
@@ -381,23 +489,19 @@ export function FeedbackKnowledgeWorkflow({
    * 人工确认后保存草稿，后续仍走文档审核与发布。
    */
   async function saveChapter() {
-    if (
-      !workflow ||
-      !chapter.data ||
-      !checked ||
-      !draft.trim() ||
-      draft.trim() === original?.body.trim()
-    )
-      return;
+    if (!workflow || !chapter.data || !canSaveChapter) return;
     setBusy(true);
     setError('');
     try {
       await command.send(
-        base + (task && proposed ? '/suggestions/' + task + '/adoptions' : '/chapter-drafts'),
+        base +
+          (!basisOnly && task && proposed
+            ? '/suggestions/' + task + '/adoptions'
+            : '/chapter-drafts'),
         {
           scopeVersion: workflow.scopeVersion,
           documentRevisionId: chapter.data.revisionId,
-          body: draft,
+          ...(basisOnly ? { basisFingerprint: checkedFingerprint } : { body: draft }),
         },
         'knowledge.edit',
       );
@@ -406,6 +510,12 @@ export function FeedbackKnowledgeWorkflow({
       void message.success('已保存章节草稿');
     } catch (failure) {
       setError(failure instanceof Error ? readErrorMessage(failure) : '章节保存失败');
+      if (failure instanceof ApiError) {
+        // 明确拒绝后更新对照，提交结果未知时保留原提案供同一命令核实。
+        setCheckedFingerprint(undefined);
+        void chapter.refetch();
+        void basis.refetch();
+      }
     } finally {
       setBusy(false);
     }
@@ -521,11 +631,12 @@ export function FeedbackKnowledgeWorkflow({
           onCancel={() => setMode(undefined)}
           maskClosable={false}
           confirmLoading={busy}
-          okText={mode === 'chapter' ? '确认章节修订' : '确认'}
+          okText={mode === 'chapter' ? (basisOnly ? '确认更新依据' : '确认章节修订') : '确认'}
           okButtonProps={{
             disabled:
-              mode === 'chapter' &&
-              (!checked || !draft.trim() || draft.trim() === original?.body.trim()),
+              (mode === 'chapter' && !canSaveChapter) ||
+              (mode === 'impact' &&
+                (!readyBasis || basis.data?.documentRevisionId !== candidate.data?.revisionId)),
           }}
           onOk={() => (mode === 'chapter' ? void saveChapter() : form.submit())}
         >
@@ -537,49 +648,80 @@ export function FeedbackKnowledgeWorkflow({
                   <p>
                     {chapter.data?.content.title} · {original.title}
                   </p>
-                  <div className="feedback-chapter-comparison">
+                  {/* 依据更新与正文改写共享对照，仅展示该动作需要的编辑入口。 */}
+                  {basisNotice()}
+                  {readyBasis && sameDocument && changedBasis && (
+                    <section aria-label="治理依据变更">
+                      <h3>治理依据变更</h3>
+                      <ul>
+                        {basis.data?.changes.map(
+                          ({ target, label, previousRevisionId, currentRevisionId }) => (
+                            <li key={[target.objectId, target.kind, target.targetId].join(':')}>
+                              {label} · {previousRevisionId ?? '新增'} →{' '}
+                              {currentRevisionId ?? '移除'}
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                      <Checkbox
+                        checked={basisOnly}
+                        onChange={(event) => {
+                          setBasisOnly(event.target.checked);
+                          setCheckedFingerprint(undefined);
+                        }}
+                      >
+                        只更新治理依据
+                      </Checkbox>
+                    </section>
+                  )}
+                  <div className={basisOnly ? undefined : 'feedback-chapter-comparison'}>
                     <section aria-label="当前正文">
                       <h3>当前正文</h3>
                       <p className="feedback-text">{original.body}</p>
                     </section>
-                    <section aria-label="修订正文">
-                      <label htmlFor="feedback-revised-chapter">修订正文</label>
-                      <Input.TextArea
-                        id="feedback-revised-chapter"
-                        rows={6}
-                        value={draft}
-                        onChange={(event) => {
-                          setBody(event.target.value);
-                          setChecked(false);
-                        }}
-                      />
-                    </section>
+                    {!basisOnly && (
+                      <section aria-label="修订正文">
+                        <label htmlFor="feedback-revised-chapter">修订正文</label>
+                        <Input.TextArea
+                          id="feedback-revised-chapter"
+                          rows={6}
+                          value={draft}
+                          onChange={(event) => {
+                            setBody(event.target.value);
+                            setCheckedFingerprint(undefined);
+                          }}
+                        />
+                      </section>
+                    )}
                   </div>
-                  <Space wrap>
-                    {canGenerate && (
-                      <Button
-                        loading={
-                          busy ||
-                          suggestions.data?.state === 'QUEUED' ||
-                          suggestions.data?.state === 'RUNNING'
-                        }
-                        onClick={() => void generate()}
-                      >
-                        生成更新建议
-                      </Button>
-                    )}
-                    {proposed && body !== undefined && (
-                      <Button
-                        type="link"
-                        onClick={() => {
-                          setBody(undefined);
-                          setChecked(false);
-                        }}
-                      >
-                        填入建议
-                      </Button>
-                    )}
-                  </Space>
+                  {!basisOnly && (
+                    <Space wrap>
+                      {canGenerate && (
+                        <Button
+                          disabled={!readyBasis || !sameDocument}
+                          loading={
+                            busy ||
+                            suggestions.data?.state === 'QUEUED' ||
+                            suggestions.data?.state === 'RUNNING'
+                          }
+                          onClick={() => void generate()}
+                        >
+                          生成更新建议
+                        </Button>
+                      )}
+                      {proposed && body !== undefined && (
+                        <Button
+                          type="link"
+                          onClick={() => {
+                            setBody(undefined);
+                            setCheckedFingerprint(undefined);
+                          }}
+                        >
+                          填入建议
+                        </Button>
+                      )}
+                    </Space>
+                  )}
                   {suggestions.data?.state === 'FAILED' && (
                     <Alert type="warning" title="建议生成未完成，可继续手工修订" />
                   )}
@@ -588,9 +730,14 @@ export function FeedbackKnowledgeWorkflow({
                   )}
                   <Checkbox
                     checked={checked}
-                    onChange={(event) => setChecked(event.target.checked)}
+                    disabled={!readyBasis || !sameDocument}
+                    onChange={(event) => {
+                      setCheckedFingerprint(
+                        event.target.checked ? (basis.data?.fingerprint ?? undefined) : undefined,
+                      );
+                    }}
                   >
-                    已核对修订正文与治理依据
+                    {basisOnly ? '已核对新的治理依据' : '已核对修订正文与治理依据'}
                   </Checkbox>
                 </div>
               )}
@@ -641,6 +788,7 @@ export function FeedbackKnowledgeWorkflow({
                   <Form.Item name="chapterIndex" label="修订章节" rules={[{ required: true }]}>
                     <Select loading={candidate.isFetching} options={chapterOptions} />
                   </Form.Item>
+                  {mode === 'impact' && basisNotice()}
                 </>
               )}
               {mode === 'review' && (

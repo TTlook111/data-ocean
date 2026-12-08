@@ -1,0 +1,223 @@
+package com.dataocean.module.feedback.service.impl;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
+import com.dataocean.common.security.IamPrincipal;
+import com.dataocean.module.access.entity.vo.AccessScopeVO;
+import com.dataocean.module.access.service.AccessScopeService;
+import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Workflow;
+import com.dataocean.module.feedback.mapper.FeedbackMapper;
+import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
+import com.dataocean.module.feedback.service.FeedbackChapterAccess;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.GovernanceKnowledgeService;
+import com.dataocean.module.governance.service.GovernanceTarget;
+import com.dataocean.module.iam.entity.vo.ChangeVO;
+import com.dataocean.module.iam.entity.vo.MutationVO;
+import com.dataocean.module.iam.service.PermissionService;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Reference;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Row;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Section;
+import com.dataocean.module.knowledge.service.KnowledgeDocuments;
+import com.dataocean.module.knowledge.service.KnowledgeDraftGenerations;
+import com.dataocean.module.knowledge.service.KnowledgeReferences;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+/**
+ * 反馈知识命令必须先核齐实际依赖，再追加满足存储契约的阶段活动。
+ */
+class FeedbackKnowledgeWorkflowServiceTest {
+
+    /**
+     * 事项台账和阶段存储用来观察命令是否推进。
+     */
+    private final FeedbackMapper feedback = mock(FeedbackMapper.class);
+
+    private final FeedbackKnowledgeWorkflowMapper workflows = mock(FeedbackKnowledgeWorkflowMapper.class);
+
+    /**
+     * 同一主体具有本案例的治理和知识办理权限。
+     */
+    private final FeedbackIssueCommands commands = mock(FeedbackIssueCommands.class);
+
+    private final PermissionService permissions = mock(PermissionService.class);
+    private final AccessScopeService access = mock(AccessScopeService.class);
+    private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+    private final Source source = mock(Source.class);
+
+    /**
+     * 稳定字段身份和版本化文档来自同一合成来源。
+     */
+    private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
+
+    private final KnowledgeDocuments documents = mock(KnowledgeDocuments.class);
+    private final KnowledgeReferences references = mock(KnowledgeReferences.class);
+    private final GovernanceTarget amount = new GovernanceTarget(2, 7, "COLUMN", 39);
+
+    /**
+     * 运行真实反馈流程协调，生成与其他流程仅保留依赖接口。
+     */
+    private final FeedbackKnowledgeWorkflowServiceImpl service = new FeedbackKnowledgeWorkflowServiceImpl(
+            feedback,
+            workflows,
+            commands,
+            mock(FeedbackVerificationPolicy.class),
+            permissions,
+            access,
+            catalog,
+            governance,
+            documents,
+            references,
+            mock(FeedbackChapterAccess.class),
+            mock(KnowledgeDraftGenerations.class));
+
+    /**
+     * 复用正式事项阶段条件，命令测试直接进入已锁定事项的回调。
+     */
+    @BeforeEach
+    void prepare() {
+        SecurityContextHolder.getContext()
+                .setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                        new IamPrincipal(1L, 1L, "verifier", "验收办理人"), null, List.of()));
+        var issue = new Issue(
+                9L,
+                2L,
+                "能耗库",
+                "QUERY_KNOWLEDGE_GAP",
+                "request",
+                "IN_PROGRESS",
+                1L,
+                "验收办理人",
+                8,
+                "KNOWLEDGE",
+                null,
+                null,
+                null,
+                null,
+                null,
+                1,
+                null,
+                1,
+                false);
+        when(commands.change(eq("9"), eq("command"), any(), any(), eq(8), any(), any()))
+                .thenAnswer(call -> {
+                    Function<Issue, List<ChangeVO>> mutation = call.getArgument(6);
+                    mutation.apply(issue);
+                    return new MutationVO("command", "feedback", "9", 9);
+                });
+        when(workflows.find(9L))
+                .thenReturn(new Workflow(9L, 8, "GOVERNANCE", "GOVERNANCE", 7L, "COLUMN", 39L, 25L, null, null, null));
+        when(workflows.handler(9L, "GOVERNANCE")).thenReturn(null);
+        when(permissions.has("feedback.evidence")).thenReturn(true);
+        when(permissions.has("query.view")).thenReturn(true);
+        when(permissions.effective(1L))
+                .thenReturn(Set.of(
+                        "feedback.process",
+                        "governance.view",
+                        "governance.confirm",
+                        "knowledge.view",
+                        "knowledge.edit"));
+        when(access.findSource(1L, 2L)).thenReturn(Optional.of(mock(AccessScopeVO.class)));
+        when(catalog.source(2L, false)).thenReturn(source);
+    }
+
+    /**
+     * 清除线程里的真实权限上下文。
+     */
+    @AfterEach
+    void logout() {
+        SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 环节分派历史的说明满足活动表非空约束。
+     */
+    @Test
+    void assignmentPersistsRequiredActivityNote() {
+        service.assign("9", "command", new FeedbackStepAssignmentDTO(8, "DOCUMENT", "1"));
+
+        verify(workflows).assign(9L, "DOCUMENT", 1L);
+        verify(feedback)
+                .appendActivity(argThat(event -> "STEP_ASSIGNED".equals(event.action())
+                        && event.note() != null
+                        && !event.note().isBlank()));
+    }
+
+    /**
+     * 章节依赖待复核时保留治理阶段及历史版本。
+     */
+    @Test
+    void pendingDependencyStopsAdvancementBeforeWrites() {
+        var document = affectedDocument();
+        when(references.refreshChapter(source, document, 0))
+                .thenThrow(new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "净能耗：指标的审核依据需要复核"));
+
+        assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8, "30", 0)))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("净能耗");
+        verify(workflows, never()).save(any());
+        verify(feedback, never()).touchIssue(9L);
+        verify(feedback, never()).appendActivity(any());
+    }
+
+    /**
+     * 依赖核齐后完成治理并追加非空说明。
+     */
+    @Test
+    void readyChapterAdvancesWithRequiredActivityNote() {
+        affectedDocument();
+
+        service.advance("9", "command", new FeedbackKnowledgeStepDTO(8, "30", 0));
+
+        verify(workflows).save(argThat(next -> "DOCUMENT".equals(next.stepCode()) && next.factRevisionId() == 74L));
+        verify(feedback)
+                .appendActivity(argThat(event -> "STEP_COMPLETED".equals(event.action())
+                        && event.note() != null
+                        && !event.note().isBlank()));
+    }
+
+    /**
+     * 章节保留旧字段引用，治理服务可回读其实际新修订。
+     */
+    private KnowledgeDocumentVO affectedDocument() {
+        var fact = new GovernanceFactVO(amount.view(), "74", 1, "39", "能耗记录值", null, List.of());
+        when(governance.require(source, amount)).thenReturn(fact);
+        var row = new Row("30", "能耗口径", 1, "31", "31", "CONFIRMED", "1", null);
+        var content = new Content("能耗口径", "", "", List.of(), List.of(new Section("日末净值", "按原符号求和")));
+        var result = new KnowledgeDocumentVO(
+                row,
+                "31",
+                content,
+                List.of(new Reference(0, amount.view(), "25", 1, "39", false, "能耗记录值")),
+                List.of(),
+                List.of());
+        when(documents.detail(2L, 30L, null)).thenReturn(result);
+        return result;
+    }
+}
