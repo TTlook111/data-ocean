@@ -27,6 +27,13 @@ from dataocean_ai.adapters.chat import ModelFailure
 logger = logging.getLogger(__name__)
 _STORAGE_ERRORS = (RedisError, RedisSearchError, OSError, TimeoutError)
 
+# 分开约束外部调用与同步写入；后到的并发回执可以等前一次完整租期。
+_NODE_SECONDS = 45
+_CHECKPOINT_WRITE_SECONDS = 20
+_CHECKPOINT_WRITE_LEASE_SECONDS = _CHECKPOINT_WRITE_SECONDS + 12
+# 活动标记覆盖外部调用、等待前一个写入者，以及本次租期内的落盘和释放。
+_ACTIVE_STEP_SECONDS = _NODE_SECONDS + 2 * _CHECKPOINT_WRITE_LEASE_SECONDS
+
 # 失败回执可能来自旧检查点，只允许已知诊断进入服务间响应。
 _RECEIPT_DIAGNOSTICS = frozenset(
     {
@@ -105,7 +112,7 @@ async def complete(state: JournalState, runtime: Runtime[Invocation]) -> Journal
 async def invoke_step(invoke: Callable[[], Awaitable[Any]], digest: str) -> Saved:
     """已持久登记的外部调用独立完成，等待上游期间不占用写锁。"""
     try:
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(_NODE_SECONDS):
             # 节点内部仍使用自己较短的提供方预算。
             value = jsonable_encoder(await invoke())
         return Saved(digest=digest, value=value, error=None)
@@ -320,13 +327,14 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 """
                 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
                 redis.call('SET', KEYS[1], ARGV[1], 'EX', 86400)
-                redis.call('SET', KEYS[2], '1', 'EX', 90)
+                redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
                 return 1
                 """,
                 2,
                 claim,
                 active,
                 digest,
+                _ACTIVE_STEP_SECONDS,
             )
             if not issued:
                 # 原调用尚未登记时固定本次回读身份，迟到的首发不能再取执行资格。
@@ -352,8 +360,12 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
                 response = await invoke_step(invoke, digest)
                 # 多个解释修订可能前后交叉返回。读取最新线程状态和写入在同一短锁内。
                 async with (
-                    client.lock(f"{prefix}:writer:{query_id}", timeout=20, blocking_timeout=4),
-                    asyncio.timeout(8),
+                    client.lock(
+                        f"{prefix}:writer:{query_id}",
+                        timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
+                        blocking_timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
+                    ),
+                    asyncio.timeout(_CHECKPOINT_WRITE_SECONDS),
                 ):
                     result = await graph.ainvoke(
                         {"step": step, "digest": digest},

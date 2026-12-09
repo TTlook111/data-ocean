@@ -66,6 +66,12 @@ record QueryRequestedScope(
      */
     private static final Pattern EXAMPLE_MENTION = Pattern.compile("例如|比如|举例|示例|(?i:\\b(?:for example|such as)\\b)");
 
+    /**
+     * 省略「编号」时只处理含字母和数字的完整编码，纯数值继续走已有范围核对。
+     */
+    private static final Pattern EXPLICIT_CODE =
+            Pattern.compile("(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9][A-Za-z0-9_-]*");
+
     /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
     static String shortFollowupValue(String question) {
         if (question == null) {
@@ -231,6 +237,12 @@ record QueryRequestedScope(
                     locate(compiler, basis, plan, term, matches, comparison, FieldMatch.LITERAL_PLAN);
                 }
             }
+            if (matches.isEmpty() && shorthandIdentifier(term)) {
+                // 对象简称只用指标已确认的必填编号和原话字面值补足字段身份。
+                for (var basis : bases) {
+                    locateShorthandIdentifier(compiler, basis, plan, term, matches);
+                }
+            }
             if (matches.isEmpty() && describesSelectedSource(bases, plan, term)) {
                 // 真实字段和映射优先。指标前的来源简称不再冒充额外筛选。
                 continue;
@@ -258,6 +270,70 @@ record QueryRequestedScope(
             return null;
         }
         return new QueryRequestedScope(ordered, List.copyOf(verified), Set.copyOf(governed), Set.copyOf(edited));
+    }
+
+    /**
+     * 仅识别原问中与对象名相邻且唯一出现的肯定编码。示例、排除和补充编辑继续走原校验。
+     */
+    private static boolean shorthandIdentifier(RequestedTerm term) {
+        return term.field() != null
+                && term.action() == null
+                && "INCLUDE".equals(term.mode())
+                && EXPLICIT_CODE.matcher(term.value()).matches()
+                && !NEGATIVE_SELECTION.matcher(term.phrase()).find()
+                && !EXAMPLE_MENTION.matcher(term.phrase()).find()
+                && Pattern.compile("(?<!非)" + Pattern.quote(term.field())
+                                + "[\\s:：]*" + Pattern.quote(term.value()) + "(?![A-Za-z0-9_$-])")
+                        .matcher(term.phrase()).find()
+                && Pattern.compile("(?<![A-Za-z0-9_$-])" + Pattern.quote(term.value()) + "(?![A-Za-z0-9_$-])")
+                                .matcher(term.phrase()).results().limit(2).count()
+                        == 1;
+    }
+
+    /**
+     * 在正式指标必填字段中核对对象简称。规划须原样采用该编码，多列或多来源仍保留歧义。
+     */
+    private static void locateShorthandIdentifier(
+            QuerySql compiler, Basis basis, Plan plan, RequestedTerm term,
+            LinkedHashMap<PhysicalField, MatchedField> matches) {
+        if (plan.filters() == null || plan.filters().stream()
+                .noneMatch(filter -> filter != null && !filter.excluded() && term.value().equals(filter.value()))) {
+            return;
+        }
+        try {
+            var rules = QuerySql.confirmedMetricRules(basis, compiler.metric(basis, plan));
+            if (rules == null || rules.getRequiredFilterFieldIds() == null) {
+                return;
+            }
+            var name = Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(term.field())
+                    + "(?:\\s*(?:编号|编码|标识|代码)|[\\s_-]+(?:id|number|code))$", Pattern.CASE_INSENSITIVE);
+            for (var id : rules.getRequiredFilterFieldIds()) {
+                var field = basis.fields().get(id);
+                var fact = basis.fact("COLUMN", Ids.parse(id));
+                if (field == null || fact == null || Stream.of(
+                                fact.getLabel(),
+                                fact.getContent().path("businessName").asText(""),
+                                fact.getContent().path("meaning").asText(""))
+                        .filter(Objects::nonNull)
+                        .noneMatch(label -> name.matcher(label.strip()).find())) {
+                    continue;
+                }
+                var condition = new Condition(field, term.value());
+                var bound = bindLiteral(basis, condition);
+                if (bound == null) {
+                    continue;
+                }
+                // 不让规划在多个已确认编号里自行选一个；没有规划佐证的匹配也计入消歧。
+                var found = matches.computeIfAbsent(
+                        physical(basis, field), ignored -> new MatchedField(basis, new LinkedHashMap<>()));
+                if (plan.filters().stream().anyMatch(filter -> filter != null && !filter.excluded()
+                        && field.equals(filter.field()) && term.value().equals(filter.value()))) {
+                    found.values().putIfAbsent(bound, condition);
+                }
+            }
+        } catch (QueryFailure incomplete) {
+            // 缺少可核对的正式指标时，不采用简称回退。
+        }
     }
 
     /**

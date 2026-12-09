@@ -405,6 +405,57 @@ def test_node_receipt_preserves_confirmed_value_or_failure() -> None:
     assert (error.value.status_code, error.value.detail) == (424, "TIMEOUT")
 
 
+def test_slow_checkpoint_write_keeps_concurrent_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    两个并发回执都能经过超过旧时限的落盘，各节点只执行一次。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        # 该用例验证真实检查点写入及之后的独立读取。
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", "dataocean:query-review-test:slow-write")
+    request_id = str(uuid4())
+    calls = 0
+    graph_invoke = journal.CompiledStateGraph.ainvoke
+    first_write_started = asyncio.Event()
+
+    async def slow_write(graph, state, *args, **kwargs):
+        """
+        首个回执取得租期后模拟慢写入，第二个回执等到锁释放后再提交。
+        """
+        if state["step"] == "semantic":
+            # 等待者只有在写锁已被持有后才开始提交。
+            first_write_started.set()
+            await asyncio.sleep(9)
+        return await graph_invoke(graph, state, *args, **kwargs)
+
+    async def invoke() -> str:
+        """
+        记录实际进入外发边界的次数。
+        """
+        nonlocal calls
+        calls += 1
+        return "confirmed"
+
+    async def run() -> None:
+        """
+        两份回执依次落盘，再从独立连接核对相同输入及回执。
+        """
+        first = asyncio.create_task(journal.journal(envelope(request_id, "semantic"), {}, invoke))
+        await asyncio.wait_for(first_write_started.wait(), 20)
+        second = journal.journal(envelope(request_id, "output"), {}, invoke)
+        assert await asyncio.gather(first, second) == ["confirmed", "confirmed"]
+        for step in ("semantic", "output"):
+            # 核对既有回执后用调用计数验证每个节点只执行一次。
+            saved = await journal.journal(envelope(request_id, step, True), {}, invoke)
+            assert saved == "confirmed"
+
+    monkeypatch.setattr(journal.CompiledStateGraph, "ainvoke", slow_write)
+    asyncio.run(run())
+    assert calls == 2
+
+
 def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
     """两个独立调用写同一个 LangGraph 线程时，保留两份实际回执。"""
     url = os.getenv("DO_QUERY_TEST_REDIS_URL")
