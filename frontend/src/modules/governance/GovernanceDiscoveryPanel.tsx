@@ -441,6 +441,7 @@ function CandidateEditor({
   const [form] = Form.useForm<FormDefinition>();
   const [peek, setPeek] = useState<SourcePeek>();
   const [structure, setStructure] = useState(false);
+  const structureTrigger = useRef<HTMLButtonElement>(null);
   const [dependenciesOpen, setDependenciesOpen] = useState(false);
   const [dependencyEdit, setDependencyEdit] = useState<Dependencies>();
   const [error, setError] = useState('');
@@ -557,8 +558,11 @@ function CandidateEditor({
           ? 'FIELDS'
           : 'NONE',
   };
+  // 右侧只放日常核对的字段摘要，完整结构仍能在原快照里回看。
+  const structureRefs = candidate.basis.structures;
+  const previewRefs = structureRefs.slice(0, 6);
   const fields = new Map(
-    candidate.basis.structures.map((ref) => [
+    structureRefs.map((ref) => [
       ref.fieldId,
       {
         target: { kind: 'COLUMN', objectId: ref.objectId, targetId: ref.fieldId },
@@ -692,15 +696,40 @@ function CandidateEditor({
             )}
             {error && <Alert type="error" title={error} showIcon />}
           </div>
-          {/* 候选仍复用原证据与固定资料回看入口。 */}
-          {(candidate.basis.structures.length > 0 || candidate.basis.notes.length > 0) && (
+          {/* 指标和关联共用页内字段摘要，采集修订和原始资料按需回看。 */}
+          {(previewRefs.length > 0 || candidate.basis.notes.length > 0) && (
             <aside className="gov-reference" aria-label="候选来源">
               <section className="gov-evidence gov-reference-evidence" aria-label="候选依据">
                 <h3>候选依据</h3>
+                {previewRefs.length > 0 && (
+                  <>
+                    {candidate.basis.foreignKey && <Tag>采集外键</Tag>}
+                    <table className="gov-basis-fields" aria-label="结构依据字段">
+                      <thead>
+                        <tr>
+                          <th scope="col">字段</th>
+                          <th scope="col">类型</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {previewRefs.map((ref) => (
+                          <tr key={ref.objectId + ':' + ref.fieldId}>
+                            <th scope="row">{ref.label}</th>
+                            <td>
+                              <code>{ref.type}</code>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
                 <Space wrap>
-                  {candidate.basis.structures.length > 0 && (
-                    <Button type="link" onClick={() => setStructure(true)}>
-                      {candidate.basis.foreignKey ? '查看采集外键' : '查看结构依据'}
+                  {previewRefs.length > 0 && (
+                    <Button ref={structureTrigger} type="link" onClick={() => setStructure(true)}>
+                      查看结构快照
+                      {structureRefs.length > previewRefs.length &&
+                        `（共 ${structureRefs.length} 个字段）`}
                     </Button>
                   )}
                   {candidate.basis.notes.map((note) => (
@@ -765,16 +794,26 @@ function CandidateEditor({
         open={structure}
         destroyOnHidden
         size={640}
-        title="结构依据"
-        onClose={() => setStructure(false)}
+        title="结构快照"
+        className="gov-basis-snapshot"
+        onClose={() => {
+          setStructure(false);
+          // 快速关闭时抽屉可能跳过退出动画，下一帧仍将焦点交还给入口。
+          requestAnimationFrame(() => {
+            const active = document.activeElement;
+            if (active === document.body || active?.closest('.gov-basis-snapshot')) {
+              structureTrigger.current?.focus({ preventScroll: true });
+            }
+          });
+        }}
       >
         {/* 固定字段与采集时修订只读回看。 */}
         <Descriptions
           column={1}
           items={[
             { key: 'snapshot', label: '采集快照', children: candidate.snapshotId },
-            ...candidate.basis.structures.map((ref) => ({
-              key: ref.fieldId,
+            ...structureRefs.map((ref) => ({
+              key: ref.objectId + ':' + ref.fieldId,
               label: ref.label,
               children: `${ref.type} · 对象修订 ${ref.objectRevision} · 字段修订 ${ref.fieldRevision}`,
             })),

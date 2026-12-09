@@ -22,11 +22,11 @@ vi.mock('../../shared/session', () => ({
  * 分开核对两个页签的真实表单行为，运行只使用合成响应。
  */
 it.each([
-  ['RELATION', '关联', '查看采集外键'],
-  ['METRIC', '指标', '查看结构依据'],
+  ['RELATION', '关联'],
+  ['METRIC', '指标'],
 ] as const)(
   '在%s页签回读依据并明确提交人工确认',
-  async (kind, label, structure) => {
+  async (kind, label) => {
     const path = '/governance/sources/2/objects/1/candidates';
     let exists = false;
     let reviewed = false;
@@ -104,6 +104,15 @@ it.each([
                       label: 'products.product_id',
                       type: 'bigint',
                     },
+                    // 指标多于预览上限时，末项仍可在完整快照中核对。
+                    ...Array.from({ length: kind === 'METRIC' ? 6 : 1 }, (_, index) => ({
+                      fieldId: String(index + 3),
+                      objectId: '1',
+                      objectRevision: '4',
+                      fieldRevision: '8',
+                      label: `products.extra_${index + 1}`,
+                      type: 'varchar(30)',
+                    })),
                   ],
                   notes: [{ noteId: '9', revisionId: '10', revision: 1, title: '合成业务资料' }],
                 },
@@ -130,11 +139,24 @@ it.each([
     );
     fireEvent.click(await screen.findByRole('button', { name: '发现 AI ' + label }));
     expect(await screen.findByText('待确认')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: structure }));
-    expect(
-      await within(screen.getByRole('dialog')).findByText('products.product_id'),
-    ).toBeVisible();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /关闭|Close/ }));
+    const evidence = within(screen.getByRole('region', { name: '候选依据' }));
+    const summary = within(evidence.getByRole('table', { name: '结构依据字段' }));
+    expect(summary.getByRole('rowheader', { name: 'products.product_id' })).toBeVisible();
+    expect(summary.getByRole('cell', { name: 'bigint' })).toBeVisible();
+    expect(summary.getAllByRole('row')).toHaveLength(kind === 'METRIC' ? 7 : 3);
+    expect(evidence.queryByText(/对象修订/)).not.toBeInTheDocument();
+    expect(Boolean(evidence.queryByText('采集外键'))).toBe(kind === 'RELATION');
+    fireEvent.click(evidence.getByRole('button', { name: /查看结构快照/ }));
+    const snapshot = within(await screen.findByRole('dialog', { name: '结构快照' }));
+    expect(await snapshot.findByText('products.product_id')).toBeVisible();
+    expect(snapshot.getByText('采集快照')).toBeVisible();
+    expect(snapshot.getByText('15')).toBeVisible();
+    expect(snapshot.getByText('bigint · 对象修订 4 · 字段修订 8')).toBeVisible();
+    if (kind === 'METRIC') {
+      expect(summary.queryByText('products.extra_6')).not.toBeInTheDocument();
+      expect(snapshot.getByText('products.extra_6')).toBeVisible();
+    }
+    fireEvent.click(snapshot.getByRole('button', { name: /关闭|Close/ }));
     fireEvent.click(screen.getByRole('button', { name: '合成业务资料 · 第 1 版' }));
     expect(await screen.findByText('明确的测试定义')).toBeVisible();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /关闭|Close/ }));

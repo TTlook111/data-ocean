@@ -391,6 +391,42 @@
   max-width: 100%;
 }
 
+/* 结构摘要在依据卡片中沿同一阅读线展示名称和类型，长字段名允许换行。 */
+.gov-basis-fields {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: start;
+}
+
+.gov-basis-fields :is(th, td) {
+  padding-block: 6px;
+  border-block-end: 1px solid var(--do-line);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.gov-basis-fields thead th {
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+  font-weight: 500;
+}
+
+.gov-basis-fields tbody th {
+  padding-inline-end: 12px;
+  font-weight: 500;
+}
+
+.gov-basis-fields thead th:last-child {
+  width: 32%;
+}
+
+.gov-basis-fields code {
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+}
+
 /* 正文和附件各占一行，长文件名仍能在窄窗口内完整阅读。 */
 .gov-note-choices.ant-checkbox-group {
   display: grid;
