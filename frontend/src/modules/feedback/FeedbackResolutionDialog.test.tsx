@@ -53,9 +53,118 @@ const preview = {
   message: '你提交的反馈已完成处理并通过复验。',
 };
 
+/** 已确认归因的最小工作区，补足与实际页一致的阶段和权限。 */
+const guided = {
+  scopeVersion: 4,
+  canWork: true,
+  canAssign: true,
+  canReview: true,
+  steps: [],
+  checks: [],
+};
+
 beforeEach(() => {
   vi.mocked(api).mockReset().mockResolvedValue(preview);
   vi.mocked(mutation).mockReset().mockResolvedValue({ targetId: '8', version: 5 });
+});
+
+/**
+ * 已确认预期行为时，预览与回告统一使用现有口径已确认的原因。
+ */
+it('预期行为的结案原因沿用确认归因', async () => {
+  const { dialog } = await mount('explain', {
+    ...detail,
+    knowledgeWorkflow: { ...guided, route: 'EXPECTED', currentStep: 'EXPLAIN' },
+  });
+  expect(dialog.getByText('按现有口径确认无误')).toBeVisible();
+  fireEvent.change(dialog.getByLabelText('结案结论'), { target: { value: '核查与现有规则一致' } });
+  fireEvent.change(dialog.getByLabelText('结案依据'), {
+    target: { value: '已核对原口径和实际记录' },
+  });
+  fireEvent.click(dialog.getByRole('button', { name: /核对|预览/ }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(expect.stringContaining('reason=DEFINITION_CONFIRMED')),
+  );
+});
+
+/**
+ * 关联曾复验失败的版本时展示失败事实，并拦截重复依据。
+ */
+it('改选更早失败的版本时核对它自己的历史并拦截重复依据', async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.endsWith('/12/retry-evidence')) {
+      // 最近一次失败仍是初次打开时的默认版本。
+      return { actual: '跨月退货仍漏扣', dataBasis: '最近台账', usedEvidence: ['最近台账'] };
+    }
+    if (path.endsWith('/11/retry-evidence')) {
+      // 改选较早版本后只回看该版本的失败和用过的证据。
+      return {
+        actual: '退货归属月份有误',
+        dataBasis: '旧口径台账',
+        usedEvidence: ['旧口径台账', '更早的凭证'],
+      };
+    }
+    if (path.endsWith('/13/retry-evidence')) return null;
+    return {
+      items: [
+        { id: '11', title: '库存口径', revision: 3, availability: 'AVAILABLE' },
+        { id: '12', title: '库存口径', revision: 4, availability: 'AVAILABLE' },
+        { id: '13', title: '库存口径', revision: 5, availability: 'AVAILABLE' },
+      ],
+    };
+  });
+  const { dialog } = await mount('knowledge', {
+    ...detail,
+    knowledgeWorkflow: { ...guided, route: 'EXISTING', currentStep: 'EXISTING' },
+    resolution: {
+      ...detail.resolution!,
+      canSubmitKnowledge: true,
+      result: {
+        version: 2,
+        impact: 'KNOWLEDGE',
+        summary: '库存口径',
+        checkMethod: '上月截图',
+        reference: null,
+        regression: null,
+        submittedAt: detail.issue.updatedAt,
+        knowledgeBindingId: '12',
+      },
+      verification: {
+        version: 3,
+        decision: 'FAILED',
+        valid: false,
+        testScope: null,
+        expected: null,
+        actual: '跨月退货仍漏扣',
+        dataBasis: '旧口径台账',
+        verifiedAt: detail.issue.updatedAt,
+      },
+    },
+  });
+  expect(await dialog.findByText('跨月退货仍漏扣')).toBeVisible();
+  await select('已发布版本', '库存口径 · r5');
+  expect(await dialog.findByLabelText('原问题的覆盖依据')).toBeVisible();
+  expect(dialog.queryByText('跨月退货仍漏扣')).not.toBeInTheDocument();
+  await select('已发布版本', '库存口径 · r3');
+  expect(await dialog.findByText('退货归属月份有误')).toBeVisible();
+  expect(dialog.getByText('旧口径台账')).toBeVisible();
+  fireEvent.change(dialog.getByLabelText('补齐的知识'), { target: { value: '覆盖退货入账月份' } });
+  const basis = dialog.getByLabelText('新的复验依据');
+  fireEvent.change(basis, { target: { value: '更早的凭证' } });
+  fireEvent.click(dialog.getByRole('button', { name: /提交/ }));
+  expect(await dialog.findByText(/已经用于本版本复验/)).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.change(basis, { target: { value: '新增跨月退回凭证' } });
+  fireEvent.click(dialog.getByRole('button', { name: /提交/ }));
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/8/knowledge-results',
+      'POST',
+      expect.objectContaining({ bindingId: '11', checkMethod: '新增跨月退回凭证' }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
 });
 
 /** 为每次实际表单打开独立缓存和可观察父级回调。 */

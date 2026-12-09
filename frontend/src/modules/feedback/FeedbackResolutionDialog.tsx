@@ -204,8 +204,33 @@ export function FeedbackResolutionDialog({
   const recheck = needsReplay ? (launched ?? resolution?.recheckRequestId ?? undefined) : undefined;
   const closing = kind === 'resolve' || kind === 'explain';
   const outcome = kind === 'resolve' ? 'RESOLVED' : 'CLOSED_OTHER';
+  const confirmedExpected = kind === 'explain' && detail.knowledgeWorkflow?.route === 'EXPECTED';
   const path = `/feedback/issues/${detail.issue.id}`;
   const verified = resolution?.verification;
+  const reviewingExisting =
+    kind === 'knowledge' && !task && detail.knowledgeWorkflow?.currentStep === 'EXISTING';
+  const failedBinding =
+    reviewingExisting && verified?.decision === 'FAILED'
+      ? lastResult?.knowledgeBindingId
+      : undefined;
+  const selectedBinding = Form.useWatch('bindingId', form);
+  const checkingBinding = Boolean(reviewingExisting && selectedBinding && enabled);
+  const retryEvidence = useQuery({
+    queryKey: ['feedback-knowledge-retry', detail.issue.id, version, selectedBinding],
+    queryFn: () =>
+      api<{
+        /** 所选版本上一次失败的实际结果，受限时为空。 */
+        actual: string | null;
+        /** 所选版本上一次失败的复验依据。 */
+        dataBasis: string | null;
+        /** 所选版本已使用且可回看的依据。 */
+        usedEvidence: string[];
+      } | null>(path + '/knowledge-results/' + selectedBinding + '/retry-evidence'),
+    enabled: checkingBinding,
+    retry: false,
+  });
+  const retryBlocked = checkingBinding && (retryEvidence.isFetching || !retryEvidence.isSuccess);
+  const bindingFailure = checkingBinding ? retryEvidence.data : null;
   // 已通过的本轮复验提供结案所需的实际内容，直接进入回告核对。
   const closureFacts =
     kind === 'resolve' &&
@@ -262,7 +287,7 @@ export function FeedbackResolutionDialog({
 
   /** 验证输入和状态，必要时先获取服务端纯预览。 */
   async function submit(values: Values) {
-    if (inFlight.current || stale || !enabled) return;
+    if (inFlight.current || stale || !enabled || (retryBlocked && !uncertain)) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -435,7 +460,9 @@ export function FeedbackResolutionDialog({
           type="primary"
           ref={confirm}
           loading={busy}
-          disabled={stale || !enabled || (needsReplay && !replayFinished && !uncertain)}
+          disabled={
+            stale || !enabled || (!uncertain && (retryBlocked || (needsReplay && !replayFinished)))
+          }
           onClick={() => {
             if (uncertain || preview) void submit(preview?.values ?? {});
             else form.submit();
@@ -583,7 +610,11 @@ export function FeedbackResolutionDialog({
               }
             : sourceVerification
               ? { sourceRecheckMode: 'MANUAL' }
-              : closureFacts
+              : confirmedExpected
+                ? { reason: 'DEFINITION_CONFIRMED' }
+                : failedBinding
+                  ? { bindingId: failedBinding }
+                  : closureFacts
         }
         onFinish={(values) => void submit(values)}
       >
@@ -701,6 +732,12 @@ export function FeedbackResolutionDialog({
               <Select
                 showSearch={{ optionFilterProp: 'label' }}
                 loading={bindings.isPending}
+                onChange={() => {
+                  // 复验依据只用于当前版本，改选版本时重新核对。
+                  if (reviewingExisting) {
+                    form.setFieldValue('checkMethod', undefined);
+                  }
+                }}
                 options={bindings.data?.items
                   .filter((binding) => binding.availability === 'AVAILABLE')
                   .map(({ id, title, revision }) => ({
@@ -710,8 +747,63 @@ export function FeedbackResolutionDialog({
                 notFoundContent={bindings.isError ? '版本读取失败' : '暂无可用发布版本'}
               />
             </Form.Item>
+            {/* 同一发布曾复验失败时，把已有证据与本次新输入放在一起核对。 */}
+            {checkingBinding && retryEvidence.isFetching && (
+              <LoadingStatus>正在核对所选版本的复验记录</LoadingStatus>
+            )}
+            {checkingBinding && retryEvidence.isError && (
+              <Alert
+                type="warning"
+                title="复验记录暂时无法读取"
+                action={
+                  <Button size="small" onClick={() => void retryEvidence.refetch()}>
+                    重新读取
+                  </Button>
+                }
+              />
+            )}
+            {bindingFailure && (
+              <dl className="feedback-publication-facts">
+                <div>
+                  <dt>上次未通过</dt>
+                  <dd>{bindingFailure.actual ?? '复验结论当前不可见'}</dd>
+                </div>
+                {bindingFailure.dataBasis && (
+                  <div>
+                    <dt>上次复验依据</dt>
+                    <dd>{bindingFailure.dataBasis}</dd>
+                  </div>
+                )}
+              </dl>
+            )}
             <TextField name="summary" label="补齐的知识" />
-            <TextField name="checkMethod" label="原问题的覆盖依据" />
+            {bindingFailure ? (
+              <Form.Item
+                name="checkMethod"
+                label="新的复验依据"
+                rules={[
+                  { required: true, whitespace: true, message: '请填写新的复验依据' },
+                  {
+                    validator: async (_, value: string | undefined) => {
+                      // 使用与服务端一致的空白归并，避免将相同依据作为新条件。
+                      const normalized = value?.trim().replace(/\s+/g, ' ');
+                      if (
+                        normalized &&
+                        bindingFailure.usedEvidence.some(
+                          (previous) => previous.trim().replace(/\s+/g, ' ') === normalized,
+                        )
+                      ) {
+                        throw new Error('这份依据已经用于本版本复验，请填写有变化的条件或新证据');
+                      }
+                    },
+                  },
+                ]}
+              >
+                <Input.TextArea rows={3} maxLength={1000} />
+              </Form.Item>
+            ) : (
+              <TextField name="checkMethod" label="原问题的覆盖依据" />
+            )}
           </>
         )}
         {/* 复验是本人实际登记，使用该登录身份的真实来源权限。 */}
@@ -793,7 +885,17 @@ export function FeedbackResolutionDialog({
               >
                 <Select
                   virtual={false}
-                  options={Object.entries(closeReasons).map(([value, label]) => ({ value, label }))}
+                  disabled={confirmedExpected}
+                  options={
+                    confirmedExpected
+                      ? [
+                          {
+                            value: 'DEFINITION_CONFIRMED',
+                            label: closeReasons.DEFINITION_CONFIRMED,
+                          },
+                        ]
+                      : Object.entries(closeReasons).map(([value, label]) => ({ value, label }))
+                  }
                 />
               </Form.Item>
             )}

@@ -214,13 +214,23 @@
 }
 
 .feedback-current-work h3,
-.feedback-triage-summary h3,
 .feedback-task-board h3,
 .feedback-progress-rail h3 {
   margin: 0;
   font-size: 16px;
   line-height: 24px;
   font-weight: 600;
+}
+
+/* 办理摘要将状态、依据和动作收进一块，与下方待办任务分开。 */
+.feedback-current-work {
+  padding: 16px;
+  border: 1px solid var(--do-line);
+  border-radius: 6px;
+}
+
+.feedback-current-work > header {
+  justify-content: space-between;
 }
 
 .feedback-current-work > p {
@@ -254,19 +264,6 @@
 .feedback-governance-entry {
   display: inline-block;
   margin-top: 8px;
-}
-
-/* 核查结论放在当前任务前，只有保存过的结论才占用一个区块。 */
-.feedback-triage-summary {
-  margin-block-end: 20px;
-  padding-block-end: 16px;
-  border-block-end: 1px solid var(--do-line);
-}
-
-.feedback-triage-summary p {
-  max-width: 70ch;
-  margin: 4px 0 0;
-  color: var(--do-muted);
 }
 
 .feedback-stage-heading,
@@ -325,10 +322,6 @@
 
 .feedback-current-task-table th:nth-child(3) {
   width: 18%;
-}
-
-.feedback-current-task-table tbody {
-  background: #f4f7ff;
 }
 
 .feedback-current-task-table tbody th {
@@ -650,10 +643,10 @@
   color: #2459bf;
 }
 
-/* 原问正文和引用分列，记录页按真实发生顺序连接节点。 */
+/* 问答使用正文主栏，引用侧栏留出完整编号和阅读长标题的宽度。 */
 .feedback-evidence-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(220px, 28%, 352px);
+  grid-template-columns: minmax(0, 1fr) clamp(304px, 30%, 384px);
   align-items: start;
   gap: 24px;
 }
@@ -666,30 +659,88 @@
 .feedback-evidence-reference {
   position: sticky;
   inset-block-start: 0;
-  padding-inline-start: 20px;
-  border-inline-start: 1px solid var(--do-line);
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--do-subtle);
   overflow-wrap: anywhere;
 }
 
-.feedback-question-thread {
+/* 引用标题和证据状态同排，保留每个字段自己的阅读宽度。 */
+.feedback-evidence-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 16px;
+}
+
+.feedback-detail-tabs .feedback-evidence-heading h3 {
   margin: 0;
-  border-block-start: 1px solid var(--do-line);
 }
 
-.feedback-question-thread > div {
+.feedback-evidence-heading .record-status-incomplete.ant-tag {
+  background: var(--do-selected);
+  color: var(--do-primary-hover);
+}
+
+/* 问答和依据采用上下排列的字段，正文不受短标签的列宽限制。 */
+.feedback-question-thread,
+.feedback-evidence-facts {
   display: grid;
-  grid-template-columns: 82px minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 0;
-  border-block-end: 1px solid var(--do-line);
+  gap: 16px;
+  margin: 0;
 }
 
-.feedback-question-thread dt {
+.feedback-question-thread {
+  border-block-start: 1px solid var(--do-line);
+  padding-block-start: 16px;
+}
+
+.feedback-question-thread > div,
+.feedback-evidence-facts > div {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.feedback-question-thread > div + div {
+  border-block-start: 1px solid var(--do-line);
+  padding-block-start: 16px;
+}
+
+:is(.feedback-question-thread, .feedback-evidence-facts) dt {
   color: var(--do-muted);
 }
 
-.feedback-question-thread dd {
+:is(.feedback-question-thread, .feedback-evidence-facts) dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.feedback-evidence-question {
+  font-weight: 600;
+}
+
+/* 编号优先整行显示，窄工作区可断词，保留完整可选内容。 */
+.feedback-evidence-id {
+  font:
+    12px/20px ui-monospace,
+    Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1000px) {
+  /* 窄桌面窗口先读问答再读引用，长编号不挤占正文。 */
+  .feedback-evidence-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .feedback-evidence-reference {
+    position: static;
+  }
 }
 
 .feedback-history-top {
@@ -799,10 +850,31 @@
   border-radius: 6px;
 }
 
+/* 将候选身份与原问及当前修订的证据分行对照。 */
+.feedback-candidate-basis {
+  display: block;
+}
+
 .feedback-candidate-search {
   display: grid;
   gap: 6px;
   margin-block-end: 16px;
+}
+
+/* 同一位置切换相关条目与手动检索，标题和入口保持对齐。 */
+.feedback-candidate-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-block-end: 8px;
+}
+
+.feedback-candidate-heading h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .feedback-chapter {
@@ -1442,13 +1514,21 @@
   color: white;
 }
 
+/* 文字按钮始终预留边框空间，悬停和按下时避免撑开同行内容。 */
 :is(.feedback-records, .feedback-detail, .feedback-reference-dialog) .ant-btn-link {
   min-height: 28px;
   height: auto;
-  padding: 3px;
-  border: 0;
-  color: #2f63d5;
+  padding: 2px;
+  border: 1px solid transparent;
+  color: var(--do-primary);
   white-space: normal;
+}
+
+/* 悬停和按下用文字颜色提示，键盘焦点沿用组件的焦点轮廓。 */
+:is(.feedback-records, .feedback-detail, .feedback-reference-dialog)
+  .ant-btn-link:not(:disabled):not(.ant-btn-disabled):is(:hover, :active) {
+  border-color: transparent;
+  color: var(--do-primary-hover);
 }
 
 :is(.feedback-records, .feedback-detail, .feedback-reference-dialog) .ant-btn-link:disabled {
@@ -1456,9 +1536,9 @@
 }
 
 .feedback-queue-filters .ant-btn,
-.feedback-detail-actions .ant-btn-primary,
-.feedback-workspace > footer .ant-btn-primary {
-  height: 40px;
+.feedback-detail-footer .ant-btn,
+.feedback-workspace > footer .ant-btn {
+  height: var(--do-control-height);
   padding-inline: 16px;
 }
 
@@ -1504,7 +1584,7 @@
 }
 
 .feedback-current-task-table tbody tr.is-selected {
-  background: #f4f7ff;
+  background: var(--do-selected);
 }
 
 .feedback-current-task-table tbody small,

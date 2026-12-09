@@ -34,8 +34,12 @@ public record FeedbackKnowledgeWorkflowVO(
         boolean canReview,
         /** 当前范围内的补充核查记录。 */
         List<Check> checks,
+        /** 章节办理人可撤回当前待发布的章节确认。 */
+        boolean canReopenChapter,
         /** 本轮逐章核对及正式发布状态。 */
         List<Chapter> chapters,
+        /** 当前阶段已有移交记录，接手仍未确认。 */
+        boolean handoffPending,
         /** 当前外部移交与接手信息。 */
         Handoff handoff) {
 

@@ -1,4 +1,4 @@
-import { Alert, Button, Descriptions, Empty, Modal, Space, Tabs } from 'antd';
+import { Alert, Button, Descriptions, Empty, Modal, Space, Table, Tabs } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
@@ -35,6 +35,7 @@ const activityLabels: Record<Activity['action'], string> = {
   ASSIGNED: '分派事项',
   STEP_ASSIGNED: '分派环节',
   STEP_COMPLETED: '完成环节',
+  STEP_REOPENED: '撤回章节确认',
   CHECK_ASSIGNED: '安排补充核查',
   CHECK_SUBMITTED: '提交补充核查',
   CHECK_CANCELLED: '取消补充核查',
@@ -68,6 +69,7 @@ const activityNoteLabels: Record<Activity['action'], string> = {
   ASSIGNED: '分派依据',
   STEP_ASSIGNED: '环节分派',
   STEP_COMPLETED: '环节确认',
+  STEP_REOPENED: '待重新核对的章节',
   CHECK_ASSIGNED: '补充核查范围',
   CHECK_SUBMITTED: '核查结论',
   CHECK_CANCELLED: '取消原因',
@@ -328,10 +330,6 @@ function LifecyclePanel({
 }) {
   const lifecycle = detail.lifecycle;
   if (!lifecycle) return null;
-  const actions: { key: LifecycleAction; label: string; visible: boolean }[] = [
-    { key: 'supplement', label: '请求用户补充', visible: lifecycle.supplementTargets.length > 0 },
-    { key: 'unmerge', label: '纠正合并', visible: lifecycle.canUnmerge },
-  ];
   return (
     <>
       {/* 关系只提供原事项入口，原始证据由各详情独立核权。 */}
@@ -393,15 +391,7 @@ function LifecyclePanel({
           </ul>
         </section>
       )}
-      <Space wrap>
-        {actions
-          .filter((action) => action.visible)
-          .map((action) => (
-            <Button key={action.key} onClick={() => onAction(action.key)}>
-              {action.label}
-            </Button>
-          ))}
-      </Space>
+      {lifecycle.canUnmerge && <Button onClick={() => onAction('unmerge')}>纠正合并</Button>}
     </>
   );
 }
@@ -707,6 +697,10 @@ const executionLabels: Record<string, string> = {
 
 /** 自动来源提供实际失败节点、证据身份和执行状态，便于直接分派。 */
 function QueryIncidents({ incidents = [] }: { incidents?: QueryIncident[] }) {
+  if (incidents.length === 0) {
+    // 无可显示的诊断时直接收起该段，问答和引用仍可单独回看。
+    return null;
+  }
   return (
     <section className="feedback-evidence-section" aria-label="问数诊断">
       <h3>问数诊断</h3>
@@ -721,7 +715,8 @@ function QueryIncidents({ incidents = [] }: { incidents?: QueryIncident[] }) {
                 {
                   key: 'request',
                   label: '原问数编号',
-                  children: <span className="feedback-text">{incident.requestId}</span>,
+                  span: 'filled',
+                  children: <span className="feedback-evidence-id">{incident.requestId}</span>,
                 },
                 { key: 'time', label: '发生时间', children: displayTime(incident.failedAt) },
                 { key: 'phase', label: '所在阶段', children: phaseLabels[incident.phase] ?? '—' },
@@ -736,6 +731,48 @@ function QueryIncidents({ incidents = [] }: { incidents?: QueryIncident[] }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+/**
+ * 同一原回答在归因工作区和证据页复用，展示服务端已经核权的原说明及限量数据。
+ */
+function originalAnswer(detail: IssueDetail) {
+  const question = detail.question;
+  if (detail.evidenceRestricted || !question) {
+    // 原问不可见时也隐藏由该记录引用的回答正文。
+    return undefined;
+  }
+  const data = question.answerData;
+  if (!question.answerText && !data) {
+    // 自动线索只回看当时的诊断，点踩记录在原回答不可回看时提示实际状态。
+    return detail.incidents?.length
+      ? (diagnostics[detail.incidents[0].diagnostic] ?? '当次问数未完成')
+      : '原回答当前不可回看';
+  }
+  return (
+    <>
+      {/* 先读原说明，再以同一查询结果中的样本行核对用户所见。 */}
+      {question.answerText && <p className="feedback-text">{question.answerText}</p>}
+      {data && (
+        <>
+          <Table
+            aria-label="当时的数据结果"
+            size="small"
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            rowKey="index"
+            dataSource={data.rows.map((values, index) => ({ index, values }))}
+            columns={data.columns.map((column, index) => ({
+              key: column.name,
+              title: column.label,
+              render: (_, row) => row.values[index] ?? '—',
+            }))}
+          />
+          {data.truncated && <small className="muted">显示原结果的部分数据</small>}
+        </>
+      )}
+    </>
   );
 }
 
@@ -754,34 +791,27 @@ function IssueEvidence({ detail }: { detail: IssueDetail }) {
   return (
     <div className="feedback-evidence-grid">
       <div className="feedback-evidence-main">
-        {/* 先展示原问题和用户反馈，再给出用于核对的执行依据。 */}
+        {/* 问答和当时的补充按阅读顺序展开，长答案和结果表仍留在正文一侧。 */}
         <section className="feedback-evidence-section" aria-label="原问题">
           <h3>问答原文</h3>
           <dl className="feedback-question-thread">
             <div>
               <dt>原问题</dt>
-              <dd className="feedback-text">{question.question ?? '原问题受限'}</dd>
+              <dd className="feedback-text feedback-evidence-question">
+                {question.question ?? '原问题受限'}
+              </dd>
             </div>
-            {detail.incidents?.length ? (
+            {question.supplement && (
               <div>
-                <dt>当时的回答</dt>
-                <dd>{diagnostics[detail.incidents[0].diagnostic] ?? '当次问数未完成'}</dd>
+                <dt>用户补充</dt>
+                <dd className="feedback-text">{question.supplement}</dd>
               </div>
-            ) : null}
+            )}
+            <div>
+              <dt>当时的回答</dt>
+              <dd>{originalAnswer(detail)}</dd>
+            </div>
           </dl>
-          {question.supplement && (
-            <Descriptions
-              size="small"
-              column={1}
-              items={[
-                {
-                  key: 'supplement',
-                  label: '用户补充',
-                  children: <span className="feedback-text">{question.supplement}</span>,
-                },
-              ]}
-            />
-          )}
         </section>
         {automatic ? (
           <QueryIncidents incidents={detail.incidents} />
@@ -803,46 +833,47 @@ function IssueEvidence({ detail }: { detail: IssueDetail }) {
           </section>
         )}
       </div>
-      {(!automatic || question.evidence) && (
-        <aside className="feedback-evidence-reference" aria-label="当次查询依据">
+      {/* 引用、口径、时间与编号分别承接整栏宽度，缺少引用时仍保留已有执行信息。 */}
+      <aside className="feedback-evidence-reference" aria-label="当次查询依据">
+        <header className="feedback-evidence-heading">
           <h3>原回答引用</h3>
-          {question.incomplete && (
-            <Alert showIcon type="info" title="证据不完整" className="form-alert" />
+          {question.incomplete && <Status value="incomplete" label="证据不完整" />}
+        </header>
+        <dl className="feedback-evidence-facts">
+          {question.evidence && (
+            <div>
+              <dt>知识依据</dt>
+              <dd className="feedback-text">
+                {`${question.evidence.title} · r${question.evidence.revision} · 片段 ${question.evidence.fragment + 1}`}
+              </dd>
+            </div>
           )}
-          <Descriptions
-            size="small"
-            column={{ xs: 1, sm: 1, md: 2 }}
-            items={[
-              {
-                key: 'source',
-                label: '知识依据',
-                span: 'filled',
-                children: question.evidence
-                  ? `${question.evidence.title} · r${question.evidence.revision} · 片段 ${question.evidence.fragment + 1}`
-                  : '—',
-              },
-              {
-                key: 'scope',
-                label: '查询口径',
-                span: 'filled',
-                children: <span className="feedback-text">{question.scope ?? '—'}</span>,
-              },
-              {
-                key: 'answer',
-                label: automatic ? '原问数编号' : '原回答编号',
-                children: <span className="feedback-text">{question.answerId}</span>,
-              },
-              { key: 'at', label: '查询时间', children: displayTime(question.executedAt) },
-            ]}
-          />
-          {question.sql && (
-            <details className="feedback-sql">
-              <summary>查看 SQL</summary>
-              <pre>{question.sql}</pre>
-            </details>
+          {question.scope && (
+            <div>
+              <dt>查询口径</dt>
+              <dd className="feedback-text">{question.scope}</dd>
+            </div>
           )}
-        </aside>
-      )}
+          <div>
+            <dt>{automatic ? '原问数编号' : '原回答编号'}</dt>
+            <dd className="feedback-evidence-id">{question.answerId}</dd>
+          </div>
+          {question.executedAt && (
+            <div>
+              <dt>查询时间</dt>
+              <dd>
+                <time dateTime={question.executedAt}>{displayTime(question.executedAt)}</time>
+              </dd>
+            </div>
+          )}
+        </dl>
+        {question.sql && (
+          <details className="feedback-sql">
+            <summary>查看 SQL</summary>
+            <pre>{question.sql}</pre>
+          </details>
+        )}
+      </aside>
     </div>
   );
 }
@@ -860,7 +891,13 @@ export function FeedbackIssuePage() {
   const workspaceRoot = useRef<HTMLElement>(null);
   const [tab, setTab] = useState('work');
   const [taskSelection, setTaskSelection] = useState<{ issueId: string; taskId?: string }>();
-  const taskId = taskSelection?.issueId === id ? (taskSelection?.taskId ?? 'main') : undefined;
+  const entry = location.state as { feedbackFromTodo?: boolean; feedbackTodoTask?: string } | null;
+  const taskId =
+    taskSelection?.issueId === id
+      ? (taskSelection?.taskId ?? 'main')
+      : entry?.feedbackFromTodo
+        ? entry.feedbackTodoTask
+        : undefined;
   const [primarySlot, setPrimarySlot] = useState<HTMLDivElement | null>(null);
   const [lifecycleAction, setLifecycleAction] = useState<{
     kind: LifecycleAction;
@@ -989,17 +1026,18 @@ export function FeedbackIssuePage() {
                   primarySlot={tab === 'work' ? primarySlot : undefined}
                   repairTasks={repairEntries(row, setAction)}
                   taskId={taskId}
-                  openMyTask={
-                    (location.state as { feedbackFromTodo?: boolean } | null)?.feedbackFromTodo ===
-                    true
-                  }
+                  openMyTask={entry?.feedbackFromTodo === true}
                   onSelectTask={(selected) =>
                     setTaskSelection({ issueId: issue.id, taskId: selected })
                   }
-                  addRepair={row.canAssign ? () => setAction({ kind: 'add-task' }) : undefined}
-                  originalResponse={
-                    row.incidents?.length ? diagnostics[row.incidents[0].diagnostic] : undefined
+                  addRepair={
+                    row.canAssign &&
+                    row.direction !== 'UNDETERMINED' &&
+                    issue.status !== 'PENDING_SUPPLEMENT'
+                      ? () => setAction({ kind: 'add-task' })
+                      : undefined
                   }
+                  originalResponse={originalAnswer(row)}
                   viewRecords={() => setTab('history')}
                   viewEvidence={() => setTab('evidence')}
                   requestSupplement={

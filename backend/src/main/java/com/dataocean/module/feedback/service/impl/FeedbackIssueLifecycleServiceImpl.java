@@ -223,8 +223,9 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      * 一条请求结束后重新检查组内等待，保持已有结果并作废旧复验。
      */
     private void recordSupplementCompletion(Issue main, Issue member, String action, String note) {
-        if (TO_VERIFY.equals(main.status()) && !lifecycle.groupWaiting(main.id())) {
-            // 最后一条请求结束后继续处理，避免沿用旧复验结论。
+        if (TO_VERIFY.equals(main.status()) && !lifecycle.groupWaiting(main.id())
+                && workflows.find(main.id()) == null) {
+            // 原有事项回到处理；主线保留已提交的结果，在原复验环节重新核对。
             lifecycle.resumeHandling(main.id());
         }
         long actor = UserContext.getUser();
@@ -264,7 +265,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
                     // 在两端事项锁内核对当前负责人、原问和收件权限。
                     long actor = UserContext.getUser();
                     if (!canAskSupplement(row, actor)) {
-                        // 已转派、结案或缺少当期核查时，结束操作。
+                        // 转派或结案后原办理人不能继续请求补充。
                         throw BizIllegalException.denied();
                     }
                     var current =
@@ -522,8 +523,9 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
             throw BizIllegalException.conflict();
         }
         if (invalidate) {
-            // 仅在复验依据发生变动时撤销任务复验指针。
+            // 在同一事务撤销任务复验，并恢复已经完成的主线复验阶段。
             tasks.invalidate(row.id());
+            workflows.resumeVerification(row.id());
         }
     }
 
@@ -538,10 +540,12 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     }
 
     /**
-     * 已核查的主负责人可在办理阶段联系原提问人。
+     * 负责人可在确认归因前请求原问补充，已有核查后的补充入口继续沿用。
      */
     private boolean canAskSupplement(Issue row, long actor) {
-        return canHandleSupplement(row, actor) && feedback.hasCurrentReview(row.id(), actor);
+        return canHandleSupplement(row, actor)
+                && (IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) == null
+                        || feedback.hasCurrentReview(row.id(), actor));
     }
 
     /**

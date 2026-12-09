@@ -1,7 +1,7 @@
 package com.dataocean.module.feedback.service;
 
 import com.dataocean.module.feedback.entity.dto.ChangeFeedbackTaskDTO;
-import com.dataocean.module.feedback.entity.dto.FeedbackChapterConfirmationDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackChapterRevisionDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackHandoffDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
@@ -56,7 +56,12 @@ public interface FeedbackKnowledgeWorkflowService {
     /**
      * 确认实际修订并更新一项受影响章节的核对状态。
      */
-    MutationVO confirmChapter(String issue, String command, FeedbackChapterConfirmationDTO input);
+    MutationVO confirmChapter(String issue, String command, FeedbackChapterRevisionDTO input);
+
+    /**
+     * 仅撤回本轮尚未发布的一个章节确认，并恢复章节修订阶段。
+     */
+    MutationVO reopenChapter(String issue, String command, FeedbackChapterRevisionDTO input);
 
     /**
      * 登记移交，接手方确认后进入等待实际修复。

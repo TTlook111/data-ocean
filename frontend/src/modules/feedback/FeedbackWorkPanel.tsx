@@ -26,7 +26,7 @@ export const feedbackStepTitles = {
 /** 当前任务标题、状态与提示采用原型的办理语义。 */
 const descriptions: Record<keyof typeof feedbackStepTitles, [string, string, string]> = {
   ASSIGN: ['为这条反馈分派负责人', '待分派', '先确定由谁核查原问题。'],
-  LOCATE: ['核查原问题与依据', '待定位', '核实原问题、原回答与实际引用，再确认要处理的对象。'],
+  LOCATE: ['核查原问题与依据', '待定位', ''],
   WAITING: ['等待原提问人补充', '待补充', '收到所需资料后继续确认归因。'],
   GOVERNANCE: ['修正确认的治理条目', '待修正', '确认新治理依据后，按实际引用核对受影响文档。'],
   DOCUMENT: [
@@ -38,7 +38,7 @@ const descriptions: Record<keyof typeof feedbackStepTitles, [string, string, str
   VERIFY: ['用生效版本重跑原问题', '待复验', '核对当前结果是否覆盖原问题。'],
   CLOSE: ['复验已通过，可以结案', '待结案', '核对回告内容后，向原提问人反馈结果。'],
   EXISTING: ['核对可复用的生效修复', '待关联版本', '关联已经生效并且覆盖原问题的版本。'],
-  HANDOFF: ['记录修复移交', '待接手', '等待接手团队确认。'],
+  HANDOFF: ['记录修复移交', '待移交', '填写接手团队和交接依据。'],
   EXTERNAL_WAIT: ['等待外部修复生效', '等待生效', '实际修复生效后登记结果。'],
   EXTERNAL_VERIFY: ['核对实际修复结果', '待复验', '按原问题和修复证据核实效果。'],
   EXPLAIN: ['核实结论后说明结案', '待结案', '确认可向提问人说明的结论。'],
@@ -73,6 +73,10 @@ export function workState(detail: IssueDetail, workflow?: KnowledgeWorkflow | nu
  */
 export function workStatus(detail: IssueDetail, workflow?: KnowledgeWorkflow | null) {
   const stage = workState(detail, workflow);
+  if (stage === 'HANDOFF' && workflow?.handoffPending) {
+    // 和队列下一步一致，已经记录的移交显示为等待接手。
+    return '等待接手确认';
+  }
   return stage === 'DONE' ||
     detail.issue.status === 'PENDING_SUPPLEMENT' ||
     !statusLabels[detail.issue.status]
@@ -88,6 +92,7 @@ export function FeedbackWorkPanel({
   workflow,
   error,
   updateReview,
+  requestSupplement,
   openAssignment,
   addCheck,
   addRepair,
@@ -101,6 +106,8 @@ export function FeedbackWorkPanel({
   workflow?: KnowledgeWorkflow | null;
   error?: ReactNode;
   updateReview?: () => void;
+  /** 从当前事项的核查上下文请求原提问人补充。 */
+  requestSupplement?: () => void;
   openAssignment?: () => void;
   addCheck?: () => void;
   addRepair?: () => void;
@@ -111,7 +118,10 @@ export function FeedbackWorkPanel({
   children?: ReactNode;
 }) {
   const stage = workState(detail, workflow);
-  const [heading, taskStatus, description] = descriptions[stage];
+  const handoffPending = stage === 'HANDOFF' && workflow?.handoffPending;
+  const [heading, taskStatus, description] = handoffPending
+    ? ['等待接手确认', '等待接手确认', '接手团队确认后，继续跟踪修复生效。']
+    : descriptions[stage];
   const directChapter = stage === 'DOCUMENT' && workflow?.route === 'KNOWLEDGE';
   const currentTitle = blockedTask
     ? blockedTask.id.startsWith('check:')
@@ -121,7 +131,11 @@ export function FeedbackWorkPanel({
       ? '更新已确认的文档章节'
       : heading;
   const review = detail.latestReview?.rootCause ?? detail.latestReview?.note;
-  const reviewNote = detail.latestReview?.note;
+  const workNote = blockedTask
+    ? (blockedTask.dependency ?? '关联修复通过复验后继续。')
+    : directChapter
+      ? '核对当前正文及依据，确认修订后进入发布。'
+      : description;
   const currentHandler = workflow?.steps.find((step) => step.code === stage)?.handlerName;
   const handler = currentHandler ?? detail.issue.assigneeName;
   const evidence = detail.evidenceRestricted ? undefined : detail.question?.evidence;
@@ -140,73 +154,71 @@ export function FeedbackWorkPanel({
   return (
     <div className="feedback-work-grid">
       <div className="feedback-work-main">
-        {review && (
-          <section className="feedback-triage-summary" aria-label="核查结论">
-            <header className="feedback-stage-heading">
-              <h3>{workflow && workflow.route !== 'UNLOCATED' ? '核查结论' : '核查线索'}</h3>
-              {updateReview && (
-                <Button type="link" onClick={updateReview}>
-                  更新核查结论
-                </Button>
-              )}
-            </header>
-            <p className="feedback-text">{review}</p>
-            {!workflow && reviewNote && reviewNote !== review && (
-              <p className="feedback-text">{reviewNote}</p>
-            )}
-          </section>
-        )}
-        {selectedTask ? (
-          <section
-            className="feedback-current-work"
-            aria-label={selectedTask.title}
-            aria-live="polite"
-          >
+        <section
+          className="feedback-current-work"
+          aria-label={selectedTask?.title ?? '当前反馈办理流程'}
+          aria-live="polite"
+        >
+          {/* 办理标题和操作共用一行，引用紧随标题，核查原文从记录与回告查看。 */}
+          {selectedTask && (
             <small className="feedback-selected-task-label">{selectedTask.title}</small>
-            <h3>{selectedTask.status}</h3>
-            {selectedTask.note && <p className="feedback-text">{selectedTask.note}</p>}
-            {selectedTask.body}
-          </section>
-        ) : (
-          <section
-            className="feedback-current-work"
-            aria-label="当前反馈办理流程"
-            aria-live="polite"
-          >
-            <h3>{currentTitle}</h3>
-            {description && (
-              <p>
-                {blockedTask
-                  ? (blockedTask.dependency ?? '关联修复通过复验后继续。')
-                  : directChapter
-                    ? '核对当前正文及依据，确认修订后进入发布。'
-                    : description}
-              </p>
+          )}
+          <header className="feedback-stage-heading">
+            <h3>{selectedTask?.status ?? currentTitle}</h3>
+            {((review && updateReview) || (!selectedTask && requestSupplement)) && (
+              <div className="feedback-task-tools">
+                {review && updateReview && (
+                  <Button type="link" onClick={updateReview}>
+                    更新核查结论
+                  </Button>
+                )}
+                {!selectedTask && requestSupplement && (
+                  <Button type="link" onClick={requestSupplement}>
+                    请求用户补充
+                  </Button>
+                )}
+              </div>
             )}
-            {(evidence || showPending) && (
-              <dl className="feedback-current-reference">
-                {showPending ? (
-                  <>
-                    <dt>待处理</dt>
-                    <dd>
-                      {pending} / {workflow?.chapters?.length} 项
-                    </dd>
-                  </>
-                ) : (
-                  evidence && (
+          </header>
+          {selectedTask ? (
+            <>
+              {selectedTask.note && <p className="feedback-text">{selectedTask.note}</p>}
+              {selectedTask.body}
+            </>
+          ) : (
+            <>
+              {workNote && <p>{workNote}</p>}
+              {(evidence || showPending || (handoffPending && workflow?.handoff)) && (
+                <dl className="feedback-current-reference">
+                  {handoffPending && workflow?.handoff ? (
                     <>
-                      <dt>原回答引用</dt>
+                      {/* 回看已经登记的接手对象，交接记录可从办理入口继续更新。 */}
+                      <dt>接手团队</dt>
+                      <dd>{workflow.handoff.team}</dd>
+                    </>
+                  ) : showPending ? (
+                    <>
+                      <dt>待处理</dt>
                       <dd>
-                        {evidence.title} · r{evidence.revision}
+                        {pending} / {workflow?.chapters?.length} 项
                       </dd>
                     </>
-                  )
-                )}
-              </dl>
-            )}
-            {error}
-          </section>
-        )}
+                  ) : (
+                    evidence && (
+                      <>
+                        <dt>原回答引用</dt>
+                        <dd>
+                          {evidence.title} · r{evidence.revision}
+                        </dd>
+                      </>
+                    )
+                  )}
+                </dl>
+              )}
+              {error}
+            </>
+          )}
+        </section>
         {(handler || tasks.length > 0) && (
           <section className="feedback-task-board" aria-label="处理任务">
             <header className="feedback-stage-heading">
@@ -232,7 +244,7 @@ export function FeedbackWorkPanel({
                 )}
               </div>
             </header>
-            <table className="feedback-current-task-table" aria-label="当前任务">
+            <table className="feedback-current-task-table" aria-label="处理任务">
               <thead>
                 <tr>
                   <th>任务</th>
@@ -252,7 +264,6 @@ export function FeedbackWorkPanel({
                       >
                         {directions[detail.direction as keyof typeof directions] ?? '反馈办理'}
                       </Button>
-                      {!selectedTask && tasks.length > 0 && <small>当前任务</small>}
                     </th>
                     <td>{handler}</td>
                     <td>
@@ -279,7 +290,6 @@ export function FeedbackWorkPanel({
                       >
                         {task.title}
                       </Button>
-                      {selectedTask?.id === task.id && <small>当前任务</small>}
                     </th>
                     <td>{task.owner}</td>
                     <td>

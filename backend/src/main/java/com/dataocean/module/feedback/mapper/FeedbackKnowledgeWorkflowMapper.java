@@ -149,6 +149,17 @@ public interface FeedbackKnowledgeWorkflowMapper {
     int reopenChapter(long issue, int scope, long document, int chapter);
 
     /**
+     * 发布前按确切版本退回一个章节，变更仅作用于当前轮次的一项确认。
+     */
+    @Update("""
+            UPDATE fb_issue_knowledge_chapter
+            SET baseline_revision_id=confirmed_revision_id,confirmed_revision_id=NULL
+            WHERE issue_id=#{issue} AND scope_version=#{scope} AND document_id=#{document} AND chapter_index=#{chapter}
+              AND confirmed_revision_id=#{revision} AND binding_id IS NULL
+            """)
+    int reopenUnpublishedChapter(long issue, int scope, long document, int chapter, long revision);
+
+    /**
      * 一个实际发布绑定覆盖同一文档内已经核对的章节。
      */
     @Update(
@@ -204,6 +215,19 @@ public interface FeedbackKnowledgeWorkflowMapper {
             WHERE issue_id=#{issue} AND scope_version=#{scope}
             """)
     Handoff handoff(long issue, int scope);
+
+    /**
+     * 批量定位当前页已移交、仍未接手的事项，只使用当期归因范围。
+     */
+    @Select("""
+            <script>
+            SELECT h.issue_id FROM fb_issue_external_handoff h
+            JOIN fb_issue_knowledge_workflow w ON w.issue_id=h.issue_id AND w.scope_version=h.scope_version
+            WHERE w.step_code='HANDOFF' AND h.accepted=FALSE AND h.issue_id IN
+            <foreach collection="issues" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </script>
+            """)
+    List<Long> pendingHandoffs(List<Long> issues);
 
     /**
      * 保留当前范围的移交和接手信息，历史操作由反馈活动记录。
@@ -282,6 +306,9 @@ public interface FeedbackKnowledgeWorkflowMapper {
             JOIN fb_issue i ON i.id=w.issue_id
             LEFT JOIN fb_issue_knowledge_assignment a ON a.issue_id=w.issue_id AND a.step_code=w.step_code
             WHERE i.status IN ('IN_PROGRESS','PENDING_VERIFICATION') AND COALESCE(a.handler_id,i.assignee_id)=#{actor}
+            AND NOT EXISTS(SELECT 1 FROM fb_issue_external_handoff h
+                WHERE w.step_code='HANDOFF' AND h.issue_id=w.issue_id AND h.scope_version=w.scope_version
+                  AND h.accepted=FALSE)
             AND NOT EXISTS(SELECT 1 FROM fb_issue_knowledge_check c
                 WHERE c.issue_id=w.issue_id AND c.scope_version=w.scope_version AND c.required_step=w.step_code
                     AND (c.state='OPEN' OR c.remaining_impact IS NOT NULL))
@@ -408,6 +435,16 @@ public interface FeedbackKnowledgeWorkflowMapper {
             UPDATE fb_issue_knowledge_workflow SET step_code=#{step} WHERE issue_id=#{issue}
             """)
     int step(long issue, String step);
+
+    /**
+     * 已通过的主线复验失效后，从待结案回到该归因的复验阶段。
+     */
+    @Update("""
+            UPDATE fb_issue_knowledge_workflow
+            SET step_code=CASE WHEN route IN ('TECHNICAL','SOURCE_DATA') THEN 'EXTERNAL_VERIFY' ELSE 'VERIFY' END
+            WHERE issue_id=#{issue} AND step_code='CLOSE'
+            """)
+    int resumeVerification(long issue);
 
     /**
      * 确认新处理范围后，原结果和复验仍保留在历史表，本轮不再引用。

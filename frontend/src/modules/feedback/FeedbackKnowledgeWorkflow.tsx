@@ -6,6 +6,7 @@ import {
   Form,
   Input,
   Modal,
+  Pagination,
   Radio,
   Select,
   Space,
@@ -71,6 +72,8 @@ export type KnowledgeWorkflow = {
   canWork: boolean;
   canAssign: boolean;
   canReview: boolean;
+  /** 当前章节办理人可以调整待发布的确认。 */
+  canReopenChapter?: boolean;
   /** 授权可见的治理对象与章节定位。 */
   fact?: KnowledgeFact['target'] | null;
   factRevisionId?: string | null;
@@ -95,6 +98,8 @@ export type KnowledgeWorkflow = {
   chapters?: FeedbackChapter[];
   /** 接手方和对应的交接记录。 */
   handoff?: { team: string; reference: string; accepted: boolean } | null;
+  /** 移交已登记，仍在等待接手确认。 */
+  handoffPending?: boolean;
 };
 
 /** 与后端知识主线共用的显示顺序。 */
@@ -150,6 +155,21 @@ type ChapterBasis = {
   }[];
   /** 无法采用的具体治理条目与原因。 */
   blocker: { target: KnowledgeFact['target']; label: string; reason: string } | null;
+};
+
+/** 推荐对象仍沿用同源选择器的稳定身份，并携带可向办理人展示的依据。 */
+type GovernanceCandidate = KnowledgeFact & {
+  basis: 'EXECUTED' | 'CITED' | 'ANSWER_MATCH' | 'SELECTED';
+  matchedText: string | null;
+  previousRevisionId: string | null;
+};
+
+/** 区分原执行和原回答可核对的引用，避免把文字匹配当成执行事实。 */
+const candidateBasisLabels = {
+  EXECUTED: '实际执行使用',
+  CITED: '引用章节说明',
+  ANSWER_MATCH: '原回答关键词匹配',
+  SELECTED: '已确认的修改对象',
 };
 
 /** 页面上的阶段名沿用已评审原型。 */
@@ -214,7 +234,7 @@ export function FeedbackKnowledgeWorkflow({
   primarySlot?: HTMLElement | null;
   /** 关联修复和反馈记录继续走已有详情入口。 */
   addRepair?: () => void;
-  originalResponse?: string;
+  originalResponse?: ReactNode;
   viewRecords?: () => void;
   viewEvidence?: () => void;
   /** 关联任务与补充核查在同一表格内，切换后从固定底栏办理。 */
@@ -242,6 +262,9 @@ export function FeedbackKnowledgeWorkflow({
   const [checkId, setCheckId] = useState<number>();
   const [keyword, setKeyword] = useState('');
   const [factKeyword, setFactKeyword] = useState('');
+  const [searchingFacts, setSearchingFacts] = useState(false);
+  const [candidatePage, setCandidatePage] = useState(1);
+  const [rememberedFact, setRememberedFact] = useState<KnowledgeFact>();
   const [choosingRoute, setChoosingRoute] = useState(true);
   const [person, setPerson] = useState('');
   const [body, setBody] = useState<string>();
@@ -258,7 +281,8 @@ export function FeedbackKnowledgeWorkflow({
   const selectedChapter = Form.useWatch('chapterIndex', form);
   const chapterDocument = editingChapter?.documentId;
   const chapterIndex = editingChapter?.chapterIndex;
-  const search = useDeferredValue(keyword);
+  const search = useDeferredValue(keyword.trim());
+  const factSearch = useDeferredValue(factKeyword.trim());
   const handlerSearch = useDeferredValue(person);
   const { message, modal } = App.useApp();
   const session = useContext(SessionContext);
@@ -274,19 +298,37 @@ export function FeedbackKnowledgeWorkflow({
     base + '/document' + (editingChapter ? '?' + queryString(chapterAddress) : '');
   const sourcePath = '/knowledge/sources/' + detail.issue.sourceId;
   const originRevision = detail.question?.evidence?.revisionId;
+  const choosingTarget = mode === 'review' && (route === 'GOVERNANCE' || route === 'KNOWLEDGE');
+  const candidatePageSize = 10;
+  const choosingFact = mode === 'review' && route === 'GOVERNANCE' && !choosingRoute;
+
+  // 相关候选按事项读出，独立于同源目录检索的关键字和分页。
+  const relatedFacts = useQuery({
+    queryKey: ['feedback-governance-candidates', detail.issue.id, detail.version],
+    queryFn: () => api<GovernanceCandidate[]>(base + '/governance-candidates'),
+    enabled: choosingFact,
+    retry: false,
+  });
 
   // 选择器只查询反馈所在数据源，治理候选具有独立的确认状态。
   const facts = useQuery({
-    queryKey: ['feedback-knowledge-facts', detail.issue.sourceId],
-    queryFn: () => api<Page<FactOption>>(sourcePath + '/facts?pageSize=100'),
-    enabled: mode === 'review' && route === 'GOVERNANCE',
+    queryKey: ['feedback-knowledge-facts', detail.issue.sourceId, factSearch, candidatePage],
+    queryFn: () =>
+      api<Page<FactOption>>(
+        sourcePath +
+          '/facts?' +
+          queryString({ keyword: factSearch, pageNum: candidatePage, pageSize: candidatePageSize }),
+      ),
+    enabled: choosingFact && searchingFacts && Boolean(factSearch),
     retry: false,
   });
   const documents = useQuery({
-    queryKey: ['feedback-knowledge-documents', detail.issue.sourceId, search],
+    queryKey: ['feedback-knowledge-documents', detail.issue.sourceId, search, candidatePage],
     queryFn: () =>
       api<Page<KnowledgeRow>>(
-        sourcePath + '/documents?' + queryString({ keyword: search, pageSize: 30 }),
+        sourcePath +
+          '/documents?' +
+          queryString({ keyword: search, pageNum: candidatePage, pageSize: candidatePageSize }),
       ),
     enabled: mode === 'review' && route === 'KNOWLEDGE',
     retry: false,
@@ -297,7 +339,7 @@ export function FeedbackKnowledgeWorkflow({
       api<KnowledgeRow | null>(
         sourcePath + '/documents/from-revision?' + queryString({ revisionId: originRevision }),
       ),
-    enabled: Boolean(originRevision) && mode === 'review' && route === 'KNOWLEDGE' && !search,
+    enabled: Boolean(originRevision) && choosingTarget && route === 'KNOWLEDGE',
     retry: false,
   });
   const candidate = useQuery({
@@ -360,11 +402,37 @@ export function FeedbackKnowledgeWorkflow({
     enabled: mode === 'assign' || mode === 'check' || mode === 'check-replace',
     retry: false,
   });
-  const candidates = (facts.data?.items ?? []).flatMap(({ fact }) => (fact ? [fact] : []));
+  const recommendations = Array.isArray(relatedFacts.data) ? relatedFacts.data : [];
+  const matchingFacts = factSearch
+    ? (facts.data?.items ?? []).flatMap(({ fact }) => (fact ? [fact] : []))
+    : [];
+  const candidateFacts = searchingFacts ? matchingFacts : recommendations;
+  const selectedCandidate =
+    rememberedFact ?? recommendations.find(({ revisionId }) => revisionId === selectedFact);
+  // 搜索、分页或返回相关条目后保留已选对象，提交时仍使用同一个确切修订。
+  const candidates =
+    selectedCandidate &&
+    !candidateFacts.some(({ revisionId }) => revisionId === selectedCandidate.revisionId)
+      ? [selectedCandidate, ...candidateFacts]
+      : candidateFacts;
+  const fixedFact =
+    workflow?.factRevisionId === selectedFact && workflow?.fact
+      ? { revisionId: workflow.factRevisionId, target: workflow.fact }
+      : undefined;
+  const chosenFact = candidates.find(({ revisionId }) => revisionId === selectedFact) ?? fixedFact;
   const preferred = originDocument.data;
-  const documentOptions = preferred
-    ? [preferred, ...(documents.data?.items ?? []).filter(({ id }) => id !== preferred.id)]
-    : (documents.data?.items ?? []);
+  const documentOptions =
+    preferred && !search && candidatePage === 1
+      ? [preferred, ...(documents.data?.items ?? []).filter(({ id }) => id !== preferred.id)]
+      : (documents.data?.items ?? []);
+  const reviewedDocument = candidate.data?.document;
+  const visibleDocuments =
+    reviewedDocument && !documentOptions.some(({ id }) => id === reviewedDocument.id)
+      ? [reviewedDocument, ...documentOptions]
+      : documentOptions;
+  const currentDocumentRevision = candidate.data?.history?.find(
+    ({ id }) => id === candidate.data?.revisionId,
+  )?.number;
   const chapterOptions = candidate.data?.content.sections.map((section, value) => ({
     value,
     label: section.title,
@@ -444,6 +512,9 @@ export function FeedbackKnowledgeWorkflow({
     setError('');
     setKeyword('');
     setFactKeyword('');
+    setSearchingFacts(false);
+    setCandidatePage(1);
+    setRememberedFact(undefined);
     setPerson('');
     setBody(undefined);
     setManualEdit(false);
@@ -487,32 +558,85 @@ export function FeedbackKnowledgeWorkflow({
    * 对已确认归因的对象变更，先向办理人明确旧阶段的处理后果。
    */
   function submit(values: Fields) {
-    const fact = candidates.find((entry) => entry.revisionId === values.factKey);
+    const fact = chosenFact;
     const changed =
       workflow &&
       workflow.route !== 'UNLOCATED' &&
       mode === 'review' &&
       (values.route !== workflow.route ||
         (values.route === 'GOVERNANCE'
-          ? fact?.target.targetId !== workflow.fact?.targetId
-          : values.documentId !== workflow.documentId ||
-            values.chapterIndex !== workflow.chapterIndex));
+          ? fact?.target.targetId !== workflow.fact?.targetId ||
+            fact?.target.kind !== workflow.fact?.kind
+          : values.route === 'KNOWLEDGE' &&
+            (values.documentId !== workflow.documentId ||
+              values.chapterIndex !== workflow.chapterIndex)));
     if (changed) {
+      // 对照原范围和确认后的新范围，按提交快照列出继续保留的工作。
+      const previous = routes.find(({ value }) => value === workflow.route)?.label;
+      const next = routes.find(({ value }) => value === values.route)?.label;
+      const previousChapter = workflow.chapters?.find(
+        (item) =>
+          item.documentId === workflow.documentId && item.chapterIndex === workflow.chapterIndex,
+      );
+      const previousFact = candidates.find(
+        ({ revisionId }) => revisionId === workflow.factRevisionId,
+      )?.label;
+      const oldObject =
+        workflow.route === 'GOVERNANCE'
+          ? (previousFact ?? (workflow.factRevisionId && `治理确认 #${workflow.factRevisionId}`))
+          : previousChapter && `${previousChapter.title} · ${previousChapter.sectionTitle}`;
+      const nextObject =
+        values.route === 'GOVERNANCE'
+          ? (candidates.find(({ revisionId }) => revisionId === values.factKey)?.label ??
+            (fact?.revisionId && `治理确认 #${fact.revisionId}`))
+          : values.route === 'KNOWLEDGE' &&
+            candidate.data?.document &&
+            `${candidate.data.document.title} · ${chapterOptions?.find(({ value }) => value === values.chapterIndex)?.label ?? ''}`;
+      const retained = [
+        ...workflow.checks
+          .filter((entry) => values.carryCheckIds?.includes(entry.id))
+          .map((entry) => `补充核查 #${entry.id}`),
+        ...repairTasks
+          .filter((entry) => values.carryTaskIds?.includes(Number(entry.id.split(':')[1])))
+          .map((entry) => entry.title),
+      ];
+      const assignments = workflow.steps.slice(Math.max(0, index)).filter((item) => item.delegated);
       modal.confirm({
         title: '确认归因变更',
         content: (
           <>
+            {/* 保留现有弹窗布局，在同一位置核对变更前后的归因和对象。 */}
+            <dl className="feedback-publication-facts">
+              <div>
+                <dt>原归因</dt>
+                <dd>
+                  {previous}
+                  {oldObject && ` · ${oldObject}`}
+                </dd>
+              </div>
+              <div>
+                <dt>新归因</dt>
+                <dd>
+                  {next}
+                  {nextObject && ` · ${nextObject}`}
+                </dd>
+              </div>
+            </dl>
             <p>受影响的环节分派将撤回，原办理记录保留在事项历史。</p>
-            <ul>
-              {workflow.steps
-                .slice(Math.max(0, index))
-                .filter((item) => item.delegated)
-                .map((item) => (
+            {assignments.length > 0 && (
+              <ul aria-label="将撤回的环节分派">
+                {assignments.map((item) => (
                   <li key={item.code}>
                     {stepLabels[item.code]} · {item.handlerName}
                   </li>
                 ))}
-            </ul>
+              </ul>
+            )}
+            {retained.length > 0 && <p>继续保留的关联任务　{retained.join('、')}</p>}
+            {(detail.resolution?.result?.knowledgeBindingId ||
+              workflow.chapters?.some((item) => item.bindingId)) && (
+              <p>已发布内容如需撤回，请通过发布与版本办理。</p>
+            )}
           </>
         ),
         onOk: () => save(values),
@@ -523,6 +647,48 @@ export function FeedbackKnowledgeWorkflow({
   }
 
   /**
+   * 先核对确切章节，再撤回其办理确认。收到回执后读取最新影响清单。
+   */
+  function reopenChapter(item: FeedbackChapter) {
+    // 这次确认窗口独占命令编号。重读失败时只重读，不重复撤回已确认的命令。
+    const commandId = crypto.randomUUID();
+    let applied = false;
+    modal.confirm({
+      title: '撤回章节确认',
+      content: `${item.title} · ${item.sectionTitle} 将回到待核对，其他章节继续保留确认。`,
+      okText: '撤回确认',
+      onOk: async () => {
+        try {
+          if (!applied) {
+            // 重按确认核对同一命令，以收到的回执为准。
+            await mutation(
+              base + '/chapter-reopenings',
+              'POST',
+              {
+                expectedVersion: detail.version,
+                documentId: item.documentId,
+                chapterIndex: item.chapterIndex,
+                revisionId: item.confirmedRevisionId,
+              },
+              'feedback.process',
+              commandId,
+            );
+            applied = true;
+          }
+          await refresh();
+          void message.success('已退回章节核对');
+        } catch (failure) {
+          // 保留确认框的重试入口，业务版本变化时重新打开详情核对。
+          void message.error(
+            failure instanceof Error ? readErrorMessage(failure) : '暂时无法撤回确认',
+          );
+          throw failure;
+        }
+      },
+    });
+  }
+
+  /**
    * 核查、分派和完成环节共用原命令回执及返回刷新。
    */
   async function save(values: Fields) {
@@ -530,7 +696,8 @@ export function FeedbackKnowledgeWorkflow({
     setError('');
     try {
       if (mode === 'review') {
-        const fact = candidates.find((entry) => entry.revisionId === values.factKey);
+        // 使用已经固定的候选，分页和搜索不会改变本次写入的修订。
+        const fact = chosenFact;
         await command.send(
           base + '/reviews',
           {
@@ -765,10 +932,7 @@ export function FeedbackKnowledgeWorkflow({
       )
     ) : step === 'RELEASE' ? (
       affected.length > 0 && (
-        <Button
-          type="primary"
-          onClick={() => (workflow.route === 'GOVERNANCE' ? open('affected') : setPublishing(true))}
-        >
+        <Button type="primary" onClick={() => open('affected')}>
           核对并发布
         </Button>
       )
@@ -827,6 +991,13 @@ export function FeedbackKnowledgeWorkflow({
           修改治理条目
         </Button>
       )
+    ) : step === 'RELEASE' &&
+      workflow?.canReopenChapter &&
+      !workflow.canWork &&
+      affected.length > 0 ? (
+      <Button type="primary" onClick={() => open('affected')}>
+        核对待发布章节
+      </Button>
     ) : (
       stageActions
     );
@@ -868,7 +1039,10 @@ export function FeedbackKnowledgeWorkflow({
                         chapterIndex: undefined,
                       });
                       setFactKeyword('');
+                      setSearchingFacts(false);
                       setKeyword('');
+                      setCandidatePage(1);
+                      setRememberedFact(undefined);
                     }
                     setChoosingRoute(false);
                   }}
@@ -878,30 +1052,115 @@ export function FeedbackKnowledgeWorkflow({
               ))}
             </div>
           )}
-          {!choosingRoute && (route === 'GOVERNANCE' || route === 'KNOWLEDGE') && (
+          {!choosingRoute && route === 'KNOWLEDGE' && (
             <label className="feedback-candidate-search">
               检索同源候选
               <Input
-                value={route === 'GOVERNANCE' ? factKeyword : keyword}
-                onChange={(event) =>
-                  (route === 'GOVERNANCE' ? setFactKeyword : setKeyword)(event.target.value)
-                }
+                value={keyword}
+                maxLength={120}
+                onChange={(event) => {
+                  // 新条件从第一批同源候选开始查找，已选对象仍可核对。
+                  setKeyword(event.target.value);
+                  setCandidatePage(1);
+                }}
               />
             </label>
           )}
-          {route === 'GOVERNANCE' && !choosingRoute && (
-            <Form.Item name="factKey" label="确认本次修改对象" rules={[{ required: true }]}>
-              <Radio.Group className="feedback-candidate-list">
-                {candidates
-                  .filter((item) => item.label.includes(factKeyword.trim()))
-                  .map((item) => (
-                    <Radio key={item.revisionId} value={item.revisionId}>
-                      <strong>{item.label}</strong>
-                      <span className="muted"> · {item.revisionId}</span>
-                    </Radio>
-                  ))}
-              </Radio.Group>
-            </Form.Item>
+          {choosingFact && (
+            <section aria-label="确认本次修改对象">
+              <header className="feedback-candidate-heading">
+                <h4>{searchingFacts ? '同源治理条目' : '相关治理条目'}</h4>
+                <Button type="link" onClick={() => setSearchingFacts(!searchingFacts)}>
+                  {searchingFacts ? '返回相关条目' : '搜索同源条目'}
+                </Button>
+              </header>
+              {searchingFacts && (
+                <label className="feedback-candidate-search">
+                  搜索同源治理条目
+                  <Input
+                    value={factKeyword}
+                    placeholder="输入字段、指标或治理条目名称"
+                    maxLength={120}
+                    onChange={(event) => {
+                      setFactKeyword(event.target.value);
+                      setCandidatePage(1);
+                    }}
+                  />
+                </label>
+              )}
+              <ReadState
+                loading={
+                  searchingFacts ? Boolean(factSearch) && facts.isPending : relatedFacts.isPending
+                }
+                error={searchingFacts ? (factSearch ? facts.error : null) : relatedFacts.error}
+                retry={searchingFacts ? facts.refetch : relatedFacts.refetch}
+              >
+                {/* 同一个表单字段承接相关候选和手动搜索，首次查看仍由办理人选择。 */}
+                <Form.Item
+                  name="factKey"
+                  rules={[{ required: true, message: '请选择本次修改对象' }]}
+                >
+                  <Radio.Group
+                    aria-label="本次修改对象"
+                    className="feedback-candidate-list"
+                    onChange={(event) =>
+                      setRememberedFact(
+                        candidates.find(({ revisionId }) => revisionId === event.target.value),
+                      )
+                    }
+                  >
+                    {candidates.map((item) => {
+                      const recommendation = recommendations.find(
+                        ({ revisionId }) => revisionId === item.revisionId,
+                      );
+                      return (
+                        <Radio key={item.revisionId} value={item.revisionId}>
+                          <strong>{item.label}</strong>
+                          <small className="muted feedback-candidate-basis">
+                            {recommendation
+                              ? candidateBasisLabels[recommendation.basis]
+                              : '同源已确认条目'}
+                            {recommendation?.matchedText &&
+                              recommendation.matchedText !== item.label &&
+                              ` · ${recommendation.matchedText}`}
+                            {recommendation?.previousRevisionId &&
+                              recommendation.previousRevisionId !== item.revisionId &&
+                              ` · 历史修订 #${recommendation.previousRevisionId}`}
+                            {' · 当前确认修订 #'}
+                            {item.revisionId}
+                          </small>
+                        </Radio>
+                      );
+                    })}
+                  </Radio.Group>
+                </Form.Item>
+                {candidateFacts.length === 0 && (!searchingFacts || factSearch) && (
+                  <span className="muted">
+                    {searchingFacts ? '未找到匹配的治理条目' : '暂无可推荐的治理条目'}
+                  </span>
+                )}
+                {searchingFacts && factSearch && (
+                  <Pagination
+                    aria-label="同源候选分页"
+                    size="small"
+                    current={candidatePage}
+                    pageSize={candidatePageSize}
+                    total={facts.data?.total ?? 0}
+                    showSizeChanger={false}
+                    hideOnSinglePage
+                    onChange={setCandidatePage}
+                  />
+                )}
+              </ReadState>
+              {candidateFacts.length === 0 && (
+                <Button
+                  type="link"
+                  onClick={() => form.setFieldsValue({ route: 'UNLOCATED', factKey: undefined })}
+                >
+                  暂未确认对象
+                </Button>
+              )}
+            </section>
           )}
         </>
       )}
@@ -912,18 +1171,67 @@ export function FeedbackKnowledgeWorkflow({
               className="feedback-candidate-list"
               onChange={() => form.setFieldValue('chapterIndex', undefined)}
             >
-              {documentOptions.map(({ id, title }) => (
+              {visibleDocuments.map(({ id, title, headRevisionId }) => (
                 <Radio key={id} value={id}>
                   <strong>{title}</strong>
-                  {id === preferred?.id && <span className="muted"> · 原问引用</span>}
+                  <small className="muted feedback-candidate-basis">
+                    {id === preferred?.id
+                      ? `原问引用 r${detail.question?.evidence?.revision}`
+                      : '同源文档'}
+                    {headRevisionId &&
+                      (id === selectedDocument && currentDocumentRevision != null
+                        ? ` · 当前可修订 r${currentDocumentRevision}`
+                        : ` · 当前可修订 #${headRevisionId}`)}
+                  </small>
                 </Radio>
               ))}
             </Radio.Group>
           </Form.Item>
-          <Form.Item name="chapterIndex" label="修订章节" rules={[{ required: true }]}>
-            <Select loading={candidate.isFetching} options={chapterOptions} />
-          </Form.Item>
+          {selectedDocument && (
+            <ReadState
+              loading={candidate.isPending}
+              error={candidate.error}
+              retry={candidate.refetch}
+            >
+              <Form.Item name="chapterIndex" label="修订章节" rules={[{ required: true }]}>
+                <Select loading={candidate.isFetching} options={chapterOptions} />
+              </Form.Item>
+            </ReadState>
+          )}
         </>
+      )}
+      {/* 无可确认对象时可直接改为待定位，检索错误仍可在原上下文重试。 */}
+      {choosingTarget && route === 'KNOWLEDGE' && !choosingRoute && (
+        <ReadState loading={documents.isPending} error={documents.error} retry={documents.refetch}>
+          {!documentOptions.length && (
+            <Space>
+              <span className="muted">当前没有可确认的候选</span>
+              <Button
+                type="link"
+                onClick={() =>
+                  form.setFieldsValue({
+                    route: 'UNLOCATED',
+                    factKey: undefined,
+                    documentId: undefined,
+                    chapterIndex: undefined,
+                  })
+                }
+              >
+                暂未确认对象
+              </Button>
+            </Space>
+          )}
+          <Pagination
+            aria-label="同源候选分页"
+            size="small"
+            current={candidatePage}
+            pageSize={candidatePageSize}
+            total={documents.data?.total ?? 0}
+            showSizeChanger={false}
+            hideOnSinglePage
+            onChange={setCandidatePage}
+          />
+        </ReadState>
       )}
       {mode === 'review' && showReviewBasis && (
         <>
@@ -1176,21 +1484,28 @@ export function FeedbackKnowledgeWorkflow({
               title: '操作',
               render: (_, item) =>
                 item.confirmedRevisionId ? (
-                  <Link
-                    target="_blank"
-                    rel="noreferrer"
-                    to={
-                      '/knowledge/' +
-                      item.documentId +
-                      '?' +
-                      queryString({
-                        source: detail.issue.sourceId,
-                        revisionId: item.confirmedRevisionId,
-                      })
-                    }
-                  >
-                    查看章节
-                  </Link>
+                  <Space wrap>
+                    <Link
+                      target="_blank"
+                      rel="noreferrer"
+                      to={
+                        '/knowledge/' +
+                        item.documentId +
+                        '?' +
+                        queryString({
+                          source: detail.issue.sourceId,
+                          revisionId: item.confirmedRevisionId,
+                        })
+                      }
+                    >
+                      查看章节
+                    </Link>
+                    {workflow?.canReopenChapter && !item.bindingId && (
+                      <Button type="link" onClick={() => reopenChapter(item)}>
+                        撤回确认
+                      </Button>
+                    )}
+                  </Space>
                 ) : (
                   <Space wrap>
                     <Button
@@ -1344,14 +1659,17 @@ export function FeedbackKnowledgeWorkflow({
           workflow={workflow}
           error={!mode && error ? <Alert type="error" showIcon title={error} /> : null}
           updateReview={canReview ? () => open('review') : undefined}
+          requestSupplement={requestSupplement}
           openAssignment={canAssignStage ? () => open('assign') : undefined}
           addCheck={
-            workflow?.canReview && step !== 'DONE' && step !== 'LOCATE'
+            workflow?.canReview && !['DONE', 'LOCATE', 'EXPLAIN'].includes(step ?? '')
               ? () => open('check')
               : undefined
           }
           addRepair={
-            workflow?.canReview && step !== 'DONE' && step !== 'LOCATE' ? addRepair : undefined
+            workflow?.canReview && !['DONE', 'LOCATE', 'EXPLAIN'].includes(step ?? '')
+              ? addRepair
+              : undefined
           }
           tasks={tasks}
           selectedTask={selectedTask}

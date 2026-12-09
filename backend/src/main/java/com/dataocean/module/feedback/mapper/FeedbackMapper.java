@@ -298,7 +298,10 @@ public interface FeedbackMapper {
             "<script>" + ISSUE_SELECT
                     + "<where>" + ISSUE_FILTERS
                     + """
-                AND i.status='PENDING_VERIFICATION' AND NOT
+                AND (i.status='PENDING_VERIFICATION' OR (i.status='IN_PROGRESS'
+                    AND EXISTS(SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
+                    AND EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id AND t.status='SUBMITTED')))
+                AND i.direction&lt;&gt;'UNDETERMINED' AND NOT
             """
                     + WAITING_SUPPLEMENT
                     + """
@@ -330,7 +333,8 @@ public interface FeedbackMapper {
                     + """
                 <if test="scope == 'OWNED'">
                     AND i.status IN ('IN_PROGRESS','PENDING_VERIFICATION') AND (i.assignee_id=#{actor}
-                        OR (NOT EXISTS(SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
+                        OR (i.direction&lt;&gt;'UNDETERMINED'
+                            AND NOT EXISTS(SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
                             AND EXISTS(SELECT 1 FROM fb_issue_task t WHERE t.issue_id=i.id AND t.assignee_id=#{actor}
                                 AND t.status IN ('IN_PROGRESS','SUBMITTED'))))
                 </if>
@@ -352,7 +356,8 @@ public interface FeedbackMapper {
                                     AND a.issue_version &gt; COALESCE((SELECT MAX(b.issue_version)
                                         FROM fb_issue_activity b WHERE b.issue_id=i.id
                                             AND b.action IN ('ASSIGNED','REOPENED','UNMERGED')),0))))
-                        OR (#{canReview} AND i.status='IN_PROGRESS' AND EXISTS(SELECT 1 FROM fb_issue_task t
+                        OR (#{canReview} AND i.status IN ('IN_PROGRESS','PENDING_VERIFICATION')
+                            AND i.direction&lt;&gt;'UNDETERMINED' AND EXISTS(SELECT 1 FROM fb_issue_task t
                             WHERE t.issue_id=i.id AND t.assignee_id=#{actor} AND t.status='IN_PROGRESS'
                                 AND t.waiting_external=FALSE))
                         <if test="knowledgeTodoIds.size() &gt; 0">
@@ -363,7 +368,9 @@ public interface FeedbackMapper {
                             OR i.id IN
                             <foreach collection="verificationTodoIds" item="id" open="(" separator="," close=")">#{id}</foreach>
                         </if>
-                        OR (#{canClose} AND i.status='IN_PROGRESS' AND NOT EXISTS(SELECT 1 FROM fb_issue_task t
+                        OR (#{canClose} AND i.status='IN_PROGRESS' AND NOT EXISTS(
+                                SELECT 1 FROM fb_issue_knowledge_workflow w WHERE w.issue_id=i.id)
+                                AND NOT EXISTS(SELECT 1 FROM fb_issue_task t
                                 WHERE t.issue_id=i.id AND t.status IN ('IN_PROGRESS','SUBMITTED'))
                                 AND EXISTS(SELECT 1 FROM fb_issue_activity a
                                 WHERE a.issue_id=i.id AND a.actor_id=i.assignee_id AND a.action='REVIEWED'
@@ -476,6 +483,15 @@ public interface FeedbackMapper {
             WHERE e.issue_id=#{id} ORDER BY f.occurred_at DESC,f.id DESC LIMIT 20
             """)
     List<Event> reports(long id);
+
+    /**
+     * 回看首次点踩的实际发生时刻，避免使用延后的入队时间来确定原回答。
+     */
+    @Select("""
+            SELECT MIN(f.occurred_at) FROM fb_issue_evidence e JOIN fb_event f ON f.id=e.feedback_event_id
+            WHERE e.issue_id=#{id} AND f.action='DISLIKE'
+            """)
+    LocalDateTime firstReportAt(long id);
 
     /** 候选按当前有效角色筛选，分页发生在权限过滤之后。 */
     @Select(

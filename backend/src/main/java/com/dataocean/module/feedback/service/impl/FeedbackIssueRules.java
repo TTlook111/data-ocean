@@ -102,10 +102,18 @@ final class FeedbackIssueRules {
     }
 
     /**
+     * 未确认归因或等待必要补充时，保留任务但暂停写入和待办。
+     */
+    static boolean tasksPaused(Issue row) {
+        return row.pendingSupplement() || "UNDETERMINED".equals(row.direction());
+    }
+
+    /**
      * 只有当前任务负责人可以在事项办理期间保存结果修订。
      */
     static boolean canWork(Issue row, Task task, long actor) {
         return (IN_PROGRESS.equals(row.status()) || TO_VERIFY.equals(row.status()))
+                && !tasksPaused(row)
                 && active(task)
                 && actor == task.assigneeId();
     }

@@ -2,14 +2,16 @@ package com.dataocean.module.feedback.controller;
 
 import com.dataocean.common.result.Result;
 import com.dataocean.module.feedback.entity.dto.ChangeFeedbackTaskDTO;
-import com.dataocean.module.feedback.entity.dto.FeedbackChapterConfirmationDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackChapterRevisionDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackHandoffDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackIssueReasonDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
+import com.dataocean.module.feedback.entity.vo.FeedbackGovernanceCandidateVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO;
+import com.dataocean.module.feedback.service.FeedbackGovernanceCandidates;
 import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.security.RequirePermission;
@@ -21,6 +23,8 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+
+import java.util.List;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -48,12 +52,26 @@ public class FeedbackKnowledgeWorkflowController {
     private final FeedbackKnowledgeWorkflowService workflow;
 
     /**
+     * 读取核查原问能说明关联的治理条目。
+     */
+    private final FeedbackGovernanceCandidates governanceCandidates;
+
+    /**
      * 同一事项下回看当前知识办理范围。
      */
     @GetMapping
     @RequirePermission("feedback.view")
     public Result<FeedbackKnowledgeWorkflowVO> detail(@PathVariable String id) {
         return Result.success(workflow.detail(id));
+    }
+
+    /**
+     * 按实际执行与历史引用提供少量可确认对象，原有同源检索独立保留。
+     */
+    @GetMapping("/governance-candidates")
+    @RequirePermission({"feedback.view", "feedback.process", "knowledge.view"})
+    public Result<List<FeedbackGovernanceCandidateVO>> governanceCandidates(@PathVariable String id) {
+        return Result.success(governanceCandidates.list(id));
     }
 
     /**
@@ -172,8 +190,20 @@ public class FeedbackKnowledgeWorkflowController {
     public Result<MutationVO> confirmChapter(
             @PathVariable String id,
             @RequestHeader("Idempotency-Key") String command,
-            @Valid @RequestBody FeedbackChapterConfirmationDTO input) {
+            @Valid @RequestBody FeedbackChapterRevisionDTO input) {
         return Result.success(workflow.confirmChapter(id, command, input));
+    }
+
+    /**
+     * 发布前撤回指定章节的办理确认，保留同一范围的其他确认。
+     */
+    @PostMapping("/chapter-reopenings")
+    @RequirePermission("feedback.process")
+    public Result<MutationVO> reopenChapter(
+            @PathVariable String id,
+            @RequestHeader("Idempotency-Key") String command,
+            @Valid @RequestBody FeedbackChapterRevisionDTO input) {
+        return Result.success(workflow.reopenChapter(id, command, input));
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.dataocean.module.governance.service.impl;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
@@ -10,10 +11,12 @@ import com.dataocean.module.governance.entity.vo.GovernanceFactOptionVO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper;
+import com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper.Ref;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.impl.GovernanceEntries.Context;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,23 +59,61 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      */
     private final GovernanceDiscovery discovery;
 
+    /**
+     * 按同源名称检索确认身份，逐条复核办理人当前可见的治理修订。
+     */
     @Override
-    public PageVO<GovernanceFactOptionVO> list(Source source, String kind, Long object, PageQuery query) {
+    public PageVO<GovernanceFactOptionVO> list(Source source, String kind, Long object, String keyword, PageQuery query) {
         // 类型是业务白名单，搜索条件不得改变实际来源。
         if (kind != null && !KINDS.contains(kind)) {
             throw BizIllegalException.invalid("请选择治理条目类型");
         }
-        var page = query.<GovernanceKnowledgeMapper.Ref>toFixedOrderMpPage();
-        page.setOptimizeCountSql(false);
-        return PageVO.from(reads.confirmed(page, source.id(), kind, object), row -> {
-            var target = new GovernanceTarget(source.id(), row.objectId(), row.kind(), row.targetId());
-            try {
-                return new GovernanceFactOptionVO(target.view(), require(source, target), null);
-            } catch (BizIllegalException rejected) {
-                // 列表保留稳定定位，受限详情不泄露正文或来源。
-                return new GovernanceFactOptionVO(target.view(), null, "当前定义待复核或无法查看");
+        var page = query.<Ref>toFixedOrderMpPage();
+        String search = keyword == null || keyword.isBlank() ? null : keyword.strip();
+        var read = entries.reader(source);
+        if (search == null) {
+            // 通用选择器仍能回看不可用条目的稳定身份与状态。
+            page.setOptimizeCountSql(false);
+            return PageVO.from(reads.confirmed(page, source.id(), kind, object, null), row -> option(source, row, read));
+        }
+        var choices = new ArrayList<GovernanceFactOptionVO>();
+        long offset = (page.getCurrent() - 1) * page.getSize();
+        long total = 0;
+        for (long cursor = 1; ; cursor++) {
+            // 关键词可能命中受限的原始定义。先复核候选权限，再计算对外的分页和总数。
+            var batch = new Page<Ref>(cursor, 100, false);
+            var rows = reads.confirmed(batch, source.id(), kind, object, search).getRecords();
+            for (var row : rows) {
+                // 保持既有可见性规则，命中但不可读取的名称不计入检索结果。
+                var current = option(source, row, read);
+                if (current.getFact() == null) {
+                    continue;
+                }
+                if (total >= offset && choices.size() < page.getSize()) {
+                    // 只保存本页候选，继续统计其他可见匹配。
+                    choices.add(current);
+                }
+                total++;
             }
-        });
+            if (rows.size() < batch.getSize()) {
+                // 最后一个读取批次已经覆盖全部匹配。
+                break;
+            }
+        }
+        return new PageVO<>(choices, total, page.getCurrent(), page.getSize());
+    }
+
+    /**
+     * 回读实际确认，仅在有权限且仍可用时返回候选正文。
+     */
+    private GovernanceFactOptionVO option(Source source, Ref row, Function<GovernanceTarget, Context> read) {
+        var target = new GovernanceTarget(source.id(), row.objectId(), row.kind(), row.targetId());
+        try {
+            return new GovernanceFactOptionVO(target.view(), confirmed(source, target, false, read), null);
+        } catch (BizIllegalException rejected) {
+            // 原有选择器只回传失效身份，检索时不计入匹配结果。
+            return new GovernanceFactOptionVO(target.view(), null, "当前定义待复核或无法查看");
+        }
     }
 
     @Override

@@ -149,7 +149,10 @@ export function FeedbackQueue() {
   /** 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。 */
   function openIssue(row: Issue) {
     navigate('/feedback/' + row.id + location.search, {
-      state: { feedbackFromTodo: scope === 'MINE' },
+      state: {
+        feedbackFromTodo: scope === 'MINE',
+        feedbackTodoTask: scope === 'MINE' ? row.todoTask : undefined,
+      },
     });
   }
 

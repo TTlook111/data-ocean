@@ -106,6 +106,42 @@ public interface FeedbackTaskMapper {
     List<Long> remainingImpactTodos(long actor, List<Long> sources);
 
     /**
+     * @param issueId 当前分页中的反馈事项
+     * @param kind 办理入口类型
+     * @param taskId 所属事项内的任务编号
+     */
+    record TaskTodo(long issueId, String kind, int taskId) {}
+
+    /**
+     * 一次回读当前页本人的关联工作，复验资格仍由业务服务判断。
+     */
+    @Select("""
+            <script>
+            SELECT x.issue_id,x.kind,x.task_id FROM (
+              SELECT t.issue_id,t.task_id,
+                CASE WHEN t.remaining_impact IS NOT NULL THEN 'REPAIR_IMPACT' ELSE 'REPAIR' END AS kind
+              FROM fb_issue_task t JOIN fb_issue i ON i.id=t.issue_id
+              WHERE i.direction&lt;&gt;'UNDETERMINED' AND (
+                  (#{canAssign} AND t.remaining_impact IS NOT NULL AND i.assignee_id=#{actor})
+                  OR (#{canProcess} AND t.assignee_id=#{actor} AND t.status='IN_PROGRESS' AND t.waiting_external=FALSE))
+              <if test="checkSources.size() &gt; 0">
+                UNION ALL
+                SELECT c.issue_id,c.check_id AS task_id,
+                  CASE WHEN c.remaining_impact IS NOT NULL THEN 'CHECK_IMPACT' ELSE 'CHECK' END AS kind
+                FROM fb_issue_knowledge_check c JOIN fb_issue_knowledge_workflow w ON w.issue_id=c.issue_id
+                  AND w.scope_version=c.scope_version JOIN fb_issue i ON i.id=c.issue_id
+                WHERE ((c.state='OPEN' AND c.handler_id=#{actor}) OR
+                  (c.remaining_impact IS NOT NULL AND i.assignee_id=#{actor})) AND i.source_id IN
+                <foreach collection="checkSources" item="source" open="(" close=")" separator=",">#{source}</foreach>
+              </if>
+            ) x WHERE x.issue_id IN
+            <foreach collection="issues" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            ORDER BY x.kind IN ('REPAIR_IMPACT','CHECK_IMPACT') DESC,x.task_id,x.kind
+            </script>
+            """)
+    List<TaskTodo> pageTodos(List<Long> issues, long actor, boolean canProcess, boolean canAssign, List<Long> checkSources);
+
+    /**
      * 从事项台账取得每条任务当期的跟进内容。
      */
     record Progress(

@@ -130,8 +130,9 @@ public class KnowledgeDocumentController {
             @PathVariable String source,
             @RequestParam(required = false) String kind,
             @RequestParam(required = false) String objectId,
+            @RequestParam(required = false) @Size(max = 120) String keyword,
             PageQuery page) {
-        return Result.success(documents.facts(Ids.parse(source), kind, Ids.nullable(objectId), page));
+        return Result.success(documents.facts(Ids.parse(source), kind, Ids.nullable(objectId), keyword, page));
     }
 
     /**

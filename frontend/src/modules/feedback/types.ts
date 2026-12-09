@@ -1,4 +1,5 @@
 import type { KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import type { QueryResult } from '../query/types';
 
 /** 队列的基础事项与当前责任。 */
 export type Issue = {
@@ -14,6 +15,8 @@ export type Issue = {
   summary?: string;
   referenceCount?: number;
   nextAction?: string;
+  /** 个人待办应直接打开的关联任务，主线以 main 标识。 */
+  todoTask?: string | null;
 };
 
 /** 业务自由文本可能受限，操作人与责任关系仍可核对。 */
@@ -23,6 +26,7 @@ export type Activity = {
     | 'ASSIGNED'
     | 'STEP_ASSIGNED'
     | 'STEP_COMPLETED'
+    | 'STEP_REOPENED'
     | 'CHECK_ASSIGNED'
     | 'CHECK_SUBMITTED'
     | 'CHECK_CANCELLED'
@@ -92,6 +96,10 @@ export type IssueDetail = {
     evidence: { title: string; revision: number; fragment: number; revisionId?: string } | null;
     scope: string | null;
     sql: string | null;
+    /** 反馈发生时已经交付且仍可回看的说明。 */
+    answerText?: string | null;
+    /** 原结果的限量预览，沿用问数的数据结构和可见范围。 */
+    answerData?: QueryResult | null;
     incomplete: boolean;
   } | null;
   reports: { id: string; reason: string | null; occurredAt: string }[];

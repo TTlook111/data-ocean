@@ -94,8 +94,9 @@ const directWorkflow: KnowledgeWorkflow = {
   ],
 };
 const confirmedDocument = {
-  document: { id: '24', title: '装配区能耗口径', version: 8 },
+  document: { id: '24', title: '装配区能耗口径', version: 8, headRevisionId: '41' },
   revisionId: '41',
+  history: [{ id: '41', number: 1 }],
   content: {
     title: '装配区能耗口径',
     sections: [{ title: '净能耗', body: originalChapter }],
@@ -218,7 +219,13 @@ it('系统缺陷先登记移交，接手确认后再登记修复结果', async (
     expect.any(String),
   );
 
-  page.show({ ...active, handoff: { team: '查询运维', reference: 'IT-9', accepted: false } });
+  page.show({
+    ...active,
+    handoffPending: true,
+    handoff: { team: '查询运维', reference: 'IT-9', accepted: false },
+  });
+  expect(screen.getByRole('heading', { name: '等待接手确认' })).toBeVisible();
+  expect(screen.getByText('查询运维')).toBeVisible();
   expect(screen.queryByRole('button', { name: '登记修复结果' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '更新交接记录' }));
   expect(screen.getByLabelText('接手团队')).toHaveValue('查询运维');
@@ -233,6 +240,7 @@ it('系统缺陷先登记移交，接手确认后再登记修复结果', async (
     expect.any(String),
   );
   page.show({ ...active, currentStep: 'EXTERNAL_WAIT' });
+  expect(screen.getByRole('heading', { name: '等待外部修复生效' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '登记修复结果' }));
   expect(page.onAction).toHaveBeenLastCalledWith('result');
   page.show({ ...active, route: 'SOURCE_DATA', currentStep: 'EXTERNAL_WAIT' });
@@ -299,18 +307,24 @@ function chapterRead(path: string, saved = false) {
  */
 it('确认治理归因并绑定字段当前确认版本', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
-    expect(path).toBe(sourcePath + '/facts?pageSize=100');
-    return {
-      items: [
-        { fact: null },
-        { fact: { target: fact, revisionId: '74', label: '计量记录值' } },
-        { fact: { target: { ...fact, targetId: '40' }, revisionId: '75', label: '计量单位' } },
-      ],
-    };
+    expect(path).toBe(issuePath + '/governance-candidates');
+    return [
+      {
+        target: fact,
+        revisionId: '74',
+        label: '计量记录值',
+        basis: 'CITED',
+        matchedText: '净能耗',
+        previousRevisionId: '70',
+      },
+    ];
   });
   const page = mount(null);
   fireEvent.click(screen.getByRole('button', { name: '核查并确认归因' }));
   fireEvent.click(screen.getByRole('button', { name: '治理定义缺失或有误' }));
+  expect(
+    await screen.findByText('引用章节说明 · 净能耗 · 历史修订 #70 · 当前确认修订 #74'),
+  ).toBeVisible();
   fireEvent.click(await screen.findByRole('radio', { name: /计量记录值/ }));
   fireEvent.change(await screen.findByLabelText('核查结论与依据'), {
     target: { value: '对账原始计量记录后确认。' },
@@ -386,6 +400,8 @@ it('切换到原问引用的章节，确认撤回环节并选择保留核查', a
     expect(api).toHaveBeenCalledWith(sourcePath + '/documents/from-revision?revisionId=41'),
   );
   fireEvent.click(await screen.findByRole('radio', { name: /装配区能耗口径/ }));
+  // 换文档后等本次修订加载，避免打开上一份文档的章节选项。
+  expect(await screen.findByText('原问引用 r1 · 当前可修订 r1')).toBeVisible();
   await choose('修订章节', '净能耗');
   fireEvent.change(await screen.findByLabelText('核查结论与依据'), {
     target: { value: '原问固定依据显示计量边界位于净能耗一节。' },
@@ -395,6 +411,12 @@ it('切换到原问引用的章节，确认撤回环节并选择保留核查', a
 
   const warningText = await screen.findByText('受影响的环节分派将撤回，原办理记录保留在事项历史。');
   const warning = within(warningText.closest<HTMLElement>('[role="dialog"]')!);
+  await waitFor(() => {
+    // 模态框完成打开动画后核对同一份归因差异与保留任务。
+    expect(warning.getByText('原归因')).toBeVisible();
+    expect(warning.getByText('新归因')).toBeVisible();
+    expect(warning.getByText(/继续保留的关联任务.*#15/)).toBeVisible();
+  });
   expect(warning.getByText('发布生效 · 发布处理员')).toBeInTheDocument();
   expect(warning.queryByText('修正治理 · 治理处理员')).not.toBeInTheDocument();
   expect(mutation).not.toHaveBeenCalled();
@@ -412,6 +434,50 @@ it('切换到原问引用的章节，确认撤回环节并选择保留核查', a
     }),
     'feedback.process',
     expect.any(String),
+  );
+});
+
+/**
+ * 发布前可在受影响章节清单只退回所选确认，保留同文档的其他章节。
+ */
+it('撤回指定的待发布章节确认', async () => {
+  mount({
+    ...workflow,
+    currentStep: 'RELEASE',
+    canReopenChapter: true,
+    chapters: [
+      {
+        documentId: '24',
+        chapterIndex: 0,
+        title: '装配区能耗口径',
+        sectionTitle: '净能耗',
+        baselineRevisionId: '41',
+        confirmedRevisionId: '42',
+        bindingId: null,
+      },
+      {
+        documentId: '24',
+        chapterIndex: 1,
+        title: '装配区能耗口径',
+        sectionTitle: '计量时间',
+        baselineRevisionId: '41',
+        confirmedRevisionId: '42',
+        bindingId: null,
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole('button', { name: '核对并发布' }));
+  const row = screen.getByRole('row', { name: /净能耗/ });
+  fireEvent.click(within(row).getByRole('button', { name: '撤回确认' }));
+  confirm('撤回章节确认', '撤回确认');
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      issuePath + '/chapter-reopenings',
+      'POST',
+      { expectedVersion: 8, documentId: '24', chapterIndex: 0, revisionId: '42' },
+      'feedback.process',
+      expect.any(String),
+    ),
   );
 });
 

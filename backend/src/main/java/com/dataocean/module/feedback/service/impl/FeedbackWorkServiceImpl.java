@@ -17,6 +17,7 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.owne
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.ownsOpenWork;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requiredText;
+import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
@@ -272,11 +273,15 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 List.of("task-assignment", taskId == null ? 0 : taskId, normalized),
                 row -> {
                     // 已确定主负责人后，才能将问题拆成独立任务。
-                    if (row.assigneeId() == null || !assignable(row)) {
+                    if (row.assigneeId() == null || !assignable(row) || tasksPaused(row)) {
                         // 先存在可办理的主事项责任，才能分派其独立任务。
-                        throw BizIllegalException.state("请先确认主事项负责人和当前办理状态");
+                            throw BizIllegalException.state("请先确认反馈负责人、归因及必要补充");
                     }
                     var flow = workflows.find(row.id());
+                    if (flow != null && "EXPECTED".equals(flow.route()) && taskId == null) {
+                        // 预期行为仅办理说明结案，已有必要修复的接续仍按原范围处理。
+                        throw BizIllegalException.state("已核实为预期行为，请继续说明结案");
+                    }
                     if (flow != null
                             && taskId == null
                             && (!Objects.equals(row.assigneeId(), UserContext.getUser())
@@ -342,12 +347,9 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                                 null,
                                 false));
                         if (flow != null && "CLOSE".equals(flow.stepCode())) {
+                            // 新增必要修复后，已通过的主线复验要重新核对覆盖范围。
                             workflows.invalidateMainVerification(row.id());
-                            workflows.step(
-                                    row.id(),
-                                    Set.of("TECHNICAL", SOURCE_DATA).contains(flow.route())
-                                            ? "EXTERNAL_VERIFY"
-                                            : "VERIFY");
+                            workflows.resumeVerification(row.id());
                         }
                     } else {
                         // 已有任务只变更具体负责人及当期办理资格。
@@ -405,8 +407,8 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                         // 普通处理员只能调整本人负责主事项的任务。
                         throw BizIllegalException.denied();
                     }
-                    if (!assignable(row)) {
-                        // 当前主事项必须仍在办理。
+                    if (!assignable(row) || tasksPaused(row)) {
+                        // 事项仍须处于允许处理关联任务的阶段。
                         throw BizIllegalException.state("当前事项不能调整处理任务");
                     }
                     var task = requireTask(tasks.list(row.id(), true), taskId);
@@ -492,9 +494,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                     if (taskId != null) {
                         // 独立任务在自己的记录中标记核查。
                         var task = requireTask(tasks.list(row.id(), true), taskId);
-                        if (task.assigneeId() != actor
-                                || !IN_PROGRESS.equals(row.status())
-                                || !IN_PROGRESS.equals(task.status())) {
+                        if (!canWork(row, task, actor) || !IN_PROGRESS.equals(task.status())) {
                             // 任务尚在办理且负责人保持一致才可核查。
                             throw BizIllegalException.denied();
                         }
@@ -1189,6 +1189,10 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
         guard.shared();
         permissions.require(CLOSE);
         var row = requireIssue(feedback.issue(Ids.parse(id)));
+        if (!verification.canCloseIssue(row, UserContext.getUser())) {
+            // 结案预览和提交使用同一负责人边界。
+            throw BizIllegalException.denied();
+        }
         return notices.preview(row, verification.closureTemplate(row, outcome, reason, false));
     }
 
@@ -1208,6 +1212,10 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                 input.getConfirmedTemplate(),
                 optionalText(input.getConfirmedRecipients()));
         return mutations.change(id, command, CLOSE, input.getExpectedVersion(), normalized, row -> {
+            if (!verification.canCloseIssue(row, UserContext.getUser())) {
+                // 在当前事项锁内拒绝已经转派后的旧负责人提交。
+                throw BizIllegalException.denied();
+            }
             // 在同一锁内复核当期结果和先前核对的对外回告。
             String template = verification.closureTemplate(row, normalized.getOutcome(), normalized.getReason(), true);
             var preview = notices.preview(row, template);

@@ -8,9 +8,9 @@ import jakarta.validation.constraints.PositiveOrZero;
  * @param expectedVersion 办理人看到的事项版本
  * @param documentId 当前选中的受影响文档
  * @param chapterIndex 从零开始的受影响章节
- * @param revisionId 已核对的文档修订
+ * @param revisionId 本次确认或撤回确认所对应的确切修订
  */
-public record FeedbackChapterConfirmationDTO(
+public record FeedbackChapterRevisionDTO(
         @Positive int expectedVersion,
         @NotBlank String documentId,
         @PositiveOrZero int chapterIndex,

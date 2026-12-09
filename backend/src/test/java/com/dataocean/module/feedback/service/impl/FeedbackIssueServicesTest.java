@@ -37,6 +37,7 @@ import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Workflow;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
@@ -44,6 +45,7 @@ import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper;
+import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.FailedKnowledgeAttempt;
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.Verification;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
@@ -59,6 +61,7 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.service.QueryService;
+import com.dataocean.module.query.entity.vo.FeedbackQuestionVO;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -164,6 +167,7 @@ class FeedbackIssueServicesTest {
             queries,
             notices,
             tasks,
+            resolutions,
             verification,
             lifecycleWork,
             workflows,
@@ -607,8 +611,115 @@ class FeedbackIssueServicesTest {
         ((PaginationInnerInterceptor) interceptor).beforeQuery(null, statement, params, RowBounds.DEFAULT, null, sql);
 
         assertThat(sql.getSql())
-                .contains("i.status='PENDING_VERIFICATION'", "i.source_id=")
+                .contains("i.status='PENDING_VERIFICATION'", "i.status='IN_PROGRESS'", "t.status='SUBMITTED'", "i.source_id=")
                 .doesNotContain("LIMIT");
+    }
+
+    /**
+     * 移交未获接手的事项保留在负责人的列表，但主线不再产生个人待办。
+     */
+    @Test
+    void pendingHandoffGoesToOwnedProgressInsteadOfMainTodo() {
+        var row = issue(ACTOR);
+        var flow = new Workflow(3, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null);
+        when(workflows.byIssues(List.of(3L))).thenReturn(List.of(flow));
+        when(workflows.pendingHandoffs(List.of(3L))).thenReturn(List.of(3L));
+        when(feedback.list(any(), eq(null), eq(null), eq("OWNED"), eq(null), eq(null), eq(null),
+                eq(null), eq(ACTOR), eq(false), eq(false), eq(List.of()), eq(List.of()), eq(false)))
+                .thenReturn(new Page<Issue>(1, 10, 1).setRecords(List.of(row)));
+
+        var filters = new FeedbackIssueQuery();
+        filters.setScope("OWNED");
+        assertThat(issueQuery.issues(filters).getItems()).singleElement().satisfies(item -> {
+            assertThat(item.status()).isEqualTo("IN_PROGRESS");
+            assertThat(item.nextAction()).isEqualTo("等待接手确认");
+        });
+
+        // 主线待办在取数阶段按当期移交记录排除，关联任务仍由各自查询产生。
+        var configuration = new MybatisConfiguration();
+        configuration.addMapper(FeedbackKnowledgeWorkflowMapper.class);
+        var statement = configuration.getMappedStatement(FeedbackKnowledgeWorkflowMapper.class.getName() + ".todos");
+        assertThat(statement.getBoundSql(Map.of("actor", ACTOR, "steps", List.of("HANDOFF"), "sources", List.of(1L)))
+                .getSql()).contains("NOT EXISTS(SELECT 1 FROM fb_issue_external_handoff h",
+                "h.scope_version=w.scope_version", "h.accepted=FALSE");
+    }
+
+    /**
+     * 回看历史失败使用实际选中的版本，不依赖事项当前结果，并裁剪受限字段。
+     */
+    @Test
+    void readsFailedEvidenceForSelectedHistoricalBinding() {
+        var row = issue(ACTOR, "KNOWLEDGE");
+        var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
+        when(feedback.issue(3L)).thenReturn(row);
+        when(workflows.find(3L)).thenReturn(new Workflow(3, 2, "EXISTING", "EXISTING", null, null, null, null, null, null, null));
+        when(workflows.handler(3L, "EXISTING")).thenReturn(null);
+        when(permissions.has("feedback.process")).thenReturn(true);
+        when(permissions.has("releases.view")).thenReturn(true);
+        when(permissions.has("feedback.evidence")).thenReturn(true);
+        when(permissions.has("query.view")).thenReturn(true);
+        when(access.findSource(ACTOR, 1L)).thenReturn(Optional.of(scope));
+        when(access.requireSource(ACTOR, 1L)).thenReturn(scope);
+        when(queries.feedbackQuestion(row.requestId(), scope)).thenReturn(new FeedbackQuestionVO());
+        when(resolutions.failedKnowledgeAttempts(3L, 11L)).thenReturn(List.of(
+                new FailedKnowledgeAttempt("退货未扣减", "新一轮旧凭证", "受限内容"),
+                new FailedKnowledgeAttempt("更早的结果", "更早的复验依据", "受限内容")));
+        when(queries.feedbackText(scope, "退货未扣减")).thenReturn("退货未扣减");
+        when(queries.feedbackText(scope, "新一轮旧凭证")).thenReturn("新一轮旧凭证");
+        when(queries.feedbackText(scope, "更早的复验依据")).thenReturn("更早的复验依据");
+
+        var failure = issueQuery.knowledgeRetry("3", "11");
+        assertThat(failure.actual()).isEqualTo("退货未扣减");
+        assertThat(failure.dataBasis()).isEqualTo("新一轮旧凭证");
+        assertThat(failure.usedEvidence()).containsExactly("新一轮旧凭证", "更早的复验依据");
+        assertThat(issueQuery.knowledgeRetry("3", "12")).isNull();
+
+        when(permissions.has("feedback.evidence")).thenReturn(false);
+        assertThatThrownBy(() -> issueQuery.knowledgeRetry("3", "11")).isInstanceOf(BizIllegalException.class);
+        verify(resolutions, times(1)).failedKnowledgeAttempts(3L, 11L);
+    }
+
+    /**
+     * 主线仍在处理中时，负责人的待办也接收已生效的关联修复。
+     */
+    @Test
+    void ownerReceivesRelatedVerificationWhileMainWorkflowIsInProgress() {
+        var row = issue(ACTOR);
+        var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
+        var task = new Task(3L, 2, "TECHNICAL", 8L, null, null, "SUBMITTED", true, 3, null, row.updatedAt(), false);
+        eligibleActor();
+        var enabled = users.selectById(ACTOR);
+        when(users.selectById(8L)).thenReturn(enabled);
+        when(permissions.effective(8L)).thenReturn(Set.of("feedback.view", "feedback.process"));
+        when(permissions.has("feedback.verify")).thenReturn(true);
+        when(permissions.has("query.view")).thenReturn(true);
+        when(access.current(ACTOR)).thenReturn(List.of(scope));
+        when(access.findSource(ACTOR, 1L)).thenReturn(Optional.of(scope));
+        when(queries.feedbackRuleSignature(scope)).thenReturn("当前规则");
+        when(fingerprints.command(eq("feedback.verify.context"), eq("1"), any())).thenReturn(new byte[32]);
+        when(workflows.find(3L)).thenReturn(new Workflow(3, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null));
+        when(tasks.list(3L, false)).thenReturn(List.of(task));
+        when(resolutions.result(3L, 3)).thenReturn(new FeedbackResolutionMapper.ResultRecord(
+                3L, 3, 8L, "DISPLAY", "关联修复已生效", "回看页面", null, null, row.updatedAt(), null, null));
+        when(feedback.verificationCandidates(null, null, null, null, "IN_PROGRESS", null, List.of(1L), false))
+                .thenReturn(List.of(row));
+        when(feedback.list(any(), eq(null), eq(null), eq("MINE"), eq(null), eq(null), eq("IN_PROGRESS"),
+                eq(null), eq(ACTOR), eq(false), eq(false), eq(List.of()), any(), eq(false)))
+                .thenReturn(new Page<Issue>(1, 10, 1).setRecords(List.of(row)));
+
+        var filters = new FeedbackIssueQuery();
+        filters.setScope("MINE");
+        filters.setStatus("IN_PROGRESS");
+        var listed = issueQuery.issues(filters);
+
+        assertThat(listed.getItems()).singleElement().satisfies(item -> {
+            // 列表说明和跳转任务共同指向已生效的独立修复。
+            assertThat(item.nextAction()).isEqualTo("复验关联修复");
+            assertThat(item.todoTask()).isEqualTo("repair:2");
+        });
+
+        verify(feedback).list(any(), eq(null), eq(null), eq("MINE"), eq(null), eq(null), eq("IN_PROGRESS"),
+                eq(null), eq(ACTOR), eq(false), eq(false), eq(List.of()), eq(List.of(3L)), eq(false));
     }
 
     /**
@@ -698,6 +809,63 @@ class FeedbackIssueServicesTest {
         verify(lifecycle).resumeHandling(3L);
         verify(tasks, times(2)).invalidate(3L);
         verifyNoInteractions(access, queries, resolutions, notices);
+    }
+
+    /**
+     * 待结案主线收到新证据后保留处理结果，并恢复原复验路径。
+     */
+    @Test
+    void supplementReturnsGuidedClosureToVerification() {
+        var row = pending(4, true);
+        String id = UUID.randomUUID().toString();
+        when(feedback.lockIssue(3L)).thenReturn(row);
+        when(workflows.find(3L)).thenReturn(new Workflow(3, 2, "TECHNICAL", "CLOSE", null, null, null, null, null, null, null));
+        when(lifecycle.supplement(id))
+                .thenReturn(new Supplement(id, 3, row.requestId(), "原请求", null, row.updatedAt(), null, null, null, null));
+        when(lifecycle.dispose(id, ACTOR, "WITHDRAWN", "根据新证据核对")).thenReturn(1);
+        when(lifecycle.advance(3L, 4, true)).thenReturn(1);
+        eligibleActor();
+
+        lifecycleWork.disposeSupplement(
+                "3", id, UUID.randomUUID().toString(), new DisposeFeedbackSupplementDTO(4, "WITHDRAWN", "根据新证据核对"));
+
+        verify(workflows).resumeVerification(3L);
+        verify(lifecycle, never()).resumeHandling(3L);
+        verify(tasks).invalidate(3L);
+    }
+
+    /**
+     * 有效的关联维修只由反馈负责人复验，主线仍可保留专门复验办理人。
+     */
+    @Test
+    void guidedVerificationKeepsRelatedRepairWithFeedbackOwner() {
+        var row = pending(null);
+        var task = new Task(3L, 2, "TECHNICAL", 8L, null, null, "SUBMITTED", true, 3, null, row.updatedAt(), false);
+        when(workflows.find(3L)).thenReturn(new Workflow(3, 2, "GOVERNANCE", "VERIFY", 1L, "TABLE", 1L, 2L, null, null, null));
+        when(workflows.handler(3L, "VERIFY")).thenReturn(8L);
+
+        assertThat(verification.canVerifyStep(row, task, ACTOR)).isTrue();
+        assertThat(verification.canVerifyStep(row, task, 8L)).isFalse();
+        assertThat(verification.canVerifyStep(row, null, 8L)).isTrue();
+        assertThat(verification.canVerifyStep(row, null, ACTOR)).isFalse();
+        assertThat(verification.canCloseIssue(row, 8L)).isFalse();
+    }
+
+    /**
+     * 等待必要用户补充时，旧协作办理表单不能继续写入。
+     */
+    @Test
+    void waitingForSupplementRejectsRelatedRepairProgress() {
+        var row = pending(null, true);
+        var task = new Task(3L, 2, "TECHNICAL", ACTOR, null, null, "IN_PROGRESS", true, null, null, null, false);
+        when(feedback.lockIssue(3L)).thenReturn(row);
+        when(tasks.list(3L, true)).thenReturn(List.of(task));
+        eligibleActor();
+
+        assertThatThrownBy(() -> work.followUpTechnical("3", 2, UUID.randomUUID().toString(),
+                        new FeedbackProgressDTO(4, false, "已修复", "核对实际结果")))
+                .isInstanceOf(BizIllegalException.class);
+        verify(tasks, never()).appendActivity(any(), eq(2));
     }
 
     /**
@@ -836,6 +1004,13 @@ class FeedbackIssueServicesTest {
 
     /** 固定当前可办理、带确切版本的事项记录。 */
     private Issue issue(long assignee) {
+        return issue(assignee, "TECHNICAL");
+    }
+
+    /**
+     * 按指定归因构造相同来源和负责人的真实事项投影。
+     */
+    private Issue issue(long assignee, String direction) {
         var instant = LocalDateTime.now(ZoneOffset.UTC);
         return new Issue(
                 3L,
@@ -847,7 +1022,7 @@ class FeedbackIssueServicesTest {
                 assignee,
                 "负责人",
                 4,
-                "TECHNICAL",
+                direction,
                 null,
                 null,
                 instant,

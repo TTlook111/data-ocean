@@ -17,7 +17,7 @@ public interface GovernanceKnowledgeService {
     /**
      * 按已确认身份分页并给出实际可选择的状态。
      */
-    PageVO<GovernanceFactOptionVO> list(Source source, String kind, Long object, PageQuery query);
+    PageVO<GovernanceFactOptionVO> list(Source source, String kind, Long object, String keyword, PageQuery query);
 
     /**
      * 依据当前成功目录回读实际确认，失败时不给出可纳入结果。

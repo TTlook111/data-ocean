@@ -28,6 +28,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.AffectedChapter;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Document;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
+import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 
 import java.util.Comparator;
 import java.util.List;
@@ -51,6 +52,11 @@ public class KnowledgeDocuments {
      * 文档正文、引用和版本。
      */
     private final KnowledgeDocumentMapper documents;
+
+    /**
+     * 当前发布事实用于区分待确认章节与已经生效的版本。
+     */
+    private final KnowledgePublicationMapper publications;
 
     /**
      * 当前有效目录及与 C 批共用的源锁。
@@ -96,8 +102,8 @@ public class KnowledgeDocuments {
      * 读取当前可选的已确认事实。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PageVO<GovernanceFactOptionVO> facts(long source, String kind, Long object, PageQuery query) {
-        return governance.list(catalog.source(source, false), kind, object, query);
+    public PageVO<GovernanceFactOptionVO> facts(long source, String kind, Long object, String keyword, PageQuery query) {
+        return governance.list(catalog.source(source, false), kind, object, keyword, query);
     }
 
     /**
@@ -135,6 +141,19 @@ public class KnowledgeDocuments {
         catalog.source(source, false);
         var row = documents.documentFromRevision(source, revision);
         return row == null ? null : row(row, state(row));
+    }
+
+    /**
+     * 通过知识发布的同一来源锁，拒绝把已经切换生效的确切版本当成未发布确认撤回。
+     */
+    @Transactional
+    public void requireUnpublishedRevision(long source, long document, long revision) {
+        catalog.source(source, true);
+        var current = publications.activeForDocument(source, document);
+        if (current != null && current.documentRevisionId() == revision) {
+            // 生效后的处理沿用正式发布回退与复验，保留实际生效事实。
+            throw BizIllegalException.state("该修订已经发布，请从发布与版本处理");
+        }
     }
 
     /**

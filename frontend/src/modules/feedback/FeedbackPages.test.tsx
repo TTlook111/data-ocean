@@ -518,14 +518,34 @@ it('保存尚未定位的线索前可以返回事项重新核查', async () => {
 it('独立核查页检索治理候选并固定选中版本', async () => {
   const target = { objectId: '7', kind: 'COLUMN', targetId: '39' };
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === '/feedback/issues/21') return assigned;
-    if (path.endsWith('/facts?pageSize=100')) {
+    if (path === '/feedback/issues/21') {
+      // 核查工作区展示原点踩关联的文字答复及有限结果。
       return {
-        items: [
-          { fact: { target, revisionId: '74', label: '负库存计量字段' } },
-          { fact: { target: { ...target, targetId: '40' }, revisionId: '75', label: '销售单位' } },
-        ],
+        ...assigned,
+        question: {
+          ...assigned.question,
+          answerText: '原回答将退货计入了入库月份。',
+          answerData: {
+            columns: [{ name: 'qty', label: '库存数量' }],
+            rows: [['36']],
+            truncated: true,
+          },
+        },
       };
+    }
+    if (path.endsWith('/governance-candidates')) {
+      return [
+        {
+          target: { ...target, targetId: '40' },
+          revisionId: '75',
+          label: '销售单位',
+          basis: 'EXECUTED',
+        },
+      ];
+    }
+    if (path.includes('/facts?keyword=')) {
+      // 同源检索可以找到相关列表以外的条目，并提交该条目的实际确认修订。
+      return { items: [{ fact: { target, revisionId: '74', label: '负库存计量字段' } }], total: 1 };
     }
     throw new Error('未预期的候选请求 ' + path);
   });
@@ -533,11 +553,22 @@ it('独立核查页检索治理候选并固定选中版本', async () => {
   mount('/feedback/21');
   fireEvent.click(await screen.findByRole('button', { name: '核查并确认归因' }));
   const workspace = within(screen.getByRole('region', { name: '核查并确认归因' }));
+  expect(workspace.getByText('原回答将退货计入了入库月份。')).toBeVisible();
+  expect(workspace.getByText('36', { selector: 'td' })).toBeVisible();
+  expect(workspace.getByText('显示原结果的部分数据')).toBeVisible();
   fireEvent.click(workspace.getByRole('button', { name: '治理定义缺失或有误' }));
-  expect(await workspace.findByRole('radio', { name: /销售单位/ })).toBeInTheDocument();
-  fireEvent.change(workspace.getByLabelText('检索同源候选'), { target: { value: '负库存' } });
+  expect(await workspace.findByRole('radio', { name: /销售单位/ })).not.toBeChecked();
+  expect(workspace.getByText(/实际执行使用/)).toBeVisible();
+  fireEvent.click(workspace.getByRole('button', { name: '搜索同源条目' }));
+  expect(api).not.toHaveBeenCalledWith(expect.stringContaining('/facts?page'));
+  fireEvent.change(workspace.getByLabelText('搜索同源治理条目'), { target: { value: '负库存' } });
+  fireEvent.click(await workspace.findByRole('radio', { name: /负库存计量字段/ }));
   expect(workspace.queryByRole('radio', { name: /销售单位/ })).not.toBeInTheDocument();
-  fireEvent.click(workspace.getByRole('radio', { name: /负库存计量字段/ }));
+  fireEvent.click(workspace.getByRole('button', { name: '返回相关条目' }));
+  expect(workspace.getByRole('radio', { name: /负库存计量字段/ })).toBeChecked();
+  expect(api).toHaveBeenCalledWith(
+    expect.stringMatching(/facts\?keyword=.+&pageNum=1&pageSize=10/),
+  );
   fireEvent.change(await workspace.findByLabelText('核查结论与依据'), {
     target: { value: '数据源和编号核对一致' },
   });
@@ -973,6 +1004,22 @@ it('显示不完整证据、到期原因及受限的原问题', async () => {
   expect(screen.queryByText('查看 SQL')).not.toBeInTheDocument();
 });
 
+/** 自动事项没有可见诊断时仍能回看原问编号，不显示空诊断段。 */
+it('诊断为空时保留原问证据及查询编号', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...assigned,
+    issue: { ...assigned.issue, origin: 'QUERY_KNOWLEDGE_GAP' },
+    question: { ...pending.question, evidence: null, incomplete: true },
+    incidents: [],
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('tab', { name: '原问题与证据' }));
+  expect(screen.queryByRole('region', { name: '问数诊断' })).not.toBeInTheDocument();
+  const basis = within(screen.getByRole('complementary', { name: '当次查询依据' }));
+  expect(basis.getByText('原问数编号')).toBeVisible();
+  expect(basis.getByText('answer-21')).toBeVisible();
+});
+
 /** 重新核权后撤下正在阅读的原文，保留负责人可执行的核查。 */
 it('证据撤权后清理旧正文并保留处理入口', async () => {
   vi.mocked(api).mockResolvedValue(pending);
@@ -1067,7 +1114,11 @@ it('完成详情中的核查并反映新记录', async () => {
   await waitFor(() =>
     expect(screen.queryByRole('region', { name: '核查并确认归因' })).not.toBeInTheDocument(),
   );
-  expect(screen.getByText('图表显示单位')).toBeVisible();
+  expect(screen.queryByText('图表显示单位')).not.toBeInTheDocument();
+  expect(screen.queryByText('核查线索', { selector: 'summary' })).not.toBeInTheDocument();
+  expect(
+    screen.queryByText('核实原问题、原回答与实际引用，再确认要处理的对象。'),
+  ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
   const history = within(screen.getByRole('tabpanel', { name: '记录与回告' }));
   fireEvent.click(history.getByRole('button', { name: /分派事项/ }));
@@ -1340,6 +1391,9 @@ it('区分治理和技术的任务操作及历史归属', async () => {
   expect(screen.getByRole('link', { name: '发布与版本' })).toBeVisible();
   expect(screen.getByRole('button', { name: '提交治理结果' })).toBeEnabled();
   fireEvent.click(technicalTask.getByRole('button', { name: /技术问题 · 任务 #6/ }));
+  expect(technicalTask.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  expect(governanceTask.getByRole('button')).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByText('当前任务', { exact: true })).not.toBeInTheDocument();
   expect(technicalTask.getByText('技术员')).toBeVisible();
   expect(screen.getByRole('button', { name: '修订处理结果' })).toBeEnabled();
   fireEvent.click(screen.getByText('查看处理记录'));
@@ -1580,7 +1634,13 @@ it.each([
   if (path === 'reopens') fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
   if (lifecycle.mainIssueId)
     expect(screen.getByRole('link', { name: '查看主事项 #22' })).toBeVisible();
-  fireEvent.click(await screen.findByRole('button', { name: label }));
+  const trigger =
+    path === 'supplement-requests'
+      ? within(screen.getByRole('region', { name: '当前反馈办理流程' })).getByRole('button', {
+          name: label,
+        })
+      : await screen.findByRole('button', { name: label });
+  fireEvent.click(trigger);
   const dialog = within(await screen.findByRole('dialog', { name: label }));
   fireEvent.change(dialog.getByLabelText(field), { target: { value: '已核实事项依据' } });
   fireEvent.click(dialog.getByRole('button', { name: label }));

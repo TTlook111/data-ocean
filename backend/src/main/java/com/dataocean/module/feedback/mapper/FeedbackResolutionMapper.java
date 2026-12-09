@@ -2,6 +2,8 @@ package com.dataocean.module.feedback.mapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Select;
@@ -53,18 +55,35 @@ public interface FeedbackResolutionMapper {
     Verification verification(long issue, int version);
 
     /**
-     * 找出同一生效绑定以前已经失败的覆盖及复验依据。
+     * @param actual 这次失败所记录的实际结果
+     * @param dataBasis 复验所用条件或证据
+     * @param checkMethod 提交生效版本时记录的覆盖依据
+     */
+    record FailedKnowledgeAttempt(String actual, String dataBasis, String checkMethod) {}
+
+    /**
+     * 从最新到最早读取同一生效绑定的失败记录，也识别整批发布中的成员版本。
      */
     @Select("""
-            SELECT r.check_method FROM fb_issue_result r
+            SELECT v.actual,v.data_basis,r.check_method FROM fb_issue_result r
             JOIN fb_issue_verification v ON v.issue_id=r.issue_id AND v.result_version=r.version
-            WHERE r.issue_id=#{issue} AND r.knowledge_binding_id=#{binding} AND v.decision='FAILED'
-            UNION
-            SELECT v.data_basis FROM fb_issue_result r
-            JOIN fb_issue_verification v ON v.issue_id=r.issue_id AND v.result_version=r.version
-            WHERE r.issue_id=#{issue} AND r.knowledge_binding_id=#{binding} AND v.decision='FAILED'
+            WHERE r.issue_id=#{issue} AND v.decision='FAILED' AND (r.knowledge_binding_id=#{binding}
+              OR EXISTS(SELECT 1 FROM fb_issue_result_binding b WHERE b.issue_id=r.issue_id
+                    AND b.result_version=r.version AND b.binding_id=#{binding}))
+            ORDER BY v.version DESC
             """)
-    List<String> failedKnowledgeEvidence(long issue, long binding);
+    List<FailedKnowledgeAttempt> failedKnowledgeAttempts(long issue, long binding);
+
+    /**
+     * 写入前复核同一版本的全部旧依据，回看界面使用同一批来源事实。
+     */
+    default List<String> failedKnowledgeEvidence(long issue, long binding) {
+        return failedKnowledgeAttempts(issue, binding).stream()
+                .flatMap(attempt -> Stream.of(attempt.checkMethod(), attempt.dataBasis()))
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+    }
 
     /** 原处理结果在重试或转派后仍能按版本回查。 */
     @Insert(
