@@ -927,6 +927,12 @@ it('依据版本冲突后清空确认，以刷新后的版本重新提交', asyn
             previousRevisionId: '80',
             currentRevisionId: null,
           },
+          {
+            target: { ...fact, kind: 'METRIC', targetId: '56' },
+            label: '当前库存',
+            previousRevisionId: '2124722676037271554',
+            currentRevisionId: '2130509522035224578',
+          },
         ],
       };
     }
@@ -944,14 +950,18 @@ it('依据版本冲突后清空确认，以刷新后的版本重新提交', asyn
     });
   const page = mount(directWorkflow);
   fireEvent.click(screen.getByRole('button', { name: '修订知识章节' }));
-  expect(await screen.findByText('旧映射表 · 80 → 移除')).toBeInTheDocument();
-  expect(screen.getByText('新区域说明 · 新增 → 90')).toBeInTheDocument();
+  const changes = within(await screen.findByRole('list', { name: '治理依据变更' }));
+  expect(changes.getByText('移除引用')).toBeInTheDocument();
+  expect(changes.getByText('新增引用')).toBeInTheDocument();
+  expect(changes.getByText('依据已更新')).toBeInTheDocument();
+  expect(changes.queryByText(/#80|#90|2130509522035224578/)).not.toBeInTheDocument();
+  expect(screen.queryByText('查看修订编号')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('checkbox', { name: '只更新治理依据' }));
   fireEvent.click(screen.getByRole('checkbox', { name: '已核对新的治理依据' }));
   confirm('核对章节依据', '确认更新依据');
 
   expect(await screen.findByText('章节治理依据已变化，请重新核对')).toBeInTheDocument();
-  expect(await screen.findByText('新区域说明 · 新增 → 91')).toBeInTheDocument();
+  expect(await screen.findByText('新增引用')).toBeInTheDocument();
   const checked = screen.getByRole('checkbox', { name: '已核对新的治理依据' });
   expect(checked).not.toBeChecked();
   expect(screen.getByRole('button', { name: '确认更新依据' })).toBeDisabled();

@@ -444,7 +444,8 @@ export function FeedbackKnowledgeWorkflow({
   const readyBasis =
     basis.isSuccess && !basis.isFetching && Boolean(basis.data.fingerprint) && !basis.data.blocker;
   const sameDocument = basis.data?.documentRevisionId === chapter.data?.revisionId;
-  const changedBasis = Boolean(basis.data?.changes.length);
+  const basisChanges = basis.data?.changes ?? [];
+  const changedBasis = basisChanges.length > 0;
   const checked = Boolean(checkedFingerprint && checkedFingerprint === basis.data?.fingerprint);
   const canSaveChapter =
     savedDraft ||
@@ -1780,15 +1781,22 @@ export function FeedbackKnowledgeWorkflow({
                   {/* 依据更新与正文改写共享对照，仅展示该动作需要的编辑入口。 */}
                   {basisNotice()}
                   {readyBasis && sameDocument && (
-                    <section className="feedback-chapter-basis" aria-label="采用口径">
-                      <h3>采用口径</h3>
+                    <section className="feedback-chapter-basis" aria-label="治理依据">
+                      <h3>治理依据</h3>
                       {changedBasis ? (
-                        <ul aria-label="治理依据变更">
-                          {basis.data?.changes.map(
+                        <ul className="feedback-basis-changes" aria-label="治理依据变更">
+                          {/* 修订编号用于判断引用变化，页面只呈现条目和变化状态。 */}
+                          {basisChanges.map(
                             ({ target, label, previousRevisionId, currentRevisionId }) => (
                               <li key={[target.objectId, target.kind, target.targetId].join(':')}>
-                                {label} · {previousRevisionId ?? '新增'} →{' '}
-                                {currentRevisionId ?? '移除'}
+                                <strong>{label}</strong>
+                                <span>
+                                  {!currentRevisionId
+                                    ? '移除引用'
+                                    : previousRevisionId
+                                      ? '依据已更新'
+                                      : '新增引用'}
+                                </span>
                               </li>
                             ),
                           )}

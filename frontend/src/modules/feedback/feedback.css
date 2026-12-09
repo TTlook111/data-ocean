@@ -992,9 +992,24 @@
   overflow-wrap: anywhere;
 }
 
-.feedback-chapter-basis ul {
-  margin: 6px 0;
-  padding-inline-start: 18px;
+/* 条目和变化分列，窄弹窗可按整组换行。 */
+.feedback-basis-changes {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.feedback-basis-changes > li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 5px 0;
+  border-block-end: 1px solid var(--do-line);
+}
+
+.feedback-basis-changes > li > span {
+  color: var(--do-muted);
 }
 
 .feedback-chapter-basis p {
