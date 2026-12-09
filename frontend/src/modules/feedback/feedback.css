@@ -1076,7 +1076,7 @@
   margin-inline-end: auto;
 }
 
-/* 发布范围按实际文档展开，准备状态与对应入口紧邻。 */
+/* 办理摘要沿用静态标签与对应值的对齐方式。 */
 .feedback-publication-facts {
   display: grid;
   gap: 12px;
@@ -1107,9 +1107,84 @@
   font-size: 12px;
 }
 
-.feedback-publication-check {
+/* 发布范围中每篇文档单独对齐状态和章节检查入口。 */
+.feedback-publication-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 2px 0 14px;
+  font-size: var(--do-font-meta);
+}
+
+.feedback-publication-context > span:first-child {
+  color: var(--do-muted);
+}
+
+.feedback-publication-scope {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--do-line);
+  border-radius: 6px;
+  list-style: none;
+}
+
+.feedback-publication-scope > li {
   display: grid;
-  gap: 12px;
+  gap: 6px;
+  padding: 14px 16px;
+}
+
+.feedback-publication-scope > li + li {
+  border-block-start: 1px solid var(--do-line);
+}
+
+.feedback-publication-document,
+.feedback-publication-chapters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
+.feedback-publication-document > .ant-tag {
+  margin-inline-end: 0;
+}
+
+.feedback-publication-chapters {
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+}
+
+.feedback-publication-error {
+  margin-block-start: 12px;
+}
+
+/* 确认项与按钮组成同一操作带，窄窗口按组换行。 */
+.feedback-publication-dialog.app-dialog .ant-modal-footer {
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--do-line);
+}
+
+.feedback-publication-footer,
+.feedback-publication-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.feedback-publication-footer {
+  gap: 10px 16px;
+}
+
+.feedback-publication-actions {
+  margin-inline-start: auto;
+}
+
+.feedback-publication-dialog.app-dialog .ant-modal-footer .ant-btn {
+  height: 36px;
 }
 
 @media (max-width: 780px) {

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
-import { ReadState, readErrorMessage } from '../../shared/Records';
+import { ReadState, Status, readErrorMessage } from '../../shared/Records';
 import type { Page } from '../iam/types';
 import type { PublicationBatch } from '../knowledge/KnowledgeBatchActions';
 import { releaseStates, type KnowledgeDocument, type ReleaseTask } from '../knowledge/types';
@@ -167,62 +167,76 @@ export function FeedbackPublication({
       centered
       rootClassName="feedback-dialog-root"
       width={640}
-      className="feedback-reference-dialog"
+      className="feedback-reference-dialog feedback-publication-dialog"
       title="核对发布范围"
       onCancel={close}
       onOk={() => void publish()}
       okText={allPublished ? '关联生效版本' : '确认发布'}
       okButtonProps={{ disabled: !ready || !checked }}
       confirmLoading={busy}
+      footer={(_, { CancelBtn, OkBtn }) => (
+        <div className="feedback-publication-footer">
+          {/* 正文滚动时，核对项仍与发布入口一起留在底栏。 */}
+          {preparation.isSuccess && (
+            <Checkbox checked={checked} onChange={(event) => setChecked(event.target.checked)}>
+              已核对受影响内容和原问题的覆盖范围
+            </Checkbox>
+          )}
+          <div className="feedback-publication-actions">
+            <CancelBtn />
+            <OkBtn />
+          </div>
+        </div>
+      )}
     >
       <ReadState
         loading={preparation.isPending}
         error={preparation.error}
         retry={preparation.refetch}
       >
-        {/* 与原型的发布核对顺序一致，每份文档展开其待发布章节与准备状态。 */}
-        <dl className="feedback-publication-facts">
+        {/* 反馈标识只显示一次，每份文档都有自己的章节、状态和检查入口。 */}
+        <div className="feedback-publication-context">
+          <span>关联反馈</span>
+          <span>事项 #{detail.issue.id}</span>
+        </div>
+        <ul className="feedback-publication-scope" aria-label="发布文档">
           {rows.map((row) => (
-            <div key={row.documentId}>
-              <dt>文档修订</dt>
-              <dd title={row.revisionId ? '确认修订 ' + row.revisionId : undefined}>
-                <span>{row.title}</span>
-                {' · '}
+            <li key={row.documentId}>
+              <div className="feedback-publication-document">
+                <strong title={row.revisionId ? '确认修订 ' + row.revisionId : undefined}>
+                  {row.title}
+                </strong>
+                <Status
+                  value={row.task?.status ?? 'PREPARED'}
+                  label={row.task ? releaseStates[row.task.status] : '待准备'}
+                />
+              </div>
+              <div className="feedback-publication-chapters">
                 <span>
                   {pending
                     .filter((item) => item.documentId === row.documentId)
                     .map((item) => item.sectionTitle)
                     .join('、')}
                 </span>
-                <small>
-                  {row.task ? releaseStates[row.task.status] : '待准备'}
-                  <Link
-                    target="_blank"
-                    rel="noreferrer"
-                    to={
-                      row.task
-                        ? '/releases/' + row.task.id + '?source=' + source
-                        : '/releases?' +
-                          queryString({ source, prepare: 1, prepareDocument: row.documentId })
-                    }
-                  >
-                    {row.task ? '核对构建与验证' : '准备发布'}
-                  </Link>
-                </small>
-              </dd>
-            </div>
+                <Link
+                  target="_blank"
+                  rel="noreferrer"
+                  to={
+                    row.task
+                      ? '/releases/' + row.task.id + '?source=' + source
+                      : '/releases?' +
+                        queryString({ source, prepare: 1, prepareDocument: row.documentId })
+                  }
+                >
+                  {row.task ? '核对构建与验证' : '准备发布'}
+                </Link>
+              </div>
+            </li>
           ))}
-          <div>
-            <dt>关联反馈</dt>
-            <dd>事项 #{detail.issue.id}</dd>
-          </div>
-        </dl>
-        <div className="feedback-publication-check">
-          {error && <Alert type="error" showIcon title={error} />}
-          <Checkbox checked={checked} onChange={(event) => setChecked(event.target.checked)}>
-            已核对受影响内容和原问题的覆盖范围
-          </Checkbox>
-        </div>
+        </ul>
+        {error && (
+          <Alert className="feedback-publication-error" type="error" showIcon title={error} />
+        )}
       </ReadState>
     </Modal>
   );

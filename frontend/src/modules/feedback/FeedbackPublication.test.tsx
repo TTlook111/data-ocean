@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -119,6 +119,14 @@ it('两篇待发布文档使用一次正式批次，随后关联反馈', async (
   const { close, refresh } = mount(chapters);
   expect(await screen.findByText('能耗口径')).toBeInTheDocument();
   expect(screen.getByText('月末核对')).toBeInTheDocument();
+  const documents = within(screen.getByRole('list', { name: '发布文档' })).getAllByRole('listitem');
+  expect(within(documents[0]).getByText('净额')).toBeInTheDocument();
+  expect(within(documents[0]).getByRole('link', { name: '核对构建与验证' })).toHaveAttribute(
+    'href',
+    '/releases/task-30?source=2',
+  );
+  expect(within(documents[1]).getByText('核对依据')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
   fireEvent.click(screen.getByRole('checkbox', { name: '已核对受影响内容和原问题的覆盖范围' }));
   fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
 
