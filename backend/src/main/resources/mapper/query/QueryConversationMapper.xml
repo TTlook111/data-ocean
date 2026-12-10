@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.query.mapper.QueryConversationMapper">
+    <!-- 事务内锁定对话，串行接受同源轮次。 -->
+    <select
+        id="lock"
+        resultType="com.dataocean.module.query.entity.po.QueryConversationPO"
+        parameterType="java.lang.String">
+        SELECT * FROM qry_conversation WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <!-- 查询同一对话的最新可定位轮次，不返回答案数据或 SQL。 -->
+    <select
+        id="turns"
+        resultType="com.dataocean.module.query.mapper.QueryRequestMapper$History"
+        parameterType="java.lang.String">
+        SELECT id,question,state,created_at FROM qry_request
+        WHERE conversation_id=#{conversation}
+        ORDER BY created_at DESC,id DESC LIMIT 40
+    </select>
+</mapper>

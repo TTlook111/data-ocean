@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CatalogConstraintMapper">
+    <!-- 按来源次序记录字段成员及原外键目标路径。 -->
+    <insert id="addMember">
+        INSERT INTO ds_constraint_member (constraint_id,column_revision_id,ordinal,target_column_ref)
+        VALUES (#{constraint},#{column},#{ordinal},#{target})
+    </insert>
+</mapper>

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from dataocean_ai.adapters import model_receipts
 from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError, structured_issues
-from dataocean_ai.query import api
+from dataocean_ai.query import api, contracts, explanation, planning, retrieval, understanding
 from dataocean_ai.query.journal import stable
 
 
@@ -82,8 +82,8 @@ def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
         ],
         "ambiguous": False,
     }
-    generate = AsyncMock(return_value=(api.Intent.model_validate(result), None))
-    monkeypatch.setattr(api, "generate", generate)
+    generate = AsyncMock(return_value=(contracts.Intent.model_validate(result), None))
+    monkeypatch.setattr(understanding, "generate", generate)
     context = {
         "question": "按线路呢？不统计已支付订单",
         "memory": {"recent": [{"question": "妥投量是多少？"}]},
@@ -97,7 +97,7 @@ def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
     config, prompt, data, schema = generate.await_args.args
     assert config.revision_id == "31"
     assert json.loads(data) == {**context, "clauses": ["按线路呢", "不统计已支付订单"]}
-    assert schema is api.Intent
+    assert schema is contracts.Intent
     assert "保留否定语义" in prompt
     assert "排除用 EXCLUDE" in prompt
     assert http.post("/internal/v1/query/intent", json={**job, "evidence": []}).status_code == 422
@@ -109,33 +109,35 @@ def test_intent_restores_a_uniquely_grounded_short_phrase():
     短引文恢复完整原句，重复引文保留歧义而不猜实际句子。
     """
     original = "查订单金额，不要华东区，华南照常统计"
-    condition = api.RequestedTerm(phrase="不要华东区", value="华东区", mode="EXCLUDE")
-    intent = api.Intent(retrievalQuery="排除华东区", conditions=[condition], ambiguous=False)
+    condition = contracts.RequestedTerm(phrase="不要华东区", value="华东区", mode="EXCLUDE")
+    intent = contracts.Intent(retrievalQuery="排除华东区", conditions=[condition], ambiguous=False)
 
-    restored = api.restore_question_clauses(intent, [original])
+    restored = understanding.restore_question_clauses(intent, [original])
     assert restored.conditions[0].phrase == original
     assert restored.conditions[0].mode == "EXCLUDE"
-    uncertain = api.restore_question_clauses(intent, [original, "不要华东区，另外看库存"])
+    uncertain = understanding.restore_question_clauses(intent, [original, "不要华东区，另外看库存"])
     assert uncertain.ambiguous is True
 
 
 def test_intent_discards_only_an_unspoken_dimension():
     """保留明确的区域取值及原句，去掉模型补出的维度名。"""
     clause = "2026-11-20 装配区的净能耗是多少"
-    term = api.RequestedTerm(phrase="装配区", value="装配区", field="区域", mode="INCLUDE")
-    intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    term = contracts.RequestedTerm(phrase="装配区", value="装配区", field="区域", mode="INCLUDE")
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
 
-    restored = api.restore_question_clauses(intent, [clause])
+    restored = understanding.restore_question_clauses(intent, [clause])
     assert restored.ambiguous is False
     assert restored.conditions == [term.model_copy(update={"phrase": clause, "field": None})]
 
     explicit = "区域是装配区"
-    assert api.restore_question_clauses(intent, [explicit]).conditions == [
+    assert understanding.restore_question_clauses(intent, [explicit]).conditions == [
         term.model_copy(update={"phrase": explicit})
     ]
-    assert api.restore_question_clauses(intent, ["冷却区的净能耗是多少"]).ambiguous is True
+    assert (
+        understanding.restore_question_clauses(intent, ["冷却区的净能耗是多少"]).ambiguous is True
+    )
     ambiguous = intent.model_copy(update={"ambiguous": True})
-    assert api.restore_question_clauses(ambiguous, [clause]).ambiguous is True
+    assert understanding.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
 def test_intent_keeps_natural_month_out_of_business_filters():
@@ -143,23 +145,25 @@ def test_intent_keeps_natural_month_out_of_business_filters():
     规范年月不阻断分组规划，同时保留明确的业务范围和歧义。
     """
     question = "2026 年 11 月，各设备组的停机时长从高到低列出，仅统计生产线甲"
-    repeated_month = api.RequestedTerm(phrase="2026 年 11 月", value="2026-11", mode="INCLUDE")
-    business = api.RequestedTerm(phrase="仅统计生产线甲", value="生产线甲", mode="INCLUDE")
-    intent = api.Intent(
+    repeated_month = contracts.RequestedTerm(
+        phrase="2026 年 11 月", value="2026-11", mode="INCLUDE"
+    )
+    business = contracts.RequestedTerm(phrase="仅统计生产线甲", value="生产线甲", mode="INCLUDE")
+    intent = contracts.Intent(
         retrievalQuery=question, conditions=[repeated_month, business], ambiguous=False
     )
 
-    restored = api.restore_question_clauses(intent, [question])
+    restored = understanding.restore_question_clauses(intent, [question])
     assert restored.ambiguous is False
     assert restored.conditions == [business.model_copy(update={"phrase": question})]
     literal = repeated_month.model_copy(update={"phrase": question, "value": "2026 年 11 月"})
     assert (
-        api.restore_question_clauses(
+        understanding.restore_question_clauses(
             intent.model_copy(update={"conditions": [literal, business]}), [question]
         ).conditions
         == restored.conditions
     )
-    assert api.restore_question_clauses(
+    assert understanding.restore_question_clauses(
         intent.model_copy(update={"ambiguous": True}), [question]
     ).ambiguous
 
@@ -168,12 +172,12 @@ def test_plan_preserves_legacy_receipt_when_grouping_is_absent():
     """
     历史计划序列化保持原样，新计划输出明确的分组与名次上限。
     """
-    original = api.Plan(decision="READY")
+    original = contracts.Plan(decision="READY")
     assert "grouping" not in original.model_dump()
-    grouped = api.Plan(
+    grouped = contracts.Plan(
         decision="READY",
-        grouping=api.Grouping(
-            field=api.Column(table="runs", column="station"), order="DESC", limit=5
+        grouping=contracts.Grouping(
+            field=contracts.Column(table="runs", column="station"), order="DESC", limit=5
         ),
     )
     assert grouped.model_dump()["grouping"] == {
@@ -189,11 +193,11 @@ def test_intent_does_not_drop_other_types_of_month_conditions(change):
     排除、指定业务列和与原话冲突的年月继续接受原先的范围核对。
     """
     clause = "2026 年 11 月"
-    term = api.RequestedTerm(phrase=clause, value="2026-11", mode="INCLUDE").model_copy(
+    term = contracts.RequestedTerm(phrase=clause, value="2026-11", mode="INCLUDE").model_copy(
         update=change
     )
-    intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
-    assert api.restore_question_clauses(intent, [clause]).ambiguous is True
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    assert understanding.restore_question_clauses(intent, [clause]).ambiguous is True
 
 
 @pytest.mark.parametrize("value", ["库存不足", "原料不足"])
@@ -201,9 +205,9 @@ def test_intent_preserves_scope_in_different_domains(value):
     """恢复原话时，同一类业务状态不会因为行业名称翻转方向。"""
     for phrase, mode in ((f"列出{value}的记录", "INCLUDE"), (f"排除{value}的记录", "EXCLUDE")):
         # 方向和完整状态在模型回包中已有明确原话证据。
-        term = api.RequestedTerm(phrase=value, value=value, mode=mode)
-        intent = api.Intent(retrievalQuery=phrase, conditions=[term], ambiguous=False)
-        assert api.restore_question_clauses(intent, [phrase]).conditions == [
+        term = contracts.RequestedTerm(phrase=value, value=value, mode=mode)
+        intent = contracts.Intent(retrievalQuery=phrase, conditions=[term], ambiguous=False)
+        assert understanding.restore_question_clauses(intent, [phrase]).conditions == [
             term.model_copy(update={"phrase": phrase}),
         ]
 
@@ -212,15 +216,15 @@ def test_intent_preserves_scope_in_different_domains(value):
 def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
     """恢复原话后，预计算档位是否存在交给当前发布依据验证。"""
     clause = f"上个月{metric}前十的记录有哪些"
-    term = api.RequestedTerm(phrase=clause, value="前十", field=metric, mode="INCLUDE")
-    intent = api.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    term = contracts.RequestedTerm(phrase=clause, value="前十", field=metric, mode="INCLUDE")
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
 
-    result = api.restore_question_clauses(intent, [clause])
+    result = understanding.restore_question_clauses(intent, [clause])
     assert result.conditions == [term]
 
     unrelated = term.model_copy(update={"field": "未出现的字段"})
     unverified = intent.model_copy(update={"conditions": [unrelated]})
-    assert api.restore_question_clauses(unverified, [clause]).conditions == [
+    assert understanding.restore_question_clauses(unverified, [clause]).conditions == [
         unrelated.model_copy(update={"field": None}),
     ]
 
@@ -233,11 +237,11 @@ def test_intent_receipt_reference_keeps_original_fingerprint():
         key: value for key, value in model.items() if key not in {"apiKey", "timeoutSeconds"}
     }
     lookup = {**dispatch, "model": reference}
-    assert stable(jsonable_encoder(api.ContextJob.model_validate(dispatch))) == stable(
-        jsonable_encoder(api.ContextJob.model_validate(lookup))
+    assert stable(jsonable_encoder(contracts.ContextJob.model_validate(dispatch))) == stable(
+        jsonable_encoder(contracts.ContextJob.model_validate(lookup))
     )
     with pytest.raises(ModelFailure, match="MODEL_CONFIGURATION_UNAVAILABLE"):
-        asyncio.run(api.understand_question(api.ContextJob.model_validate(lookup)))
+        asyncio.run(understanding.understand_question(contracts.ContextJob.model_validate(lookup)))
 
 
 def test_supplement_preserves_edit_and_full_list_context(monkeypatch, http):
@@ -257,8 +261,8 @@ def test_supplement_preserves_edit_and_full_list_context(monkeypatch, http):
         ],
         "ambiguous": False,
     }
-    generate = AsyncMock(return_value=(api.SupplementIntent.model_validate(result), None))
-    monkeypatch.setattr(api, "generate", generate)
+    generate = AsyncMock(return_value=(contracts.SupplementIntent.model_validate(result), None))
+    monkeypatch.setattr(understanding, "generate", generate)
     response = http.post(
         "/internal/v1/query/intent",
         json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
@@ -280,7 +284,7 @@ def test_supplement_retries_bad_format_and_binds_repeated_edits(monkeypatch, htt
     """
     text = "改成只统计未支付，再撤销支付状态限制，再改成只统计未支付，最后排除已退款"
     replace = {"action": "REPLACE", "value": "未支付", "mode": "INCLUDE"}
-    reply = api.SupplementIntent.model_validate(
+    reply = contracts.SupplementIntent.model_validate(
         {
             "retrievalQuery": "未支付且排除退款",
             "ambiguous": False,
@@ -293,7 +297,7 @@ def test_supplement_retries_bad_format_and_binds_repeated_edits(monkeypatch, htt
         }
     )
     generate = AsyncMock(side_effect=[ModelFailure("MODEL_FORMAT"), (reply, None)])
-    monkeypatch.setattr(api, "generate", generate)
+    monkeypatch.setattr(understanding, "generate", generate)
     response = http.post(
         "/internal/v1/query/intent",
         json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": text},
@@ -330,7 +334,7 @@ def test_history_summary_keeps_provenance_and_uses_own_scope(monkeypatch, http):
         return schema.model_validate(summary), None
 
     generate = AsyncMock(side_effect=selected)
-    monkeypatch.setattr(api, "generate", generate)
+    monkeypatch.setattr(understanding, "generate", generate)
     job = {
         "model": model_config("OPENAI_CHAT_COMPLETIONS", "75"),
         "question": "原口径上周呢？",
@@ -367,7 +371,7 @@ def test_rerank_node_uses_its_own_receipt_and_complete_order(monkeypatch, http, 
         return [1, 0]
 
     transport = AsyncMock(side_effect=rank)
-    monkeypatch.setattr(api, "rerank", transport)
+    monkeypatch.setattr(retrieval, "rerank", transport)
     model = model_config(protocol, "61")
     job = {"model": model, "query": "日末可售库存", "documents": ["在库", "可售"]}
     response = http.post("/internal/v1/query/rerank", json=job, headers={"X-Query-Id": query_id})
@@ -375,8 +379,8 @@ def test_rerank_node_uses_its_own_receipt_and_complete_order(monkeypatch, http, 
     reference = {
         key: value for key, value in model.items() if key not in {"apiKey", "timeoutSeconds"}
     }
-    assert stable(jsonable_encoder(api.RerankJob.model_validate(job))) == stable(
-        jsonable_encoder(api.RerankJob.model_validate({**job, "model": reference}))
+    assert stable(jsonable_encoder(contracts.RerankJob.model_validate(job))) == stable(
+        jsonable_encoder(contracts.RerankJob.model_validate({**job, "model": reference}))
     )
     wrong = http.post(
         "/internal/v1/query/rerank", json={**job, "model": model_config("OPENAI_EMBEDDINGS")}
@@ -397,9 +401,9 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
             "decision": "ALLOW",
         }
     )
-    schema = api.Plan if step in {"plan", "repair-parameter"} else api.Check
+    schema = contracts.Plan if step in {"plan", "repair-parameter"} else contracts.Check
     generate = AsyncMock(return_value=(schema.model_validate(expected), None))
-    monkeypatch.setattr(api, "generate", generate)
+    monkeypatch.setattr(planning, "generate", generate)
     field = {"table": "meter_daily", "column": "measured_on"}
     job = {
         "model": model_config("OPENAI_CHAT_COMPLETIONS"),
@@ -475,14 +479,14 @@ def test_only_completed_first_semantic_format_can_trigger_retry(
     """
     只有首次语义复核确认收到的坏结构允许另一次受控调用。
     """
-    job = api.ModelJob.model_validate(
+    job = contracts.ModelJob.model_validate(
         {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "比较车间能耗"}
     )
     generate = AsyncMock(side_effect=error)
-    monkeypatch.setattr(api, "generate", generate)
+    monkeypatch.setattr(planning, "generate", generate)
     with pytest.raises(ModelFailure, match=f"^{diagnostic}$"):
         # 每个服务调用只向提供方发一次，纠正步骤由 Java 新登记。
-        asyncio.run(api.decide(step, job))
+        asyncio.run(planning.decide(step, job))
     generate.assert_awaited_once()
 
 
@@ -490,19 +494,19 @@ def test_completed_invalid_plan_can_be_regenerated_once(monkeypatch):
     """
     已收到的不合规规划只重提议一次，合法明细仍走原结构化计划。
     """
-    job = api.ModelJob.model_validate(
+    job = contracts.ModelJob.model_validate(
         {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "哪些畅销商品库存不足？"}
     )
-    plan = api.Plan(decision="READY", binding="1", operation="VALUES")
+    plan = contracts.Plan(decision="READY", binding="1", operation="VALUES")
     with pytest.raises(ValidationError) as bad_plan:
         # 模型把日期范围写成月份并把 ID 写成数字时，原始输入不得进入提示。
-        api.Plan.model_validate(
+        contracts.Plan.model_validate(
             {"decision": "READY", "binding": 325123, "time": {"start": "2026-11"}}
         )
-    issues = structured_issues(api.Plan, bad_plan.value)
+    issues = structured_issues(contracts.Plan, bad_plan.value)
     generate = AsyncMock(side_effect=[StructuredOutputError("MODEL_FORMAT", issues), (plan, None)])
-    monkeypatch.setattr(api, "generate", generate)
-    assert asyncio.run(api.decide("plan", job)) == plan
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == plan
     assert generate.await_count == 2
     retry_prompt = generate.await_args.args[1]
     assert "明细用 VALUES" in retry_prompt
@@ -524,7 +528,7 @@ def test_semantic_scope_receives_exclusions_without_changing_legacy_shape(monkey
         "question": "查订单金额",
         "plan": {"decision": "READY", "filters": [condition]},
     }
-    legacy = jsonable_encoder(api.ModelJob.model_validate(old))
+    legacy = jsonable_encoder(contracts.ModelJob.model_validate(old))
     assert legacy["plan"]["filters"] == [condition]
     assert "requestedTerms" not in legacy and "selection" not in legacy
 
@@ -582,8 +586,8 @@ def test_semantic_scope_receives_exclusions_without_changing_legacy_shape(monkey
             },
         ],
     }
-    generate = AsyncMock(return_value=(api.Check(decision="ALLOW"), None))
-    monkeypatch.setattr(api, "generate", generate)
+    generate = AsyncMock(return_value=(contracts.Check(decision="ALLOW"), None))
+    monkeypatch.setattr(planning, "generate", generate)
     job = {
         **old,
         "question": "查订单金额，不统计已支付",
@@ -605,13 +609,13 @@ def test_model_and_explanation_error_contracts(monkeypatch, http, caplog):
     审查仍返回真实失败类型，说明模型只收到本次可披露快照。
     """
     config = model_config("ANTHROPIC_MESSAGES")
-    job = api.ModelJob.model_validate({"model": config, "question": "妥投量多少"})
-    monkeypatch.setattr(api, "generate", AsyncMock(side_effect=ModelFailure("TIMEOUT")))
+    job = contracts.ModelJob.model_validate({"model": config, "question": "妥投量多少"})
+    monkeypatch.setattr(planning, "generate", AsyncMock(side_effect=ModelFailure("TIMEOUT")))
     with pytest.raises(ModelFailure, match="TIMEOUT"):
-        asyncio.run(api.decide("plan", job))
+        asyncio.run(planning.decide("plan", job))
     assert "妥投量多少" not in caplog.text
-    generate = AsyncMock(return_value=(api.ExplanationSelection(factIds=[1]), None))
-    monkeypatch.setattr(api, "generate", generate)
+    generate = AsyncMock(return_value=(contracts.ExplanationSelection(factIds=[1]), None))
+    monkeypatch.setattr(explanation, "generate", generate)
     facts = ["本次查询的妥投量为 7 单。"]
     response = http.post(
         "/internal/v1/query/explanation",
@@ -619,7 +623,7 @@ def test_model_and_explanation_error_contracts(monkeypatch, http, caplog):
     )
     assert response.json() == {"factIds": [1]}
     _, _, data, shape = generate.await_args.args
-    assert shape is api.ExplanationSelection
+    assert shape is contracts.ExplanationSelection
     assert json.loads(data) == {"scope": "末轮确认范围", "facts": facts}
 
 
@@ -629,7 +633,7 @@ def test_explanation_selection_rejects_model_authored_facts(wrong_text):
     错口径与错单位的模型文字不能进入编号回执。
     """
     with pytest.raises(ValidationError):
-        api.ExplanationSelection.model_validate({"factIds": [1], "text": wrong_text})
+        contracts.ExplanationSelection.model_validate({"factIds": [1], "text": wrong_text})
 
 
 @pytest.mark.parametrize("fact_ids", [[0], [2], [1, 1]])
@@ -638,51 +642,62 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
     只接受当前快照中的唯一合法引用。
     """
     monkeypatch.setattr(
-        api, "generate", AsyncMock(return_value=(api.ExplanationSelection(factIds=fact_ids), None))
+        explanation,
+        "generate",
+        AsyncMock(return_value=(contracts.ExplanationSelection(factIds=fact_ids), None)),
     )
-    job = api.ExplanationJob.model_validate(
+    job = contracts.ExplanationJob.model_validate(
         {
             "model": model_config("ANTHROPIC_MESSAGES"),
             "facts": ["本次查询的订单金额为 40.00 元。"],
         }
     )
     with pytest.raises(ModelFailure, match="MODEL_FORMAT"):
-        asyncio.run(api.explain_result(job))
+        asyncio.run(explanation.explain_result(job))
 
 
-def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup():
+@pytest.mark.parametrize(
+    "job",
+    [
+        pytest.param(contracts.ModelJob, id="plan"),
+        pytest.param(contracts.Retrieval, id="retrieval"),
+    ],
+)
+def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup(job):
     """
     向量召回和规划回读的指纹保留实际输入与修订，同时省去秘密和超时。
     """
-    planning = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "能耗"}
-    recall = {"question": "能耗", "indexes": [index()], "remainingSeconds": 10}
+    if job is contracts.ModelJob:
+        # 规划模型引用直接挂在任务正文。
+        payload = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "能耗"}
+        location = payload["model"]
+    else:
+        # 向量模型引用跟随各个索引快照。
+        payload = {"question": "能耗", "indexes": [index()], "remainingSeconds": 10}
+        location = payload["indexes"][0]["embedding"]
 
-    for job, payload, location in (
-        (api.ModelJob, planning, planning["model"]),
-        (api.Retrieval, recall, recall["indexes"][0]["embedding"]),
-    ):
-        # 先按旧请求完整的模型配置计算指纹，再移除运行字段回读原输入。
-        original = stable(jsonable_encoder(job.model_validate(payload)))
-        location.pop("apiKey")
-        location.pop("timeoutSeconds")
-        restored = stable(jsonable_encoder(job.model_validate(payload)))
-        assert restored == original
-        location["revisionId"] = "99"
-        assert stable(jsonable_encoder(job.model_validate(payload))) != original
+    # 先按旧请求完整的模型配置计算指纹，再移除运行字段回读原输入。
+    original = stable(jsonable_encoder(job.model_validate(payload)))
+    location.pop("apiKey")
+    location.pop("timeoutSeconds")
+    restored = stable(jsonable_encoder(job.model_validate(payload)))
+    assert restored == original
+    location["revisionId"] = "99"
+    assert stable(jsonable_encoder(job.model_validate(payload))) != original
 
 
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
     """不同索引使用自己的模型修订和向量，不能跨代次互换。"""
     embed = AsyncMock(side_effect=[[[0.11]], [[0.22]]])
-    monkeypatch.setattr(api, "embed", embed)
+    monkeypatch.setattr(retrieval, "embed", embed)
 
     def search(candidate, vector):
         """质检两个真实配置族的预期向量和不同评分顺序。"""
         assert vector == ([0.22] if candidate.binding == "13" else [0.11])
         score = {"11": 0.2, "12": 0.8, "13": 0.9}[candidate.binding]
-        return [(score, api.Hit(binding=candidate.binding, ordinal=0, digest="b" * 64))]
+        return [(score, contracts.Hit(binding=candidate.binding, ordinal=0, digest="b" * 64))]
 
-    monkeypatch.setattr(api, "search", search)
+    monkeypatch.setattr(retrieval, "search", search)
     response = http.post(
         "/internal/v1/query/retrieve",
         json={
@@ -694,23 +709,23 @@ def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
     assert response.status_code == 200
     assert [row["binding"] for row in response.json()] == ["12", "11", "13"]
     assert [args.args[0].revision_id for args in embed.await_args_list] == ["21", "24"]
-    monkeypatch.setattr(api, "embed", AsyncMock(side_effect=TimeoutError))
-    query = api.Retrieval.model_validate(
+    monkeypatch.setattr(retrieval, "embed", AsyncMock(side_effect=TimeoutError))
+    query = contracts.Retrieval.model_validate(
         {"remainingSeconds": 3, "question": "物流", "indexes": [index()]}
     )
     with pytest.raises(ModelFailure, match="TIMEOUT"):
-        asyncio.run(api.recall(query))
+        asyncio.run(retrieval.recall(query))
 
 
 def test_retrieval_cancels_sibling_embedding_before_returning_failure(monkeypatch):
     """
     一个模型失败后，仍在等待的同批模型须先完成取消清理。
     """
-    query = api.Retrieval.model_validate(
+    query = contracts.Retrieval.model_validate(
         {"remainingSeconds": 3, "question": "物流", "indexes": [index(), index("12", "24")]}
     )
     search = Mock()
-    monkeypatch.setattr(api, "search", search)
+    monkeypatch.setattr(retrieval, "search", search)
 
     async def scenario():
         """
@@ -735,9 +750,9 @@ def test_retrieval_cancels_sibling_embedding_before_returning_failure(monkeypatc
                 # 以清理事件记录连接释放时机。
                 cleaned.set()
 
-        monkeypatch.setattr(api, "embed", embed)
+        monkeypatch.setattr(retrieval, "embed", embed)
         with pytest.raises(ModelFailure, match="MODEL_AUTH"):
-            await api.recall(query)
+            await retrieval.recall(query)
         assert cleaned.is_set()
 
     asyncio.run(scenario())
@@ -746,10 +761,10 @@ def test_retrieval_cancels_sibling_embedding_before_returning_failure(monkeypatc
 
 def test_index_search_checks_generation_and_releases_connection(monkeypatch):
     """缺失配置、跨代次行和向量服务故障均不得生成虚假的匹配。"""
-    selected = api.Index.model_validate(index())
+    selected = contracts.Index.model_validate(index())
     monkeypatch.delenv("AI_MILVUS_URI", raising=False)
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):
-        api.search(selected, [0.11])
+        retrieval.search(selected, [0.11])
     monkeypatch.setenv("AI_MILVUS_URI", "http://127.0.0.1:19530")
     client = Mock()
     constructor = Mock(return_value=client)
@@ -763,7 +778,7 @@ def test_index_search_checks_generation_and_releases_connection(monkeypatch):
         "digest": "b" * 64,
     }
     client.search.return_value = [[{"id": 0, "distance": 0.81, "entity": entity}]]
-    score, hit = api.search(selected, [0.11])[0]
+    score, hit = retrieval.search(selected, [0.11])[0]
     assert score == 0.81
     assert hit.binding == "11"
     assert client.search.call_args.kwargs["consistency_level"] == "Strong"
@@ -771,8 +786,8 @@ def test_index_search_checks_generation_and_releases_connection(monkeypatch):
         # 同一文档的其他发布代次也不能复用当前授权。
         client.search.return_value = [[{"id": 0, "distance": 1, "entity": entity | {key: "stale"}}]]
         with pytest.raises(ModelFailure, match="INDEX_MISMATCH"):
-            api.search(selected, [0.11])
+            retrieval.search(selected, [0.11])
     client.search.side_effect = OSError("unavailable")
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):
-        api.search(selected, [0.11])
+        retrieval.search(selected, [0.11])
     assert client.close.call_count == 4

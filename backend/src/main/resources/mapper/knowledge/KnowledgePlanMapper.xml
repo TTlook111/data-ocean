@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgePlanMapper">
+    <!-- 同一规划的生成和采纳操作先锁定原规划，避免并发采纳重复创建文档。 -->
+    <select id="lock" resultType="com.dataocean.module.knowledge.entity.po.KnowledgePlanPO" parameterType="_long">
+        SELECT * FROM kn_document_plan WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <!-- 优先返回已经采纳的文档，否则回看当前建议最近的正文任务。 -->
+    <select id="latestDraft" resultType="com.dataocean.module.knowledge.entity.po.KnowledgePlanPO">
+        SELECT * FROM kn_document_plan WHERE parent_plan_id=#{plan} AND suggestion_index=#{suggestion}
+        ORDER BY (applied_document_id IS NOT NULL) DESC,id DESC LIMIT 1 FOR UPDATE
+    </select>
+
+    <!-- 回看规划时一次定位全部已提交的正文任务。 -->
+    <select
+        id="draftTasks"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgePlanMapper$DraftTask"
+        parameterType="_long">
+        SELECT suggestion_index, id FROM (
+            SELECT suggestion_index, id, ROW_NUMBER() OVER (
+                PARTITION BY suggestion_index ORDER BY (applied_document_id IS NOT NULL) DESC, id DESC
+            ) AS task_rank
+            FROM kn_document_plan WHERE parent_plan_id=#{plan}
+        ) ranked WHERE task_rank=1
+    </select>
+
+    <!-- 正文任务冻结原规划建议和实际文档修订。 -->
+    <insert id="insertDraft">
+        INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
+            snapshot,operation,parent_plan_id,suggestion_index)
+        VALUES(#{id},#{source},#{actor},#{authentication},#{revision},#{snapshot},'WRITE',#{plan},#{suggestion})
+    </insert>
+
+    <!-- 按反馈、文档、章节和操作者查找最近的建议，避免同一输入重复外发。 -->
+    <select id="latestFeedbackDraft" resultType="com.dataocean.module.knowledge.entity.po.KnowledgePlanPO">
+        SELECT * FROM kn_document_plan
+        WHERE feedback_issue_id=#{issue} AND feedback_document_id=#{document}
+            AND suggestion_index=#{chapter} AND requested_by=#{actor}
+        ORDER BY id DESC LIMIT 1 FOR UPDATE
+    </select>
+
+    <!-- 将反馈任务放入同一知识队列，绑定已确认的目标章节。 -->
+    <insert id="insertFeedbackDraft">
+        INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
+            snapshot,operation,feedback_issue_id,feedback_document_id,suggestion_index)
+        VALUES(#{id},#{source},#{actor},#{authentication},#{model},#{snapshot},
+            'FEEDBACK_WRITE',#{issue},#{document},#{chapter})
+    </insert>
+
+    <!-- 采纳与实际文档写入在同一事务完成。 -->
+    <update id="applied">
+        UPDATE kn_document_plan SET applied_document_id=#{document}
+        WHERE id=#{id} AND operation IN ('WRITE','FEEDBACK_WRITE') AND state='SUCCEEDED'
+            AND applied_document_id IS NULL
+    </update>
+
+    <!-- 记录标准题生成固定的确切文档确认与节点配置。 -->
+    <insert id="insertQuestions">
+        INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
+            snapshot,operation,question_document_id,question_revision_id)
+        VALUES(#{id},#{source},#{actor},#{authentication},#{model},#{snapshot},'QUESTION',#{document},#{revision})
+    </insert>
+
+    <!-- 读回本人在当前确认版本的原任务，受理时在源锁内读取最新提交。 -->
+    <select id="latestQuestions" resultType="com.dataocean.module.knowledge.entity.po.KnowledgePlanPO">
+        SELECT * FROM kn_document_plan WHERE source_id=#{source} AND requested_by=#{actor}
+            AND question_document_id=#{document} AND question_revision_id=#{revision}
+        ORDER BY id DESC LIMIT 1
+        <if test='lock'>FOR UPDATE</if>
+    </select>
+
+    <!-- 采纳状态随已保存的建议结果一并写入同一事务。 -->
+    <update id="recordQuestionAdoption">
+        UPDATE kn_document_plan SET result=#{result}
+        WHERE id=#{id} AND operation='QUESTION' AND state='SUCCEEDED'
+    </update>
+
+    <!-- 按入队顺序选择待处理任务，领取后再按发起人和固定输入核验。 -->
+    <select id="next" resultType="java.lang.Long">
+        SELECT id FROM kn_document_plan WHERE state='QUEUED' ORDER BY id LIMIT 1
+    </select>
+
+    <!-- 并行实例只能有一个成功领取，领取后的外发不自动重放。 -->
+    <update id="claim" parameterType="_long">
+        UPDATE kn_document_plan SET state='RUNNING',started_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='QUEUED'
+    </update>
+
+    <!-- 先校验模型回包，再记录规划建议，超期结果不能覆盖终态。 -->
+    <update id="complete">
+        UPDATE kn_document_plan SET state='SUCCEEDED',result=#{result},ended_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='RUNNING'
+    </update>
+
+    <!-- 只存受控的诊断分类。 -->
+    <update id="fail">
+        UPDATE kn_document_plan SET state='FAILED',failure_code=#{code},ended_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='RUNNING'
+    </update>
+
+    <!-- 进程中断后保留执行未知；排队过期时需用户重新发起。 -->
+    <update id="expire">
+        UPDATE kn_document_plan SET failure_code=IF(state='RUNNING','MODEL_RESULT_UNKNOWN','QUEUE_EXPIRED'),
+            state='FAILED',ended_at=UTC_TIMESTAMP(3)
+        WHERE (state='RUNNING' AND started_at&lt;=UTC_TIMESTAMP(3)-INTERVAL 120 SECOND)
+           OR (state='QUEUED' AND created_at&lt;=UTC_TIMESTAMP(3)-INTERVAL 300 SECOND)
+    </update>
+</mapper>

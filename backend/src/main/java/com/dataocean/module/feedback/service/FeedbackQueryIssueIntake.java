@@ -1,9 +1,9 @@
 package com.dataocean.module.feedback.service;
 
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.mapper.OutboxMapper;
 import com.dataocean.module.iam.service.OutboxLocalConsumer;
 import com.dataocean.module.query.service.QueryFailureEvents;
 

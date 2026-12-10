@@ -16,7 +16,7 @@ import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.governance.service.RelationWindows;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.sql.SQLException;
 import java.util.List;

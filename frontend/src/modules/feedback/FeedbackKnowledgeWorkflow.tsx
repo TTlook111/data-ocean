@@ -15,7 +15,6 @@ import {
 } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import {
-  useContext,
   useDeferredValue,
   useEffect,
   useRef,
@@ -25,9 +24,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
-import { api, ApiError, mutation, queryString } from '../../shared/api';
+import { api, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
-import { SessionContext } from '../../shared/session';
 import type { Page } from '../iam/types';
 import type {
   FactOption,
@@ -35,85 +33,13 @@ import type {
   KnowledgeFact,
   KnowledgeRow,
 } from '../knowledge/types';
-import type { IssueDetail } from './types';
+import type { FeedbackChapter, IssueDetail, KnowledgeWorkflow, StepCode } from './types';
 import type { ResolutionAction } from './FeedbackResolutionDialog';
 import { useFeedbackCommand } from './useFeedbackCommand';
+import { FeedbackChapterDialog } from './FeedbackChapterDialog';
 import { FeedbackPublication } from './FeedbackPublication';
 import { FeedbackGovernanceDialog } from './FeedbackGovernanceDialog';
 import { FeedbackWorkPanel, workState, type FeedbackTaskEntry } from './FeedbackWorkPanel';
-
-/** 固定到本轮事项的受影响章节。 */
-export type FeedbackChapter = {
-  documentId: string;
-  chapterIndex: number;
-  title: string;
-  sectionTitle: string;
-  baselineRevisionId: string;
-  confirmedRevisionId: string | null;
-  bindingId: string | null;
-};
-
-/**
- * 环节和办理权限均取服务端回读，不在界面推断资格。
- */
-export type KnowledgeWorkflow = {
-  /** 已确认的路线和来源范围版本。 */
-  route:
-    | 'GOVERNANCE'
-    | 'KNOWLEDGE'
-    | 'EXISTING'
-    | 'SOURCE_DATA'
-    | 'TECHNICAL'
-    | 'EXPECTED'
-    | 'UNLOCATED';
-  scopeVersion: number;
-  /** 当前环节以及可办理的职责。 */
-  currentStep: StepCode | 'DONE' | 'LOCATE';
-  canWork: boolean;
-  canAssign: boolean;
-  canReview: boolean;
-  /** 当前章节办理人可以调整待发布的确认。 */
-  canReopenChapter?: boolean;
-  /** 授权可见的治理对象与章节定位。 */
-  fact?: KnowledgeFact['target'] | null;
-  factRevisionId?: string | null;
-  governanceRevised?: boolean;
-  documentId?: string | null;
-  chapterIndex?: number | null;
-  /** 依实际顺序展示提前分派或默认办理人。 */
-  steps: { code: StepCode; handlerId: string; handlerName: string; delegated: boolean }[];
-  /** 当期补充核查，包括该账号可提交的结论入口。 */
-  checks: {
-    id: number;
-    handlerName: string;
-    requiredStep: StepCode | null;
-    scope?: string;
-    state: string;
-    result?: string;
-    canSubmit: boolean;
-    canCancel?: boolean;
-    hasRemainingImpact?: boolean;
-  }[];
-  /** 治理路线的逐章工作清单。 */
-  chapters?: FeedbackChapter[];
-  /** 接手方和对应的交接记录。 */
-  handoff?: { team: string; reference: string; accepted: boolean } | null;
-  /** 移交已登记，仍在等待接手确认。 */
-  handoffPending?: boolean;
-};
-
-/** 与后端知识主线共用的显示顺序。 */
-type StepCode =
-  | 'GOVERNANCE'
-  | 'DOCUMENT'
-  | 'RELEASE'
-  | 'VERIFY'
-  | 'CLOSE'
-  | 'EXISTING'
-  | 'HANDOFF'
-  | 'EXTERNAL_WAIT'
-  | 'EXTERNAL_VERIFY'
-  | 'EXPLAIN';
 
 /** 弹窗提交只带当前操作需要的对象。 */
 type Fields = {
@@ -133,28 +59,6 @@ type Fields = {
   team?: string;
   reference?: string;
   accepted?: boolean;
-};
-
-/** 仅回读知识生成当次返回的真实单节建议。 */
-type ChapterSuggestion = {
-  state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
-  changes: { proposed: { title: string; body: string } }[];
-};
-
-/** 章节核对绑定原文版本与用户实际看到的治理版本。 */
-type ChapterBasis = {
-  /** 已核对的正文和可提交的依据指纹。 */
-  documentRevisionId: string;
-  fingerprint: string | null;
-  /** 引用新增、更新或移除时展示实际版本。 */
-  changes: {
-    target: KnowledgeFact['target'];
-    label: string;
-    previousRevisionId: string | null;
-    currentRevisionId: string | null;
-  }[];
-  /** 无法采用的具体治理条目与原因。 */
-  blocker: { target: KnowledgeFact['target']; label: string; reason: string } | null;
 };
 
 /** 推荐对象仍沿用同源选择器的稳定身份，并携带可向办理人展示的依据。 */
@@ -258,7 +162,6 @@ export function FeedbackKnowledgeWorkflow({
   const [editingChapter, setEditingChapter] = useState<FeedbackChapter>();
   const [publishing, setPublishing] = useState(false);
   const [editingGovernance, setEditingGovernance] = useState(false);
-  const [savedDraft, setSavedDraft] = useState<number>();
   const [checkId, setCheckId] = useState<number>();
   const [keyword, setKeyword] = useState('');
   const [factKeyword, setFactKeyword] = useState('');
@@ -267,35 +170,20 @@ export function FeedbackKnowledgeWorkflow({
   const [rememberedFact, setRememberedFact] = useState<KnowledgeFact>();
   const [choosingRoute, setChoosingRoute] = useState(true);
   const [person, setPerson] = useState('');
-  const [body, setBody] = useState<string>();
-  const [manualEdit, setManualEdit] = useState(false);
-  const [task, setTask] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [checkedFingerprint, setCheckedFingerprint] = useState<string>();
   const [basisOnly, setBasisOnly] = useState(false);
   const [form] = Form.useForm<Fields>();
   const route = Form.useWatch('route', form);
   const selectedFact = Form.useWatch('factKey', form);
   const selectedDocument = Form.useWatch('documentId', form);
   const selectedChapter = Form.useWatch('chapterIndex', form);
-  const chapterDocument = editingChapter?.documentId;
-  const chapterIndex = editingChapter?.chapterIndex;
   const search = useDeferredValue(keyword.trim());
   const factSearch = useDeferredValue(factKeyword.trim());
   const handlerSearch = useDeferredValue(person);
   const { message, modal } = App.useApp();
-  const session = useContext(SessionContext);
-  const canGenerate = Boolean(session?.permissionCodes.includes('knowledge.generate'));
-  const canOpenGovernance = Boolean(session?.permissionCodes.includes('governance.view'));
   const command = useFeedbackCommand(refresh);
-  const generationCommand = useRef<string | undefined>(undefined);
   const base = '/feedback/issues/' + detail.issue.id + '/knowledge-workflow';
-  const chapterAddress = editingChapter
-    ? { documentId: editingChapter.documentId, chapterIndex: editingChapter.chapterIndex }
-    : {};
-  const chapterPath =
-    base + '/document' + (editingChapter ? '?' + queryString(chapterAddress) : '');
   const sourcePath = '/knowledge/sources/' + detail.issue.sourceId;
   const originRevision = detail.question?.evidence?.revisionId;
   const choosingTarget = mode === 'review' && (route === 'GOVERNANCE' || route === 'KNOWLEDGE');
@@ -348,51 +236,6 @@ export function FeedbackKnowledgeWorkflow({
     enabled: Boolean(selectedDocument) && mode === 'review',
     retry: false,
   });
-  const chapter = useQuery({
-    queryKey: [
-      'feedback-knowledge-workflow-document',
-      detail.issue.id,
-      workflow?.scopeVersion,
-      chapterPath,
-    ],
-    queryFn: () => api<KnowledgeDocument>(chapterPath),
-    enabled: Boolean(chapterDocument) && mode === 'chapter',
-    retry: false,
-  });
-  const basisDocument = chapterDocument;
-  const basisIndex = chapterIndex;
-  const hasBasisTarget = mode === 'chapter' && Boolean(basisDocument) && basisIndex != null;
-  const basis = useQuery({
-    queryKey: [
-      'feedback-chapter-basis',
-      detail.issue.id,
-      workflow?.scopeVersion,
-      mode,
-      basisDocument,
-      basisIndex,
-    ],
-    queryFn: () =>
-      api<ChapterBasis>(
-        base +
-          '/chapter-basis?' +
-          queryString({ documentId: basisDocument, chapterIndex: basisIndex }),
-      ),
-    enabled: hasBasisTarget,
-    retry: false,
-    refetchOnMount: 'always',
-  });
-  const suggestions = useQuery({
-    queryKey: ['feedback-knowledge-suggestion', detail.issue.id, task],
-    queryFn: () => api<ChapterSuggestion>(base + '/suggestions/' + task),
-    enabled: Boolean(task) && mode === 'chapter',
-    refetchInterval: ({ state }) => {
-      // 任务形成结果或发生错误后停止自动回读。
-      return !state.error && state.data?.state !== 'SUCCEEDED' && state.data?.state !== 'FAILED'
-        ? 1100
-        : false;
-    },
-    retry: false,
-  });
   const handlers = useQuery({
     queryKey: ['feedback-knowledge-handlers', handlerSearch],
     queryFn: () =>
@@ -437,74 +280,6 @@ export function FeedbackKnowledgeWorkflow({
     value,
     label: section.title,
   }));
-  const original = chapter.data?.content.sections[chapterIndex ?? -1];
-  const proposed = suggestions.data?.changes[0]?.proposed.body;
-  const draft = body ?? proposed ?? original?.body ?? '';
-  const editVisible = manualEdit || proposed !== undefined;
-  const readyBasis =
-    basis.isSuccess && !basis.isFetching && Boolean(basis.data.fingerprint) && !basis.data.blocker;
-  const sameDocument = basis.data?.documentRevisionId === chapter.data?.revisionId;
-  const basisChanges = basis.data?.changes ?? [];
-  const changedBasis = basisChanges.length > 0;
-  const checked = Boolean(checkedFingerprint && checkedFingerprint === basis.data?.fingerprint);
-  const canSaveChapter =
-    savedDraft ||
-    (readyBasis &&
-      sameDocument &&
-      checked &&
-      (basisOnly ? changedBasis : Boolean(draft.trim()) && draft.trim() !== original?.body.trim()));
-
-  /**
-   * 指向同源治理详情，保留待办弹窗中的目标章节。
-   */
-  function governanceLink(target: KnowledgeFact['target']) {
-    const section =
-      target.kind === 'METRIC' ? 'metrics' : target.kind === 'RELATION' ? 'relations' : undefined;
-    return (
-      '/governance/' +
-      target.objectId +
-      '?' +
-      queryString({
-        source: detail.issue.sourceId,
-        entry: target.kind === 'COLUMN' ? target.targetId : 'table',
-        section,
-        candidate: section ? target.targetId : undefined,
-      })
-    );
-  }
-
-  /**
-   * 当前步骤先说明待办条目，并允许刷新正式确认的结果。
-   */
-  function basisNotice() {
-    if (!hasBasisTarget) return null;
-    if (basis.isFetching) return <div role="status">正在核对治理依据…</div>;
-    const retry = <Button onClick={() => void basis.refetch()}>重新核对</Button>;
-    if (basis.isError) {
-      return <Alert type="error" showIcon title={readErrorMessage(basis.error)} action={retry} />;
-    }
-    const blocked = basis.data?.blocker;
-    if (!blocked) return null;
-    return (
-      <Alert
-        type="warning"
-        showIcon
-        title={blocked.label + '需先核对'}
-        description={
-          <Space direction="vertical">
-            <span>{blocked.reason}</span>
-            {canOpenGovernance && (
-              <Link to={governanceLink(blocked.target)} target="_blank" rel="noreferrer">
-                打开治理条目
-              </Link>
-            )}
-          </Space>
-        }
-        action={retry}
-      />
-    );
-  }
-
   /**
    * 按照打开场景恢复当前核查或显式安排的办理人。
    */
@@ -517,13 +292,6 @@ export function FeedbackKnowledgeWorkflow({
     setCandidatePage(1);
     setRememberedFact(undefined);
     setPerson('');
-    setBody(undefined);
-    setManualEdit(false);
-    setTask(undefined);
-    setSavedDraft(undefined);
-    setCheckedFingerprint(undefined);
-    setBasisOnly(false);
-    generationCommand.current = undefined;
     form.resetFields();
     if (next === 'review') {
       setChoosingRoute(!workflow || workflow.route === 'UNLOCATED');
@@ -812,96 +580,6 @@ export function FeedbackKnowledgeWorkflow({
   function closeChapter() {
     setEditingChapter(undefined);
     setMode(editingChapter && workflow?.route === 'GOVERNANCE' ? 'affected' : undefined);
-  }
-
-  /**
-   * 生成在后台完成，网络不明时继续核对原命令。
-   */
-  async function generate() {
-    if (!chapter.data || !workflow || !readyBasis || !sameDocument || basisOnly) return;
-    setBusy(true);
-    setError('');
-    generationCommand.current ??= crypto.randomUUID();
-    try {
-      const receipt = await mutation(
-        base +
-          '/suggestions?' +
-          queryString({
-            scopeVersion: String(workflow.scopeVersion),
-            revision: chapter.data.revisionId,
-            ...chapterAddress,
-          }),
-        'POST',
-        undefined,
-        'knowledge.generate',
-        generationCommand.current,
-      );
-      setTask(receipt.targetId);
-      generationCommand.current = undefined;
-      setCheckedFingerprint(undefined);
-    } catch (failure) {
-      setError(failure instanceof Error ? readErrorMessage(failure) : '生成请求失败');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /**
-   * 人工确认后保存草稿，后续仍走文档审核与发布。
-   */
-  async function saveChapter() {
-    if (!workflow || !editingChapter || !chapter.data || !canSaveChapter) return;
-    setBusy(true);
-    setError('');
-    try {
-      let savedVersion = savedDraft;
-      if (!savedDraft) {
-        await command.send(
-          base +
-            (!basisOnly && task && proposed
-              ? '/suggestions/' + task + '/adoptions'
-              : '/chapter-drafts'),
-          {
-            scopeVersion: workflow.scopeVersion,
-            documentRevisionId: chapter.data.revisionId,
-            ...chapterAddress,
-            ...(basisOnly ? { basisFingerprint: checkedFingerprint } : { body: draft }),
-          },
-          'knowledge.edit',
-          (receipt) => {
-            savedVersion = receipt.version;
-            setSavedDraft(receipt.version);
-          },
-        );
-      }
-      const newest = await api<KnowledgeDocument>(chapterPath);
-      if (savedVersion !== newest.document.version) {
-        // 保存到读取之间若有他人改稿，必须由办理人重新打开并核对。
-        throw new ApiError(409001, '文档已产生其他修订，请重新核对本章后确认');
-      }
-      await command.send(
-        base + '/chapter-confirmations',
-        {
-          expectedVersion: detail.version,
-          ...chapterAddress,
-          revisionId: newest.revisionId,
-        },
-        'feedback.process',
-      );
-      await refresh();
-      closeChapter();
-      void message.success('已确认章节');
-    } catch (failure) {
-      setError(failure instanceof Error ? readErrorMessage(failure) : '章节保存失败');
-      if (failure instanceof ApiError) {
-        // 明确拒绝后更新对照，提交结果未知时保留原提案供同一命令核实。
-        setCheckedFingerprint(undefined);
-        void chapter.refetch();
-        void basis.refetch();
-      }
-    } finally {
-      setBusy(false);
-    }
   }
 
   const index = workflow?.steps.findIndex((item) => item.code === workflow.currentStep) ?? -1;
@@ -1680,13 +1358,24 @@ export function FeedbackKnowledgeWorkflow({
           {children}
         </FeedbackWorkPanel>
       </div>
-      {mode && !isReviewPage && mode !== 'affected' && (
+      {/* 章节编辑拥有自己的命令与对照状态，详情保留原清单的打开位置。 */}
+      {mode === 'chapter' && editingChapter && workflow && (
+        <FeedbackChapterDialog
+          detail={detail}
+          target={editingChapter}
+          scopeVersion={workflow.scopeVersion}
+          initialBasisOnly={basisOnly}
+          close={closeChapter}
+          refresh={refresh}
+        />
+      )}
+      {mode && !isReviewPage && mode !== 'affected' && mode !== 'chapter' && (
         <Modal
           open
           centered
           rootClassName="feedback-dialog-root"
-          width={mode === 'chapter' ? (basisOnly ? 640 : 848) : mode === 'assign' ? 520 : 600}
-          className={`feedback-reference-dialog${mode === 'chapter' ? ' feedback-chapter-dialog' : ''}`}
+          width={mode === 'assign' ? 520 : 600}
+          className="feedback-reference-dialog"
           title={
             mode === 'assign'
               ? '分派环节'
@@ -1698,191 +1387,18 @@ export function FeedbackKnowledgeWorkflow({
                     ? '取消关联任务'
                     : mode === 'check-result'
                       ? '提交核查结论'
-                      : mode === 'handoff'
-                        ? '记录移交与接手'
-                        : basisOnly
-                          ? '核对章节依据'
-                          : '修订知识章节'
+                      : '记录移交与接手'
           }
-          onCancel={() => (mode === 'chapter' ? closeChapter() : setMode(undefined))}
+          onCancel={() => setMode(undefined)}
           mask={{ closable: false }}
           confirmLoading={busy}
           okText={
-            mode === 'chapter'
-              ? basisOnly
-                ? '确认更新依据'
-                : '确认章节修订'
-              : mode === 'check-cancel'
-                ? '确认取消'
-                : mode === 'check-replace'
-                  ? '确认接续'
-                  : '确认'
+            mode === 'check-cancel' ? '确认取消' : mode === 'check-replace' ? '确认接续' : '确认'
           }
-          okButtonProps={{
-            disabled: mode === 'chapter' && !canSaveChapter,
-          }}
-          onOk={() => (mode === 'chapter' ? void saveChapter() : form.submit())}
-          footer={
-            mode === 'chapter' && original
-              ? (_, { CancelBtn, OkBtn }) => (
-                  <div className="feedback-chapter-footer">
-                    {(basisOnly || editVisible) && (
-                      <Checkbox
-                        checked={checked}
-                        disabled={!readyBasis || !sameDocument}
-                        onChange={(event) =>
-                          setCheckedFingerprint(
-                            event.target.checked
-                              ? (basis.data?.fingerprint ?? undefined)
-                              : undefined,
-                          )
-                        }
-                      >
-                        {basisOnly ? '已核对新的治理依据' : '已核对修订正文与治理依据'}
-                      </Checkbox>
-                    )}
-                    <Space>
-                      <CancelBtn />
-                      {!basisOnly && !editVisible ? (
-                        <>
-                          <Button onClick={() => setManualEdit(true)}>手工修订</Button>
-                          {canGenerate && (
-                            <Button
-                              type="primary"
-                              disabled={!readyBasis || !sameDocument}
-                              loading={
-                                busy ||
-                                suggestions.data?.state === 'QUEUED' ||
-                                suggestions.data?.state === 'RUNNING'
-                              }
-                              onClick={() => void generate()}
-                            >
-                              生成更新建议
-                            </Button>
-                          )}
-                        </>
-                      ) : (
-                        <OkBtn />
-                      )}
-                    </Space>
-                  </div>
-                )
-              : undefined
-          }
+          onOk={() => form.submit()}
         >
           {error && <Alert type="error" showIcon title={error} />}
-          {mode === 'chapter' ? (
-            <ReadState loading={chapter.isPending} error={chapter.error} retry={chapter.refetch}>
-              {original && (
-                <div className="feedback-chapter">
-                  <p className="feedback-chapter-object">
-                    {chapter.data?.content.title} · {original.title}
-                  </p>
-                  {/* 依据更新与正文改写共享对照，仅展示该动作需要的编辑入口。 */}
-                  {basisNotice()}
-                  {readyBasis && sameDocument && (
-                    <section className="feedback-chapter-basis" aria-label="治理依据">
-                      <h3>治理依据</h3>
-                      {changedBasis ? (
-                        <ul className="feedback-basis-changes" aria-label="治理依据变更">
-                          {/* 修订编号用于判断引用变化，页面只呈现条目和变化状态。 */}
-                          {basisChanges.map(
-                            ({ target, label, previousRevisionId, currentRevisionId }) => (
-                              <li key={[target.objectId, target.kind, target.targetId].join(':')}>
-                                <strong>{label}</strong>
-                                <span>
-                                  {!currentRevisionId
-                                    ? '移除引用'
-                                    : previousRevisionId
-                                      ? '依据已更新'
-                                      : '新增引用'}
-                                </span>
-                              </li>
-                            ),
-                          )}
-                        </ul>
-                      ) : (
-                        <p>本次沿用当前治理依据。</p>
-                      )}
-                      {changedBasis && (
-                        <Checkbox
-                          checked={basisOnly}
-                          onChange={(event) => {
-                            setBasisOnly(event.target.checked);
-                            setCheckedFingerprint(undefined);
-                          }}
-                        >
-                          只更新治理依据
-                        </Checkbox>
-                      )}
-                    </section>
-                  )}
-                  <div
-                    className={`feedback-chapter-comparison${basisOnly ? ' feedback-chapter-basis-only' : ''}`}
-                  >
-                    <section aria-label="当前正文">
-                      <h3>当前正文</h3>
-                      <p className="feedback-text">{original.body}</p>
-                    </section>
-                    {!basisOnly && (
-                      <section aria-label="修订正文">
-                        <label htmlFor="feedback-revised-chapter">修订正文</label>
-                        {editVisible ? (
-                          <Input.TextArea
-                            id="feedback-revised-chapter"
-                            rows={6}
-                            value={draft}
-                            onChange={(event) => {
-                              setBody(event.target.value);
-                              setCheckedFingerprint(undefined);
-                            }}
-                          />
-                        ) : (
-                          <p className="feedback-chapter-placeholder">生成建议或手工修订</p>
-                        )}
-                      </section>
-                    )}
-                  </div>
-                  {!basisOnly && editVisible && (
-                    <Space wrap>
-                      {canGenerate && (
-                        <Button
-                          disabled={!readyBasis || !sameDocument}
-                          loading={
-                            busy ||
-                            suggestions.data?.state === 'QUEUED' ||
-                            suggestions.data?.state === 'RUNNING'
-                          }
-                          onClick={() => void generate()}
-                        >
-                          生成更新建议
-                        </Button>
-                      )}
-                      {proposed && body !== undefined && (
-                        <Button
-                          type="link"
-                          onClick={() => {
-                            setBody(undefined);
-                            setCheckedFingerprint(undefined);
-                          }}
-                        >
-                          填入建议
-                        </Button>
-                      )}
-                    </Space>
-                  )}
-                  {suggestions.data?.state === 'FAILED' && (
-                    <Alert type="warning" title="建议生成未完成，可继续手工修订" />
-                  )}
-                  {suggestions.isError && (
-                    <Alert type="warning" title={readErrorMessage(suggestions.error)} />
-                  )}
-                </div>
-              )}
-            </ReadState>
-          ) : (
-            workForm
-          )}
+          {workForm}
         </Modal>
       )}
     </>

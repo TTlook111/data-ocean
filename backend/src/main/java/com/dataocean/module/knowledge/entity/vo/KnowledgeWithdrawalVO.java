@@ -25,7 +25,16 @@ public final class KnowledgeWithdrawalVO {
      * @param members 本次需完整退出的实际绑定
      * @param reviewToken 仅对本次清单有效的核对凭据
      */
-    public record Preview(List<Member> members, String reviewToken) {}
+    public record Preview(List<Member> members, String reviewToken) {
+
+        /**
+         * 诊断仅显示撤下成员数，核对凭据只通过响应字段交付。
+         */
+        @Override
+        public final String toString() {
+            return "Preview[memberCount=" + (members == null ? 0 : members.size()) + "]";
+        }
+    }
 
     /**
      * @param id 原撤下批次

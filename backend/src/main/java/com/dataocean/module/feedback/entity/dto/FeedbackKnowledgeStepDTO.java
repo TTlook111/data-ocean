@@ -2,9 +2,21 @@ package com.dataocean.module.feedback.entity.dto;
 
 import jakarta.validation.constraints.Positive;
 
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 /**
- * 治理修订后固定影响清单所需的事项版本。
+ * 治理修订确认后，按事项版本固定受影响范围。
  */
-public record FeedbackKnowledgeStepDTO(
-        /** 调用者所见的事项并发版本。 */
-        @Positive int expectedVersion) {}
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class FeedbackKnowledgeStepDTO {
+
+    /**
+     * 调用者看到的事项并发版本。
+     */
+    @Positive
+    private int expectedVersion;
+}

@@ -17,7 +17,6 @@ import lombok.ToString;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-@ToString
 @TableName("iam_user_credential")
 public final class CredentialPO {
 

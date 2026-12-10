@@ -9,7 +9,7 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeBatchRollbackDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeBatchSelectionDTO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePublicationBatchVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePublicationBatchVO.Preview;
-import com.dataocean.module.knowledge.service.impl.KnowledgePublicationBatches;
+import com.dataocean.module.knowledge.service.KnowledgePublicationBatchService;
 import com.dataocean.module.knowledge.service.impl.KnowledgeRollbacks;
 
 import jakarta.validation.Valid;
@@ -35,7 +35,7 @@ public class KnowledgePublicationBatchController {
     /**
      * 正式固定发布范围及操作历史。
      */
-    private final KnowledgePublicationBatches publications;
+    private final KnowledgePublicationBatchService publications;
 
     /**
      * 真实目标核对及回退动作。

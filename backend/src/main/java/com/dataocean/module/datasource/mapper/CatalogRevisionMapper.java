@@ -2,10 +2,7 @@ package com.dataocean.module.datasource.mapper;
 
 import java.util.List;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
 
 import lombok.Builder;
 import lombok.Data;
@@ -18,53 +15,26 @@ public interface CatalogRevisionMapper {
     /**
      * 在来源事务内读取已提交或已写入的最后一个对象修订序号。
      */
-    @Select("SELECT COALESCE(MAX(revision),0) FROM ds_object_revision WHERE object_id=#{object}")
     int latestObjectVersion(@Param("object") long object);
 
     /**
      * 创建对象修订并回填编号，创建时间来自数据库时钟。
      */
-    @Insert(
-            """
-            INSERT INTO ds_object_revision (object_id,revision,namespace,source_name,object_type,source_comment,
-                view_facts,definition_digest,created_at)
-            VALUES (#{objectId},#{revision},#{namespace},#{sourceName},#{objectType},#{sourceComment},
-                #{viewFacts},#{definitionDigest},UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertObjectRevision(ObjectRevision row);
 
     /**
      * 读取上次对象修订的字段身份和修订。
      */
-    @Select(
-            """
-            SELECT c.source_name,c.column_id,c.id AS revision_id,c.revision AS version FROM ds_object_column f
-            JOIN ds_column_revision c ON c.id=f.column_revision_id WHERE f.object_revision_id=#{revision}
-            """)
     List<ReferencedColumn> columns(@Param("revision") long revision);
 
     /**
      * 创建变化后的字段修订并回填主键。
      */
-    @Insert(
-            """
-            INSERT INTO ds_column_revision (column_id,revision,source_name,ordinal,native_type,nullable,
-                default_expression,generated_expression,source_comment,created_at)
-            VALUES (#{columnId},#{revision},#{sourceName},#{ordinal},#{nativeType},#{nullable},
-                #{defaultExpression},#{generatedExpression},#{sourceComment},UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertColumnRevision(ColumnRevision row);
 
     /**
      * 保存对象修订的字段成员及来源顺序。
      */
-    @Insert(
-            """
-            INSERT INTO ds_object_column (object_revision_id,column_revision_id,ordinal)
-            VALUES (#{object},#{column},#{ordinal})
-            """)
     int addColumn(@Param("object") long object, @Param("column") long column, @Param("ordinal") int ordinal);
 
     /**

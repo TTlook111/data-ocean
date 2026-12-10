@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CollectionSnapshotMapper">
+    <!-- 只在范围与比较协议一致的同源成功快照中选择最近一条。 -->
+    <select id="comparable" resultType="java.lang.Long">
+        SELECT previous.id FROM ds_snapshot previous JOIN ds_snapshot newer
+          ON newer.scope_key=previous.scope_key AND newer.comparison_contract_key=previous.comparison_contract_key
+        WHERE previous.source_id=#{source} AND newer.id=#{candidate} AND previous.status='SUCCEEDED'
+        ORDER BY previous.committed_at DESC,previous.id DESC LIMIT 1
+    </select>
+</mapper>

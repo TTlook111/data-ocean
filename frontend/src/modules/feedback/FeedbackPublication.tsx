@@ -7,7 +7,7 @@ import { ReadState, Status, readErrorMessage } from '../../shared/Records';
 import type { Page } from '../iam/types';
 import type { PublicationBatch } from '../knowledge/KnowledgeBatchActions';
 import { releaseStates, type KnowledgeDocument, type ReleaseTask } from '../knowledge/types';
-import type { FeedbackChapter } from './FeedbackKnowledgeWorkflow';
+import type { FeedbackChapter } from './types';
 import type { IssueDetail } from './types';
 import { useFeedbackCommand } from './useFeedbackCommand';
 

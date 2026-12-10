@@ -15,7 +15,7 @@ import com.dataocean.module.datasource.mapper.SourceOverviewMapper;
 import com.dataocean.module.datasource.mapper.SourceOverviewMapper.DetailRow;
 import com.dataocean.module.datasource.mapper.SourceStateMapper;
 import com.dataocean.module.datasource.service.SourceOverviewService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 
 import java.util.List;
@@ -42,7 +42,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
     /**
      * 与角色和账号权限变更串行核对。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 区分汇总访问和明细查看。
@@ -65,7 +65,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public SourceOverviewVO overview(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("sources-dashboard.view");
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
         var options = sources.options().stream()
@@ -77,8 +77,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
             // 显式点选的来源必须在接入管理范围内。
             throw BizIllegalException.missing();
         }
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 当前来源与看板权限一致时复用已显示的采集统计。
             return null;
         }
@@ -114,7 +113,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("sources-dashboard.view");
         permissions.require("collections.view");
         if (query.getMetric() == null || !METRICS.contains(query.getMetric())) {
@@ -128,8 +127,7 @@ public class SourceOverviewServiceImpl implements SourceOverviewService {
             throw BizIllegalException.missing();
         }
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 采集记录查看权已经过独立核验，继续显示原时点的明细页。
             return null;
         }

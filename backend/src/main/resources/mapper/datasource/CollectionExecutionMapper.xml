@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CollectionExecutionMapper">
+    <!-- 在源端开始读取前保存连接证据和数据库登记时间。 -->
+    <insert id="register">
+        INSERT INTO ds_collection_execution (id,task_id,run_version,source_instance_key,adapter_version,
+            locator_envelope,state,registered_at)
+        VALUES (#{id},#{task},#{runVersion},#{sourceKey},'1',#{envelope},'REGISTERED',UTC_TIMESTAMP(3))
+    </insert>
+</mapper>

@@ -17,7 +17,6 @@ import lombok.ToString;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-@ToString
 public final class InitialPasswordDTO {
 
     /**

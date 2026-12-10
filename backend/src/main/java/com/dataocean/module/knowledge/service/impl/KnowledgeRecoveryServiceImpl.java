@@ -14,13 +14,13 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeVersionControlVO.Recove
 import com.dataocean.module.knowledge.entity.vo.KnowledgeVersionControlVO.RunDetail;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper.Pause;
 import com.dataocean.module.knowledge.service.KnowledgeRecoveryService;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 
 import java.util.Objects;
 import java.util.UUID;

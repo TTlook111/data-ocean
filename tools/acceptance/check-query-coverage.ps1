@@ -1,7 +1,7 @@
 param(
-    [Parameter(Mandatory)][string]$JavaReport,
-    [Parameter(Mandatory)][string]$PythonReport,
-    [Parameter(Mandatory)][string]$FrontendReport
+    [string]$JavaReport,
+    [string]$PythonReport,
+    [string]$FrontendReport
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,34 +25,42 @@ function Measure-QueryCoverage {
     }
 }
 
-[xml]$java = Get-Content -LiteralPath $JavaReport -Raw
-$python = Get-Content -LiteralPath $PythonReport -Raw | ConvertFrom-Json -AsHashtable
-$front = Get-Content -LiteralPath $FrontendReport -Raw | ConvertFrom-Json -AsHashtable
-
-# 三份报告都必须限定在完整的正式问数包，避免别的业务代码拉高结果。
-$packages = @($java.report.package)
-if (!$packages.Count -or ($packages | Where-Object { $_.name -notlike 'com/dataocean/module/query/*' -and $_.name -ne 'com/dataocean/module/query' })) {
-    throw 'Java 报告必须限定在 com.dataocean.module.query'
+# 单端提交检查可独立验收，三端联查仍沿用相同的输入核对与结果格式。
+if (!$JavaReport -and !$PythonReport -and !$FrontendReport) {
+    throw '需要至少一份实际问数覆盖率报告'
 }
-$pythonFiles = @($python['files'].Keys)
-if (!$pythonFiles.Count -or ($pythonFiles | Where-Object { ($_ -replace '\\', '/') -notmatch '(^|/)dataocean_ai/query/' })) {
-    throw 'Python 报告必须限定在 dataocean_ai.query'
-}
-$frontendFiles = @($front.Keys | Where-Object { $_ -ne 'total' })
-if (!$frontendFiles.Count -or ($frontendFiles | Where-Object { ($_ -replace '\\', '/') -notmatch '(^|/)src/modules/query/' })) {
-    throw '前端报告必须限定在 src/modules/query'
-}
-
-$jLine = $java.report.counter | Where-Object type -eq 'LINE'
-$jBranch = $java.report.counter | Where-Object type -eq 'BRANCH'
-$p = $python['totals']
-$f = $front['total']
 $results = @(
-    Measure-QueryCoverage 'Java' ([int]$jLine.covered) ([int]$jLine.covered + [int]$jLine.missed) ([int]$jBranch.covered) ([int]$jBranch.covered + [int]$jBranch.missed)
-    Measure-QueryCoverage 'Python' $p['covered_lines'] $p['num_statements'] $p['covered_branches'] $p['num_branches']
-    Measure-QueryCoverage '前端' $f['lines']['covered'] $f['lines']['total'] $f['branches']['covered'] $f['branches']['total']
+    if ($JavaReport) {
+        [xml]$java = Get-Content -LiteralPath $JavaReport -Raw
+        $packages = @($java.report.package)
+        if (!$packages.Count -or ($packages | Where-Object { $_.name -notlike 'com/dataocean/module/query/*' -and $_.name -ne 'com/dataocean/module/query' })) {
+            throw 'Java 报告必须限定在 com.dataocean.module.query'
+        }
+        $lines = $java.report.counter | Where-Object type -eq 'LINE'
+        $branches = $java.report.counter | Where-Object type -eq 'BRANCH'
+        Measure-QueryCoverage 'Java' ([int]$lines.covered) ([int]$lines.covered + [int]$lines.missed) ([int]$branches.covered) ([int]$branches.covered + [int]$branches.missed)
+    }
+    if ($PythonReport) {
+        $python = Get-Content -LiteralPath $PythonReport -Raw | ConvertFrom-Json -AsHashtable
+        $files = @($python['files'].Keys)
+        if (!$files.Count -or ($files | Where-Object { ($_ -replace '\\', '/') -notmatch '(^|/)dataocean_ai/query/' })) {
+            throw 'Python 报告必须限定在 dataocean_ai.query'
+        }
+        $totals = $python['totals']
+        Measure-QueryCoverage 'Python' $totals['covered_lines'] $totals['num_statements'] $totals['covered_branches'] $totals['num_branches']
+    }
+    if ($FrontendReport) {
+        $front = Get-Content -LiteralPath $FrontendReport -Raw | ConvertFrom-Json -AsHashtable
+        $files = @($front.Keys | Where-Object { $_ -ne 'total' })
+        if (!$files.Count -or ($files | Where-Object { ($_ -replace '\\', '/') -notmatch '(^|/)src/modules/query/' })) {
+            throw '前端报告必须限定在 src/modules/query'
+        }
+        $totals = $front['total']
+        Measure-QueryCoverage '前端' $totals['lines']['covered'] $totals['lines']['total'] $totals['branches']['covered'] $totals['branches']['total']
+    }
 )
 ConvertTo-Json -InputObject $results -Depth 4
 if ($results | Where-Object { !$_.passed }) {
     exit 1
 }
+exit 0

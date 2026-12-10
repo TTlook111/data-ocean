@@ -11,9 +11,10 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.CredentialRow;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.RevisionRow;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.service.impl.QuerySourceConnectionsServiceImpl;
 import com.dataocean.module.datasource.source.SourceConnection;
 import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.datasource.source.SourceJdbc;
@@ -311,7 +312,8 @@ class QueryCrossSourceIT {
         when(sources.credential(id, 4)).thenReturn(new CredentialRow("test", token));
         when(cipher.decrypt(token, "datasource:credential:" + id, "test")).thenReturn(password);
         var source = new Source(id, type, "ENABLED", 4L, 3L, 1, false, null, null, null, null);
-        return new Runtime(source, destination, sourceJdbc, new QueryJdbc(sources, sourceJdbc, cipher), password);
+        var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, cipher);
+        return new Runtime(source, destination, sourceJdbc, new QueryJdbc(connections, sourceJdbc), password);
     }
 
     /**
@@ -359,5 +361,14 @@ class QueryCrossSourceIT {
 
     /** 实际驱动及其对应的合成源配置。 */
     private record Runtime(
-            Source source, SourceConnection destination, SourceJdbc sourceJdbc, QueryJdbc jdbc, String password) {}
+            Source source, SourceConnection destination, SourceJdbc sourceJdbc, QueryJdbc jdbc, String password) {
+
+        /**
+         * 测试诊断仅标记运行配置类型，连接口令留在实际调用参数中。
+         */
+        @Override
+        public final String toString() {
+            return "Runtime[configured]";
+        }
+    }
 }

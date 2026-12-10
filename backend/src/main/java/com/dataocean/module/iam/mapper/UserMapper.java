@@ -12,10 +12,7 @@ import com.dataocean.module.iam.entity.query.PersonQuery;
 import java.util.List;
 import java.util.Objects;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
 
 /**
  * 人员资料的持久化适配，业务状态和权限由所属服务核验。
@@ -23,33 +20,8 @@ import org.apache.ibatis.annotations.Select;
 public interface UserMapper extends BaseMapper<UserPO> {
 
     /**
-     * 列表与总数共用参数化条件，明确传入空部门范围时不匹配任何人员。
-     */
-    String FILTER =
-            """
-        <where>
-          <foreach collection="q.displayNameTerms" item="term"> AND u.display_name COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!'</foreach>
-          <foreach collection="q.usernameTerms" item="term"> AND u.username COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!'</foreach>
-          <if test="departments != null">
-            <choose>
-              <when test="departments.size() &gt; 0">
-                AND EXISTS(SELECT 1 FROM iam_user_department ud WHERE ud.user_id=u.id AND ud.left_at IS NULL AND ud.department_id IN
-                  <foreach collection="departments" item="id" open="(" separator="," close=")">#{id}</foreach>)
-              </when>
-              <otherwise>AND 1 = 0</otherwise>
-            </choose>
-          </if>
-          <if test="roleId != null">AND EXISTS(SELECT 1 FROM iam_user_role ur WHERE ur.user_id=u.id AND ur.role_id=#{roleId} AND ur.ended_at IS NULL)</if>
-          <if test="q.displayStatus != null and q.displayStatus != ''">AND (CASE WHEN u.lifecycle!='ENABLED' THEN u.lifecycle
-              WHEN u.must_change_password=1 AND u.first_login_at IS NULL THEN 'PENDING_FIRST_LOGIN'
-              WHEN u.must_change_password=1 THEN 'PASSWORD_CHANGE_REQUIRED' ELSE 'ENABLED' END)=#{q.displayStatus}</if>
-        </where>
-        """;
-
-    /**
      * 在数据库中使用同一过滤范围完成排序、统计及分页。
      */
-    @Select("<script>SELECT u.* FROM iam_user u " + FILTER + "</script>")
     Page<UserPO> page(
             Page<UserPO> page,
             @Param("q") PersonQuery query,
@@ -59,7 +31,6 @@ public interface UserMapper extends BaseMapper<UserPO> {
     /**
      * 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。
      */
-    @Select("SELECT * FROM iam_user WHERE id=#{id} FOR UPDATE")
     UserPO lock(long id);
 
     /**
@@ -72,30 +43,11 @@ public interface UserMapper extends BaseMapper<UserPO> {
     /**
      * 识别仍持有原始初始化凭据的首管理员，以初始化审计确认账号来源。
      */
-    @Select(
-            """
-            SELECT u.*
-            FROM iam_user u
-            JOIN iam_user_credential c ON c.user_id=u.id
-            WHERE u.lifecycle='ENABLED' AND u.must_change_password=1
-              AND u.authentication_version=1 AND c.credential_revision=1
-              AND EXISTS (
-                SELECT 1 FROM audit_record a
-                WHERE a.actor_kind='BOOTSTRAP' AND a.action_code='iam.bootstrap'
-                  AND a.target_type='user' AND a.target_id=CAST(u.id AS CHAR)
-              )
-            """)
     UserPO pendingBootstrapAdmin();
 
     /**
      * 使用数据库时钟创建人员，并回填同一条插入返回的编号。
      */
-    @Insert(
-            """
-            INSERT INTO iam_user(username,display_name,phone,email,management_note,must_change_password,created_by,created_at,updated_at)
-            VALUES(#{username},#{displayName},#{phone},#{email},#{managementNote},#{mustChangePassword},#{createdBy},UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertCreated(UserPO row);
 
     /**

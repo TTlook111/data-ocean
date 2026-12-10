@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.iam.mapper.GuardMapper">
+    <!-- 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。 -->
+    <select id="lock" resultType="com.dataocean.module.iam.entity.po.GuardPO">
+        SELECT * FROM iam_security_guard WHERE id=1 FOR UPDATE
+    </select>
+
+    <!-- 读取与授权配置写互斥的共享快照，避免在变更中途混合旧新事实。 -->
+    <select id="shared" resultType="com.dataocean.module.iam.entity.po.GuardPO">
+        SELECT * FROM iam_security_guard WHERE id=1 FOR SHARE
+    </select>
+</mapper>

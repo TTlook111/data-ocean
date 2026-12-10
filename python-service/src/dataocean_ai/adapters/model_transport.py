@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from ssl import SSLContext
+from typing import override
 
 import httpx
 
@@ -27,6 +28,7 @@ class BorrowedTransport(httpx.AsyncBaseTransport):
         """
         self._pool = pool
 
+    @override
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """
         使用已验证的协议、目标和请求预算调用底层传输。

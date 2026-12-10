@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.governance.mapper.GovernanceReadMapper">
+    <sql id="tables">
+        WITH directory AS (
+            SELECT o.id AS observation_id,o.snapshot_id,o.namespace,o.source_name AS name,o.object_type,
+                   NULLIF(JSON_UNQUOTE(JSON_EXTRACT(o.candidate_structure,'$.object.comment')),'null') AS source_comment,
+                   COALESCE(r.resolved_object_id,o.object_id) AS object_id,
+                   COALESCE(r.resolved_object_revision_id,o.object_revision_id) AS revision_id
+        <include refid="com.dataocean.module.datasource.mapper.DatasourcePageMapper.observationJoins" />
+            WHERE s.source_id=#{source} AND s.id=#{snapshot} AND s.status='SUCCEEDED'
+              AND o.read_status='COMPLETE'
+              AND (o.namespace='' OR EXISTS (SELECT 1 FROM ds_connection_schema scope
+                     WHERE scope.connection_revision_id=#{configuration} AND BINARY scope.schema_name=BINARY o.namespace))
+        ), scored AS (
+            SELECT d.*,x.generation,oi.id AS table_item_id,
+                v.content,
+                IF(d.object_id IS NULL,0,1+(SELECT COUNT(*) FROM ds_object_column c WHERE c.object_revision_id=d.revision_id))
+                    AS total_count,
+                (SELECT COUNT(*) FROM gov_item g
+                   WHERE g.source_id=#{source} AND g.object_id=d.object_id AND g.head_revision_id=g.last_confirmed_revision_id
+                     AND NOT EXISTS (SELECT 1 FROM gov_impact_task p WHERE p.item_id=g.id AND p.state!='REVIEWED')
+                     AND NOT EXISTS (SELECT 1 FROM gov_gap q WHERE q.item_id=g.id AND q.state='OPEN')
+                     AND (g.kind='TABLE' OR EXISTS (SELECT 1 FROM ds_object_column c
+                          JOIN ds_column_revision cr ON cr.id=c.column_revision_id
+                          WHERE c.object_revision_id=d.revision_id AND cr.column_id=g.target_id))) AS confirmed_count,
+                EXISTS (SELECT 1 FROM gov_item g WHERE g.source_id=#{source} AND g.object_id=d.object_id
+                           AND g.head_revision_id IS NOT NULL) AS started,
+                EXISTS (SELECT 1 FROM gov_item g JOIN gov_impact_task p ON p.item_id=g.id
+                           WHERE g.source_id=#{source} AND g.object_id=d.object_id AND p.state!='REVIEWED') AS has_pending_impact,
+                EXISTS (SELECT 1 FROM ds_change c WHERE c.source_id=#{source} AND c.fact_state='PENDING'
+                    AND c.successor_change_id IS NULL AND (c.object_id=d.object_id OR c.comparison_object_id=d.object_id)) AS source_pending,
+                (oi.head_revision_id IS NOT NULL AND oi.head_revision_id=oi.last_confirmed_revision_id
+                    AND NOT EXISTS (SELECT 1 FROM gov_impact_task p WHERE p.item_id=oi.id AND p.state!='REVIEWED')
+                    AND NOT EXISTS (SELECT 1 FROM gov_gap q WHERE q.item_id=oi.id AND q.state='OPEN')) AS table_confirmed
+            FROM directory d LEFT JOIN ds_object x ON x.id=d.object_id
+            LEFT JOIN gov_item oi ON oi.source_id=#{source} AND oi.kind='TABLE' AND oi.target_id=d.object_id
+            LEFT JOIN gov_item_revision v ON v.id=IF(#{drafts},oi.head_revision_id,oi.last_confirmed_revision_id)
+        ), labeled AS (
+            SELECT scored.*,
+                NULLIF(JSON_UNQUOTE(JSON_EXTRACT(content,'$.businessName')),'null') AS business_name,
+                NULLIF(JSON_UNQUOTE(JSON_EXTRACT(content,'$.purpose')),'null') AS purpose,
+        IF(total_count&gt;0 AND confirmed_count=total_count,'COMPLETE',
+            IF(started OR confirmed_count&gt;0,'IN_PROGRESS','UNSTARTED'))
+                AS progress
+            FROM scored
+        )
+        SELECT observation_id,object_id,generation,namespace,name,object_type,source_comment,business_name,purpose,
+            total_count,confirmed_count,table_confirmed,has_pending_impact,source_pending,progress
+        FROM labeled
+        WHERE (#{word}='' OR LOCATE(LOWER(#{word}),LOWER(name))&gt;0
+             OR LOCATE(LOWER(#{word}),LOWER(COALESCE(source_comment,'')))&gt;0
+             OR LOCATE(LOWER(#{word}),LOWER(COALESCE(business_name,'')))&gt;0)
+            AND (#{progress}='' OR progress=#{progress})
+            AND (#{pendingImpact} IS NULL OR has_pending_impact=#{pendingImpact})
+            AND (#{pendingKind}='' OR (#{pendingKind}='TABLE' AND total_count&gt;0 AND NOT table_confirmed)
+                 OR (#{pendingKind}='COLUMN' AND total_count&gt;0
+                      AND total_count-confirmed_count &gt; IF(table_confirmed,0,1)))
+    </sql>
+
+    <!-- 在数据库按一致条件筛选和分页，排序只接收服务端参数。 -->
+    <select id="tables" resultType="com.dataocean.module.governance.mapper.GovernanceReadMapper$Table">
+        <include refid="tables" />
+        ORDER BY IF(#{ascending},namespace,NULL),IF(#{ascending},name,NULL),IF(#{ascending},NULL,namespace) DESC,IF(#{ascending},NULL,name) DESC,observation_id
+    </select>
+
+    <!-- 当前字段导航与审核状态在同一结构修订内计算。 -->
+    <select id="columns" resultType="com.dataocean.module.governance.mapper.GovernanceReadMapper$Column">
+        WITH columns AS (
+            SELECT c.column_id,c.id AS revision_id,c.source_name AS name,c.native_type,c.nullable,c.source_comment,
+                f.ordinal,g.id AS item_id,
+                EXISTS(SELECT 1 FROM gov_impact_task p WHERE p.item_id=g.id AND p.state!='REVIEWED') AS pending_review,
+                EXISTS(SELECT 1 FROM gov_gap q WHERE q.item_id=g.id AND q.state='OPEN') AS open_gap,
+                (g.head_revision_id IS NOT NULL AND g.head_revision_id=g.last_confirmed_revision_id) AS confirmed,
+                g.head_revision_id IS NOT NULL AS drafted,
+                EXISTS(SELECT 1 FROM gov_usage_control u JOIN gov_item t ON t.id=u.item_id
+                       WHERE u.blocked AND t.source_id=#{source} AND t.object_id=#{object}
+                         AND (t.kind='TABLE' OR t.id=g.id)) AS blocked
+            FROM ds_object_column f JOIN ds_column_revision c ON c.id=f.column_revision_id
+              LEFT JOIN gov_item g ON g.source_id=#{source} AND g.kind='COLUMN' AND g.target_id=c.column_id
+            WHERE f.object_revision_id=#{revision}
+        )
+        SELECT column_id,revision_id,name,native_type,nullable,source_comment,pending_review,blocked,
+               IF(confirmed AND NOT pending_review AND NOT open_gap,'CONFIRMED',IF(drafted,'DRAFT','UNSTARTED')) AS state
+        FROM columns
+        WHERE (#{word}='' OR LOCATE(LOWER(#{word}),LOWER(name))&gt;0
+               OR LOCATE(LOWER(#{word}),LOWER(COALESCE(source_comment,'')))&gt;0)
+          AND (#{state}='ALL'
+               OR (#{state}='CONFIRMED' AND confirmed AND NOT pending_review AND NOT open_gap)
+               OR (#{state}='PENDING' AND (NOT confirmed OR pending_review OR open_gap)))
+        ORDER BY ordinal,column_id
+    </select>
+
+    <!-- 按当前草稿与最后确认仍实际采用的资料反查，历史引用不生成新工作。 -->
+    <select id="currentNoteReferences" resultType="com.dataocean.module.governance.entity.po.GovernanceEvidencePO">
+        SELECT DISTINCT e.* FROM gov_evidence_ref e JOIN gov_item_revision v ON v.id=e.item_revision_id
+        JOIN gov_item i ON i.id=v.item_id AND (i.head_revision_id=v.id OR i.last_confirmed_revision_id=v.id)
+        WHERE e.source_id=#{source} AND e.note_id=#{note}
+    </select>
+
+    <!-- 当前定义已采用的建议实际取用资料，但没有可以定位影响的确切引用。 -->
+    <select id="hasUnmappedNoteUse" resultType="_boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM gov_item i
+            JOIN gov_item_revision v ON v.item_id=i.id
+                AND (i.head_revision_id=v.id OR i.last_confirmed_revision_id=v.id)
+            JOIN gov_suggestion s ON s.id=v.suggestion_id
+            JOIN gov_generation_input n ON n.request_id=s.request_id
+            WHERE i.source_id=#{source} AND n.note_id=#{note} AND n.state='USED'
+              AND NOT EXISTS (SELECT 1 FROM gov_evidence_ref e
+                  WHERE e.item_revision_id=v.id AND e.note_id=n.note_id)
+        )
+    </select>
+
+    <!-- 结构变化沿已确认对象或字段的显式引用定向传播。 -->
+    <select id="structuralDependents" resultType="com.dataocean.module.governance.entity.po.GovernanceItemPO">
+        SELECT DISTINCT i.* FROM gov_evidence_ref e JOIN gov_item_revision v ON v.id=e.item_revision_id
+        JOIN gov_item i ON i.id=v.item_id AND (i.head_revision_id=v.id OR i.last_confirmed_revision_id=v.id)
+        WHERE e.source_id=#{source} AND e.kind='STRUCTURE' AND e.object_id=#{object}
+        <if test="column != null">AND e.column_id=#{column}</if>
+    </select>
+
+    <!-- 同一对象的已治理条目，移除表时仍保留各字段历史。 -->
+    <select id="items" resultType="com.dataocean.module.governance.entity.po.GovernanceItemPO">
+        SELECT * FROM gov_item WHERE source_id=#{source} AND object_id=#{object} ORDER BY id
+    </select>
+
+    <!-- 以追加内容或确认的实际发生时间提供统一的历史页。 -->
+    <select id="history" resultType="com.dataocean.module.governance.mapper.GovernanceReadMapper$History">
+        SELECT * FROM (
+            SELECT 'REVISION' AS kind,id,item_id,id AS revision_id,revision,previous_revision_id,
+                   changed_by AS actor,created_at AS occurred_at,NULL AS action,snapshot_id,
+                   object_revision_id,column_revision_id FROM gov_item_revision WHERE item_id=#{item}
+            UNION ALL
+            SELECT 'CONFIRMATION',a.id,a.item_id,a.item_revision_id,v.revision,v.previous_revision_id,
+                   a.confirmed_by,a.confirmed_at,a.action,a.snapshot_id,a.object_revision_id,a.column_revision_id
+            FROM gov_confirmation a LEFT JOIN gov_item_revision v ON v.id=a.item_revision_id
+            WHERE a.item_id=#{item}
+        ) h
+        <if test="revision != null">WHERE h.revision=#{revision}</if>
+        ORDER BY occurred_at DESC,id DESC,kind
+    </select>
+</mapper>

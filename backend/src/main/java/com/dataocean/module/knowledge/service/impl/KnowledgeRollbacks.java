@@ -6,15 +6,15 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
-import com.dataocean.module.iam.entity.po.OutboxPO;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -26,9 +26,9 @@ import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper.Batch;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
 import com.dataocean.module.knowledge.service.KnowledgeReferences;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.ArrayList;
@@ -133,7 +133,7 @@ public class KnowledgeRollbacks {
     /**
      * 自动核实时继续以一致顺序检查身份。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 保存回退原因、范围及核实。
@@ -215,7 +215,7 @@ public class KnowledgeRollbacks {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void verifyCommitted(long source, long batch, long id) {
-        guard.shared();
+        guard.lockShared();
         var origin = catalog.source(source, true);
         try {
             require(source);

@@ -9,6 +9,7 @@ import com.dataocean.infrastructure.DataOceanProperties;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.SecretKeyProvider;
+import com.dataocean.infrastructure.persistence.CommandMapper;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.feedback.entity.FeedbackProtocol.Rating;
@@ -18,8 +19,7 @@ import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Event;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
-import com.dataocean.module.iam.mapper.CommandMapper;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.query.service.QueryService;
 
 import java.time.Instant;
@@ -63,7 +63,7 @@ public class FeedbackService {
     private final CommandMapper commands;
 
     /** 固定本次安全修订和后台功能。 */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /** 将可靠派发与评价一同提交。 */
     private final FeedbackIntake intake;
@@ -170,7 +170,7 @@ public class FeedbackService {
                 .targetId(event.id())
                 .targetName("问数评价")
                 .commandId(command)
-                .securityVersion(guard.selectById(1).getSecurityVersion())
+                .securityVersion(guard.currentVersion())
                 .changes(List.of(new ChangeVO("rating", "评价", previous, next)))
                 .build());
         intake.enqueue(event);

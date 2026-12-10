@@ -7,13 +7,11 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.LocalDateTime;
 
 import lombok.Data;
-import lombok.NoArgsConstructor;
 
 /**
  * 映射 ds_connection_change 的持久化字段。
  */
 @Data
-@NoArgsConstructor
 @TableName("ds_connection_change")
 public class CredentialChangePO {
 

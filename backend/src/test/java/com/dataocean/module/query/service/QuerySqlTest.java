@@ -6,7 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.source.SourceMetadata.Key;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -15,7 +15,7 @@ import com.dataocean.module.governance.entity.dto.MetricFilterDTO;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
@@ -39,6 +39,7 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -84,23 +85,28 @@ class QuerySqlTest {
     /**
      * 分组须来自本版依据，排序和上限不接受模型自由文本或越界值。
      */
-    @Test
-    void rejectsUnconfirmedGroupingOrUnboundedRanking() {
+    @ParameterizedTest
+    @MethodSource("invalidRankings")
+    void rejectsUnconfirmedGroupingOrUnboundedRanking(Grouping grouping) {
         var basis = orderBasis();
         var amount = new Field("orders", "amount");
-        var dimension = new Field("orders", "outlet_label");
         var compiler = new QuerySql();
-        var invalid = List.of(
+
+        // 校验必须在可派发 SQL 生成之前完成。
+        var plan = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of(), null, grouping);
+        assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 独立复核字段确认、排序方向及最大行数限制。
+     */
+    static Stream<Grouping> invalidRankings() {
+        var dimension = new Field("orders", "outlet_label");
+        return Stream.of(
                 new Grouping(new Field("orders", "unconfirmed"), "DESC", 5),
                 new Grouping(dimension, "OTHER", 5),
                 new Grouping(dimension, null, 5),
                 new Grouping(dimension, "DESC", QueryJdbc.MAX_RESULT_ROWS + 1));
-        for (var grouping : invalid) {
-            // 校验必须在可派发 SQL 生成之前完成。
-            var plan = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of(), null, grouping);
-            assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
-                    .isInstanceOf(QueryFailure.class);
-        }
     }
 
     /** 双列提议只有匹配已确认的相减公式才可以绑定并生成 SQL。 */

@@ -8,8 +8,8 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
@@ -17,7 +17,6 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
-import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryProtocol.SummaryDecision;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
@@ -34,7 +33,6 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,19 +56,9 @@ import lombok.extern.slf4j.Slf4j;
 class QueryWorker {
 
     /**
-     * 必需模型节点的单次调用上限，实际时限还受固定模型配置约束。
-     */
-    private static final int MODEL_TIMEOUT_SECONDS = 28;
-
-    /**
      * 仅为确定的语义复核格式错误保留一次限时复核。
      */
     private static final int SEMANTIC_RETRY_SECONDS = 12;
-
-    /**
-     * 向量召回和排序预算各自独立。
-     */
-    private static final int RETRIEVAL_TIMEOUT_SECONDS = 19;
 
     /**
      * 源端文本比较沿用独立的来源查询超时。
@@ -100,7 +88,7 @@ class QueryWorker {
     /**
      * 与权限及配置变更协调执行许可。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 登记租约、进度、执行事实及交付状态。
@@ -110,7 +98,7 @@ class QueryWorker {
     /**
      * 在执行许可落盘前锁定原发起者。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 核对与当前轮次绑定的会话和追问。
@@ -161,6 +149,11 @@ class QueryWorker {
      * 为实际 SQL 和已核实的知识缺口生成各自的防重指纹。
      */
     private final Fingerprints fingerprints;
+
+    /**
+     * 组织有权限的候选证据及已确认的查询范围。
+     */
+    private final QueryEvidenceRetrieval evidenceRetrieval;
 
     /**
      * 用同一标准核对执行计划的投影和披露范围。
@@ -381,7 +374,8 @@ class QueryWorker {
             return null;
         }
         Long outputRevision = frozen.outputRevision();
-        var retrieval = retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
+        var retrieval =
+                evidenceRetrieval.retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
         var shortValue = row.supplement() == null
                         && previous != null
                         && previous.filters() != null
@@ -403,7 +397,7 @@ class QueryWorker {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
             var clarification = "METRIC".equals(retrieval.intent().ambiguity())
-                    ? metricClarification(retrieval.bases())
+                    ? evidenceRetrieval.metricClarification(retrieval.bases())
                     : "你想包含或排除哪些业务范围？";
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
@@ -411,7 +405,7 @@ class QueryWorker {
         var terms = replacement != null || retrieval.intent() == null
                 ? null
                 : retrieval.intent().conditions();
-        var scope = planningScope(row, signature, frozen, memory, retrieval.bases());
+        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval.bases());
         var bases = scope.bases();
         if (bases.isEmpty()) {
             // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
@@ -443,11 +437,17 @@ class QueryWorker {
             proposed = QuerySql.normalize(
                     terms == null
                             ? models.plan(
-                                    run, generation, MODEL_TIMEOUT_SECONDS, planningQuestion, evidence, rules, memory)
+                                    run,
+                                    generation,
+                                    QueryModels.MODEL_TIMEOUT_SECONDS,
+                                    planningQuestion,
+                                    evidence,
+                                    rules,
+                                    memory)
                             : models.plan(
                                     run,
                                     generation,
-                                    MODEL_TIMEOUT_SECONDS,
+                                    QueryModels.MODEL_TIMEOUT_SECONDS,
                                     planningQuestion,
                                     evidence,
                                     rules,
@@ -516,9 +516,16 @@ class QueryWorker {
                 // 缺少独立修正配置时不替用户改用其他节点的模型。
                 throw QueryFailure.modelUnavailable();
             }
-            verifyHistory(row, signature, memory);
+            evidenceRetrieval.verifyHistory(row, signature, memory);
             var revised = models.repairParameter(
-                    run, repair, MODEL_TIMEOUT_SECONDS, planningQuestion, evidence, rules, proposed, memory);
+                    run,
+                    repair,
+                    QueryModels.MODEL_TIMEOUT_SECONDS,
+                    planningQuestion,
+                    evidence,
+                    rules,
+                    proposed,
+                    memory);
             usedRepair = repair;
             runAccess.requireRules(row, signature);
             checked = compile(
@@ -592,13 +599,13 @@ class QueryWorker {
                 ? null
                 : () -> {
                     // 独立线程在外发前使用原发起者核实当前授权、输出规则和历史依据。
-                    verifyHistory(row, signature, memory);
+                    evidenceRetrieval.verifyHistory(row, signature, memory);
                     if (!"ALLOW"
                             .equals(models.check(
                                     run,
                                     "output",
                                     outputRevision,
-                                    MODEL_TIMEOUT_SECONDS,
+                                    QueryModels.MODEL_TIMEOUT_SECONDS,
                                     reviewQuestion,
                                     selected,
                                     rules,
@@ -618,7 +625,7 @@ class QueryWorker {
                                         run,
                                         "semantic",
                                         semantic,
-                                        MODEL_TIMEOUT_SECONDS,
+                                        QueryModels.MODEL_TIMEOUT_SECONDS,
                                         reviewQuestion,
                                         selected,
                                         rules,
@@ -627,7 +634,7 @@ class QueryWorker {
                                 : models.checkSelection(
                                         run,
                                         semantic,
-                                        MODEL_TIMEOUT_SECONDS,
+                                        QueryModels.MODEL_TIMEOUT_SECONDS,
                                         reviewQuestion,
                                         selected,
                                         rules,
@@ -712,214 +719,6 @@ class QueryWorker {
     }
 
     /**
-     * 只从仍受当前权限约束的正式索引取证据，模型回包后再次核对。
-     */
-    private RetrievedBasis retrieveBasis(
-            Request row,
-            String signature,
-            String question,
-            RunInput frozen,
-            QueryModels.Run run,
-            QueryProtocol.Memory memory,
-            boolean fixedMonthFollowup) {
-        String search = retrievalText(question, memory);
-        QueryProtocol.Intent intent = null;
-        if (frozen.intentRevision() != null && !fixedMonthFollowup) {
-            // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
-            verifyHistory(row, signature, memory);
-            try {
-                // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
-                intent = readIntent(row, frozen.intentRevision(), run, memory, signature);
-                var understood = intent.retrievalQuery();
-                if (!question.equals(understood)) {
-                    // 原样返回时已有本轮原话，避免重复加入同一句。
-                    search += "\n" + understood;
-                }
-            } finally {
-                // 外部理解期间取消或撤权时，不进入后续知识检索。
-                runAccess.requireRules(row, signature);
-            }
-        }
-        var indexes = runAccess.asActor(row, () -> {
-            // 只为可信原发起者取得当前仍有权使用的索引。
-            runAccess.requireRules(row, signature);
-            context.verify(row, signature, memory);
-            return corpus.indexes(row.sourceId(), frozen.bindings());
-        });
-        if (indexes.isEmpty()) {
-            // 正式知识范围为空时按知识不足结束。
-            throw QueryFailure.knowledge();
-        }
-        List<QueryProtocol.Hit> hits;
-        try {
-            // 调用属于同一运行的正式召回节点。
-            hits = models.retrieve(run, search, indexes, RETRIEVAL_TIMEOUT_SECONDS);
-        } finally {
-            // 即使上游返回失败，也先落实在等待期间发生的取消与撤权。
-            runAccess.requireRules(row, signature);
-        }
-        var bindingIds = frozen.bindings().stream().map(Ids::text).collect(Collectors.toSet());
-        if (hits.stream().anyMatch(hit -> hit == null || !bindingIds.contains(hit.binding()))) {
-            // 即使其他发布仍有效，召回也不能把它加入本轮已冻结的发布集合。
-            throw QueryFailure.technical();
-        }
-        var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
-        return new RetrievedBasis(ranked.bases(), ranked.modelRevision(), intent);
-    }
-
-    /**
-     * 原问复用自己的回执，补充单独识别并按真实来源标记。
-     */
-    private QueryProtocol.Intent readIntent(
-            Request row, long revision, QueryModels.Run run, QueryProtocol.Memory memory, String signature) {
-        var original = models.understand(
-                new QueryModels.Run(run.id(), run.version(), false),
-                revision,
-                MODEL_TIMEOUT_SECONDS,
-                row.question(),
-                memory);
-        if (row.supplement() == null) {
-            // 单轮问题继续使用原始回执。
-            return original.conditions() == null
-                    ? original
-                    : new QueryProtocol.Intent(
-                            original.retrievalQuery(),
-                            original.conditions().stream()
-                                    .map(term -> term.from("QUESTION"))
-                                    .toList(),
-                            original.ambiguous(),
-                            original.ambiguity());
-        }
-        runAccess.requireRules(row, signature);
-        var amendment = models.understandSupplement(run, revision, MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
-        if (original.conditions() == null && amendment.conditions() == null) {
-            // 同轮次的旧回执可以只有检索表述，保留其原始计划输入形状。
-            return amendment;
-        }
-        var terms = new ArrayList<QueryProtocol.RequestedTerm>();
-        if (original.conditions() != null) {
-            // 旧回执可只有检索文字，完整回执保留原问条件。
-            original.conditions().forEach(term -> terms.add(term.from("QUESTION")));
-        }
-        if (amendment.conditions() != null) {
-            // 补充的条件仅以用户实际补充为依据。
-            amendment.conditions().forEach(term -> terms.add(term.from("SUPPLEMENT")));
-        }
-        return new QueryProtocol.Intent(
-                amendment.retrievalQuery(), terms, amendment.ambiguous(), amendment.ambiguity());
-    }
-
-    /**
-     * 指标待确定时，只列出当前用户已获准的召回片段提供的确认指标。
-     */
-    private String metricClarification(List<QueryCorpus.Basis> bases) {
-        var options = bases.stream()
-                .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
-                .map(fact -> fact.getLabel())
-                .filter(label -> label != null && !label.isBlank() && label.length() <= 32)
-                .distinct()
-                .limit(3)
-                .toList();
-        return options.isEmpty() ? "你想看哪个指标？" : "你想看哪个指标？可查看" + String.join("、", options) + "。";
-    }
-
-    /**
-     * 在调用规划模型前固定指定表的依据范围，首轮漏召回时定向补查。
-     */
-    private Scope planningScope(
-            Request row,
-            String signature,
-            RunInput frozen,
-            QueryProtocol.Memory memory,
-            List<QueryCorpus.Basis> recalled) {
-        if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 普通问法保留原召回和规划路径。
-            return new Scope(recalled, Set.of());
-        }
-        var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
-        if (matching.isPresent()) {
-            // 已有指定表的候选时，规划只使用这些候选。
-            return matching.orElseThrow();
-        }
-        return runAccess.asActor(row, () -> {
-            // 补查仍受本轮发布、原发起者和当前权限约束。
-            runAccess.requireRules(row, signature);
-            context.verify(row, signature, memory);
-            var scope =
-                    corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, row.question(), row.supplement());
-            runAccess.requireRules(row, signature);
-            return scope;
-        });
-    }
-
-    /** 外发前及回包后都从当前授权下的发布版本回看候选正文。 */
-    private List<QueryCorpus.Basis> verifiedBasis(
-            Request row, String signature, QueryProtocol.Memory memory, List<QueryProtocol.Hit> hits) {
-        return runAccess.asActor(row, () -> {
-            // 复核查询权限、检索表述依赖的历史，以及每条片段的确切身份。
-            runAccess.requireRules(row, signature);
-            context.verify(row, signature, memory);
-            return corpus.bases(row.sourceId(), hits);
-        });
-    }
-
-    /** 复用已有召回集合，只在多候选且配置可用时尝试排序。 */
-    private RetrievedBasis rankBasis(
-            Request row,
-            String signature,
-            String search,
-            RunInput frozen,
-            QueryModels.Run run,
-            QueryProtocol.Memory memory,
-            List<QueryProtocol.Hit> hits) {
-        var bases = verifiedBasis(row, signature, memory, hits);
-        Long revision = frozen.rerankRevision();
-        if (revision == null || revision == 0L || hits.size() < 2) {
-            // 旧快照、单候选和未配置模型都沿用现有召回路径。
-            return new RetrievedBasis(bases, null);
-        }
-        var decision = run.clarified() ? frozen.clarifiedRerank() : frozen.rerank();
-        if (decision == null) {
-            RerankOrder order = null;
-            try {
-                // 仅向第三方提交已核验正文以及本轮相同检索表述。
-                order = models.rerank(
-                        run,
-                        revision,
-                        MODEL_TIMEOUT_SECONDS,
-                        search,
-                        bases.stream().map(QueryCorpus.Basis::text).toList());
-            } catch (QueryFailure | BizIllegalException unavailable) {
-                if (unavailable instanceof QueryFailure failure && "RECOVERY_PENDING".equals(failure.state())) {
-                    // 原重排仍可能完成，先核实同一回执。
-                    throw failure;
-                }
-                // 无法恢复的可选重排回退到原始候选次序。
-                log.info("问数候选重排回退，request={}", row.id());
-            }
-            bases = verifiedBasis(row, signature, memory, hits);
-            decision = QueryReranking.decide(hits, order);
-            var path = run.clarified() ? "$.clarifiedRerank" : "$.rerank";
-            if (requests.freezeRerank(row.id(), row.runVersion(), path, json.write(decision)) != 1) {
-                // 结果和回退都需要固定，迟到结果不能改变已发出的规划输入。
-                throw QueryFailure.technical();
-            }
-        }
-        return new RetrievedBasis(QueryReranking.restore(hits, bases, decision), decision.applied() ? revision : null);
-    }
-
-    /** 下游读取实际获准的证据次序及采用的模型修订。 */
-    private record RetrievedBasis(List<QueryCorpus.Basis> bases, Long modelRevision, QueryProtocol.Intent intent) {
-        /**
-         * 排序阶段只负责核对候选，不改写问题理解回执。
-         */
-        private RetrievedBasis(List<QueryCorpus.Basis> bases, Long modelRevision) {
-            this(bases, modelRevision, null);
-        }
-    }
-
-    /**
      * 执行之前在独立事务内记录唯一执行许可，源端只接收已核准的只读计划。
      */
     private void execute(Request row, String signature, PreparedPlan prepared, List<OutputRuleVO> rules)
@@ -940,8 +739,8 @@ class QueryWorker {
                     compiled,
                     session -> tx.executeWithoutResult(status -> {
                         // 先锁定原用户，登记执行许可后才向源端发送。
-                        guard.shared();
-                        users.lock(row.userId());
+                        guard.lockShared();
+                        users.lockAccount(row.userId());
                         runAccess.verifyBinding(
                                 row, binding, signature, basis.source().configurationId());
                         var equivalent = requests.unresolvedEquivalentExecution(
@@ -1879,12 +1678,12 @@ class QueryWorker {
             long revision,
             QueryProtocol.Memory input,
             SummaryDecision fallback) {
-        verifyHistory(row, signature, input);
+        evidenceRetrieval.verifyHistory(row, signature, input);
         var selected = fallback;
         try {
             // 用户补充不改变已登记的摘要输入，仍使用原问题。
             selected = QueryHistorySummary.decide(
-                    input, models.summarize(run, revision, MODEL_TIMEOUT_SECONDS, row.question(), input));
+                    input, models.summarize(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.question(), input));
         } catch (QueryFailure | BizIllegalException unavailable) {
             if (unavailable instanceof QueryFailure failure && "RECOVERY_PENDING".equals(failure.state())) {
                 // 原摘要仍可能完成，先核实同一回执。
@@ -1894,7 +1693,7 @@ class QueryWorker {
             log.info("问数历史摘要回退，request={}", row.id());
         }
         // 摘要期间的取消、撤权或知识变化优先于回退和后续派发。
-        verifyHistory(row, signature, input);
+        evidenceRetrieval.verifyHistory(row, signature, input);
         if (requests.freezeSummary(row.id(), row.runVersion(), json.write(selected)) != 1) {
             // 失去租约后禁止当前工作者使用尚未固定的输入。
             throw QueryFailure.technical();
@@ -1906,17 +1705,8 @@ class QueryWorker {
     private void verifyEarlier(Request row, String signature, QueryProtocol.Memory memory) {
         if (!memory.earlier().isEmpty()) {
             // 短对话继续沿用现有的检索与权限核对路径。
-            verifyHistory(row, signature, memory);
+            evidenceRetrieval.verifyHistory(row, signature, memory);
         }
-    }
-
-    /** 在可信原发起人下核实轮次归属、当前规则和历史证据。 */
-    private void verifyHistory(Request row, String signature, QueryProtocol.Memory memory) {
-        runAccess.asActor(row, () -> {
-            runAccess.requireRules(row, signature);
-            context.verify(row, signature, memory);
-            return null;
-        });
     }
 
     /** 本轮供后续节点使用的上下文和实际采用的摘要模型修订。 */
@@ -1936,25 +1726,12 @@ class QueryWorker {
     }
 
     /**
-     * 检索使用有界同源上下文，步骤回执指纹同时绑定原提问和已确认条件。
-     */
-    private String retrievalText(String question, QueryProtocol.Memory memory) {
-        if (memory.recent().isEmpty()) {
-            // 没有可采用的前文时只使用当前用户原话。
-            return question;
-        }
-        var prior = memory.recent().get(memory.recent().size() - 1);
-        var metric = prior.plan() == null ? "" : Objects.toString(prior.plan().metric(), "");
-        return question + "\n同源上轮：" + prior.question() + "\n已确认指标：" + metric;
-    }
-
-    /**
      * 已捕获结果可被新调度进程交付，交付前核对当前权限和原快照内容。
      */
     private void finish(Request row) {
         tx.executeWithoutResult(status -> {
             // 交付和解释登记都基于同一受保护的已捕获结果。
-            guard.shared();
+            guard.lockShared();
             var captured = requests.get(row.id());
             if (captured.runVersion() != row.runVersion() || !"FINALIZING".equals(captured.state())) {
                 // 禁止用旧租约交付其他代次或尚未捕获的结果。

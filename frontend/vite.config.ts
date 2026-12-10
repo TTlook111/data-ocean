@@ -13,13 +13,13 @@ export default defineConfig({
   // React 组件编译与开发热更新。
   plugins: [react()],
 
-  // React 运行时独立输出，业务发布时可单独命中其长期缓存。
+  // 基础运行时独立缓存，图形依赖沿用各自页面的按需入口。
   build: {
     // 使用当前 Vite 的 Rolldown 分包配置，业务模块仍按动态导入分包。
     rolldownOptions: {
-      // 只显式拆分共用运行时，避免把完整组件库提到首屏。
+      // 按依赖边界分包，页面和组件仍使用各自原有入口。
       output: {
-        // React 和调度器始终使用同一组模块。
+        // 共享 React 运行时，拆出登录场景与概览图表各自的底层依赖。
         codeSplitting: {
           groups: [
             {
@@ -27,6 +27,16 @@ export default defineConfig({
               name: 'react-runtime',
               // 同时兼容 Windows 和其他系统的模块路径。
               test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              // Three.js 核心与 WebGL 渲染入口分别打包，由登录场景一同按需加载。
+              name: 'three-core',
+              test: /[\\/]node_modules[\\/]three[\\/]build[\\/]three\.core\.js$/,
+            },
+            {
+              // 将绘图引擎与 ECharts 图表逻辑拆开，由概览入口按需加载。
+              name: 'zrender',
+              test: /[\\/]node_modules[\\/]zrender[\\/]/,
             },
           ],
         },

@@ -3,7 +3,6 @@ package com.dataocean.infrastructure.persistence;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.parser.JsqlParserGlobal;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.module.audit.entity.query.AuditQuery;
@@ -89,10 +88,10 @@ class FilterSqlParsingTest {
     }
 
     /**
-     * 直接读取生产注解，不在测试中复制另一份 SQL。
+     * 直接读取正式 Mapper 映射，不在测试中复制另一份 SQL。
      */
     private BoundSql generatedSql(Class<?> mapper, Map<String, Object> parameters) {
-        MybatisConfiguration configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(mapper);
         return configuration.getMappedStatement(mapper.getName() + ".page").getBoundSql(parameters);
     }

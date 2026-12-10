@@ -12,6 +12,7 @@
 | [UserContext.java](src/main/java/com/dataocean/common/security/UserContext.java) | 从安全上下文获取当前请求的主体身份 |
 | [infrastructure](src/main/java/com/dataocean/infrastructure/) | 装配平台配置、JSON、密钥及持久化和 HTTP 安全基础设施 |
 | [MybatisConfig.java](src/main/java/com/dataocean/infrastructure/persistence/MybatisConfig.java) | 配置 MyBatis-Plus 分页 |
+| [Mapper XML](src/main/resources/mapper/) | 按模块组织专用 SQL，常规单表读写和条件更新由 MyBatis-Plus 生成 |
 | [HealthController.java](src/main/java/com/dataocean/infrastructure/security/HealthController.java) | 提供 Java 服务健康检查入口 |
 
 业务包共用同一套文件组织。`controller` 接收 HTTP 请求，`service` 定义业务能力，`service/impl` 执行规则和事务，`mapper` 处理数据库读写。`entity/dto` 放命令输入，`entity/query` 放查询条件，`entity/vo` 放接口返回，`entity/po` 对应持久化记录。对象的校验、字段含义和暴露范围按[Java 编码细则](../docs/backend/编码规范.md)与各模块接口核对。

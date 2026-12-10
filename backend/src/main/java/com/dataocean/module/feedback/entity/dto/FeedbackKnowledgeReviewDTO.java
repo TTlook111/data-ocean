@@ -7,29 +7,70 @@ import java.util.List;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 /**
- * 首次确认反馈归因或修改当前知识修订范围。
+ * 确认反馈归因及当前修订范围，或复核已经保存的范围。
  */
-public record FeedbackKnowledgeReviewDTO(
-        /** 沿用已经验证的事项版本和人工核查结论。 */
-        @NotNull @Valid ReviewIssueDTO review,
-        /** 归因所确定的治理修订、文档修订或暂未定位。 */
-        @NotBlank String route,
-        /** 选定的源内治理事实身份。 */
-        GovernanceTargetVO fact,
-        /** 核查时看到的事实修订，确认前重核。 */
-        String factRevisionId,
-        /** 现有知识文档的稳定身份。 */
-        String documentId,
-        /** 所选文档当时的确切修订。 */
-        String documentRevisionId,
-        /** 从零开始的当前章节位置。 */
-        @PositiveOrZero Integer chapterIndex,
-        /** 更改归因时处理者确认仍适用的补充核查编号。 */
-        @Size(max = 24) List<@Positive Integer> carryCheckIds,
-        /** 归因变更后继续相关的独立修复任务。 */
-        @Size(max = 24) List<@Positive Integer> carryTaskIds) {}
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class FeedbackKnowledgeReviewDTO {
+
+    /**
+     * 本轮事项版本及人工核查依据。
+     */
+    @NotNull
+    @Valid
+    private ReviewIssueDTO review;
+
+    /**
+     * 本轮采用的归因编码。
+     */
+    @NotBlank
+    private String route;
+
+    /**
+     * 归因选定的同源治理事实。
+     */
+    private GovernanceTargetVO fact;
+
+    /**
+     * 核查时查看的治理事实修订。
+     */
+    private String factRevisionId;
+
+    /**
+     * 受影响知识文档的稳定编号。
+     */
+    private String documentId;
+
+    /**
+     * 核查时选中的正文修订。
+     */
+    private String documentRevisionId;
+
+    /**
+     * 从零开始的文档章节位置。
+     */
+    @PositiveOrZero
+    private Integer chapterIndex;
+
+    /**
+     * 改归因后确认继续保留的核查编号。
+     */
+    @Size(max = 24)
+    private List<@Positive Integer> carryCheckIds;
+
+    /**
+     * 改归因后确认继续办理的关联修复编号。
+     */
+    @Size(max = 24)
+    private List<@Positive Integer> carryTaskIds;
+}

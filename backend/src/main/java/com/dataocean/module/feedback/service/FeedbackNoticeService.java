@@ -6,6 +6,8 @@ import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO.Recipient;
@@ -15,14 +17,11 @@ import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper.Notice;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.entity.po.UserPO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
+import com.dataocean.module.iam.service.IdentityDirectory.Account;
 import com.dataocean.module.iam.service.OutboxLocalConsumer;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.service.QueryService;
 
 import java.nio.charset.StandardCharsets;
@@ -38,32 +37,38 @@ import java.util.UUID;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
 
-/** 回告只发送给原提问人，站内送达复用已持久化的 Outbox。 */
+/**
+ * 回告只发送给原提问人，站内送达复用已持久化的 Outbox。
+ */
 @Service
 @RequiredArgsConstructor
 public class FeedbackNoticeService implements OutboxLocalConsumer {
 
-    /** 事件和本地消费回执分别标识。 */
+    /**
+     * 事件和本地消费回执分别标识。
+     */
     private static final String EVENT = "feedback.completion.recorded";
 
     private static final String CONSUMER = "FEEDBACK_NOTICE";
     private static final String LIMITED = "该反馈已完成处理，详细结果受当前权限限制。";
     private static final String UNAVAILABLE = "接收账号当前不可用，本次仅记录回告状态。";
 
-    /** 收件箱、操作与原复验均使用平台的权威状态。 */
+    /**
+     * 收件箱、操作与原复验均使用平台的权威状态。
+     */
     private final FeedbackNoticeMapper notices;
 
-    private final QueryRequestMapper requests;
-    private final UserMapper users;
+    private final IdentityDirectory users;
     private final PermissionService permissions;
     private final AccessScopeService access;
     private final QueryService queries;
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
     private final OutboxMapper outbox;
     private final JsonCodec json;
     private final TransactionTemplate transactions;
@@ -106,12 +111,12 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      * 主事项原问排在首位，合并及自动缺口关联的问数按原提问人分组。
      */
     private Map<Long, LinkedHashSet<String>> affected(Issue issue) {
-        var request = requests.get(issue.requestId());
+        var request = queries.feedbackOrigin(issue.requestId());
         if (request == null || request.sourceId() != issue.sourceId()) {
             throw BizIllegalException.state("无法核对原回答的接收人");
         }
         var group = new LinkedHashMap<Long, LinkedHashSet<String>>();
-        group.put(request.userId(), new LinkedHashSet<>(List.of(request.id())));
+        group.put(request.userId(), new LinkedHashSet<>(List.of(issue.requestId())));
         for (var origin : lifecycle.origins(issue.id())) {
             // 去重维度使用提问人与原问，保留该接收人的全部定位。
             group.computeIfAbsent(origin.recipientId(), ignored -> new LinkedHashSet<>())
@@ -124,7 +129,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      * 各人只按自己的账号和业务权限预览可公开通知。
      */
     private Recipient previewRecipient(long source, long recipient, List<String> requestIds, String template) {
-        var user = users.selectById(recipient);
+        var user = users.account(recipient);
         if (!active(user)) {
             return new Recipient(
                     Ids.text(recipient), user == null ? "原提问人" : user.getDisplayName(), "SUPPRESSED", UNAVAILABLE);
@@ -197,17 +202,21 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 null));
     }
 
-    /** 处理同一结案事实的既有派发和重试。 */
+    /**
+     * 处理同一结案事实的既有派发和重试。
+     */
     @Override
     public String eventType() {
         return EVENT;
     }
 
-    /** 站内副作用和消费回执一致，丢失 Redis 回执时不会重复展示。 */
+    /**
+     * 站内副作用和消费回执一致，丢失 Redis 回执时不会重复展示。
+     */
     @Override
     public boolean consume(OutboxPO event) {
         return Boolean.TRUE.equals(transactions.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var lease = outbox.lockEvent(event.getEventId());
             if (lease == null
                     || !"CLAIMED".equals(lease.getDeliveryState())
@@ -223,7 +232,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 return true;
             }
             if ("QUEUED".equals(notice.state())) {
-                var recipient = users.selectById(notice.recipientId());
+                var recipient = users.account(notice.recipientId());
                 var next = !active(recipient)
                         ? "SUPPRESSED"
                         : eligibility(notice.recipientId(), notice.sourceId(), requestIds(notice))
@@ -237,17 +246,21 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         }));
     }
 
-    /** 本人站内回告，权限变化会裁剪链接和模板。 */
-    @Transactional
+    /**
+     * 在同一读快照内统计本人回告并按当前权限裁剪。
+     */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<FeedbackNoticeVO> inbox(PageQuery page) {
-        guard.shared();
+        guard.lockShared();
         return PageVO.from(notices.list(page.toFixedOrderMpPage(), UserContext.getUser()), this::view);
     }
 
-    /** 受理后首次查看才记录已读，重复点击返回同一事实。 */
+    /**
+     * 受理后首次查看才记录已读，重复点击返回同一事实。
+     */
     @Transactional
     public FeedbackNoticeVO read(String id) {
-        guard.shared();
+        guard.lockShared();
         long actor = UserContext.getUser();
         notices.read(id, actor);
         var notice = notices.own(id, actor);
@@ -257,13 +270,17 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         return view(notice);
     }
 
-    /** 只在已有本人授权的回答中增加已交付的回告卡。 */
+    /**
+     * 只在已有本人授权的回答中增加已交付的回告卡。
+     */
     FeedbackNoticeVO answer(long recipient, String id) {
         var notice = notices.forAnswer(recipient, id);
         return notice == null ? null : view(notice);
     }
 
-    /** 后台有权关闭的角色查看当前回告实际投递和阅读状态。 */
+    /**
+     * 后台有权关闭的角色查看当前回告实际投递和阅读状态。
+     */
     public Notice status(long issue) {
         return notices.latest(issue);
     }
@@ -275,8 +292,10 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         return notices.rounds(issue);
     }
 
-    /** 停用和待改密账号不发送通知。 */
-    private boolean active(UserPO user) {
+    /**
+     * 停用和待改密账号不发送通知。
+     */
+    private boolean active(Account user) {
         return user != null && "ENABLED".equals(user.getLifecycle()) && !user.isMustChangePassword();
     }
 
@@ -323,7 +342,9 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 allowed ? eligibility.requestIds() : List.of());
     }
 
-    /** 产品内模板只来自固定枚举，内部结论和自由文本不参与。 */
+    /**
+     * 产品内模板只来自固定枚举，内部结论和自由文本不参与。
+     */
     private String message(String template, boolean canAsk) {
         return switch (template) {
             case "RESOLVED" -> "这次问数的问题已处理并通过复验。" + (canAsk ? "可以重新查询原问题。" : "");
@@ -335,7 +356,9 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         };
     }
 
-    /** 数据库时间按平台 UTC 解释。 */
+    /**
+     * 数据库时间按平台 UTC 解释。
+     */
     private Instant instant(LocalDateTime value) {
         return value == null ? null : value.toInstant(ZoneOffset.UTC);
     }

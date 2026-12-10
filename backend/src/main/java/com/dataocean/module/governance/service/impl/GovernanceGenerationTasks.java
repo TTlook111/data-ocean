@@ -7,8 +7,8 @@ import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceNotes;
 import com.dataocean.module.datasource.service.GovernanceNotes.Note;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -517,10 +517,10 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         eligible(task, source);
         inputs(task);
         var invocation = models.invocation(task.getModelRevisionId(), remaining);
-        var update = new GovernanceGenerationPO();
-        update.setRequestId(task.getRequestId());
-        update.setModelStartedAt(LocalDateTime.now(ZoneOffset.UTC));
-        tasks.updateById(update);
+        if (tasks.markModelStarted(task.getRequestId(), runVersion) != 1) {
+            // 只在持久记录成功后向执行方交付许可。
+            throw stale();
+        }
         return invocation;
     }
 

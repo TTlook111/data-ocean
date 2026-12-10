@@ -25,8 +25,8 @@ import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -125,12 +125,12 @@ public class CredentialMaintenance {
     /**
      * 加锁后核对当前权限及安全修订。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 读取原操作者最新状态。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 同事务通知配置变化。
@@ -291,7 +291,7 @@ public class CredentialMaintenance {
      * 在旧连接已经核实结束的条件下，按新测试和最新权限决定结果。
      */
     private void complete(CredentialChangePO candidate) {
-        guard.shared();
+        guard.lockShared();
         DatasourcePO source = management.source(candidate.getSourceId(), true);
         if (!Objects.equals(source.getPendingChangeId(), candidate.getId()) || source.getActiveTaskId() != null) {
             return;
@@ -304,7 +304,7 @@ public class CredentialMaintenance {
         String message = null;
         try {
             // 来源版本和原办理人的权限在切换前重核。
-            var user = users.selectById(change.getActorId());
+            var user = users.account(change.getActorId());
             var codes = permission.effective(change.getActorId());
             if (user == null
                     || !"ENABLED".equals(user.getLifecycle())
@@ -352,7 +352,7 @@ public class CredentialMaintenance {
                                     new ChangeVO("account", "数据库只读账号", formerAccount, change.getCandidateAccount())))
                             .beforeRoles(List.of())
                             .afterRoles(List.of())
-                            .securityVersion(guard.selectById(1).getSecurityVersion())
+                            .securityVersion(guard.currentVersion())
                             .commandId(change.getCommandId())
                             .build(),
                     "凭据替换");

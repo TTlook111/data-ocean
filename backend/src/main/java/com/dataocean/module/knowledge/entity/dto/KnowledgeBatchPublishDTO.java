@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Size;
 
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.ToString;
 
 /**
  * 对已逐项核对的全部发布成员做一次确认。
@@ -18,5 +19,6 @@ public class KnowledgeBatchPublishDTO extends KnowledgeBatchSelectionDTO {
      */
     @NotBlank
     @Size(max = 4000)
+    @ToString.Exclude
     private String reviewToken;
 }

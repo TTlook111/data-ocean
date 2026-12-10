@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper">
+    <!-- 新发布批次同实际指针事务保存。 -->
+    <insert id="create">
+        INSERT INTO kn_publication_batch(id,source_id,actor_id,command_id)
+        VALUES(#{id},#{source},#{actor},#{command})
+    </insert>
+
+    <!-- 只固定已写入的实际成员。 -->
+    <insert id="add">
+        INSERT INTO kn_publication_batch_member(binding_id,batch_id) VALUES(#{binding},#{batch})
+    </insert>
+
+    <!-- 任一成员均可定位原发布范围。 -->
+    <select id="forBinding" resultType="java.lang.Long" parameterType="_long">
+        SELECT batch_id FROM kn_publication_batch_member WHERE binding_id=#{binding}
+    </select>
+
+    <!-- 读取当前源的原发布批次。 -->
+    <select id="get" resultType="com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper$Batch">
+        SELECT id,verified_at FROM kn_publication_batch WHERE source_id=#{source} AND id=#{batch}
+    </select>
+
+    <!-- 按同一发布顺序读回实际冻结成员。 -->
+    <select id="members" resultType="java.lang.Long" parameterType="_long">
+        SELECT binding_id FROM kn_publication_batch_member WHERE batch_id=#{batch} ORDER BY binding_id
+    </select>
+
+    <!-- 所有成员实际索引和指针通过后才写核实时间。 -->
+    <update id="verify" parameterType="_long">
+        UPDATE kn_publication_batch SET verified_at=UTC_TIMESTAMP(3) WHERE id=#{batch} AND verified_at IS NULL
+    </update>
+
+    <!-- 同一批次只记录一次正式回退。 -->
+    <insert id="rollback">
+        INSERT INTO kn_publication_rollback(id,batch_id,actor_id,command_id,reason)
+        VALUES(#{id},#{batch},#{actor},#{command},#{reason})
+    </insert>
+
+    <!-- 读取原办理的切换、依据和已核实证明。 -->
+    <select
+        id="rolled"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper$Rollback"
+        parameterType="_long">
+        SELECT id,actor_id,reason,created_at,verified_at FROM kn_publication_rollback
+        WHERE batch_id=#{batch}
+    </select>
+
+    <!-- 原问题版本和已恢复的上一版均可回看最近一次实际回退。 -->
+    <select id="latestRollbackBatch" resultType="java.lang.Long">
+        SELECT r.batch_id FROM kn_publication_rollback r
+        JOIN kn_publication_batch p ON p.id=r.batch_id
+        JOIN kn_publication_batch_member m ON m.batch_id=r.batch_id
+        JOIN kn_release_binding b ON b.id=m.binding_id
+        WHERE p.source_id=#{source} AND (b.id=#{binding} OR b.previous_binding_id=#{binding})
+        ORDER BY r.id DESC LIMIT 1
+    </select>
+
+    <!-- 核实只完成原回退，不再改动指针。 -->
+    <update id="verifyRollback" parameterType="_long">
+        UPDATE kn_publication_rollback SET verified_at=UTC_TIMESTAMP(3) WHERE id=#{id} AND verified_at IS NULL
+    </update>
+
+    <!-- 回退结果尚未核实时不让其他命令覆盖、不放行普通问数。 -->
+    <select id="rollbackPending" resultType="_boolean" parameterType="_long">
+        SELECT EXISTS (
+          SELECT 1 FROM kn_publication_rollback r
+          JOIN kn_publication_batch_member m ON m.batch_id=r.batch_id
+          JOIN kn_release_binding b ON b.id=m.binding_id
+          WHERE b.scope_id=#{scope} AND r.verified_at IS NULL)
+    </select>
+</mapper>

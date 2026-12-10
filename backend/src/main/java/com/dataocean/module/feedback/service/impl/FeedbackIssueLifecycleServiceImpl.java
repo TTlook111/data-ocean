@@ -28,11 +28,11 @@ import com.dataocean.module.feedback.entity.dto.RequestFeedbackSupplementDTO;
 import com.dataocean.module.feedback.entity.dto.SubmitFeedbackSupplementDTO;
 import com.dataocean.module.feedback.entity.vo.FeedbackLifecycleVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackSupplementVO;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Origin;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
-import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
@@ -40,8 +40,8 @@ import com.dataocean.module.feedback.service.FeedbackIssueLifecycleService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.query.service.QueryFailureEvents;
 import com.dataocean.module.query.service.QueryService;
@@ -75,7 +75,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     /**
      * 与权限、人员状态及授权变化协调。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 查询当前办理及证据权限。
@@ -85,7 +85,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     /**
      * 核对账号状态或串行同一账号的办理命令。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 读取当前来源和输出权限。
@@ -223,8 +223,9 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      * 一条请求结束后重新检查组内等待，保持已有结果并作废旧复验。
      */
     private void recordSupplementCompletion(Issue main, Issue member, String action, String note) {
-        if (TO_VERIFY.equals(main.status()) && !lifecycle.groupWaiting(main.id())
-                && workflows.find(main.id()) == null) {
+        if (TO_VERIFY.equals(main.status())
+                && !lifecycle.groupWaiting(main.id())
+                && workflows.selectById(main.id()) == null) {
             // 原有事项回到处理；主线保留已提交的结果，在原复验环节重新核对。
             lifecycle.resumeHandling(main.id());
         }
@@ -309,7 +310,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     @Override
     @Transactional
     public FeedbackSupplementVO ownSupplement(String requestId) {
-        guard.shared();
+        guard.lockShared();
         permissions.require("query.view");
         var origin = lifecycle.ownOrigin(commandId(requestId), UserContext.getUser());
         if (origin == null) {
@@ -336,7 +337,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MutationVO submitSupplement(String requestId, String command, SubmitFeedbackSupplementDTO input) {
-        guard.shared();
+        guard.lockShared();
         permissions.require("query.view");
         long actor = UserContext.getUser();
         var origin = lifecycle.ownOrigin(commandId(requestId), actor);
@@ -502,7 +503,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
                     }
                     tasks.reopen(row.id());
                     workflows.clearAssignments(row.id());
-                    workflows.clear(row.id());
+                    workflows.deleteById(row.id());
                     lifecycle.activity(row.id(), row.version() + 1, actor, "REOPENED", normalized.getReason(), null);
                     return List.of(
                             new ChangeVO("status", "状态", row.status(), IN_PROGRESS),
@@ -544,7 +545,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      */
     private boolean canAskSupplement(Issue row, long actor) {
         return canHandleSupplement(row, actor)
-                && (IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) == null
+                && (IN_PROGRESS.equals(row.status()) && workflows.selectById(row.id()) == null
                         || feedback.hasCurrentReview(row.id(), actor));
     }
 
@@ -589,7 +590,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      * 用户端补充和后台请求均复核原提问账号的当前可见范围。
      */
     private AccessScopeVO ownQueryScope(Origin origin, long source) {
-        var account = users.selectById(origin.recipientId());
+        var account = users.account(origin.recipientId());
         var scope = access.findSource(origin.recipientId(), source).orElse(null);
         if (account == null
                 || !"ENABLED".equals(account.getLifecycle())

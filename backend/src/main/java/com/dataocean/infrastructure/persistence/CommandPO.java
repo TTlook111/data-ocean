@@ -1,4 +1,4 @@
-package com.dataocean.module.iam.entity.po;
+package com.dataocean.infrastructure.persistence;
 
 import java.time.LocalDateTime;
 
@@ -13,7 +13,6 @@ import lombok.ToString;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-@ToString
 public final class CommandPO {
 
     /**

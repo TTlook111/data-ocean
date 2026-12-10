@@ -7,8 +7,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
 import type { Session } from '../iam/types';
-import { FeedbackKnowledgeWorkflow, type KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
-import type { IssueDetail } from './types';
+import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import type { IssueDetail, KnowledgeWorkflow } from './types';
 
 // 只替换网络，保留实际弹窗、下拉、权限呈现和独立查询缓存。
 vi.mock('../../shared/api', async (original) => ({
@@ -93,6 +93,51 @@ const directWorkflow: KnowledgeWorkflow = {
     },
   ],
 };
+
+/**
+ * 从事项进入发布核对，取消时停留在影响清单，随后可重新打开并关联原发布结果。
+ */
+it('发布核对取消后保留原清单，关联生效版本后回到办理页', async () => {
+  const publishedChapter = { ...directWorkflow.chapters![0], confirmedRevisionId: '42' };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 模拟知识模块已生效，反馈此时只补登记正式绑定。
+    if (path === sourcePath + '/documents/24') {
+      return { document: { id: '24', confirmedRevisionId: '42' } };
+    }
+    if (path.startsWith(sourcePath + '/releases?documentId=24')) {
+      return {
+        items: [{ id: 'task-24', version: 4, documentRevisionId: '42', status: 'PUBLISHED' }],
+      };
+    }
+    if (path === sourcePath + '/releases/task-24/publication') {
+      return { state: 'PUBLISHED', active: { id: 'binding-24', batchId: null } };
+    }
+    throw new Error('未预期的发布读取 ' + path);
+  });
+  const page = mount({ ...directWorkflow, currentStep: 'RELEASE', chapters: [publishedChapter] });
+  fireEvent.click(screen.getByRole('button', { name: '核对并发布' }));
+  const open = screen.getByRole('button', { name: '核对并发布' });
+  fireEvent.click(open);
+  const dialog = within(await screen.findByRole('dialog', { name: '核对发布范围' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '核对发布范围' })).toBeNull());
+  expect(open).toBeVisible();
+
+  fireEvent.click(open);
+  const reopened = within(await screen.findByRole('dialog', { name: '核对发布范围' }));
+  await reopened.findByRole('button', { name: '关联生效版本' });
+  fireEvent.click(reopened.getByRole('checkbox', { name: '已核对受影响内容和原问题的覆盖范围' }));
+  fireEvent.click(reopened.getByRole('button', { name: '关联生效版本' }));
+  await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByRole('button', { name: '返回事项 #9' })).toBeNull());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/9/knowledge-results',
+    'POST',
+    expect.objectContaining({ bindingIds: ['binding-24'] }),
+    'feedback.process',
+    expect.any(String),
+  );
+});
 const confirmedDocument = {
   document: { id: '24', title: '装配区能耗口径', version: 8, headRevisionId: '41' },
   revisionId: '41',

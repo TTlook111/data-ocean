@@ -2,7 +2,7 @@ import { CheckOutlined } from '@ant-design/icons';
 import { Button, Dropdown } from 'antd';
 import type { ReactNode } from 'react';
 import { Status } from '../../shared/Records';
-import type { KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import type { KnowledgeWorkflow } from './types';
 import { directions, statusLabels, type IssueDetail } from './types';
 
 /** 事项主任务使用与核查、修订、发布相同的阶段名称。 */

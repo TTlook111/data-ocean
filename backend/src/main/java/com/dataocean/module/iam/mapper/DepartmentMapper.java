@@ -9,9 +9,6 @@ import com.dataocean.module.iam.entity.po.DepartmentPO;
 import java.util.List;
 import java.util.Objects;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
-import org.apache.ibatis.annotations.Select;
 
 /**
  * 部门与成员的持久化适配，业务状态和权限由所属服务核验。
@@ -29,18 +26,11 @@ public interface DepartmentMapper extends BaseMapper<DepartmentPO> {
     /**
      * 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。
      */
-    @Select("SELECT * FROM iam_department WHERE id=#{id} FOR UPDATE")
     DepartmentPO lock(long id);
 
     /**
      * 使用数据库时钟创建部门，并回填数据库生成的编号。
      */
-    @Insert(
-            """
-            INSERT INTO iam_department(parent_id,code,name,manager_user_id,note,sort_order,created_by,created_at,updated_at)
-            VALUES(#{parentId},#{code},#{name},#{managerUserId},#{note},#{sortOrder},#{createdBy},UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertCreated(DepartmentPO row);
 
     /**
@@ -81,6 +71,18 @@ public interface DepartmentMapper extends BaseMapper<DepartmentPO> {
     default int touch(long id) {
         return update(Wrappers.<DepartmentPO>lambdaUpdate()
                 .eq(DepartmentPO::getId, id)
+                .setIncrBy(DepartmentPO::getVersion, 1)
+                .setSql("updated_at=UTC_TIMESTAMP(3)"));
+    }
+
+    /**
+     * 复核完成时更新部门状态和并发版本。
+     */
+    default int confirmAccess(long id, int expectedVersion) {
+        return update(Wrappers.<DepartmentPO>lambdaUpdate()
+                .eq(DepartmentPO::getId, id)
+                .eq(DepartmentPO::getVersion, expectedVersion)
+                .set(DepartmentPO::isAccessReviewRequired, false)
                 .setIncrBy(DepartmentPO::getVersion, 1)
                 .setSql("updated_at=UTC_TIMESTAMP(3)"));
     }

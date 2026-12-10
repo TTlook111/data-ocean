@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper">
+    <!-- 读取原任务的旧候选。当前指针为空时保留全部历史。 -->
+    <select
+        id="history"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper$HistoricalCandidate"
+        parameterType="_long">
+        SELECT c.id,c.title,s.document_id,c.document_revision_id,r.revision,c.status
+        FROM kn_release_candidate c
+        JOIN kn_release_scope s ON s.id=c.scope_id
+        JOIN kn_document_revision r ON r.id=c.document_revision_id
+        JOIN kn_release_task t ON t.id=c.task_id
+        WHERE t.id=#{task} AND (t.candidate_id IS NULL OR c.id&lt;&gt;t.candidate_id)
+        ORDER BY c.id DESC
+    </select>
+
+    <!-- 仅按同一来源及文档定位发布范围。 -->
+    <select id="scope" resultType="com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper$Scope">
+        SELECT id,active_binding_id,binding_epoch FROM kn_release_scope WHERE source_id=#{source} AND document_id=#{document}
+    </select>
+
+    <!-- 回读某个实际绑定的可读修订，仅限同源范围。 -->
+    <select id="bindingRevision" resultType="java.lang.Integer">
+        SELECT d.revision FROM kn_release_binding v JOIN kn_release_scope s ON s.id=v.scope_id
+        JOIN kn_document_revision d ON d.id=v.document_revision_id
+        WHERE s.source_id=#{source} AND v.id=#{binding}
+    </select>
+
+    <!-- 在持有源锁的业务事务内登记首次使用的范围。 -->
+    <insert id="createScope">
+        INSERT INTO kn_release_scope (id,source_id,document_id) VALUES (#{id},#{source},#{document})
+    </insert>
+
+    <!-- 为本候选持久化一个实际审核题的修订身份。 -->
+    <insert id="attachTest">
+        INSERT INTO kn_release_candidate_test (candidate_id,test_revision_id) VALUES (#{id},#{revision})
+    </insert>
+</mapper>

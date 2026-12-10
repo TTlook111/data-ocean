@@ -6,7 +6,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.overview.OverviewPeriod;
 import com.dataocean.common.overview.OverviewPeriod.Window;
 import com.dataocean.common.overview.OverviewQuery;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO.Point;
@@ -40,7 +40,7 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
     /**
      * 权限变更与同次读取使用既有平台读保护。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 概览和调用列表共用诊断权限。
@@ -63,11 +63,10 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ModelCallOverviewVO overview(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("diagnostics.view");
         var period = OverviewPeriod.resolve(query, overview.now(), true);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), List.of())) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, List.of())) {
             // 模型运行总览使用当前已核实的全站诊断范围。
             return null;
         }
@@ -108,7 +107,7 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<ModelCallVO> calls(OverviewQuery query) {
-        guard.shared();
+        guard.lockShared();
         permissions.require("diagnostics.view");
         String metric = query.getMetric();
         if (metric != null && !METRICS.contains(metric)) {

@@ -283,7 +283,8 @@ class Validation:
                 value = function()
                 if value:
                     return value
-            except httpx.HTTPError, ConnectionError:
+            except (httpx.HTTPError, ConnectionError):
+                # 服务恢复期间可能短暂断连，按原截止时间继续轮询。
                 pass
             time.sleep(0.15)
         raise AssertionError("condition not reached within verification deadline")

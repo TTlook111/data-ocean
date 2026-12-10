@@ -7,17 +7,17 @@ import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.SecretKeyProvider;
+import com.dataocean.infrastructure.persistence.CommandMapper;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.iam.entity.dto.AuthenticationInvalidatedDTO;
 import com.dataocean.module.iam.entity.dto.AuthorizationChangedDTO;
 import com.dataocean.module.iam.entity.dto.SubjectRefDTO;
-import com.dataocean.module.iam.entity.po.OutboxPO;
 import com.dataocean.module.iam.entity.vo.CommandStatusVO;
 import com.dataocean.module.iam.entity.vo.EntityVersionRefVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.CommandMapper;
 import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
@@ -89,6 +89,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 在可信身份、当前能力、命令防重和审计约束下原子执行业务动作。
      */
+    @Override
     @Transactional
     public MutationVO execute(
             String operation,
@@ -172,6 +173,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 按当前事务是否改变授权计算应记录的安全修订。
      */
+    @Override
     public long auditSecurityVersion(boolean authorizationChange) {
         return guard.selectById(1).getSecurityVersion() + (authorizationChange ? 1 : 0);
     }
@@ -179,6 +181,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 登记认证失效的可靠事件，权威版本校验不等待事件送达。
      */
+    @Override
     public void invalidateAuthentication(long id, String reason) {
         var user = users.selectById(id);
         enqueue(
@@ -216,6 +219,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 查询原主体本次命令的可披露提交事实，并重核当前动作资格。
      */
+    @Override
     public CommandStatusVO status(String command, String operation) {
         var found = commands.find(Long.toString(UserContext.getUser()), operation, normalizeCommand(command));
         if (found == null) {

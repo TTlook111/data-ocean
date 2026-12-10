@@ -4,7 +4,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.service.AccessScopeService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
@@ -57,7 +57,7 @@ public class QueryExplanations {
     /** 短小的权限、预算及接收事务。 */
     private final TransactionTemplate tx;
     /** 与现行授权修改串行。 */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
     /** 仅对已获准有限结果外发。 */
     private final QueryModels models;
     /** 持久化结果与业务模型转换。 */
@@ -244,7 +244,7 @@ public class QueryExplanations {
         String request = uuid(id);
         String key = uuid(command);
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var row = queries.lock(request);
             if (row == null || row.userId() != UserContext.getUser()) {
                 throw BizIllegalException.missing();
@@ -299,7 +299,7 @@ public class QueryExplanations {
             String text = renderSelectedFacts(facts, selected);
             tx.executeWithoutResult(status -> {
                 // 正文只引用已核验投影的快照，交付前再次核对同版规则和权限。
-                guard.shared();
+                guard.lockShared();
                 requireResult(queries.get(row.id()));
                 revisions.finish(row.id(), task.revision(), "COMPLETED", text, null);
             });
@@ -313,7 +313,7 @@ public class QueryExplanations {
      * 顺序寻找可领取修订。先锁请求，再锁说明，与停止和手动重试的顺序一致。
      */
     private Work claimNext(TransactionStatus status) {
-        guard.shared();
+        guard.lockShared();
         for (var candidate : revisions.candidates()) {
             var query = queries.tryLockForExplanation(candidate.requestId());
             if (query == null && queries.get(candidate.requestId()) != null) {

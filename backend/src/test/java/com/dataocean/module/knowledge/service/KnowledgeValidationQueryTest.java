@@ -15,7 +15,7 @@ import com.dataocean.module.datasource.service.GovernanceSourceRows;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.util.List;
 

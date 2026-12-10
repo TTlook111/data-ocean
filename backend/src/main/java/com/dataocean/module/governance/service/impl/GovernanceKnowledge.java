@@ -63,7 +63,8 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      * 按同源名称检索确认身份，逐条复核办理人当前可见的治理修订。
      */
     @Override
-    public PageVO<GovernanceFactOptionVO> list(Source source, String kind, Long object, String keyword, PageQuery query) {
+    public PageVO<GovernanceFactOptionVO> list(
+            Source source, String kind, Long object, String keyword, PageQuery query) {
         // 类型是业务白名单，搜索条件不得改变实际来源。
         if (kind != null && !KINDS.contains(kind)) {
             throw BizIllegalException.invalid("请选择治理条目类型");
@@ -74,7 +75,8 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
         if (search == null) {
             // 通用选择器仍能回看不可用条目的稳定身份与状态。
             page.setOptimizeCountSql(false);
-            return PageVO.from(reads.confirmed(page, source.id(), kind, object, null), row -> option(source, row, read));
+            return PageVO.from(
+                    reads.confirmed(page, source.id(), kind, object, null), row -> option(source, row, read));
         }
         var choices = new ArrayList<GovernanceFactOptionVO>();
         long offset = (page.getCurrent() - 1) * page.getSize();

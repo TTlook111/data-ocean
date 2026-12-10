@@ -59,6 +59,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 合并当前有效角色的使用能力，不在会话保存永久权限快照。
      */
+    @Override
     public Set<String> effective(long userId) {
         return Set.copyOf(mapper.used(userId));
     }
@@ -66,6 +67,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 按同一管理动作合并角色明确授予集合，不能用使用权代替。
      */
+    @Override
     public Set<String> grantable(long userId, String operation) {
         return Set.copyOf(mapper.grantable(userId, operation));
     }
@@ -73,6 +75,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 同时检查当前动作及其显式所属页面权。
      */
+    @Override
     public boolean has(String code) {
         Set<String> effective = effective(UserContext.getUser());
         return code != null && effective.contains(code) && permits(mapper.selectById(code), effective);
@@ -91,6 +94,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 当前动作或显式所属页面不满足时抛出明确权限拒绝。
      */
+    @Override
     public void require(String code) {
         if (!has(code)) {
             throw BizIllegalException.denied();
@@ -100,6 +104,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 要求至少一个明确配置入口具备当前实际资格。
      */
+    @Override
     public void requireAny(String... codes) {
         Set<String> effective = effective(UserContext.getUser());
         var candidates = Arrays.stream(codes)
@@ -117,6 +122,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 依据系统目录检查受保护项，不从功能名称推断。
      */
+    @Override
     public boolean hasProtectedCodes(Collection<String> codes) {
         return !codes.isEmpty() && mapper.selectByIds(codes).stream().anyMatch(PermissionPO::isProtected);
     }
@@ -124,6 +130,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 检查人员保留的当前角色是否涉及受保护能力，包含停用角色。
      */
+    @Override
     public boolean protectedUser(long id) {
         return mapper.protectedUser(id) > 0;
     }
@@ -131,6 +138,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 检查角色完整使用及授予集合是否包含受保护能力。
      */
+    @Override
     public boolean protectedRole(long id) {
         return mapper.protectedRole(id) > 0;
     }
@@ -151,6 +159,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 批量核验目录项有效性及动作所属页面的完整选择。
      */
+    @Override
     public void validateCodes(List<String> codes) {
         Set<String> selected = new HashSet<>(codes);
         if (selected.size() != codes.size()) {
@@ -174,6 +183,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 按同一管理动作核对完整实际能力是否落在当前可授予集合内。
      */
+    @Override
     public void checkGrant(List<String> codes, String operation) {
         // 只合并实际具有当前管理动作的角色上限，不能跨角色拼接使用权与授予资格。
         if (!grantable(UserContext.getUser(), operation).containsAll(codes)) {
@@ -197,6 +207,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 比较角色变更前后操作者的完整授予资格，阻止自我提权。
      */
+    @Override
     public void checkSelfRoleChange(long roleId, List<String> permissions, List<String> grants, String lifecycle) {
         var before = actorRoles();
         if (before.stream().noneMatch(role -> role.id == roleId)) {
@@ -213,6 +224,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 核对个人角色调整不会提高操作者自己的管理上限。
      */
+    @Override
     public void checkSelfAssignment(List<RoleVersionRefVO> selected) {
         var after = selected.stream()
                 .map(ref -> authority(Ids.parse(ref.getRoleId())))
@@ -302,6 +314,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 在配置锁内检查变更后仍至少存在一条实际可用恢复途径。
      */
+    @Override
     public void ensureRecovery() {
         if (!guard.selectById(1).isBootstrapCompleted()) {
             // 仅在受控初始化完成前允许暂时没有恢复途径。
@@ -337,6 +350,7 @@ public class PermissionServiceImpl implements PermissionService {
     /**
      * 按显式页面归属组装功能目录，不从权限前缀推断授权。
      */
+    @Override
     public List<PermissionPageVO> catalog() {
         List<PermissionPO> all = mapper.all();
         return all.stream()

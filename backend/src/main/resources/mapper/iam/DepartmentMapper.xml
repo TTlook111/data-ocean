@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.iam.mapper.DepartmentMapper">
+    <!-- 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。 -->
+    <select id="lock" resultType="com.dataocean.module.iam.entity.po.DepartmentPO" parameterType="_long">
+        SELECT * FROM iam_department WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <!-- 使用数据库时钟创建部门，并回填数据库生成的编号。 -->
+    <insert
+        id="insertCreated"
+        parameterType="com.dataocean.module.iam.entity.po.DepartmentPO"
+        useGeneratedKeys="true"
+        keyProperty="id">
+        INSERT INTO iam_department(parent_id,code,name,manager_user_id,note,sort_order,created_by,created_at,updated_at)
+        VALUES(#{parentId},#{code},#{name},#{managerUserId},#{note},#{sortOrder},#{createdBy},UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+    </insert>
+</mapper>

@@ -30,10 +30,10 @@ import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.ResultRecor
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.Verification;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.service.QueryService;
 
 import java.time.LocalDateTime;
@@ -72,7 +72,7 @@ class FeedbackVerificationPolicy {
     /**
      * 核对账号状态或串行同一账号的办理命令。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 读取当前来源和输出权限。
@@ -142,19 +142,20 @@ class FeedbackVerificationPolicy {
             // 主线仍须先提交正式结果。
             return TO_VERIFY.equals(row.status());
         }
-        return !tasksPaused(row) && (TO_VERIFY.equals(row.status())
-                || IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) != null);
+        return !tasksPaused(row)
+                && (TO_VERIFY.equals(row.status())
+                        || IN_PROGRESS.equals(row.status()) && workflows.selectById(row.id()) != null);
     }
 
     /**
      * 治理负责人须具备已发布版本和原问的核查资格。
      */
     boolean canSubmitKnowledge(Issue row, Task task, long actor) {
-        var flow = task == null ? workflows.find(row.id()) : null;
+        var flow = task == null ? workflows.selectById(row.id()) : null;
         boolean handler = flow == null
                 ? (task == null ? owner(row, actor) : canWork(row, task, actor))
-                : Set.of("RELEASE", "EXISTING").contains(flow.stepCode())
-                        && handler(row, flow.stepCode()) == actor
+                : Set.of("RELEASE", "EXISTING").contains(flow.getStepCode())
+                        && handler(row, flow.getStepCode()) == actor
                         && !workflows.waitingOnCheck(row.id());
         return handler
                 && "KNOWLEDGE".equals(task == null ? row.direction() : task.direction())
@@ -172,14 +173,14 @@ class FeedbackVerificationPolicy {
      * 指定复验办理人处理主线，关联修复交回反馈负责人复验。
      */
     boolean canVerifyStep(Issue row, Task task, long actor) {
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         if (task != null) {
             // 原有独立事项保留原复验权限，已确认归因的关联修复交回当前负责人。
             return !tasksPaused(row) && (flow == null || Objects.equals(row.assigneeId(), actor));
         }
         return flow == null
-                || (Set.of("VERIFY", "EXTERNAL_VERIFY").contains(flow.stepCode())
-                        && handler(row, flow.stepCode()) == actor
+                || (Set.of("VERIFY", "EXTERNAL_VERIFY").contains(flow.getStepCode())
+                        && handler(row, flow.getStepCode()) == actor
                         && !workflows.waitingOnCheck(row.id())
                         && associatedVerified(row, false));
     }
@@ -188,7 +189,7 @@ class FeedbackVerificationPolicy {
      * 已确认的办理主线归当前反馈负责人结案，功能权限由调用边界校验。
      */
     boolean canCloseIssue(Issue row, long actor) {
-        return Objects.equals(row.assigneeId(), actor) || workflows.find(row.id()) == null;
+        return Objects.equals(row.assigneeId(), actor) || workflows.selectById(row.id()) == null;
     }
 
     /**
@@ -203,9 +204,9 @@ class FeedbackVerificationPolicy {
      * 外部接手后才允许原环节办理人登记已经实际生效的修复。
      */
     boolean canRecordExternalResult(Issue row, long actor) {
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         return flow != null
-                && "EXTERNAL_WAIT".equals(flow.stepCode())
+                && "EXTERNAL_WAIT".equals(flow.getStepCode())
                 && !row.pendingSupplement()
                 && handler(row, "HANDOFF") == actor
                 && !workflows.waitingOnCheck(row.id())
@@ -368,7 +369,7 @@ class FeedbackVerificationPolicy {
      * 每个人名下的来源和输出规则都要使用当前版本，比对时不展示凭据或业务数据。
      */
     String verificationContext(long tester, long source) {
-        var user = users.selectById(tester);
+        var user = users.account(tester);
         if (user == null || !"ENABLED".equals(user.getLifecycle()) || user.isMustChangePassword()) {
             // 停用或尚未完成初始化的账号无法继续提供复验依据。
             return null;
@@ -409,7 +410,7 @@ class FeedbackVerificationPolicy {
      * 任务与事项使用同一套当前人员资格。
      */
     private boolean eligibleAssignee(long assignee) {
-        var user = users.selectById(assignee);
+        var user = users.account(assignee);
         return user != null
                 && "ENABLED".equals(user.getLifecycle())
                 && !user.isMustChangePassword()
@@ -438,9 +439,9 @@ class FeedbackVerificationPolicy {
      * 没有必要任务仍在办且主负责人具备本期核查时，允许说明结案。
      */
     boolean canExplainClose(Issue row, List<Task> work) {
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         return IN_PROGRESS.equals(row.status())
-                && (flow == null || "EXPLAIN".equals(flow.stepCode()))
+                && (flow == null || "EXPLAIN".equals(flow.getStepCode()))
                 && !row.pendingSupplement()
                 && tasks.remainingImpacts(row.id()).isEmpty()
                 && work.stream().noneMatch(FeedbackIssueRules::active)
@@ -462,7 +463,7 @@ class FeedbackVerificationPolicy {
             boolean verified = work.isEmpty()
                     ? validVerification(row, null, currentVerification(row, null), lock)
                     : verifiedTasks(row, work, lock);
-            if (workflows.find(row.id()) != null) {
+            if (workflows.selectById(row.id()) != null) {
                 // 新主线既要自己的原问复验，也要覆盖仍必要的关联修复。
                 verified = validVerification(row, null, currentVerification(row, null), lock)
                         && associatedVerified(row, lock);
@@ -477,8 +478,8 @@ class FeedbackVerificationPolicy {
                 && reason != null
                 && OTHER_REASONS.contains(reason)
                 && canExplainClose(row, work)) {
-            var flow = workflows.find(row.id());
-            if (flow != null && "EXPECTED".equals(flow.route()) && !"DEFINITION_CONFIRMED".equals(reason)) {
+            var flow = workflows.selectById(row.id());
+            if (flow != null && "EXPECTED".equals(flow.getRoute()) && !"DEFINITION_CONFIRMED".equals(reason)) {
                 // 说明结案必须沿用已核实的预期行为归因。
                 throw BizIllegalException.state("请按已核实的现有口径说明结案");
             }

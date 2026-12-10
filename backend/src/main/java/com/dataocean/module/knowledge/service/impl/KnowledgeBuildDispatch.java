@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -17,25 +18,19 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "dataocean.governance-ai.enabled", havingValue = "true")
+@RequiredArgsConstructor
 public class KnowledgeBuildDispatch {
 
     /**
      * 复用带机器身份和有界网络时限的 Python 客户端。
      */
+    @Qualifier("governancePythonClient")
     private final RestClient worker;
 
     /**
      * 派发保留原尝试，并由业务服务核对结果是否仍然有效。
      */
     private final KnowledgeBuilds builds;
-
-    /**
-     * 仅连接既有的内部 AI 服务。
-     */
-    public KnowledgeBuildDispatch(@Qualifier("governancePythonClient") RestClient worker, KnowledgeBuilds builds) {
-        this.worker = worker;
-        this.builds = builds;
-    }
 
     /**
      * 原编号重复接收只读取确切代次的实际结果。

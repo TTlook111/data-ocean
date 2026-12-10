@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.iam.entity.po.CredentialPO;
 
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 
 /**
@@ -15,8 +14,6 @@ public interface CredentialMapper extends BaseMapper<CredentialPO> {
     /**
      * 只向受控凭据表保存已编码的散列，时间与数据库事务一致。
      */
-    @Insert(
-            "INSERT INTO iam_user_credential(user_id,password_hash,changed_at) VALUES(#{user},#{hash},UTC_TIMESTAMP(3))")
     int create(@Param("user") long user, @Param("hash") String hash);
 
     /**

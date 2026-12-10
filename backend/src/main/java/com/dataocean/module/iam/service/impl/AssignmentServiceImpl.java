@@ -58,6 +58,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 核对唯一主部门和去重兼任，新增或恢复时要求正常组织。
      */
+    @Override
     public void validateMembership(long id, MembershipSelectionDTO selection, boolean requireNormal) {
         long primary = Ids.parse(selection.getPrimaryDepartmentId());
         List<Long> secondary =
@@ -86,6 +87,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 比较人员当前完整主兼任事实与提交目标是否一致。
      */
+    @Override
     public boolean membershipMatches(long id, MembershipSelectionDTO selection) {
         var existing = memberships.forUser(id);
         return existing.size() == selection.getSecondaryDepartmentIds().size() + 1
@@ -98,6 +100,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 按完整主兼任目标结束变更关系并建立新关系，保持唯一主部门。
      */
+    @Override
     public boolean applyMembership(long id, MembershipSelectionDTO selection) {
         if (membershipMatches(id, selection)) {
             return false;
@@ -131,6 +134,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 比较当前角色分配和完整最终集合是否一致。
      */
+    @Override
     public boolean rolesMatch(long id, List<RoleVersionRefVO> selected) {
         Set<Long> expected = new HashSet<>();
         selected.forEach(ref -> expected.add(Ids.parse(ref.getRoleId())));
@@ -142,6 +146,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 核对所选角色当前状态、修订、完整实际能力及受保护分配边界。
      */
+    @Override
     public void validateRoles(long id, List<RoleVersionRefVO> selected, String operation, boolean protectedFlow) {
         Set<Long> before = new HashSet<>(
                 id == 0
@@ -190,6 +195,7 @@ public class AssignmentServiceImpl implements AssignmentService {
     /**
      * 按完整目标集合更新当前角色分配并保留结束历史。
      */
+    @Override
     public boolean applyRoles(long id, List<RoleVersionRefVO> selected) {
         if (rolesMatch(id, selected)) {
             return false;

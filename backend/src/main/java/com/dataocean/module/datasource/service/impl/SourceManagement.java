@@ -45,6 +45,7 @@ import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -81,6 +82,11 @@ public class SourceManagement {
      * 列表、当前投影与定时状态。
      */
     private final SourceStateMapper state;
+
+    /**
+     * 联系人的身份筛选及状态由身份模块统一提供。
+     */
+    private final IdentityDirectory identity;
 
     /**
      * 获取来源在配置变更后的实际目录版本。
@@ -243,15 +249,7 @@ public class SourceManagement {
     public PageVO<UserOptionVO> contacts(String keyword, PageQuery query) {
         permissions.requireAny("sources.create", "sources.edit");
         String text = Objects.toString(keyword, "").strip();
-        return PageVO.from(
-                state.contacts(text, query),
-                user -> new UserOptionVO(
-                        Long.toString(user.getId()),
-                        user.getUsername(),
-                        user.getDisplayName(),
-                        user.getLifecycle(),
-                        user.getVersion(),
-                        true));
+        return identity.contacts(text, query);
     }
 
     /**
@@ -660,7 +658,7 @@ public class SourceManagement {
      */
     private void validateContact(String selected, String former) {
         Long id = Ids.nullable(selected);
-        if (id != null && !Objects.equals(selected, former) && !state.validContact(id)) {
+        if (id != null && !Objects.equals(selected, former) && !identity.enabled(id)) {
             throw BizIllegalException.invalid("选中的联系人当前不可用");
         }
     }

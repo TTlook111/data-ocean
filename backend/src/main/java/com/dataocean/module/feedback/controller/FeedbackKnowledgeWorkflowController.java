@@ -20,11 +20,11 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
 
+import java.util.List;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
-
-import java.util.List;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -138,7 +138,9 @@ public class FeedbackKnowledgeWorkflowController {
     /** 取消本轮核查并核对剩余影响。 */
     @PostMapping("/checks/{check}/cancellations")
     @RequirePermission("feedback.process")
-    public Result<MutationVO> cancelCheck(@PathVariable String id, @PathVariable @Positive int check,
+    public Result<MutationVO> cancelCheck(
+            @PathVariable String id,
+            @PathVariable @Positive int check,
             @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody ChangeFeedbackTaskDTO input) {
         return Result.success(workflow.cancelCheck(id, check, command, input));

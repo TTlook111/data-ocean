@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.query.mapper.QueryExplanationMapper">
+    <!-- 当前页面只读最新修订。 -->
+    <select
+        id="latest"
+        resultType="com.dataocean.module.query.mapper.QueryExplanationMapper$Explanation"
+        parameterType="java.lang.String">
+        SELECT * FROM qry_explanation WHERE request_id=#{id} ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <!-- 只读取反馈发生前已经交付的说明，后续补写的新解释不冒充原回答。 -->
+    <select id="completedTextAt" resultType="java.lang.String">
+        SELECT text FROM qry_explanation
+        WHERE request_id=#{id} AND status='COMPLETED' AND updated_at &lt;= #{at}
+        ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <!-- 相同解释命令在任何时刻都返回原修订。 -->
+    <select id="byCommand" resultType="com.dataocean.module.query.mapper.QueryExplanationMapper$Explanation">
+        SELECT * FROM qry_explanation WHERE request_id=#{id} AND command_id=#{command}
+    </select>
+
+    <!-- 在事务内与结果或手动重试命令同时接收。 -->
+    <insert id="add">
+        INSERT INTO qry_explanation(request_id,revision,command_id,status)
+        VALUES(#{id},#{revision},#{command},#{status})
+    </insert>
+
+    <!-- 可信序列的计算说明与结果在同一事务交付，不登记模型调用。 -->
+    <insert id="addCompleted">
+        INSERT INTO qry_explanation(request_id,revision,command_id,status,text)
+        VALUES(#{id},1,#{id},'COMPLETED',#{text})
+    </insert>
+
+    <!-- 仅寻找候选，领取前按请求在先、解释在后的顺序锁定。 -->
+    <select id="candidates" resultType="com.dataocean.module.query.mapper.QueryExplanationMapper$Explanation">
+        SELECT * FROM qry_explanation WHERE status='QUEUED' ORDER BY created_at,request_id,revision LIMIT 8
+    </select>
+
+    <!-- 请求行已经锁定后，读取该解释的当前真实状态。 -->
+    <select id="lock" resultType="com.dataocean.module.query.mapper.QueryExplanationMapper$Explanation">
+        SELECT * FROM qry_explanation WHERE request_id=#{id} AND revision=#{revision} FOR UPDATE
+    </select>
+
+    <!-- 绑定独立修订模型和租约，网络或进程未知时只保留失败。 -->
+    <update id="claim">
+        UPDATE qry_explanation SET status='GENERATING',model_revision_id=#{model},
+            lease_until=UTC_TIMESTAMP(3)+INTERVAL 40 SECOND,updated_at=UTC_TIMESTAMP(3)
+        WHERE request_id=#{id} AND revision=#{revision} AND status='QUEUED'
+    </update>
+
+    <!-- 只接受同一实际解释修订的结果。 -->
+    <update id="finish">
+        UPDATE qry_explanation SET status=#{status},text=#{text},failure_code=#{code},lease_until=NULL,
+            updated_at=UTC_TIMESTAMP(3)
+        WHERE request_id=#{id} AND revision=#{revision} AND status='GENERATING'
+          AND lease_until&gt;UTC_TIMESTAMP(3)
+    </update>
+
+    <!-- 用户停止解释不改写已交付结果、时间或 SQL 执行编号。 -->
+    <update id="stop" parameterType="java.lang.String">
+        UPDATE qry_explanation SET status='STOPPED',lease_until=NULL,updated_at=UTC_TIMESTAMP(3)
+        WHERE request_id=#{id} AND status IN ('QUEUED','GENERATING')
+    </update>
+
+    <!-- 中断或过期解释可以由用户明确开启新修订。 -->
+    <update id="expire">
+        UPDATE qry_explanation SET status='FAILED',failure_code='PROCESS_LOST',lease_until=NULL,
+            updated_at=UTC_TIMESTAMP(3)
+        WHERE status='GENERATING' AND lease_until&lt;=UTC_TIMESTAMP(3)
+    </update>
+</mapper>

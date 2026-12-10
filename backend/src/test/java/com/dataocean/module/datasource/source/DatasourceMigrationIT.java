@@ -3,11 +3,13 @@ package com.dataocean.module.datasource.source;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.dataocean.common.PageQuery;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.infrastructure.persistence.MybatisConfig;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.datasource.entity.dto.RuntimePolicyDTO;
 import com.dataocean.module.datasource.entity.dto.SourceConfigurationDTO;
 import com.dataocean.module.datasource.entity.po.CredentialChangePO;
@@ -32,11 +34,9 @@ import com.dataocean.module.datasource.mapper.SnapshotObservationMapper;
 import com.dataocean.module.datasource.mapper.StructureChangeRecordMapper;
 import com.dataocean.module.iam.entity.dto.NewUserProfileDTO;
 import com.dataocean.module.iam.entity.dto.RoleProfileDTO;
-import com.dataocean.module.iam.entity.po.OutboxPO;
 import com.dataocean.module.iam.entity.po.RolePO;
 import com.dataocean.module.iam.entity.query.PersonQuery;
 import com.dataocean.module.iam.entity.query.RoleQuery;
-import com.dataocean.module.iam.mapper.OutboxMapper;
 import com.dataocean.module.iam.mapper.PermissionMapper;
 import com.dataocean.module.iam.mapper.RoleAssignmentMapper;
 import com.dataocean.module.iam.mapper.RoleMapper;
@@ -67,9 +67,12 @@ class DatasourceMigrationIT {
      */
     @Test
     void appliesToIsolatedPlatformSchema() throws Exception {
-        String db = "do_platform_acceptance_20261118";
-        String url = "jdbc:mysql://127.0.0.1:3307/" + db + "?sslMode=REQUIRED";
-        String account = "do_platform_it_20261118";
+        String db = System.getenv().getOrDefault("DO_IT_PLATFORM_SCHEMA", "do_platform_acceptance_20261118");
+        String port = System.getenv().getOrDefault("DO_IT_PLATFORM_PORT", "3307");
+        String account = System.getenv().getOrDefault("DO_IT_PLATFORM_USER", "do_platform_it_20261118");
+        assertThat(db).matches("do_(?:platform_acceptance|mp_review)_[0-9]+");
+        assertThat(port).matches("[0-9]{1,5}");
+        String url = "jdbc:mysql://127.0.0.1:" + port + "/" + db + "?sslMode=REQUIRED";
         String password = System.getenv("DO_IT_PLATFORM_PASSWORD");
         try (var connection = DriverManager.getConnection(url, account, password);
                 var statement = connection.createStatement();
@@ -82,7 +85,8 @@ class DatasourceMigrationIT {
         Flyway flyway = Flyway.configure().dataSource(url, account, password).load();
         flyway.migrate();
         flyway.validate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("9");
+        assertThat(flyway.info().current()).isNotNull();
+        assertThat(flyway.info().pending()).isEmpty();
 
         String sql =
                 """
@@ -105,7 +109,7 @@ class DatasourceMigrationIT {
      */
     private void verifiesMapperRoundTrip(String url, String account, String password) {
         var database = new UnpooledDataSource("com.mysql.cj.jdbc.Driver", url, account, password);
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.setEnvironment(new Environment("datasource-it", new JdbcTransactionFactory(), database));
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.setArgNameBasedConstructorAutoMapping(true);

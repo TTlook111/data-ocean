@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.BusinessNoteReadMapper">
+    <!-- 同一关联查询使用提交人、源和标题的组合筛选。 -->
+    <select id="page" resultType="com.dataocean.module.datasource.entity.po.BusinessNotePO">
+        SELECT n.* FROM ds_business_note n JOIN iam_user u ON u.id=n.author_id WHERE n.state!='DELETED'
+        <if test="source != null">AND n.source_id=#{source}</if>
+        <if test="state != null and !state.isEmpty()">AND n.state=#{state}</if>
+        <if test="title != null">AND LOWER(n.title) LIKE #{title} ESCAPE '!'</if>
+        <if test="author != null">AND (LOWER(u.display_name) LIKE #{author} ESCAPE '!' OR LOWER(u.username) LIKE #{author} ESCAPE '!')</if>
+    </select>
+
+    <!-- 普通修订查询只读取展示和内容比对所需的附件元数据。 -->
+    <select id="attachments" resultType="com.dataocean.module.datasource.entity.po.NoteAttachmentPO" parameterType="_long">
+        SELECT a.id,a.note_id,a.name,a.byte_size,a.digest
+        FROM ds_business_revision_attachment link JOIN ds_business_attachment a ON a.id=link.attachment_id
+        WHERE link.revision_id=#{revision} ORDER BY a.id
+    </select>
+
+    <!-- 只读取所选资料的确切修订所引用的附件，杜绝猜附件编号下载。 -->
+    <select id="download" resultType="com.dataocean.module.datasource.entity.po.NoteAttachmentPO">
+        SELECT a.id,a.note_id,a.name,a.byte_size,a.digest,a.object_bucket,a.object_key
+        FROM ds_business_attachment a
+        JOIN ds_business_revision_attachment link ON link.note_id=a.note_id AND link.attachment_id=a.id
+        JOIN ds_business_note_revision r ON r.id=link.revision_id AND r.note_id=link.note_id
+        WHERE a.note_id=#{note} AND r.revision=#{revision} AND a.id=#{attachment}
+    </select>
+
+    <!-- 关联新修订所保留或新增的文件，原文件与同源历史保留。 -->
+    <insert id="link">
+        INSERT INTO ds_business_revision_attachment(note_id,revision_id,attachment_id) VALUES(#{note},#{revision},#{attachment})
+    </insert>
+
+    <!-- 检查资料任意修订的全部实际引用数量。 -->
+    <select id="references" resultType="_int" parameterType="_long">
+        SELECT COUNT(*) FROM ds_business_note_reference WHERE note_id=#{note}
+    </select>
+
+    <!-- 在源写锁下保存实际取用或定义引用，防止历史修订被误删。 -->
+    <insert id="reference">
+        INSERT INTO ds_business_note_reference(note_id,revision_id,target_kind,target_id)
+        VALUES(#{note},#{revision},#{kind},#{target})
+        ON DUPLICATE KEY UPDATE recorded_at=recorded_at
+    </insert>
+
+    <!-- 资料变更时间采用平台库的 UTC 时钟。 -->
+    <select id="now" resultType="java.time.LocalDateTime">
+        SELECT UTC_TIMESTAMP(3)
+    </select>
+</mapper>

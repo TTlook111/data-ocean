@@ -8,7 +8,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.PageQuery;
 import com.dataocean.module.datasource.mapper.DatasourcePageMapper;
@@ -68,7 +67,7 @@ class MybatisConfigTest {
      */
     @Test
     void usesDatasourceCountStatementBeforeCalculatingOffset() throws SQLException {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(DatasourcePageMapper.class);
         String prefix = DatasourcePageMapper.class.getName() + ".";
         var queryStatement = configuration.getMappedStatement(prefix + "sourcePage");

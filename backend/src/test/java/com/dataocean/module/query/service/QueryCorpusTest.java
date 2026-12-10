@@ -14,8 +14,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -25,13 +25,14 @@ import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
-import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.query.service.QueryProtocol.Field;
@@ -85,7 +86,7 @@ class QueryCorpusTest {
 
     /** 仅替换平台读写，使用实际补查、片段验证和 SQL 编译。 */
     private final QueryCorpus corpus =
-            new QueryCorpus(publications, versions, candidates, builds, catalog, models, json);
+            new QueryCorpus(new KnowledgeQueryIndex(publications, candidates, builds), versions, catalog, models, json);
 
     /**
      * 创建同一发布中两个不同物理对象的片段。

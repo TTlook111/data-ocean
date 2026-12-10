@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.infrastructure.persistence.OutboxMapper">
+    <!-- 与业务同事务追加事件，由同一数据库时刻初始化发生和可领取时间。 -->
+    <insert id="append" parameterType="com.dataocean.infrastructure.persistence.OutboxPO">
+        INSERT INTO sys_outbox(event_id,event_type,aggregate_type,aggregate_id,aggregate_version,command_id,payload,available_at,occurred_at) VALUES(#{d.eventId},#{d.eventType},#{d.aggregateType},#{d.aggregateId},#{d.aggregateVersion},#{d.commandId},#{d.payload},UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+    </insert>
+
+    <!-- 恢复反馈时沿用原事件发生时刻，重新计算可领取时间。 -->
+    <insert id="appendAt" parameterType="com.dataocean.infrastructure.persistence.OutboxPO">
+        INSERT INTO sys_outbox(event_id,event_type,aggregate_type,aggregate_id,aggregate_version,command_id,
+            payload,available_at,occurred_at)
+        VALUES(#{d.eventId},#{d.eventType},#{d.aggregateType},#{d.aggregateId},#{d.aggregateVersion},
+            #{d.commandId},#{d.payload},UTC_TIMESTAMP(3),#{d.occurredAt})
+    </insert>
+
+    <!-- 消费者与补偿共享同一事件行，核对持久租约。 -->
+    <select id="lockEvent" resultType="com.dataocean.infrastructure.persistence.OutboxPO" parameterType="java.lang.String">
+        SELECT * FROM sys_outbox WHERE event_id=#{id} FOR UPDATE
+    </select>
+
+    <!-- 已投递但缺少本地副作用时，使用原编号重新排队。 -->
+    <update id="requeue" parameterType="java.lang.String">
+        UPDATE sys_outbox SET delivery_state='PENDING',available_at=UTC_TIMESTAMP(3),delivered_at=NULL
+        WHERE event_id=#{id} AND delivery_state='DELIVERED'
+    </update>
+
+    <!-- 有界领取到期或租约过期事件，不锁住其他派发进程已持有的记录。 -->
+    <select id="pending" resultType="com.dataocean.infrastructure.persistence.OutboxPO">
+        SELECT * FROM sys_outbox WHERE (delivery_state='PENDING' AND available_at&lt;=UTC_TIMESTAMP(3)) OR (delivery_state='CLAIMED' AND leased_until&lt;UTC_TIMESTAMP(3)) ORDER BY occurred_at,event_id LIMIT 10 FOR UPDATE SKIP LOCKED
+    </select>
+
+    <!-- 检查该事件是否已有指定消费者的完成记录。 -->
+    <select id="hasReceipt" resultType="_boolean">
+        SELECT EXISTS(SELECT 1 FROM sys_event_receipt WHERE event_id=#{id} AND consumer_code=#{consumer})
+    </select>
+
+    <!-- 确认当前消费者已完成该事件，重复投递按事件与消费者防重。 -->
+    <insert id="receipt">
+        INSERT INTO sys_event_receipt(event_id,consumer_code,completed_at) VALUES(#{id},#{consumer},UTC_TIMESTAMP(3))
+    </insert>
+</mapper>

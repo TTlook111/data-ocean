@@ -10,8 +10,9 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.CredentialProtection;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.entity.dto.ModelAssignmentDTO;
+import com.dataocean.module.model.entity.po.ModelAssignmentPO;
+import com.dataocean.module.model.mapper.ModelAssignmentMapper;
 import com.dataocean.module.model.mapper.ModelMapper;
-import com.dataocean.module.model.mapper.ModelMapper.Assignment;
 import com.dataocean.module.model.mapper.ModelMapper.Config;
 
 import org.junit.jupiter.api.Test;
@@ -29,10 +30,15 @@ class ModelRegistryTest {
     private final ModelMapper models = mock(ModelMapper.class);
 
     /**
+     * 核对分配写入和实际影响行数。
+     */
+    private final ModelAssignmentMapper assignments = mock(ModelAssignmentMapper.class);
+
+    /**
      * 仅经正式分配入口验证，凭据不参与测试。
      */
     private final ModelRegistry registry =
-            new ModelRegistry(models, mock(CredentialProtection.class), mock(PermissionService.class));
+            new ModelRegistry(models, assignments, mock(CredentialProtection.class), mock(PermissionService.class));
 
     /**
      * 共用 SQL 生成的追问仍不能保存独立模型分配。
@@ -45,7 +51,7 @@ class ModelRegistryTest {
         assertThatThrownBy(() -> registry.assign(node, choice))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("当前节点没有独立模型调用");
-        verify(models, never()).assign(node, choice.getModelId());
+        verify(assignments, never()).assign(node, choice.getVersion(), choice.getModelId());
     }
 
     /**
@@ -55,7 +61,7 @@ class ModelRegistryTest {
     void assignsOnlyEmbeddingModelsToFeedbackSimilarity() {
         var node = ModelRegistry.FEEDBACK_SIMILARITY;
         var choice = availableChoice(node);
-        when(models.lockAssignment(node)).thenReturn(new Assignment(node, "EMBEDDING", null, 3));
+        when(models.lockAssignment(node)).thenReturn(new ModelAssignmentPO(node, "EMBEDDING", null, 3));
         assertThatThrownBy(() -> registry.assign(node, choice))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("类型不符合");
@@ -74,7 +80,7 @@ class ModelRegistryTest {
                         9));
 
         registry.assign(node, choice);
-        verify(models).assign(node, choice.getModelId());
+        verify(assignments).assign(node, choice.getVersion(), choice.getModelId());
     }
 
     /**
@@ -95,7 +101,19 @@ class ModelRegistryTest {
 
         registry.assign(node, choice);
 
-        verify(models).assign(node, choice.getModelId());
+        verify(assignments).assign(node, choice.getVersion(), choice.getModelId());
+    }
+
+    /**
+     * 更新未命中已核对的节点版本时，返回并发冲突。
+     */
+    @Test
+    void rejectsAssignmentWhenTheVersionedUpdateTouchesNoRows() {
+        var node = "intent";
+        var choice = availableChoice(node);
+        when(assignments.assign(node, choice.getVersion(), choice.getModelId())).thenReturn(0);
+
+        assertThatThrownBy(() -> registry.assign(node, choice)).isInstanceOf(BizIllegalException.class);
     }
 
     /**
@@ -106,7 +124,7 @@ class ModelRegistryTest {
     void assignsOnlyRerankModelsToRankingNode(String protocol) {
         var node = ModelRegistry.RAG_RERANK;
         var choice = availableChoice(node);
-        when(models.lockAssignment(node)).thenReturn(new Assignment(node, "RERANK", null, 3));
+        when(models.lockAssignment(node)).thenReturn(new ModelAssignmentPO(node, "RERANK", null, 3));
         assertThatThrownBy(() -> registry.assign(node, choice))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("类型不符合");
@@ -114,7 +132,7 @@ class ModelRegistryTest {
                 .thenReturn(new Config(
                         7, 8, 1, "重排验收", protocol, "https://models.example.invalid/v2", "sample", 20, true, 1, 9));
         registry.assign(node, choice);
-        verify(models).assign(node, choice.getModelId());
+        verify(assignments).assign(node, choice.getVersion(), choice.getModelId());
     }
 
     /**
@@ -137,7 +155,8 @@ class ModelRegistryTest {
                         true,
                         1,
                         9));
-        when(models.lockAssignment(node)).thenReturn(new Assignment(node, "GENERATION", null, 3));
+        when(models.lockAssignment(node)).thenReturn(new ModelAssignmentPO(node, "GENERATION", null, 3));
+        when(assignments.assign(node, 3, 7L)).thenReturn(1);
         return choice;
     }
 }

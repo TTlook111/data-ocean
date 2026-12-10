@@ -17,7 +17,7 @@ import com.dataocean.module.feedback.mapper.FeedbackOverviewMapper;
 import com.dataocean.module.feedback.mapper.FeedbackOverviewMapper.DetailRow;
 import com.dataocean.module.feedback.mapper.FeedbackOverviewMapper.Totals;
 import com.dataocean.module.feedback.service.FeedbackOverviewService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 
 import java.util.List;
@@ -45,7 +45,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
     /**
      * 与当前人员状态和源授权变更串行核对。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 看板访问与事项明细查看分别授权。
@@ -124,7 +124,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
      * 不论汇总还是点选来源，都以当前有权范围为准。
      */
     private Scope scope(OverviewQuery query, boolean details) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("feedback-dashboard.view");
         if (details) {
             // 概览权限单独授予时仍可看汇总。
@@ -146,7 +146,7 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
             }
             ids = List.of(source);
         }
-        return new Scope(options, ids, period, query.usesRefreshValidation() ? authorization.getSecurityVersion() : 0L);
+        return new Scope(options, ids, period, query.usesRefreshValidation() ? authorization : 0L);
     }
 
     /**

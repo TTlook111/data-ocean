@@ -9,6 +9,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+# 检查报告和 Java 打包使用独立目录，避免覆盖正在运行的开发 JAR。
+$inspectionId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$inspection = (New-Item -ItemType Directory -Path (Join-Path $repository "output/check/$inspectionId") -Force).FullName
+Write-Host "检查产物 $inspection"
 
 # 原生工具仍负责校验结果，入口只传递原命令退出状态。
 function Invoke-Checked {
@@ -54,7 +58,8 @@ function Test-Java {
     try {
         $program = if ($IsWindows) { '.\mvnw.cmd' } else { 'bash' }
         $wrapper = if ($IsWindows) { @() } else { @('./mvnw') }
-        $options = @($wrapper) + @('-B', '-s', '.mvn/settings.xml')
+        $javaOutput = Join-Path $inspection 'java'
+        $options = @($wrapper) + @('-B', '-s', '.mvn/settings.xml', "-Ddataocean.build.directory=$javaOutput")
         if ($FullJavaFormat) {
             Invoke-Checked $program ($options + @('spotless:check'))
         } elseif ($files.Count) {
@@ -67,7 +72,8 @@ function Test-Java {
         } else {
             Write-Host "Java 格式检查范围 $BaseRef 下无变更文件"
         }
-        Invoke-Checked $program ($options + @('package'))
+        # 保持提交检查的单元测试边界，并在同一次构建里检查问数行覆盖率。
+        Invoke-Checked $program ($options + @('-Pquery-coverage', '-DskipITs', 'verify'))
     } finally {
         Pop-Location
     }
@@ -75,6 +81,12 @@ function Test-Java {
 
 # 依赖、静态检查、默认测试路径和构建沿用正式 Python 工程配置。
 function Test-Python {
+    $previousEnvironment = $env:UV_PROJECT_ENVIRONMENT
+    $previousTemp = $env:TMPDIR
+    # 开发 API 或 Worker 在 Windows 会锁定入口文件，提交检查独立同步已锁依赖。
+    $env:UV_PROJECT_ENVIRONMENT = Join-Path $inspection 'python-env'
+    # 测试的捕获和临时文件使用本次可写目录。
+    $env:TMPDIR = (New-Item -ItemType Directory -Path (Join-Path $inspection 'python-temp') -Force).FullName
     Push-Location (Join-Path $repository 'python-service')
     try {
         if ($Install) {
@@ -83,10 +95,21 @@ function Test-Python {
         $options = @('run', '--locked', '--python', '3.13')
         Invoke-Checked 'uv' ($options + @('ruff', 'check', 'src/dataocean_ai', 'tests/unit'))
         Invoke-Checked 'uv' ($options + @('ruff', 'format', '--check', 'src/dataocean_ai', 'tests/unit'))
-        Invoke-Checked 'uv' ($options + @('pytest', '-ra'))
+        # 默认测试仅统计正式问数包，用原有行覆盖率门槛核对原始计数。
+        $coverage = Join-Path $inspection 'python-query.cov'
+        $report = Join-Path $inspection 'python-query.json'
+        $cache = Join-Path $inspection 'python-pytest-cache'
+        Invoke-Checked 'uv' ($options + @('coverage', 'run', '--branch', '--source=dataocean_ai.query', '--data-file', $coverage, '-m', 'pytest', '-ra', '-o', "cache_dir=$cache"))
+        Invoke-Checked 'uv' ($options + @('coverage', 'json', '--data-file', $coverage, '-o', $report))
+        & (Join-Path $PSScriptRoot 'acceptance/check-query-coverage.ps1') -PythonReport $report
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Python 问数行覆盖率未达到既定门槛'
+        }
         Invoke-Checked 'uv' @('build')
     } finally {
         Pop-Location
+        $env:UV_PROJECT_ENVIRONMENT = $previousEnvironment
+        $env:TMPDIR = $previousTemp
     }
 }
 
@@ -100,6 +123,11 @@ function Test-Frontend {
         }
         foreach ($script in 'lint', 'format:check', 'test:run', 'build') {
             Invoke-Checked $npm @('run', $script)
+        }
+        # 两个业务门槛由所属 npm 脚本维护，报告分别保留，便于定位失败。
+        foreach ($suite in 'query', 'feedback') {
+            $report = Join-Path $inspection "frontend-$suite"
+            Invoke-Checked $npm @('run', "test:$suite-coverage", '--', "--coverage.reportsDirectory=$report")
         }
     } finally {
         Pop-Location

@@ -41,7 +41,16 @@ public final class KnowledgePublicationBatchVO {
      * @param rows 必要范围逐项对照
      * @param reviewToken 全部成员通过后才签发的本次核对凭据
      */
-    public record Preview(List<Row> rows, String reviewToken) {}
+    public record Preview(List<Row> rows, String reviewToken) {
+
+        /**
+         * 诊断仅显示本批成员数，核对凭据只通过响应字段交付。
+         */
+        @Override
+        public final String toString() {
+            return "Preview[rowCount=" + (rows == null ? 0 : rows.size()) + "]";
+        }
+    }
 
     /**
      * @param id 原回退命令的记录

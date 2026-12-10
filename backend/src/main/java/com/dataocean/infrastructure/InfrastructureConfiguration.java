@@ -14,7 +14,7 @@ import org.springframework.session.web.http.SessionRepositoryFilter;
 /**
  * 装配跨模块使用的配置、时间、事务和 JSON 基础能力。
  */
-@Configuration
+@Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(DataOceanProperties.class)
 public class InfrastructureConfiguration {
 

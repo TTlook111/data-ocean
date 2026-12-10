@@ -17,7 +17,7 @@ import com.dataocean.module.dashboard.service.DashboardOverviewService;
 import com.dataocean.module.datasource.service.SourceOverviewService;
 import com.dataocean.module.feedback.service.FeedbackOverviewService;
 import com.dataocean.module.governance.service.GovernanceOverviewService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.service.KnowledgeOverviewService;
 
@@ -43,7 +43,7 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
     /**
      * 共享权限锁覆盖选项、汇总及模块调用。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 分别判断总览入口和各模块的聚合权限。
@@ -86,7 +86,7 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public DashboardOverviewVO overview(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("dashboard.view");
 
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
@@ -111,7 +111,7 @@ public class DashboardOverviewServiceImpl implements DashboardOverviewService {
         if (query.usesRefreshValidation()
                 && query.matchesSnapshot(
                         period,
-                        authorization.getSecurityVersion(),
+                        authorization,
                         List.of(
                                 options,
                                 authorized,

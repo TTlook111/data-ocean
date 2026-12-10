@@ -29,7 +29,7 @@ import org.springframework.session.web.http.DefaultCookieSerializer;
 /**
  * 装配 Cookie 会话、CSRF 与当前身份核验，保持公开入口显式可查。
  */
-@Configuration
+@Configuration(proxyBeanMethods = false)
 @EnableRedisIndexedHttpSession(
         redisNamespace = "${spring.session.redis.namespace:dataocean:session}",
         maxInactiveIntervalInSeconds = 28800)

@@ -15,7 +15,7 @@ import com.dataocean.module.feedback.entity.vo.FeedbackSimilarityCandidateVO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.service.FeedbackSimilarityService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
@@ -32,6 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -39,6 +40,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService {
 
     /**
@@ -64,7 +66,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 只在两次本地快照内与权限变更协调。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 单独固定反馈节点的实际模型修订。
@@ -74,34 +76,13 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 取得已签名的内部调用端点与有界响应时间。
      */
+    @Qualifier("modelTestPythonClient")
     private final ObjectProvider<RestClient> clients;
 
     /**
      * 在模型调用前后分别取得当前快照，锁不跨越外部等待。
      */
     private final TransactionTemplate transactions;
-
-    /**
-     * 使用现有模型传输与事务设施核验反馈证据。
-     */
-    public FeedbackSimilarityServiceImpl(
-            FeedbackMapper issues,
-            PermissionService permissions,
-            AccessScopeService access,
-            QueryService queries,
-            GuardMapper guard,
-            ModelRegistry models,
-            @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> clients,
-            TransactionTemplate transactions) {
-        this.issues = issues;
-        this.permissions = permissions;
-        this.access = access;
-        this.queries = queries;
-        this.guard = guard;
-        this.models = models;
-        this.clients = clients;
-        this.transactions = transactions;
-    }
 
     /**
      * 原问及候选绑定事项版本，减少授权或状态变化时的陈旧披露。
@@ -164,7 +145,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
      * 在当前权限下固定候选来源、可访问的原问及证据签名。
      */
     private Selection select(long id) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(VIEW);
         permissions.require(ASSIGN);
         permissions.require("feedback.evidence");

@@ -10,15 +10,15 @@ import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.SecretKeyProvider;
+import com.dataocean.infrastructure.persistence.CommandMapper;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.CommandMapper;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 
 import java.util.List;
@@ -44,7 +44,7 @@ class FeedbackIssueCommands {
     /**
      * 与权限、人员状态及授权变化协调。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 查询当前办理及证据权限。
@@ -54,7 +54,7 @@ class FeedbackIssueCommands {
     /**
      * 核对账号状态或串行同一账号的办理命令。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 记录和回查办理命令。
@@ -120,7 +120,7 @@ class FeedbackIssueCommands {
             Object input,
             Long peerId,
             BiFunction<Issue, Issue, List<ChangeVO>> apply) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(action);
         var key = commandId(command);
         long actor = UserContext.getUser();
@@ -131,7 +131,7 @@ class FeedbackIssueCommands {
             // 关联编号较大时在主记录之后取锁。
             peer = requireIssue(feedback.lockIssue(peerId));
         }
-        users.lock(actor);
+        users.lockAccount(actor);
         String target = Ids.text(row.id());
         var signature = fingerprints.command(action, target, input);
         var receipt = replay(actor, action, key, signature);
@@ -151,7 +151,7 @@ class FeedbackIssueCommands {
                 .targetId(target)
                 .targetName("反馈事项 " + target)
                 .commandId(key)
-                .securityVersion(guard.selectById(1).getSecurityVersion())
+                .securityVersion(guard.currentVersion())
                 .changes(changes)
                 .build());
         var committed = new MutationVO(key, "feedback_issue", target, row.version() + 1);
@@ -162,7 +162,7 @@ class FeedbackIssueCommands {
      * 原关联已经不可读取时，仍可按当前操作者、动作和完整提案回查提交事实。
      */
     MutationVO requireReplay(String id, String command, String action, Object input) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(action);
         String key = commandId(command);
         String target = Ids.text(Ids.parse(id));

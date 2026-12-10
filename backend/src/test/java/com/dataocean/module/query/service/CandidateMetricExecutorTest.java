@@ -2,85 +2,259 @@ package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
+import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
+import com.dataocean.module.datasource.source.SourceMetadata.Session;
+import com.dataocean.module.datasource.source.SourceMetadata.Structure;
+import com.dataocean.module.governance.entity.dto.MetricFilterDTO;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
-import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO.Point;
-import com.dataocean.module.knowledge.service.KnowledgeMetricComparison;
+import com.dataocean.module.knowledge.service.KnowledgeReferences;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
+import com.dataocean.module.query.service.QueryCorpus.Basis;
+import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import tools.jackson.databind.json.JsonMapper;
+
 /**
- * 对只读观测与独立预期的边界做固定回归，不使用模型回包作为期望。
+ * 候选指标与正式问数复用可信证据和 SQL 编译，验证时覆盖实际执行形状的边界。
  */
 class CandidateMetricExecutorTest {
 
     /**
-     * 单日净能耗按十进制比较，保留源精度，错误单位和错值分别失败。
+     * 候选题单的冻结业务日起点。
      */
-    @Test
-    void comparesEnergyAndUnitIndependently() throws SQLException {
-        var date = LocalDate.of(2026, 11, 20);
-        var rule = new KnowledgeMetricRuleDTO("9", date, date, List.of());
-        var data = new QueryDataVO(List.of(), List.of(List.of("9.250")), false, "kWh", "", null, null);
-        var actual = CandidateMetricExecutor.observed(rule, data);
-        var expected = new KnowledgeMetricValuesDTO("kWh", List.of(new Point(date, "VALUE", "9.25")));
-        KnowledgeMetricComparison.requireExpected(rule, expected);
-        assertThat(actual.getPoints().get(0).getValue()).isEqualTo("9.250");
-        assertThat(KnowledgeMetricComparison.matches(expected, actual)).isTrue();
-        assertThat(KnowledgeMetricComparison.matches(new KnowledgeMetricValuesDTO("MWh", expected.getPoints()), actual))
-                .isFalse();
-        assertThat(KnowledgeMetricComparison.matches(
-                        new KnowledgeMetricValuesDTO("kWh", List.of(new Point(date, "VALUE", "-9.25"))), actual))
-                .isFalse();
+    private static final LocalDate DAY = LocalDate.of(2026, 12, 1);
+
+    /**
+     * 证据、目录和 JDBC 只替换外部边界。
+     */
+    private final Source source = mock(Source.class);
+
+    /**
+     * 模拟同一已采集来源的权威列。
+     */
+    private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 模拟知识候选持有的同版治理引用。
+     */
+    private final KnowledgeReferences references = mock(KnowledgeReferences.class);
+
+    /**
+     * 捕获正式只读执行提供给候选验证的观测。
+     */
+    private final QueryJdbc jdbc = mock(QueryJdbc.class);
+
+    /**
+     * 使用实际结构定义解码候选事实。
+     */
+    private final JsonMapper mapper = JsonMapper.builder().build();
+
+    /**
+     * 当前候选待用的引用列表。
+     */
+    private List<Reference> selected;
+
+    /**
+     * 被测候选执行服务。
+     */
+    private CandidateMetricExecutor executor;
+
+    /**
+     * 建立单章节指标、业务日与数值列的固定关系。
+     */
+    @BeforeEach
+    void prepareEvidence() {
+        var object = new ObjectRef("energy", "", "readings", "TABLE", "", null, null);
+        var structure = new Structure(object, List.of(), List.of(), List.of(), List.of());
+        var observed = new Observation(1, 1, 1L, 10L, null, null, null, structure, null);
+        when(catalog.current(source, 1L))
+                .thenReturn(new GovernanceCatalog.Entry(
+                        1L,
+                        1,
+                        false,
+                        observed,
+                        List.of(
+                                new Column(6, 6, "business_day", "date", false, "", 1),
+                                new Column(7, 7, "amount", "decimal(9,2)", false, "", 2))));
+        var table = reference(0, "TABLE", 1);
+        var date = reference(0, "COLUMN", 6);
+        var amount = reference(0, "COLUMN", 7);
+        var metric = reference(0, "METRIC", 8);
+        selected = List.of(table, date, amount, metric);
+        when(references.readVerified(source, selected))
+                .thenReturn(Map.of(
+                        table, fact(table, "计量记录", "{}", List.of()),
+                        date, fact(date, "业务日", "{}", List.of()),
+                        amount, fact(amount, "读数", "{}", List.of()),
+                        metric, metric(metric)));
+        when(jdbc.compile(any(), any())).thenAnswer(call -> new QuerySql()
+                .compile(call.getArgument(0, Basis.class), call.getArgument(1, Plan.class), true, "energy"));
+        executor = new CandidateMetricExecutor(catalog, references, jdbc, new JsonCodec(mapper));
     }
 
     /**
-     * 有零值、SQL 空值和缺日的窗口逐日对账，重复或越界行不能被吞掉。
+     * 保留题单的日窗口及剩余预算，发布验算在读取实际结果前须取得当期许可。
      */
     @Test
-    void distinguishesZeroNullAndMissingOnTheirBusinessDates() throws SQLException {
-        var first = LocalDate.of(2026, 11, 16);
-        var rule = new KnowledgeMetricRuleDTO("5", first, first.plusDays(6), List.of());
+    void executesSameFrozenPlanAndPreservesMissingDays() throws SQLException {
+        var rule = rule(DAY, DAY.plusDays(2));
+        var permitted = new AtomicBoolean();
         var data = new QueryDataVO(
                 List.of(),
-                List.of(List.of("2026-11-18", "0"), Arrays.asList("2026-11-19", null), List.of("2026-11-20", "85")),
+                List.of(List.of("2026-12-01", "-4.250"), Arrays.asList("2026-12-03", null)),
                 false,
-                "箱",
+                "kWh",
                 "",
                 null,
                 null);
-        var actual = CandidateMetricExecutor.observed(rule, data);
-        var expected = new KnowledgeMetricValuesDTO(
-                "箱",
-                List.of(
-                        new Point(first, "MISSING", null),
-                        new Point(first.plusDays(1), "MISSING", null),
-                        new Point(first.plusDays(2), "VALUE", "0"),
-                        new Point(first.plusDays(3), "NULL", null),
-                        new Point(first.plusDays(4), "VALUE", "85"),
-                        new Point(first.plusDays(5), "MISSING", null),
-                        new Point(first.plusDays(6), "MISSING", null)));
-        KnowledgeMetricComparison.requireExpected(rule, expected);
-        assertThat(KnowledgeMetricComparison.matches(expected, actual)).isTrue();
-        var wrong = new java.util.ArrayList<>(expected.getPoints());
-        wrong.set(2, new Point(first.plusDays(2), "MISSING", null));
-        assertThat(KnowledgeMetricComparison.matches(new KnowledgeMetricValuesDTO("箱", wrong), actual))
-                .isFalse();
-        wrong.set(2, new Point(first.plusDays(1), "VALUE", "0"));
-        assertThatThrownBy(
-                        () -> KnowledgeMetricComparison.requireExpected(rule, new KnowledgeMetricValuesDTO("箱", wrong)))
+        doAnswer(call -> {
+                    // 执行层先确认时限和许可，再交付驱动读取的真实数据。
+                    QuerySql.Compiled compiled = call.getArgument(2);
+                    assertThat(compiled.parameters()).containsExactly(DAY, DAY.plusDays(2));
+                    Consumer<Session> permit = call.getArgument(4);
+                    permit.accept(null);
+                    assertThat(permitted).isTrue();
+                    Predicate<QueryDataVO> capture = call.getArgument(5);
+                    assertThat(capture.test(data)).isTrue();
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), eq(4), any(), any());
+
+        var observation = executor.execute(source, selected, rule, List.of(), 4, () -> permitted.set(true));
+
+        assertThat(observation.statement()).contains("SUM(", "business_day");
+        assertThat(observation.values().getUnit()).isEqualTo("kWh");
+        assertThat(observation.values().getPoints())
+                .containsExactly(
+                        new Point(DAY, "VALUE", "-4.250"),
+                        new Point(DAY.plusDays(1), "MISSING", null),
+                        new Point(DAY.plusDays(2), "NULL", null));
+        verify(jdbc).execute(eq(source), anyString(), any(), eq(4), any(), any());
+    }
+
+    /**
+     * 日期筛选不能覆盖题单冻结的业务日，缺少指标引用时也不拼接其他章节。
+     */
+    @Test
+    void rejectsUnboundMetricAndOverriddenBusinessDay() {
+        executor.verify(source, selected, rule(DAY, DAY), List.of(), "kWh");
+        var other = rule(DAY, DAY);
+        other.setMetricId("999");
+        assertThatThrownBy(() -> executor.verify(source, selected, other, List.of()))
                 .isInstanceOf(BizIllegalException.class);
-        data.setRows(List.of(List.of("2026-11-18", "1"), List.of("2026-11-18", "2")));
-        assertThatThrownBy(() -> CandidateMetricExecutor.observed(rule, data)).isInstanceOf(SQLException.class);
-        data.setRows(List.of(List.of("2026-11-23", "1")));
-        assertThatThrownBy(() -> CandidateMetricExecutor.observed(rule, data)).isInstanceOf(SQLException.class);
+
+        var overridden = rule(DAY, DAY.plusDays(1));
+        overridden.setFilters(List.of(new MetricFilterDTO("6", "2026-12-01")));
+        assertThatThrownBy(() -> executor.verify(source, selected, overridden, List.of()))
+                .isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 截断、不合法值、重复日和窗口外日期均禁止形成候选通过依据。
+     */
+    @Test
+    void rejectsInvalidObservedRanges() throws SQLException {
+        var rule = rule(DAY, DAY.plusDays(1));
+        assertThatThrownBy(() -> CandidateMetricExecutor.observed(rule, data(List.of(), true)))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("INVALID_METRIC_ROWS");
+        assertThatThrownBy(() -> CandidateMetricExecutor.observed(rule, data(List.of(List.of("2026-12-01")), false)))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("INVALID_METRIC_SHAPE");
+        assertThatThrownBy(
+                        () -> CandidateMetricExecutor.observed(rule, data(List.of(List.of("2026-12-03", "4")), false)))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("INVALID_METRIC_DAY");
+        assertThatThrownBy(() -> CandidateMetricExecutor.observed(
+                        rule, data(List.of(List.of("2026-12-01", "4"), List.of("2026-12-01", "5")), false)))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("INVALID_METRIC_DAY");
+        assertThatThrownBy(() ->
+                        CandidateMetricExecutor.observed(rule, data(List.of(List.of("2026-12-01", "NaN")), false)))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("INVALID_METRIC_VALUE");
+        assertThat(CandidateMetricExecutor.observed(rule(DAY, DAY), data(List.of(List.of("0.000")), false))
+                        .getPoints())
+                .containsExactly(new Point(DAY, "VALUE", "0.000"));
+    }
+
+    /**
+     * 真实业务定义从治理确认快照复用，题单仅选择指标编号和业务日。
+     */
+    private GovernanceFactVO metric(Reference reference) {
+        return fact(
+                reference,
+                "实际能耗",
+                """
+                {"rule":"SUM(readings.amount)","metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"6",
+                "fixedFilters":[],"unitMode":"FIXED","unit":"kWh"}}
+                """,
+                List.of(new GovernanceTargetVO("1", "COLUMN", "6"), new GovernanceTargetVO("1", "COLUMN", "7")));
+    }
+
+    /**
+     * 依据仅使用测试中的稳定对象、世代及事实修订。
+     */
+    private Reference reference(int section, String kind, long id) {
+        return new Reference(section, 2, 1, 1, kind, id, id + 200, 10, true, kind);
+    }
+
+    /**
+     * 提供与固定引用对应的治理结构。
+     */
+    private GovernanceFactVO fact(Reference reference, String label, String json, List<GovernanceTargetVO> basis) {
+        return new GovernanceFactVO(
+                new GovernanceTargetVO("1", reference.kind(), Long.toString(reference.targetId())),
+                Long.toString(reference.factRevisionId()),
+                1,
+                "10",
+                label,
+                mapper.readTree(json),
+                basis);
+    }
+
+    /**
+     * 建立只指定业务日期、尚未下发到 JDBC 的题单。
+     */
+    private KnowledgeMetricRuleDTO rule(LocalDate start, LocalDate end) {
+        return new KnowledgeMetricRuleDTO("8", start, end, List.of());
+    }
+
+    /**
+     * 构造源端结果形状用于验证拒绝条件。
+     */
+    private QueryDataVO data(List<List<String>> rows, boolean truncated) {
+        return new QueryDataVO(List.of(), rows, truncated, "kWh", "", null, null);
     }
 }

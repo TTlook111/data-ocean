@@ -88,7 +88,10 @@ final class KnowledgeDraftGenerationWire {
      * @param feedbackChapter 是否按反馈节点计次及限制单章修订
      */
     record Request(
-            String taskId, ModelInvocation model, Brief brief, List<KnowledgeDocumentVO.Section> original,
+            String taskId,
+            ModelInvocation model,
+            Brief brief,
+            List<KnowledgeDocumentVO.Section> original,
             boolean feedbackChapter) {}
 
     /**

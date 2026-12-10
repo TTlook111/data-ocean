@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper">
+    <sql id="task">
+        SELECT t.id, s.document_id, t.document_revision_id, t.candidate_id,
+               IF(t.candidate_id IS NULL, s.active_binding_id, c.base_binding_id) AS base_binding_id,
+               t.title, c.fingerprint, c.current_build_id,
+               COALESCE(c.status, IF(t.canceled, 'CANCELED', 'PREPARED')) AS status,
+               c.version AS candidate_version, t.base_version + COALESCE(c.version - 1, 0) AS version, t.created_at
+        FROM kn_release_scope s JOIN kn_release_task t ON t.scope_id=s.id
+        LEFT JOIN kn_release_candidate c ON c.id=t.candidate_id
+    </sql>
+
+    <!-- 同时限定任务和来源，支持尚未冻结的记录。 -->
+    <select id="get" resultType="com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper$Task">
+        <include refid="task" />
+         WHERE s.source_id=#{source} AND t.id=#{id}
+    </select>
+
+    <!-- 按任务编号、文档和实际阶段查询当前来源。 -->
+    <select id="list" resultType="com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper$Task">
+        <include refid="task" />
+        WHERE s.source_id=#{source} AND (#{document} IS NULL OR s.document_id=#{document})
+          AND (#{keyword}='' OR LOCATE(#{keyword},CAST(t.id AS CHAR))&gt;0)
+          AND (#{status} IS NULL OR COALESCE(c.status, IF(t.canceled, 'CANCELED', 'PREPARED'))=#{status})
+        ORDER BY t.id DESC
+    </select>
+
+    <!-- 记录准备任务和用户核对的目标修订。 -->
+    <insert id="insert">
+        INSERT INTO kn_release_task (id,scope_id,document_revision_id,title,created_by)
+        VALUES (#{id},#{scope},#{revision},#{title},#{actor})
+    </insert>
+
+    <!-- 首次构建事务将固定输入关联到同一任务。 -->
+    <update id="attach">
+        UPDATE kn_release_task SET candidate_id=#{candidate}
+        WHERE id=#{id} AND candidate_id IS NULL AND canceled=FALSE
+    </update>
+
+    <!-- 来源锁内更换目标文档与基准版本，原当前候选仍归属本任务。 -->
+    <update id="adjust">
+        UPDATE kn_release_task SET scope_id=#{scope},document_revision_id=#{revision},title=#{title},
+            candidate_id=NULL,base_version=#{version}
+        WHERE id=#{id} AND canceled=FALSE
+    </update>
+
+    <!-- 准备中的任务可以直接取消。 -->
+    <update id="cancel" parameterType="_long">
+        UPDATE kn_release_task SET canceled=TRUE,base_version=base_version+1
+        WHERE id=#{id} AND candidate_id IS NULL AND canceled=FALSE
+    </update>
+</mapper>

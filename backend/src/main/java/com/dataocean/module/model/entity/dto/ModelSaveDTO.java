@@ -8,11 +8,13 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import lombok.Data;
+import lombok.ToString;
 
 /**
  * 模型内容保存，编辑时留空凭据沿用当次凭据修订。
  */
 @Data
+@ToString(onlyExplicitlyIncluded = true, doNotUseGetters = true)
 public class ModelSaveDTO {
 
     /**
@@ -27,6 +29,7 @@ public class ModelSaveDTO {
      */
     @NotBlank
     @Pattern(regexp = "OPENAI_CHAT_COMPLETIONS|ANTHROPIC_MESSAGES|OPENAI_EMBEDDINGS|COHERE_RERANK|JSON_RERANK")
+    @ToString.Include
     private String protocol;
 
     /**
@@ -60,13 +63,6 @@ public class ModelSaveDTO {
     /**
      * 编辑时预期的模型版本。
      */
+    @ToString.Include
     private Integer version;
-
-    /**
-     * 调试输出只暴露配置身份和版本。
-     */
-    @Override
-    public String toString() {
-        return "ModelSaveDTO[protocol=" + protocol + ", version=" + version + "]";
-    }
 }

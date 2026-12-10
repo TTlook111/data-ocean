@@ -16,6 +16,9 @@
   <version>1.0.0-SNAPSHOT</version>
 
   <properties>
+    <!-- 普通打包和开发启动共享原有 target 约定。 -->
+    <dataocean.build.directory>${project.basedir}/target</dataocean.build.directory>
+
     <java.version>17</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -148,6 +151,8 @@
   </dependencies>
 
   <build>
+    <!-- 提交检查写入独立目录，普通运行入口仍使用 Maven 默认的目标目录。 -->
+    <directory>${dataocean.build.directory}</directory>
     <!-- 本机私有配置从 resources 源目录加载，不复制到构建目录或打入 JAR。 -->
     <resources>
       <resource>

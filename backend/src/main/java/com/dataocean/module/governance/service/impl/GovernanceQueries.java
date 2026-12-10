@@ -39,6 +39,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.mapper.GovernanceConfirmationMapper;
 import com.dataocean.module.governance.mapper.GovernanceControlMapper;
 import com.dataocean.module.governance.mapper.GovernanceGapMapper;
+import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.mapper.GovernanceNoteChangeMapper;
 import com.dataocean.module.governance.mapper.GovernanceReadMapper;
 import com.dataocean.module.governance.mapper.GovernanceRevisionMapper;
@@ -90,6 +91,11 @@ public class GovernanceQueries implements GovernanceQueryService {
      * 查询筛选、状态汇总和固定历史读取。
      */
     private final GovernanceReadMapper reads;
+
+    /**
+     * 按影响记录定位其所属治理条目。
+     */
+    private final GovernanceItemMapper items;
 
     /**
      * 可披露范围按当前授权获取。
@@ -364,7 +370,7 @@ public class GovernanceQueries implements GovernanceQueryService {
      * 各来源影响只在当前拥有相应来源读取权限时披露定位。
      */
     private GovernanceImpactVO impact(GovernanceImpactPO impact) {
-        var item = reads.item(impact.getItemId());
+        var item = items.selectById(impact.getItemId());
         var target = entries.target(item);
         GovernanceOriginVO origin = null;
         if (impact.getStructureChangeId() != null && permissions.has("collections.view")) {

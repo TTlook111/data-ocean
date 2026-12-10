@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
@@ -24,6 +24,9 @@ import java.util.Map;
 import java.util.Objects;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -493,23 +496,22 @@ class QueryRequestedScopeTest {
     /**
      * 正式字段名和商品业务说法都应落到已发布的同一物理字段和原编码。
      */
-    @Test
-    void resolvesProductCategoryWordingToTheConfirmedCode() {
+    @ParameterizedTest
+    @ValueSource(strings = {"品类名称", "商品品类", "品类"})
+    void resolvesProductCategoryWordingToTheConfirmedCode(String label) {
         var category = new Field("retail_product", "category_name");
         var basis = categoryBasis(category, 21L, "品类名称", "商品所属业务品类");
         ((ObjectNode) basis.fact("COLUMN", 21L).getContent()).put("queryAliases", "商品品类；品类");
         var plan = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of());
         ValueComparison exact = (source, field, left, right) -> left.equals(right);
 
-        for (var label : List.of("品类名称", "商品品类", "品类")) {
-            // 规划没有给出筛选，仍应由原话与确认的映射独立绑定。
-            var question = "只统计" + label + "为配件的销售额";
-            var term = new RequestedTerm(question, "配件", label, "INCLUDE");
-            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
-                    .isNotNull()
-                    .satisfies(scope ->
-                            assertThat(scope.conditions()).containsExactly(new Condition(category, "ACCESSORIES")));
-        }
+        // 规划没有给出筛选，仍应由原话与确认的映射独立绑定。
+        var question = "只统计" + label + "为配件的销售额";
+        var term = new RequestedTerm(question, "配件", label, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
+                .isNotNull()
+                .satisfies(scope ->
+                        assertThat(scope.conditions()).containsExactly(new Condition(category, "ACCESSORIES")));
     }
 
     /**
@@ -558,24 +560,23 @@ class QueryRequestedScopeTest {
     /**
      * 原话中的对象简称和完整编码可经同版指标已确认的必填编号字段绑定，不依赖业务类别。
      */
-    @Test
-    void bindsObjectShorthandToTheConfirmedRequiredIdentifier() {
+    @ParameterizedTest
+    @CsvSource({"商品,库存商品编号", "设备,作业设备标识", "customer,Customer ID"})
+    void bindsObjectShorthandToTheConfirmedRequiredIdentifier(String label, String identifier) {
         var quantity = new Field("measurements", "quantity");
         var code = new Field("measurements", "entity_code");
         ValueComparison exact = (source, field, left, right) -> left.equals(right);
-        for (var example : Map.of("商品", "库存商品编号", "设备", "作业设备标识", "customer", "Customer ID")
-                .entrySet()) {
-            String value = "XQ-018A";
-            String question = example.getKey() + " " + value + " 的总量";
-            var basis = identifierBasis(30, example.getValue(), true);
-            var plan = new Plan("READY", null, "1", "SUM", "总量", null,
-                    List.of(quantity), List.of(new Condition(code, value)));
-            var term = new RequestedTerm(question, value, example.getKey(), "INCLUDE");
 
-            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
-                    .isNotNull()
-                    .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(code, value)));
-        }
+        String value = "XQ-018A";
+        String question = label + " " + value + " 的总量";
+        var basis = identifierBasis(30, identifier, true);
+        var plan =
+                new Plan("READY", null, "1", "SUM", "总量", null, List.of(quantity), List.of(new Condition(code, value)));
+        var term = new RequestedTerm(question, value, label, "INCLUDE");
+
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
+                .isNotNull()
+                .satisfies(scope -> assertThat(scope.conditions()).containsExactly(new Condition(code, value)));
     }
 
     /**
@@ -586,27 +587,42 @@ class QueryRequestedScopeTest {
         var quantity = new Field("measurements", "quantity");
         var code = new Field("measurements", "entity_code");
         var basis = identifierBasis(30, "库存商品编号", true);
-        var plan = new Plan("READY", null, "1", "SUM", "总量", null,
-                List.of(quantity), List.of(new Condition(code, "XQ-018A")));
+        var plan = new Plan(
+                "READY", null, "1", "SUM", "总量", null, List.of(quantity), List.of(new Condition(code, "XQ-018A")));
         var original = new RequestedTerm("商品 XQ-018A 的总量", "XQ-018A", "商品", "INCLUDE");
         var otherSource = identifierBasis(40, "商品编码", true);
         assertThat(QueryRequestedScope.resolve(
                         List.of(basis, otherSource), plan, List.of(original), original.phrase(), null, null))
                 .isNull();
-        assertThat(QueryRequestedScope.resolve(List.of(identifierBasis(30, "库存商品编号", false)), plan,
-                        List.of(original), original.phrase(), null, null))
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(identifierBasis(30, "库存商品编号", false)),
+                        plan,
+                        List.of(original),
+                        original.phrase(),
+                        null,
+                        null))
                 .isNull();
         var substituted = new QuerySql().withTime(plan, List.of(new Condition(code, "XQ-019A")), null);
         assertThat(QueryRequestedScope.resolve(
                         List.of(basis), substituted, List.of(original), original.phrase(), null, null))
                 .isNull();
-        for (var term : List.of(
-                new RequestedTerm("商品名称 XQ-018A 的总量", "XQ-018A", "商品名称", "INCLUDE"),
-                new RequestedTerm("查询商品总量，例如商品 XQ-018A", "XQ-018A", "商品", "INCLUDE"),
-                new RequestedTerm("排除商品 XQ-018A 后查询总量", "XQ-018A", "商品", "EXCLUDE"))) {
-            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), term.phrase(), null, null))
-                    .isNull();
-        }
+    }
+
+    /**
+     * 原话指向名称、举例或排除时，完整编号不能被误当为本次必填条件。
+     */
+    @ParameterizedTest
+    @CsvSource({"商品名称 XQ-018A 的总量,商品名称,INCLUDE", "查询商品总量，例如商品 XQ-018A,商品,INCLUDE", "排除商品 XQ-018A 后查询总量,商品,EXCLUDE"})
+    void keepsIdentifierScopeUnresolvedForOtherPhrases(String phrase, String label, String mode) {
+        var quantity = new Field("measurements", "quantity");
+        var code = new Field("measurements", "entity_code");
+        var basis = identifierBasis(30, "库存商品编号", true);
+        var plan = new Plan(
+                "READY", null, "1", "SUM", "总量", null, List.of(quantity), List.of(new Condition(code, "XQ-018A")));
+        var term = new RequestedTerm(phrase, "XQ-018A", label, mode);
+
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), phrase, null, null))
+                .isNull();
     }
 
     /**
@@ -617,14 +633,25 @@ class QueryRequestedScopeTest {
         var quantity = new Field("measurements", "quantity");
         String codeId = Long.toString(object + 1);
         String amountId = Long.toString(object + 2);
-        var entry = new Entry(object, 1, false, null, List.of(
-                new Column(object + 1, object + 1, code.column(), "varchar", false, "", 1),
-                new Column(object + 2, object + 2, quantity.column(), "int", false, "", 2)));
+        var entry = new Entry(
+                object,
+                1,
+                false,
+                null,
+                List.of(
+                        new Column(object + 1, object + 1, code.column(), "varchar", false, "", 1),
+                        new Column(object + 2, object + 2, quantity.column(), "int", false, "", 2)));
         var json = JsonMapper.builder().build();
         String objectId = Long.toString(object);
         var identity = new GovernanceTargetVO(objectId, "COLUMN", codeId);
-        var identityFact = new GovernanceFactVO(identity, codeId, 1, codeId, code.column(),
-                json.createObjectNode().put("meaning", identifierName), List.of());
+        var identityFact = new GovernanceFactVO(
+                identity,
+                codeId,
+                1,
+                codeId,
+                code.column(),
+                json.createObjectNode().put("meaning", identifierName),
+                List.of());
         var content = json.createObjectNode().put("rule", "SUM(measurements.quantity)");
         var rules = content.putObject("metricRules").put("dateMode", "NONE").put("unitMode", "NONE");
         rules.putArray("fixedFilters");
@@ -632,9 +659,19 @@ class QueryRequestedScopeTest {
         if (required) {
             requiredIds.add(codeId);
         }
-        var metric = new GovernanceFactVO(new GovernanceTargetVO(objectId, "METRIC", objectId),
-                objectId, 1, objectId, "总量", content, List.of(identity));
-        return new Basis(null, null, 0, "",
+        var metric = new GovernanceFactVO(
+                new GovernanceTargetVO(objectId, "METRIC", objectId),
+                objectId,
+                1,
+                objectId,
+                "总量",
+                content,
+                List.of(identity));
+        return new Basis(
+                null,
+                null,
+                0,
+                "",
                 Map.of(code.table(), new Table(entry, Map.of(code.column(), identifierName, quantity.column(), "数量"))),
                 Map.of(codeId, code, amountId, quantity),
                 Map.of("COLUMN:" + codeId, identityFact, "METRIC:" + objectId, metric),

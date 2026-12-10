@@ -16,9 +16,10 @@ import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.CredentialRow;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.RevisionRow;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.service.impl.QuerySourceConnectionsServiceImpl;
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -84,7 +85,8 @@ class QueryJdbcTest {
         when(connection.prepareStatement("SELECT value FROM energy")).thenReturn(statement);
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
         when(statement.executeQuery()).thenReturn(rows);
-        query = new QueryJdbc(sources, sourceJdbc, mock(SourceSecretCodec.class));
+        var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, mock(SourceSecretCodec.class));
+        query = new QueryJdbc(connections, sourceJdbc);
     }
 
     /**

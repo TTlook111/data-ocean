@@ -49,6 +49,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 class QueryModels {
 
+    /**
+     * 标准模型节点单次调用上限，实际时限还受固定模型配置约束。
+     */
+    static final int MODEL_TIMEOUT_SECONDS = 28;
+
     /** 可选历史节点使用更短的机器调用时限，降低可选调用的等待成本。 */
     private static final String HISTORY_PATH = "/history-summary";
 

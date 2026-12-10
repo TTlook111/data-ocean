@@ -17,7 +17,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.config.GovernanceAiProperties;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
@@ -29,10 +29,7 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeValidationVO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
-import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper.Task;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper;
@@ -46,12 +43,15 @@ import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Verified;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
 import com.dataocean.module.knowledge.service.KnowledgeMetricComparison;
 import com.dataocean.module.knowledge.service.KnowledgeMetricExecutor;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
 import com.dataocean.module.knowledge.service.KnowledgeValidationQuery;
 import com.dataocean.module.knowledge.service.KnowledgeValidationService;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Input;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Status;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.sql.SQLException;
@@ -183,7 +183,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     /**
      * 固定审核人本次运行所用的认证版本。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 工作者不能冒用高于原执行人的权限。
@@ -303,7 +303,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
             Long authentication = null;
             String grant = null;
             try {
-                var user = users.selectById(executor);
+                var user = users.account(executor);
                 if (user == null) {
                     throw BizIllegalException.denied();
                 }

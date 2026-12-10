@@ -14,8 +14,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.entity.dto.RuntimePolicyDTO;
@@ -24,13 +24,14 @@ import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.CredentialRow;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.RevisionRow;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.service.impl.QuerySourceConnectionsServiceImpl;
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
@@ -309,20 +310,23 @@ class QueryRecoveryIT {
         var authorizer = mock(QueryRunAccess.class);
         when(authorizer.verifyBinding(any(), anyLong(), anyString(), eq(CONFIGURATION)))
                 .thenReturn(List.of());
+        var context = mock(QueryContext.class);
+        var corpus = mock(QueryCorpus.class);
         return new QueryWorker(
-                mock(GuardMapper.class),
+                mock(AuthorizationGuard.class),
                 requests,
-                mock(UserMapper.class),
-                mock(QueryContext.class),
+                mock(IdentityDirectory.class),
+                context,
                 mock(QueryExplanations.class),
                 authorizer,
-                mock(QueryCorpus.class),
+                corpus,
                 models,
                 new QueryReviews(Runnable::run),
                 jdbc,
                 new TransactionTemplate(new JdbcTransactionManager(platform)),
                 JSON,
-                mock(Fingerprints.class));
+                mock(Fingerprints.class),
+                new QueryEvidenceRetrieval(authorizer, corpus, context, models, requests, JSON));
     }
 
     /**
@@ -357,7 +361,8 @@ class QueryRecoveryIT {
             // 临时 PostgreSQL 源确认回环 IP 的证书身份。
             policy.setPostgresRootCert(env("DO_QUERY_RECOVERY_PG_CERT"));
         }
-        return new QueryJdbc(sources, new SourceJdbc(policy), cipher);
+        var jdbc = new SourceJdbc(policy);
+        return new QueryJdbc(new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher), jdbc);
     }
 
     /**
@@ -373,7 +378,7 @@ class QueryRecoveryIT {
      * 使用正式 Mapper 注册方式以真实 MySQL 执行请求状态转换。
      */
     private static QueryRequestMapper requests(DriverManagerDataSource platform) {
-        var config = new MybatisConfiguration(
+        var config = new MapperTestConfiguration(
                 new Environment("recovery-test", new SpringManagedTransactionFactory(), platform));
         config.setMapUnderscoreToCamelCase(true);
         config.setArgNameBasedConstructorAutoMapping(true);

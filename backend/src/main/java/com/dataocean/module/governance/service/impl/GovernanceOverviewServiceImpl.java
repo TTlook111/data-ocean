@@ -17,7 +17,7 @@ import com.dataocean.module.governance.mapper.GovernanceOverviewMapper.DetailRow
 import com.dataocean.module.governance.mapper.GovernanceProgressMapper;
 import com.dataocean.module.governance.mapper.GovernanceProgressMapper.Progress;
 import com.dataocean.module.governance.service.GovernanceOverviewService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 
 import java.util.List;
@@ -50,7 +50,7 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
     /**
      * 与权限和账号变化出入同一权限保护边界。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 汇总与原记录的当前权限。
@@ -73,13 +73,12 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public GovernanceOverviewVO overview(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("governance-dashboard.view");
         var options = mapper.sources();
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
         Long source = selectedSource(query, options);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 保留当前权限约束，跳过重复的历史目录及治理聚合。
             return null;
         }
@@ -109,7 +108,7 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("governance-dashboard.view");
         permissions.require("governance.view");
         String metric = query.getMetric();
@@ -120,8 +119,7 @@ public class GovernanceOverviewServiceImpl implements GovernanceOverviewService 
         var options = mapper.sources();
         Long source = selectedSource(query, options);
         var period = OverviewPeriod.resolve(query, mapper.now(), true);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 原指标、期间、分页和当前治理权限均已核对。
             return null;
         }

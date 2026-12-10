@@ -9,26 +9,39 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
+import lombok.Data;
+
 /**
- * 核对后提交的单篇文档职责和主动治理范围。
+ * 请求生成已经核对业务用途与依据范围的单篇文档。
  */
-public record KnowledgeDraftGenerationDTO(
-        /**
-         * 原规划中的建议序号，从零开始。
-         */
-        @NotNull @PositiveOrZero Integer suggestionIndex,
+@Data
+public class KnowledgeDraftGenerationDTO {
 
-        /**
-         * 核对后的文档名称。
-         */
-        @NotBlank @Size(max = 120) String title,
+    /**
+     * 原规划的建议序号，从零开始。
+     */
+    @NotNull
+    @PositiveOrZero
+    private Integer suggestionIndex;
 
-        /**
-         * 本次整理的业务用途。
-         */
-        @NotBlank @Size(max = 400) String purpose,
+    /**
+     * 经核对的文档名称。
+     */
+    @NotBlank
+    @Size(max = 120)
+    private String title;
 
-        /**
-         * 原规划中的主动依据序号，必要依赖由后端展开。
-         */
-        @NotEmpty @Size(max = 24) List<@NotNull @Positive Integer> basis) {}
+    /**
+     * 本次整理的业务用途。
+     */
+    @NotBlank
+    @Size(max = 400)
+    private String purpose;
+
+    /**
+     * 主动采用的规划依据序号，必要依赖由服务扩展。
+     */
+    @NotEmpty
+    @Size(max = 24)
+    private List<@NotNull @Positive Integer> basis;
+}

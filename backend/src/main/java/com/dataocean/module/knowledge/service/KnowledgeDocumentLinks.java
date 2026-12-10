@@ -6,8 +6,8 @@ import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentDependencyMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeWithdrawalMapper;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;

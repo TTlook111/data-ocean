@@ -4,7 +4,7 @@ import { App, ConfigProvider } from 'antd';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, mutation } from '../../shared/api';
-import type { FeedbackChapter } from './FeedbackKnowledgeWorkflow';
+import type { FeedbackChapter } from './types';
 import { FeedbackPublication } from './FeedbackPublication';
 import type { IssueDetail } from './types';
 

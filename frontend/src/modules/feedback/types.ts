@@ -1,5 +1,78 @@
-import type { KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import type { KnowledgeFact } from '../knowledge/types';
 import type { QueryResult } from '../query/types';
+
+/** 固定到本轮事项的受影响章节。 */
+export type FeedbackChapter = {
+  documentId: string;
+  chapterIndex: number;
+  title: string;
+  sectionTitle: string;
+  baselineRevisionId: string;
+  confirmedRevisionId: string | null;
+  bindingId: string | null;
+};
+
+/**
+ * 环节和办理权限均取服务端回读，不在界面推断资格。
+ */
+export type KnowledgeWorkflow = {
+  /** 已确认的路线和来源范围版本。 */
+  route:
+    | 'GOVERNANCE'
+    | 'KNOWLEDGE'
+    | 'EXISTING'
+    | 'SOURCE_DATA'
+    | 'TECHNICAL'
+    | 'EXPECTED'
+    | 'UNLOCATED';
+  scopeVersion: number;
+  /** 当前环节以及可办理的职责。 */
+  currentStep: StepCode | 'DONE' | 'LOCATE';
+  canWork: boolean;
+  canAssign: boolean;
+  canReview: boolean;
+  /** 当前章节办理人可以调整待发布的确认。 */
+  canReopenChapter?: boolean;
+  /** 授权可见的治理对象与章节定位。 */
+  fact?: KnowledgeFact['target'] | null;
+  factRevisionId?: string | null;
+  governanceRevised?: boolean;
+  documentId?: string | null;
+  chapterIndex?: number | null;
+  /** 依实际顺序展示提前分派或默认办理人。 */
+  steps: { code: StepCode; handlerId: string; handlerName: string; delegated: boolean }[];
+  /** 当期补充核查，包括该账号可提交的结论入口。 */
+  checks: {
+    id: number;
+    handlerName: string;
+    requiredStep: StepCode | null;
+    scope?: string;
+    state: string;
+    result?: string;
+    canSubmit: boolean;
+    canCancel?: boolean;
+    hasRemainingImpact?: boolean;
+  }[];
+  /** 治理路线的逐章工作清单。 */
+  chapters?: FeedbackChapter[];
+  /** 接手方和对应的交接记录。 */
+  handoff?: { team: string; reference: string; accepted: boolean } | null;
+  /** 移交已登记，仍在等待接手确认。 */
+  handoffPending?: boolean;
+};
+
+/** 与后端知识主线共用的显示顺序。 */
+export type StepCode =
+  | 'GOVERNANCE'
+  | 'DOCUMENT'
+  | 'RELEASE'
+  | 'VERIFY'
+  | 'CLOSE'
+  | 'EXISTING'
+  | 'HANDOFF'
+  | 'EXTERNAL_WAIT'
+  | 'EXTERNAL_VERIFY'
+  | 'EXPLAIN';
 
 /** 队列的基础事项与当前责任。 */
 export type Issue = {
