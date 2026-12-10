@@ -164,7 +164,8 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         var handoff = workflows.handoff(row.id(), flow.scopeVersion());
         var steps = steps(flow).stream()
                 .map(code -> {
-                    var assignment = selected.get(code);
+                    // 页面和办理校验从同一个环节取当前经办人。
+                    var assignment = selected.get(assignmentStep(code));
                     return assignment == null
                             ? new Step(code, Ids.text(row.assigneeId()), row.assigneeName(), false)
                             : new Step(code, Ids.text(assignment.handlerId()), assignment.handlerName(), true);
@@ -1040,10 +1041,16 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
      * 实际办理身份与阶段动作权限同时有效。
      */
     private boolean canWork(Issue row, Workflow flow, long actor) {
-        var handler =
-                workflows.handler(row.id(), "EXTERNAL_WAIT".equals(flow.stepCode()) ? "HANDOFF" : flow.stepCode());
+        var handler = workflows.handler(row.id(), assignmentStep(flow.stepCode()));
         return Objects.equals(handler == null ? row.assigneeId() : handler, actor)
                 && canUseStep(flow.stepCode(), actor);
+    }
+
+    /**
+     * 外部修复生效前沿用移交环节的分派，复验仍使用自己的分派。
+     */
+    private String assignmentStep(String step) {
+        return "EXTERNAL_WAIT".equals(step) ? "HANDOFF" : step;
     }
 
     /**

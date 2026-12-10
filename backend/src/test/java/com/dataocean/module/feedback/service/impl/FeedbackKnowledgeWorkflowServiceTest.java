@@ -1,5 +1,6 @@
 package com.dataocean.module.feedback.service.impl;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -20,7 +21,9 @@ import com.dataocean.module.feedback.entity.dto.FeedbackChapterRevisionDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.dto.ReviewIssueDTO;
+import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Step;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Assignment;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Chapter;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Workflow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
@@ -50,6 +53,8 @@ import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -130,6 +135,7 @@ class FeedbackKnowledgeWorkflowServiceTest {
                 null,
                 1,
                 false);
+        when(feedback.issue(9L)).thenReturn(issue);
         when(commands.change(eq("9"), eq("command"), any(), any(), eq(8), any(), any()))
                 .thenAnswer(call -> {
                     Function<Issue, List<ChangeVO>> mutation = call.getArgument(6);
@@ -158,6 +164,33 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @AfterEach
     void logout() {
         SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 外部修复的等待环节沿用受派移交人，复验环节使用独立办理人。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"TECHNICAL", "SOURCE_DATA"})
+    void externalWaitDisplaysTheDelegatedHandoffHandler(String route) {
+        when(workflows.find(9L))
+                .thenReturn(new Workflow(9L, 8, route, "EXTERNAL_WAIT", null, null, null, null, null, null, null));
+        when(workflows.assignments(9L))
+                .thenReturn(
+                        List.of(new Assignment("HANDOFF", 4L, "协办员"), new Assignment("EXTERNAL_VERIFY", 7L, "复验员")));
+        when(workflows.handler(9L, "HANDOFF")).thenReturn(4L);
+
+        var view = service.detail("9");
+        assertThat(view.currentStep()).isEqualTo("EXTERNAL_WAIT");
+        assertThat(view.steps())
+                .contains(new Step("EXTERNAL_WAIT", "4", "协办员", true), new Step("EXTERNAL_VERIFY", "7", "复验员", true));
+        assertThat(view.canWork()).isFalse();
+
+        // 移交未分派时，等待环节由反馈负责人处理。
+        when(workflows.assignments(9L)).thenReturn(List.of());
+        when(workflows.handler(9L, "HANDOFF")).thenReturn(null);
+        var unassigned = service.detail("9");
+        assertThat(unassigned.steps()).contains(new Step("EXTERNAL_WAIT", "1", "验收办理人", false));
+        assertThat(unassigned.canWork()).isTrue();
     }
 
     /**

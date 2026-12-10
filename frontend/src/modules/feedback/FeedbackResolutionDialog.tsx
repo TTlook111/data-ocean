@@ -274,10 +274,16 @@ export function FeedbackResolutionDialog({
       isRunning(query.state.data?.state) && !query.state.error ? 1500 : false,
   });
   const replayState = completed.data?.state;
+  const replayDelivered = replayState === 'RESULT_DELIVERED';
   const replayFinished =
-    replayState === 'RESULT_DELIVERED' ||
+    replayDelivered ||
     replayState === 'KNOWLEDGE_INSUFFICIENT' ||
-    replayState === 'TECHNICAL_FAILURE';
+    replayState === 'TECHNICAL_FAILURE' ||
+    replayState === 'WAITING' ||
+    replayState === 'WAIT_EXPIRED';
+  // 待澄清和等待到期都可登记未通过，通过仍须有交付结果。
+  const replayBlocked =
+    needsReplay && (!replayFinished || (decision === 'PASSED' && !replayDelivered));
 
   const showingPreview = Boolean(preview);
   useEffect(() => {
@@ -287,7 +293,8 @@ export function FeedbackResolutionDialog({
 
   /** 验证输入和状态，必要时先获取服务端纯预览。 */
   async function submit(values: Values) {
-    if (inFlight.current || stale || !enabled || (retryBlocked && !uncertain)) return;
+    if (inFlight.current || stale || !enabled || (!uncertain && (retryBlocked || replayBlocked)))
+      return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -460,9 +467,7 @@ export function FeedbackResolutionDialog({
           type="primary"
           ref={confirm}
           loading={busy}
-          disabled={
-            stale || !enabled || (!uncertain && (retryBlocked || (needsReplay && !replayFinished)))
-          }
+          disabled={stale || !enabled || (!uncertain && (retryBlocked || replayBlocked))}
           onClick={() => {
             if (uncertain || preview) void submit(preview?.values ?? {});
             else form.submit();
@@ -547,7 +552,13 @@ export function FeedbackResolutionDialog({
                   <LoadingStatus>问数处理中</LoadingStatus>
                 ) : (
                   <span role="status">
-                    {replayState === 'RESULT_DELIVERED' ? '已返回结果' : '问数未完成'}
+                    {replayDelivered
+                      ? '已返回结果'
+                      : replayState === 'WAITING'
+                        ? '待澄清'
+                        : replayState === 'WAIT_EXPIRED'
+                          ? '澄清已到期'
+                          : '问数未完成'}
                   </span>
                 )}
               </span>
@@ -833,7 +844,7 @@ export function FeedbackResolutionDialog({
               <Radio.Group
                 aria-label="复验结论"
                 options={[
-                  { value: 'PASSED', label: '通过' },
+                  { value: 'PASSED', label: '通过', disabled: needsReplay && !replayDelivered },
                   { value: 'FAILED', label: '未通过' },
                 ]}
               />
@@ -863,7 +874,7 @@ export function FeedbackResolutionDialog({
                   />
                 </Form.Item>
               )}
-            {/* 原问返回后先选结论，再展开正式登记需要的复验依据。 */}
+            {/* 原问状态可登记时先选结论，再展开所需的复验依据。 */}
             {(!knowledgeReplay || decision) && (
               <div className={knowledgeReplay ? 'feedback-verification-fields' : undefined}>
                 <TextField name="testScope" label="复验场景" />

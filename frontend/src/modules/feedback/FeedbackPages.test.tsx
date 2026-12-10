@@ -677,7 +677,9 @@ it('仅保存已核对的新治理依据并保留原正文', async () => {
   mount('/feedback/21');
   fireEvent.click(await screen.findByRole('button', { name: '修订知识章节' }));
   const dialog = screen.getByRole('dialog', { name: '修订知识章节' });
-  expect(await within(dialog).findByText('库存净值指标 · 81 → 91')).toBeInTheDocument();
+  const changes = within(await within(dialog).findByRole('list', { name: '治理依据变更' }));
+  expect(changes.getByText('库存净值指标')).toBeInTheDocument();
+  expect(changes.getByText('依据已更新')).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: '手工修订' })).toBeEnabled();
   fireEvent.click(within(dialog).getByRole('checkbox', { name: '只更新治理依据' }));
   expect(within(dialog).queryByRole('textbox', { name: '修订正文' })).not.toBeInTheDocument();

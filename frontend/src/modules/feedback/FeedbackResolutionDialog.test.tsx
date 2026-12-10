@@ -202,8 +202,12 @@ async function mount(
 /**
  * 治理复验失败必须明确是口径返工还是返回哪一个受影响章节。
  */
-it('真实原问复验失败时提交指定返工章节', async () => {
-  vi.mocked(api).mockResolvedValue({ state: 'RESULT_DELIVERED' });
+it.each([
+  ['RESULT_DELIVERED', '已返回结果'],
+  ['WAITING', '待澄清'],
+  ['WAIT_EXPIRED', '澄清已到期'],
+])('原问复验为 %s 时可登记未通过并退回指定章节', async (state, statusText) => {
+  vi.mocked(api).mockResolvedValue({ state });
   const guided: IssueDetail = {
     ...detail,
     knowledgeWorkflow: {
@@ -253,7 +257,11 @@ it('真实原问复验失败时提交指定返工章节', async () => {
     },
   };
   const { dialog, close } = await mount('verify', guided, undefined, 'GOVERNANCE');
-  expect(await screen.findByText('已返回结果')).toBeInTheDocument();
+  expect(await screen.findByText(statusText)).toBeInTheDocument();
+  if (state !== 'RESULT_DELIVERED') {
+    // 澄清类状态可填写未通过，仍没有通过复验的选项。
+    expect(dialog.getByRole('radio', { name: '通过' })).toBeDisabled();
+  }
   fireEvent.click(screen.getByRole('radio', { name: '未通过' }));
   await select('退回环节', '更新知识章节');
   await select('返工章节', '月末核对 · 依据说明');

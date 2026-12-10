@@ -37,6 +37,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.RatingAnswer;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
+import com.dataocean.module.query.service.QueryProtocol.RunInput;
 
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -64,6 +65,12 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class QueryService {
+
+    /**
+     * 可据实登记未通过的原问复验状态，包含待澄清和澄清等待期已结束。
+     */
+    private static final Set<String> FAILED_FEEDBACK_REPLAY_STATES =
+            Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE", "WAITING", "WAIT_EXPIRED");
 
     /** 与授权修改共享放行锁。 */
     private final GuardMapper guard;
@@ -325,8 +332,7 @@ public class QueryService {
                         && Objects.equals(row.bindingId(), binding)
                         && !Objects.equals(original.bindingId(), row.bindingId())
                         && Objects.equals(row.supplement(), original.supplement())
-                : Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE")
-                        .contains(row.state());
+                : FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
     }
 
     /**
@@ -346,8 +352,7 @@ public class QueryService {
         }
         // 问数未交付可登记未通过，但不能作为修正已经生效的依据。
         if (!passed) {
-            return Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE")
-                    .contains(row.state());
+            return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
         }
         var original = requests.get(origin);
         if (original == null
@@ -372,7 +377,22 @@ public class QueryService {
                 && row.sourceId() == source
                 && origin.equals(row.recheckOriginId())
                 && !row.createdAt().isBefore(after)
-                && Objects.equals(ruleSignature, evidenceRuleSignature(row));
+                && ruleSignature != null
+                && ruleSignature.equals(feedbackReplayRuleSignature(row));
+    }
+
+    /**
+     * 需要澄清的轮次尚未取得 SQL 执行许可，核对其实际运行时固化的输出规则。
+     */
+    private String feedbackReplayRuleSignature(Request row) {
+        var signature = evidenceRuleSignature(row);
+        if (signature == null
+                && row.runInput() != null
+                && ("WAITING".equals(row.state()) || "WAIT_EXPIRED".equals(row.state()))) {
+            // 等待到期也保留原有运行快照，可供复验人事后核对。
+            return json.read(row.runInput(), RunInput.class).signature();
+        }
+        return signature;
     }
 
     /** 普通问数和治理复验共用命令防重、认证、排队及真实执行路径。 */
