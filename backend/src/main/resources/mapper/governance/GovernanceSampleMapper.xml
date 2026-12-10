@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.governance.mapper.GovernanceSampleMapper">
+    <!-- 回查读取轮次，用于预算和失败接管判断。 -->
+    <select
+        id="attempts"
+        resultType="com.dataocean.module.governance.mapper.GovernanceSampleMapper$Attempt"
+        parameterType="java.lang.String">
+        SELECT attempt,field_id,status,returned_rows,reason,statement_sql
+        FROM gov_sample_attempt WHERE request_id=#{request} ORDER BY attempt
+    </select>
+
+    <!-- 实际访问业务源前持久保留一次尝试。 -->
+    <insert id="reserve">
+        INSERT INTO gov_sample_attempt(request_id,attempt,field_id,reason,statement_sql,status)
+        VALUES(#{request},#{attempt},#{field},#{reason},#{sql},'RUNNING')
+    </insert>
+
+    <!-- 只将真实完成或失败的执行更新为终态。 -->
+    <update id="finish">
+        UPDATE gov_sample_attempt SET status=#{status},returned_rows=#{rows},ended_at=UTC_TIMESTAMP(3)
+        WHERE request_id=#{request} AND attempt=#{attempt} AND status='RUNNING'
+    </update>
+</mapper>

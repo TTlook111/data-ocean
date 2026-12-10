@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.dashboard.mapper.DashboardOverviewMapper">
+    <!-- 用平台库 UTC 时钟冻结本次总览。 -->
+    <select id="now" resultType="java.time.LocalDateTime">
+        SELECT UTC_TIMESTAMP(3)
+    </select>
+
+    <!-- 仅供具备全源模块统计权限的调用方列出已有后台来源。 -->
+    <select id="sources" resultType="com.dataocean.common.overview.OverviewSourceVO">
+        SELECT CAST(id AS CHAR) AS id,name FROM ds_source ORDER BY name,id
+    </select>
+
+    <!-- 按授权来源和固定期间扫描一次，首次提交按互不重叠的趋势窗口归组。 -->
+    <select id="usage" resultType="com.dataocean.module.dashboard.mapper.DashboardOverviewMapper$Usage">
+        SELECT CASE
+            <foreach collection="windows" item="w">
+                WHEN q.created_at &lt; #{w.end} THEN #{w.index}
+            </foreach>
+            END AS ordinal, COUNT(*) AS requests,
+            COUNT(CASE WHEN q.delivered_at &lt; #{asOf} THEN 1 END) AS delivered
+        FROM qry_request q
+        WHERE q.created_at &gt;= #{bounds.start} AND q.created_at &lt; #{bounds.end}
+            AND q.recheck_origin_id IS NULL AND q.source_id IN
+            <foreach collection="sources" item="source" open="(" separator="," close=")">
+                #{source}
+            </foreach>
+        GROUP BY ordinal
+    </select>
+</mapper>

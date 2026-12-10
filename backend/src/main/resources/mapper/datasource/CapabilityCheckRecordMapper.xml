@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CapabilityCheckRecordMapper">
+    <!-- 绑定平台生成的报告和摘要，使用数据库时钟生成五分钟效期。 -->
+    <insert id="create" useGeneratedKeys="true" keyProperty="row.id">
+        INSERT INTO ds_capability_check (source_id,actor_id,base_version,connection_fingerprint,
+            credential_fingerprint,fingerprint_key_version,adapter_version,policy_version,detected_version,
+            verified_scope,coverage,results,read_only_safety,business_read_status,checked_at,expires_at)
+        VALUES (#{row.sourceId},#{actor},#{version},#{connection},#{credential},'1',#{adapterVersion},
+            #{policyVersion},#{detectedVersion},#{verified},#{coverage},#{results},#{safety},#{business},
+            UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)+INTERVAL 5 MINUTE)
+    </insert>
+
+    <!-- 按数据库时钟判断报告效期，并读取应用核对所需的绑定证据。 -->
+    <select
+        id="evidence"
+        resultType="com.dataocean.module.datasource.mapper.DatasourceMapper$CheckRow"
+        parameterType="_long">
+        SELECT id,actor_id,source_id,base_version,connection_fingerprint AS configuration_fingerprint,
+            credential_fingerprint,adapter_version,policy_version,
+            DATE_FORMAT(checked_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS created,
+            DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS expires,
+            expires_at&gt;UTC_TIMESTAMP(3) AS valid,results AS report
+        FROM ds_capability_check WHERE id=#{id}
+    </select>
+</mapper>

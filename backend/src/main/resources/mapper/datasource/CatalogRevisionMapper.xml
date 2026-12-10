@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CatalogRevisionMapper">
+    <!-- 在来源事务内读取已提交或已写入的最后一个对象修订序号。 -->
+    <select id="latestObjectVersion" resultType="_int" parameterType="_long">
+        SELECT COALESCE(MAX(revision),0) FROM ds_object_revision WHERE object_id=#{object}
+    </select>
+
+    <!-- 创建对象修订并回填编号，创建时间来自数据库时钟。 -->
+    <insert
+        id="insertObjectRevision"
+        parameterType="com.dataocean.module.datasource.mapper.CatalogRevisionMapper$ObjectRevision"
+        useGeneratedKeys="true"
+        keyProperty="id">
+        INSERT INTO ds_object_revision (object_id,revision,namespace,source_name,object_type,source_comment,
+            view_facts,definition_digest,created_at)
+        VALUES (#{objectId},#{revision},#{namespace},#{sourceName},#{objectType},#{sourceComment},
+            #{viewFacts},#{definitionDigest},UTC_TIMESTAMP(3))
+    </insert>
+
+    <!-- 读取上次对象修订的字段身份和修订。 -->
+    <select
+        id="columns"
+        resultType="com.dataocean.module.datasource.mapper.CatalogRevisionMapper$ReferencedColumn"
+        parameterType="_long">
+        SELECT c.source_name,c.column_id,c.id AS revision_id,c.revision AS version FROM ds_object_column f
+        JOIN ds_column_revision c ON c.id=f.column_revision_id WHERE f.object_revision_id=#{revision}
+    </select>
+
+    <!-- 创建变化后的字段修订并回填主键。 -->
+    <insert
+        id="insertColumnRevision"
+        parameterType="com.dataocean.module.datasource.mapper.CatalogRevisionMapper$ColumnRevision"
+        useGeneratedKeys="true"
+        keyProperty="id">
+        INSERT INTO ds_column_revision (column_id,revision,source_name,ordinal,native_type,nullable,
+            default_expression,generated_expression,source_comment,created_at)
+        VALUES (#{columnId},#{revision},#{sourceName},#{ordinal},#{nativeType},#{nullable},
+            #{defaultExpression},#{generatedExpression},#{sourceComment},UTC_TIMESTAMP(3))
+    </insert>
+
+    <!-- 保存对象修订的字段成员及来源顺序。 -->
+    <insert id="addColumn">
+        INSERT INTO ds_object_column (object_revision_id,column_revision_id,ordinal)
+        VALUES (#{object},#{column},#{ordinal})
+    </insert>
+</mapper>

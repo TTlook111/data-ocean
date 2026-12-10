@@ -39,9 +39,14 @@ public interface IdentityDirectory {
     Department department(long id);
 
     /**
+     * 统计部门尚未结束的直属成员关系。
+     */
+    long activeMemberCount(long id);
+
+    /**
      * 在访问配置的事务中确认复核并递增部门版本。
      */
-    void confirmDepartmentAccess(long id);
+    void confirmDepartmentAccess(long id, int expectedVersion);
 
     /**
      * 跨模块办理所需的账号事实，供业务角色核验和人员展示。

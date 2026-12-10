@@ -72,13 +72,21 @@ public class QueryService {
     private static final Set<String> FAILED_FEEDBACK_REPLAY_STATES =
             Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE", "WAITING", "WAIT_EXPIRED");
 
-    /** 与授权修改共享放行锁。 */
+    /**
+     * 与授权修改共享放行锁。
+     */
     private final AuthorizationGuard guard;
-    /** 轮次的确切本人与固化状态。 */
+    /**
+     * 轮次的确切本人与固化状态。
+     */
     private final QueryRequestMapper requests;
-    /** 会话与本人同源轮次的真实归属。 */
+    /**
+     * 会话与本人同源轮次的真实归属。
+     */
     private final QueryConversationMapper conversations;
-    /** 串行同一用户的防重命令，避免并行新建孤立会话。 */
+    /**
+     * 串行同一用户的防重命令，避免并行新建孤立会话。
+     */
     private final IdentityDirectory users;
     /**
      * 在同一可信身份下核对澄清时的当前来源权限。
@@ -88,23 +96,41 @@ public class QueryService {
      * 新问数接收前核对实际所需模型节点的配置。
      */
     private final QueryModels models;
-    /** 交付后独立跟踪解释修订。 */
+    /**
+     * 交付后独立跟踪解释修订。
+     */
     private final QueryExplanations explanations;
-    /** 当前数据源访问与输出限制。 */
+    /**
+     * 当前数据源访问与输出限制。
+     */
     private final AccessScopeService access;
-    /** 重新核对后台任务发起人的当前资格。 */
+    /**
+     * 重新核对后台任务发起人的当前资格。
+     */
     private final ServiceActorPermission actors;
-    /** 当前分开的 SQL 回看权限。 */
+    /**
+     * 当前分开的 SQL 回看权限。
+     */
     private final PermissionService permissions;
-    /** 当前目录与可用连接。 */
+    /**
+     * 当前目录与可用连接。
+     */
     private final GovernanceCatalog catalog;
-    /** 固定版本当前是否可用。 */
+    /**
+     * 固定版本当前是否可用。
+     */
     private final KnowledgeVersionService versions;
-    /** 平台事务与业务源读分开。 */
+    /**
+     * 平台事务与业务源读分开。
+     */
     private final TransactionTemplate tx;
-    /** 读写限量结果和执行依据。 */
+    /**
+     * 读写限量结果和执行依据。
+     */
     private final JsonCodec json;
-    /** 指纹可用于核对，且不会保存绑定参数原文。 */
+    /**
+     * 指纹可用于核对，且不会保存绑定参数原文。
+     */
     private final Fingerprints fingerprints;
 
     /**
@@ -242,7 +268,9 @@ public class QueryService {
         }
     }
 
-    /** 历史仅返回当前用户的实际同源问题摘要。 */
+    /**
+     * 历史仅返回当前用户的实际同源问题摘要。
+     */
     public List<QueryTurnVO> history(long source) {
         permissions.require("query.view");
         long user = UserContext.getUser();
@@ -252,37 +280,45 @@ public class QueryService {
                 .toList();
     }
 
-    /** 同源工作台导航保持真实会话编号和最新轮次。 */
+    /**
+     * 同源工作台导航保持真实会话编号和最新轮次。
+     */
     public List<QueryConversationVO> conversations(long source) {
         permissions.require("query.view");
         long user = UserContext.getUser();
         access.requireSource(user, source);
         return conversations.history(user, source).stream()
                 .map(row ->
-                        new QueryConversationVO(row.id(), row.title(), row.latestRequestId(), instant(row.updatedAt())))
+                        new QueryConversationVO(row.getId(), row.getTitle(), row.getLatestRequestId(), instant(row.getUpdatedAt())))
                 .toList();
     }
 
-    /** 跨用户会话查询和撤权后的回读都拒绝。 */
+    /**
+     * 跨用户会话查询和撤权后的回读都拒绝。
+     */
     public List<QueryTurnVO> turns(String id) {
         permissions.require("query.view");
         long user = UserContext.getUser();
-        var conversation = conversations.get(uuid(id));
-        if (conversation == null || conversation.userId() != user) {
+        var conversation = conversations.selectById(uuid(id));
+        if (conversation == null || conversation.getUserId() != user) {
             throw BizIllegalException.missing();
         }
-        access.requireSource(user, conversation.sourceId());
-        return conversations.turns(conversation.id()).stream()
+        access.requireSource(user, conversation.getSourceId());
+        return conversations.turns(conversation.getId()).stream()
                 .map(row -> new QueryTurnVO(row.id(), row.question(), row.state(), instant(row.createdAt())))
                 .toList();
     }
 
-    /** 接收原始问题和命令，网络重放不再生成新的轮次。 */
+    /**
+     * 接收原始问题和命令，网络重放不再生成新的轮次。
+     */
     public QueryAcceptedVO ask(AskQueryDTO input, String header) {
         return submit(input, header, null);
     }
 
-    /** 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。 */
+    /**
+     * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。
+     */
     public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command) {
         var original = requests.get(uuid(id));
         if (original == null || !canReplayFeedback(id, scope)) {
@@ -294,7 +330,9 @@ public class QueryService {
                 original);
     }
 
-    /** 只复用当前可核对的原问与补充，不把其他人的对话历史传给模型。 */
+    /**
+     * 只复用当前可核对的原问与补充，不把其他人的对话历史传给模型。
+     */
     public boolean canReplayFeedback(String id, AccessScopeVO scope) {
         var row = requests.get(uuid(id));
         return row != null
@@ -305,12 +343,16 @@ public class QueryService {
                 && (row.previousId() == null || !row.inheritContext());
     }
 
-    /** 办理详情只恢复本人的原问题复验轮次。 */
+    /**
+     * 办理详情只恢复本人的原问题复验轮次。
+     */
     public String latestFeedbackReplay(String origin, LocalDateTime submittedAt) {
         return requests.latestFeedbackReplay(uuid(origin), UserContext.getUser(), submittedAt);
     }
 
-    /** 核对复验真实轮次、执行身份、现行输出规则和命中的正式绑定。 */
+    /**
+     * 核对复验真实轮次、执行身份、现行输出规则和命中的正式绑定。
+     */
     public boolean feedbackReplayMatches(
             String id,
             String origin,
@@ -395,7 +437,9 @@ public class QueryService {
         return signature;
     }
 
-    /** 普通问数和治理复验共用命令防重、认证、排队及真实执行路径。 */
+    /**
+     * 普通问数和治理复验共用命令防重、认证、排队及真实执行路径。
+     */
     private QueryAcceptedVO submit(AskQueryDTO input, String header, Request original) {
         String command = uuid(header);
         long source = Ids.parse(input.getSourceId());
@@ -450,16 +494,16 @@ public class QueryService {
                 // 先完成会话归属核验，再向合法请求反馈配置状态。
                 var conversation = conversations.lock(conversationId);
                 if (conversation == null
-                        || conversation.userId() != actor.userId()
-                        || conversation.sourceId() != source) {
+                        || conversation.getUserId() != actor.userId()
+                        || conversation.getSourceId() != source) {
                     throw BizIllegalException.missing();
                 }
-                parentId = parent == null ? conversation.latestRequestId() : parent.id();
+                parentId = parent == null ? conversation.getLatestRequestId() : parent.id();
             }
             // 在新轮次写入任何状态前确认配置，重放已有命令仍取原收据。
             models.requireReady(!scope.getRules().isEmpty());
             if (id.equals(conversationId)) {
-                conversations.insert(id, actor.userId(), source, question, id);
+                conversations.create(id, actor.userId(), source, question, id);
             } else {
                 conversations.use(conversationId, id);
             }
@@ -480,7 +524,9 @@ public class QueryService {
         });
     }
 
-    /** 补充在原轮次内仅接受一次，重放返回同一回执。 */
+    /**
+     * 补充在原轮次内仅接受一次，重放返回同一回执。
+     */
     public QueryAcceptedVO answer(String id, String header, String answer) {
         String command = uuid(header);
         String value = text(answer, 600);
@@ -501,7 +547,9 @@ public class QueryService {
         });
     }
 
-    /** 取消动作以相同轮次为防重范围，停止在途调用仍要核实实际结果。 */
+    /**
+     * 取消动作以相同轮次为防重范围，停止在途调用仍要核实实际结果。
+     */
     public QueryAcceptedVO cancel(String id) {
         var actor = UserContext.current();
         return tx.execute(status -> {
@@ -517,7 +565,9 @@ public class QueryService {
         });
     }
 
-    /** 回读与流式订阅共用同一归属和实时鉴权。 */
+    /**
+     * 回读与流式订阅共用同一归属和实时鉴权。
+     */
     public QuerySnapshotVO read(String id) {
         return tx.execute(status -> {
             guard.lockShared();
@@ -619,7 +669,9 @@ public class QueryService {
         return row == null ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
     }
 
-    /** 评价及重放使用原提问人、当前资格和确切的已交付回答。 */
+    /**
+     * 评价及重放使用原提问人、当前资格和确切的已交付回答。
+     */
     public RatingAnswer ratingAnswer(String id, int revision, boolean lock) {
         if (revision != 1) {
             // 当前查询只交付一个基础回答修订。
@@ -653,7 +705,9 @@ public class QueryService {
                 row.usageRefs());
     }
 
-    /** 反馈工作区使用已核验的当前源范围回查原问，授权差异时不给出历史正文。 */
+    /**
+     * 反馈工作区使用已核验的当前源范围回查原问，授权差异时不给出历史正文。
+     */
     public FeedbackQuestionVO feedbackQuestion(String id, AccessScopeVO scope) {
         return feedbackQuestion(id, scope, null);
     }
@@ -752,7 +806,9 @@ public class QueryService {
         return facts;
     }
 
-    /** 原问、反馈原因及后台自由文本沿用相同的输出限制。 */
+    /**
+     * 原问、反馈原因及后台自由文本沿用相同的输出限制。
+     */
     public String feedbackText(AccessScopeVO scope, String text) {
         if (text == null) {
             // 到期的内容保持缺失，不以当前事实或占位文字冒充原文。
@@ -768,7 +824,9 @@ public class QueryService {
         }
     }
 
-    /** 回告按原提问人当前授权核对，返回定位资格但不读取结果正文。 */
+    /**
+     * 回告按原提问人当前授权核对，返回定位资格但不读取结果正文。
+     */
     public boolean canOpenFeedbackAnswer(String id, long recipient, AccessScopeVO scope) {
         var row = requests.get(uuid(id));
         return row != null
@@ -778,17 +836,23 @@ public class QueryService {
                 && feedbackText(scope, row.question()) != null;
     }
 
-    /** 人工复验签名和回告权限沿用问数真实输出规则的定义。 */
+    /**
+     * 人工复验签名和回告权限沿用问数真实输出规则的定义。
+     */
     public String feedbackRuleSignature(AccessScopeVO scope) {
         return output.signature(scope.getRules());
     }
 
-    /** 成功执行用许可摘要，未拿到执行许可的失败使用生成前已核验的范围。 */
+    /**
+     * 成功执行用许可摘要，未拿到执行许可的失败使用生成前已核验的范围。
+     */
     private String evidenceRuleSignature(Request row) {
         return row.ruleSignature() != null ? row.ruleSignature() : row.failureRuleSignature();
     }
 
-    /** 与结果回看共用交付状态和到期边界。 */
+    /**
+     * 与结果回看共用交付状态和到期边界。
+     */
     private boolean hasLiveResult(Request row) {
         return liveResult(
                 row.state(),
@@ -861,7 +925,9 @@ public class QueryService {
         return data;
     }
 
-    /** 订阅沿用当前源权限，完整答复通过结果回看门禁后才随状态交付。 */
+    /**
+     * 订阅沿用当前源权限，完整答复通过结果回看门禁后才随状态交付。
+     */
     public Progress progress(String id, long user) {
         return tx.execute(status -> {
             guard.lockShared();
@@ -917,7 +983,9 @@ public class QueryService {
             Integer explanationRevision,
             String explanationStatus,
             String explanationText) {
-        /** 查询和独立解释都结束后关闭订阅。 */
+        /**
+         * 查询和独立解释都结束后关闭订阅。
+         */
         public boolean terminal() {
             return TERMINAL.contains(state)
                     && !"QUEUED".equals(explanationStatus)
@@ -925,12 +993,16 @@ public class QueryService {
         }
     }
 
-    /** 原问题及历史答案只向本人定位。 */
+    /**
+     * 原问题及历史答案只向本人定位。
+     */
     private Request owned(String id, long user) {
         return ownedRow(requests.get(uuid(id)), user);
     }
 
-    /** 已锁与普通读取都以可信本人核对同一轮次。 */
+    /**
+     * 已锁与普通读取都以可信本人核对同一轮次。
+     */
     private Request ownedRow(Request row, long user) {
         if (row == null || row.userId() != user) {
             throw BizIllegalException.missing();
@@ -938,7 +1010,9 @@ public class QueryService {
         return row;
     }
 
-    /** 普通命令和请求路径采用稳定随机 UUID。 */
+    /**
+     * 普通命令和请求路径采用稳定随机 UUID。
+     */
     private String uuid(String value) {
         try {
             if (value != null && value.length() == 36) {
@@ -950,7 +1024,9 @@ public class QueryService {
         throw BizIllegalException.invalid("请求编号格式不正确");
     }
 
-    /** 合理限制用户输入，输入错误不启动任务。 */
+    /**
+     * 合理限制用户输入，输入错误不启动任务。
+     */
     private String text(String value, int max) {
         if (value == null || value.isBlank() || value.length() > max) {
             throw BizIllegalException.invalid("请输入有效的问数内容");

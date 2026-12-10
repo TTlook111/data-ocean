@@ -5,9 +5,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.common.Ids;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
+import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.module.iam.entity.po.MembershipPO;
 import com.dataocean.module.iam.entity.po.UserPO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.iam.mapper.DepartmentMapper;
+import com.dataocean.module.iam.mapper.MembershipMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.iam.service.IdentityDirectory;
 
@@ -30,6 +33,11 @@ public class IdentityDirectoryServiceImpl implements IdentityDirectory {
      * 部门状态和名称的权威来源。
      */
     private final DepartmentMapper departments;
+
+    /**
+     * 直属归属和离开时间的权威来源。
+     */
+    private final MembershipMapper memberships;
 
     /**
      * 回读已知账号的基本身份和认证状态。
@@ -112,10 +120,23 @@ public class IdentityDirectoryServiceImpl implements IdentityDirectory {
     }
 
     /**
-     * 访问服务完成权限、版本与配置核对后，更新部门复核状态。
+     * 按当前有效关系统计主部门和兼任成员。
      */
     @Override
-    public void confirmDepartmentAccess(long id) {
-        departments.confirmAccess(id);
+    public long activeMemberCount(long id) {
+        return memberships.selectCount(Wrappers.<MembershipPO>lambdaQuery()
+                .eq(MembershipPO::getDepartmentId, id)
+                .isNull(MembershipPO::getLeftAt));
+    }
+
+    /**
+     * 在调用方的访问配置事务内确认复核状态。
+     */
+    @Override
+    public void confirmDepartmentAccess(long id, int expectedVersion) {
+        if (departments.confirmAccess(id, expectedVersion) != 1) {
+            // 当前版本已变化时，回滚同时写入的初始来源配置。
+            throw BizIllegalException.conflict();
+        }
     }
 }

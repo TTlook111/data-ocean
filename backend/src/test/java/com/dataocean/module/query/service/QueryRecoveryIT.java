@@ -14,8 +14,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.entity.dto.RuntimePolicyDTO;
@@ -378,7 +378,7 @@ class QueryRecoveryIT {
      * 使用正式 Mapper 注册方式以真实 MySQL 执行请求状态转换。
      */
     private static QueryRequestMapper requests(DriverManagerDataSource platform) {
-        var config = new MybatisConfiguration(
+        var config = new MapperTestConfiguration(
                 new Environment("recovery-test", new SpringManagedTransactionFactory(), platform));
         config.setMapUnderscoreToCamelCase(true);
         config.setArgNameBasedConstructorAutoMapping(true);

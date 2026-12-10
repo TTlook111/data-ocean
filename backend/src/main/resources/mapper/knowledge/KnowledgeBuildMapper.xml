@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper">
+    <sql id="build">
+        SELECT b.id,b.candidate_id,b.collection_name,s.source_id,s.document_id,b.requested_by,b.authentication_version,
+               b.state,b.failure_code,b.dispatch_token,b.model_claimed_at,b.created_at,b.vector_dimension,b.verified_chunks
+        FROM kn_release_build b JOIN kn_release_candidate c ON c.id=b.candidate_id
+          JOIN kn_release_scope s ON s.id=c.scope_id
+    </sql>
+
+    <!-- 只定位当前候选，避免已归档候选被工作者继续处理。 -->
+    <select id="candidate" resultType="com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO">
+        SELECT c.*,s.document_id FROM kn_release_candidate c JOIN kn_release_scope s ON s.id=c.scope_id
+        JOIN kn_release_task t ON t.id=c.task_id AND t.candidate_id=c.id
+        WHERE s.source_id=#{source} AND c.id=#{candidate}
+    </select>
+
+    <!-- 读取本候选固定的已审核题版本。 -->
+    <select id="testRevisions" resultType="java.lang.Long" parameterType="_long">
+        SELECT test_revision_id FROM kn_release_candidate_test WHERE candidate_id=#{candidate} ORDER BY test_revision_id
+    </select>
+
+    <!-- 将构建和候选关联写入同一个用户命令事务。 -->
+    <insert id="insert">
+        INSERT INTO kn_release_build (id,candidate_id,collection_name,requested_by,authentication_version,state)
+        VALUES (#{id},#{candidate},#{collection},#{actor},#{authentication},'QUEUED')
+    </insert>
+
+    <!-- 只有准备或失败的现行候选能进入新一代构建。 -->
+    <update id="begin">
+        UPDATE kn_release_candidate SET current_build_id=#{build},status='BUILDING',version=version+1
+        WHERE id=#{candidate} AND version=#{version} AND status IN ('PREPARED','BUILD_FAILED')
+    </update>
+
+    <!-- 终态回写必须仍属于当前构建代次。 -->
+    <update id="end">
+        UPDATE kn_release_candidate SET status=#{state},version=version+1
+        WHERE id=#{candidate} AND current_build_id=#{build} AND status='BUILDING'
+    </update>
+
+    <!-- 已取消候选无法继续接收新一轮构建。 -->
+    <update id="cancel">
+        UPDATE kn_release_candidate SET status='CANCELED',version=version+1
+        WHERE id=#{id} AND version=#{version} AND status IN
+            ('PREPARED','BUILDING','BUILD_FAILED','READY_FOR_VALIDATION','VALIDATING',
+             'AWAITING_JUDGMENT','VALIDATION_FAILED','VALIDATION_ERROR','READY_TO_PUBLISH')
+    </update>
+
+    <!-- 保留已经验证完的历史，只撤销仍处于在途状态的尝试。 -->
+    <update id="cancelAttempt" parameterType="java.lang.String">
+        UPDATE kn_release_build SET state='CANCELED',finished_at=UTC_TIMESTAMP(3),dispatch_token=NULL
+        WHERE id=#{id} AND state IN ('QUEUED','RUNNING')
+    </update>
+
+    <!-- 固定单个完整章节及其来源映射。 -->
+    <insert id="addChunk">
+        INSERT INTO kn_release_build_chunk (build_id,ordinal,body,evidence,digest)
+        VALUES (#{build},#{part.ordinal},#{part.body},#{part.evidence},#{part.digest})
+    </insert>
+
+    <!-- 按确切构建代次读取完整片段清单。 -->
+    <select
+        id="chunks"
+        resultType="com.dataocean.module.knowledge.service.KnowledgeQueryIndex$Chunk"
+        parameterType="java.lang.String">
+        SELECT ordinal,body,evidence,digest FROM kn_release_build_chunk WHERE build_id=#{build} ORDER BY ordinal
+    </select>
+
+    <!-- 当前任务和固定归属。 -->
+    <select
+        id="get"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper$Build"
+        parameterType="java.lang.String">
+        <include refid="build" />
+         WHERE b.id=#{id}
+    </select>
+
+    <!-- 一次读取同一任务下各候选的构建记录，最新在首位。 -->
+    <select id="history" resultType="com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper$Build" parameterType="_long">
+        <include refid="build" />
+         WHERE c.task_id=#{task} ORDER BY b.created_at DESC,b.id DESC
+    </select>
+
+    <!-- 多派发进程只领取当前可用的一条持久记录。 -->
+    <select id="next" resultType="java.lang.String">
+        SELECT id FROM kn_release_build WHERE state IN ('QUEUED','RUNNING') AND next_poll_at&lt;=UTC_TIMESTAMP(3)
+        ORDER BY next_poll_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+    </select>
+
+    <!-- 预留有界派发窗口，超时后仍以原编号重新核实。 -->
+    <update id="reserve">
+        UPDATE kn_release_build SET dispatch_token=#{token},next_poll_at=UTC_TIMESTAMP(3)+INTERVAL 12 SECOND
+        WHERE id=#{id}
+    </update>
+
+    <!-- 确认仍为原派发者后允许下一轮读取同一任务。 -->
+    <update id="postpone">
+        UPDATE kn_release_build SET next_poll_at=UTC_TIMESTAMP(3)+INTERVAL 1 SECOND,dispatch_token=NULL
+        WHERE id=#{id} AND dispatch_token=#{token} AND state IN ('QUEUED','RUNNING')
+    </update>
+
+    <!-- 同一尝试只领取一次外发资格，Worker 接管不能盲目重发未知模型请求。 -->
+    <update id="claimModel" parameterType="java.lang.String">
+        UPDATE kn_release_build SET state='RUNNING',model_claimed_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='QUEUED' AND model_claimed_at IS NULL
+    </update>
+
+    <!-- 旧派发、超时代次及已取消状态均不能提交结果。 -->
+    <update id="finish">
+        UPDATE kn_release_build SET state=#{state},failure_code=#{failure},finished_at=UTC_TIMESTAMP(3),
+            dispatch_token=NULL,vector_dimension=#{dimension},verified_chunks=#{chunks},retrieval_ids=#{retrieval}
+        WHERE id=#{id} AND dispatch_token=#{token} AND state IN ('QUEUED','RUNNING')
+    </update>
+</mapper>

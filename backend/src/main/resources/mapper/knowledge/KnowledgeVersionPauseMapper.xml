@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper">
+    <sql id="row">
+        SELECT p.id,p.scope_id,p.binding_id,p.reason,p.paused_by,p.paused_at,p.current_run_id,
+               v.recovery_binding_id AS run_binding_id,p.restore_reason,p.restored_by,p.restored_at
+        FROM kn_release_pause p LEFT JOIN kn_release_validation v ON v.id=p.current_run_id
+    </sql>
+
+    <!-- 同一范围每次最多存在一条当前暂停。 -->
+    <select
+        id="active"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper$Pause"
+        parameterType="_long">
+        <include refid="row" />
+         WHERE p.scope_id=#{scope} AND p.active_marker=1
+    </select>
+
+    <!-- 问数门禁和列表只读当前是否存在限制。 -->
+    <select id="isPaused" resultType="_boolean" parameterType="_long">
+        SELECT EXISTS(SELECT 1 FROM kn_release_pause WHERE scope_id=#{scope} AND active_marker=1)
+    </select>
+
+    <!-- 详情可按需回看该范围的历史办理。 -->
+    <select
+        id="history"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper$Pause"
+        parameterType="_long">
+        <include refid="row" />
+         WHERE p.scope_id=#{scope} ORDER BY p.id DESC
+    </select>
+
+    <!-- 暂停持久化与当前绑定分开，已有生效指针无需更新。 -->
+    <insert id="create">
+        INSERT INTO kn_release_pause(id,scope_id,binding_id,reason,paused_by)
+        VALUES(#{id},#{scope},#{binding},#{reason},#{actor})
+    </insert>
+
+    <!-- 切换本次恢复证据指针，旧运行仍留在历史。 -->
+    <update id="link">
+        UPDATE kn_release_pause SET current_run_id=#{run}
+        WHERE id=#{id} AND restored_at IS NULL AND current_run_id &lt;=&gt; #{previous}
+    </update>
+
+    <!-- 仅原暂停和当次已核对运行可以解除限制。 -->
+    <update id="restore">
+        UPDATE kn_release_pause SET restore_reason=#{reason},restored_by=#{actor},restored_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND restored_at IS NULL AND current_run_id=#{run}
+    </update>
+</mapper>

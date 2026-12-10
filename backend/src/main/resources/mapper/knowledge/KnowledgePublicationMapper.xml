@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper">
+    <sql id="binding">
+        SELECT v.id,v.scope_id,s.source_id,c.task_id,v.candidate_id,s.document_id,v.document_revision_id,
+               d.revision,c.title,v.build_id,v.validation_id,v.embedding_revision_id,
+               v.previous_binding_id,s.active_binding_id,b.collection_name,v.published_by,
+               v.created_at,v.verified_at,s.binding_epoch
+        FROM kn_release_binding v JOIN kn_release_scope s ON s.id=v.scope_id
+        JOIN kn_release_candidate c ON c.id=v.candidate_id
+        JOIN kn_release_build b ON b.id=v.build_id
+        JOIN kn_document_revision d ON d.id=v.document_revision_id
+    </sql>
+
+    <!-- 固定本次切换实际使用的完整版本。 -->
+    <insert id="insert" parameterType="com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper$InsertBinding">
+        INSERT INTO kn_release_binding(id,scope_id,candidate_id,build_id,validation_id,
+            document_revision_id,embedding_revision_id,previous_binding_id,published_by,command_id)
+        VALUES(#{id},#{scope},#{candidate},#{build},#{validation},#{documentRevision},#{embeddingRevision},
+            #{previous},#{actor},#{command})
+    </insert>
+
+    <!-- 在来源锁内用预检采用的基础版本做最后的原子比较与切换。 -->
+    <update id="switchBinding">
+        UPDATE kn_release_scope SET active_binding_id=#{next},binding_epoch=binding_epoch+1
+        WHERE id=#{scope} AND source_id=#{source} AND active_binding_id &lt;=&gt; #{previous}
+          AND binding_epoch=#{epoch}
+    </update>
+
+    <!-- 发布提交与切换后确认分别更新同一任务阶段。 -->
+    <update id="advance">
+        UPDATE kn_release_candidate SET status=#{state},version=version+1
+        WHERE id=#{candidate} AND status=#{previous}
+    </update>
+
+    <!-- 只在真实权威组合重新读回后标明已核实时间。 -->
+    <update id="markVerified" parameterType="_long">
+        UPDATE kn_release_binding SET verified_at=UTC_TIMESTAMP(3) WHERE id=#{id} AND verified_at IS NULL
+    </update>
+
+    <!-- 按实际来源读取稳定绑定。 -->
+    <select id="get" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        <include refid="binding" />
+         WHERE s.source_id=#{source} AND v.id=#{id}
+    </select>
+
+    <!-- 显式文档引用在发布时解析成已核实的实际绑定。 -->
+    <select id="activeForDocument" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        <include refid="binding" />
+         WHERE s.source_id=#{source} AND s.document_id=#{document} AND s.active_binding_id=v.id
+    </select>
+
+    <!-- 从实际生效修订逆向查找引用方，共享治理引用不参与。 -->
+    <select id="referrers" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        <include refid="binding" />
+        JOIN kn_document_dependency dd ON dd.revision_id=v.document_revision_id
+        WHERE s.source_id=#{source} AND s.active_binding_id=v.id
+          AND dd.required_document_id=#{document}
+          AND NOT EXISTS (SELECT 1 FROM kn_release_withdrawal_member w WHERE w.binding_id=v.id)
+        ORDER BY v.id
+    </select>
+
+    <!-- 从原任务取得真实发布快照，包括已被新版替代的历史。 -->
+    <select id="published" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        <include refid="binding" />
+         WHERE s.source_id=#{source} AND c.task_id=#{task} ORDER BY v.id DESC LIMIT 1
+    </select>
+
+    <!-- 当前生效只读取 MySQL 指针命中的完整版本。 -->
+    <select id="current" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        <include refid="binding" />
+        WHERE s.source_id=#{source} AND s.active_binding_id=v.id
+          AND (#{before} IS NULL OR v.id&lt;#{before})
+          AND (#{scope} IS NULL OR s.id=#{scope})
+          AND (#{keyword}='' OR LOCATE(#{keyword},c.title)&gt;0)
+          AND (#{object}='' OR EXISTS (
+             SELECT 1 FROM kn_document_source_ref ref
+             WHERE ref.revision_id=v.document_revision_id AND ref.kind='TABLE' AND LOCATE(#{object},ref.label)&gt;0))
+        ORDER BY v.id DESC
+    </select>
+</mapper>

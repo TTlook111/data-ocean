@@ -1,6 +1,7 @@
 package com.dataocean.module.model.service;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.common.ErrorVO.FieldErrorVO;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
@@ -12,8 +13,10 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.entity.dto.ModelAssignmentDTO;
 import com.dataocean.module.model.entity.dto.ModelSaveDTO;
 import com.dataocean.module.model.entity.dto.ModelStateDTO;
+import com.dataocean.module.model.entity.po.ModelAssignmentPO;
 import com.dataocean.module.model.entity.vo.ModelConfigVO;
 import com.dataocean.module.model.entity.vo.ModelNodeVO;
+import com.dataocean.module.model.mapper.ModelAssignmentMapper;
 import com.dataocean.module.model.mapper.ModelMapper;
 import com.dataocean.module.model.mapper.ModelMapper.Config;
 
@@ -121,6 +124,11 @@ public class ModelRegistry {
     private final ModelMapper models;
 
     /**
+     * 节点当前分配的单表读写入口。
+     */
+    private final ModelAssignmentMapper assignments;
+
+    /**
      * 复用版本化凭据保护，模型使用独立认证上下文。
      */
     private final CredentialProtection credentials;
@@ -147,13 +155,14 @@ public class ModelRegistry {
      * 列出产品定义的节点、所需能力及当前选择。
      */
     public List<ModelNodeVO> nodes() {
-        return models.assignments().stream()
+        var order = Wrappers.<ModelAssignmentPO>lambdaQuery().orderByAsc(ModelAssignmentPO::getNodeCode);
+        return assignments.selectList(order).stream()
                 .map(row -> new ModelNodeVO(
-                        row.nodeCode(),
-                        row.capability(),
-                        Objects.toString(row.modelId(), null),
-                        row.version(),
-                        CONNECTED_NODES.contains(row.nodeCode())))
+                        row.getNodeCode(),
+                        row.getCapability(),
+                        Objects.toString(row.getModelId(), null),
+                        row.getVersion(),
+                        CONNECTED_NODES.contains(row.getNodeCode())))
                 .toList();
     }
 
@@ -187,7 +196,7 @@ public class ModelRegistry {
             id = modelId;
             current = checkedModel(id, input.getVersion());
             if (!capability(input.getProtocol()).equals(capability(current.protocol()))
-                    && models.assignedCount(id) > 0) {
+                    && assignments.exists(Wrappers.<ModelAssignmentPO>lambdaQuery().eq(ModelAssignmentPO::getModelId, id))) {
                 // 变更模型能力前必须解除旧分配，避免已有节点接入错误协议。
                 throw BizIllegalException.state("请先解除节点分配，再修改模型类型");
             }
@@ -265,19 +274,21 @@ public class ModelRegistry {
         if (current == null) {
             throw BizIllegalException.missing();
         }
-        if (current.version() != input.getVersion()) {
+        if (current.getVersion() != input.getVersion()) {
             throw BizIllegalException.conflict();
         }
         if (selected != null && !CONNECTED_NODES.contains(node)) {
             // 只有实际读取独立分配的节点接受配置，仍允许按既有流程清空历史分配。
             throw BizIllegalException.state("当前节点没有独立模型调用，暂不能分配模型");
         }
-        if (selected != null && !current.capability().equals(capability(selected.protocol()))) {
+        if (selected != null && !current.getCapability().equals(capability(selected.protocol()))) {
             // 直接调用接口也不能把能力不匹配的模型分配给节点。
             throw BizIllegalException.invalid("模型类型不符合该节点所需能力");
         }
-        if (!Objects.equals(current.modelId(), input.getModelId())) {
-            models.assign(node, input.getModelId());
+        if (!Objects.equals(current.getModelId(), input.getModelId())
+                && assignments.assign(node, current.getVersion(), input.getModelId()) != 1) {
+            // 已核对的节点修订失效时要求重新读取。
+            throw BizIllegalException.conflict();
         }
     }
 
@@ -323,7 +334,7 @@ public class ModelRegistry {
                 || !current.enabled()
                 || current.revisionId() != revision
                 || assignment == null
-                || !Objects.equals(assignment.modelId(), current.id())) {
+                || !Objects.equals(assignment.getModelId(), current.id())) {
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "向量模型配置已变化，请重新核对发布候选");
         }
         checkedEndpoint(current.endpoint());

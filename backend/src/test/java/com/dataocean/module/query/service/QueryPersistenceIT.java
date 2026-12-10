@@ -2,10 +2,11 @@ package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
+import com.dataocean.module.query.mapper.QueryConversationMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
@@ -32,7 +33,34 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 @EnabledIfEnvironmentVariable(named = "DO_QUERY_TEST_MYSQL_URL", matches = ".+")
 class QueryPersistenceIT {
 
-    /** 有效捕获可以交付，已清理或过期的结果不能变成已交付。 */
+    /**
+     * 验证通用 Mapper 保留数据库默认时间、会话范围和 Unicode 标题上限。
+     */
+    @Test
+    void storesAndReadsConversationUsingThePlatformTableMapping() {
+        withSession(session -> {
+            var conversations = session.getMapper(QueryConversationMapper.class);
+            var id = UUID.randomUUID().toString();
+            var next = UUID.randomUUID().toString();
+            String prefix = "🚢".repeat(QueryConversationMapper.TITLE_LIMIT);
+            conversations.create(id, 23, 41, prefix + "末尾", id);
+
+            var stored = conversations.selectById(id);
+            assertThat(stored.getTitle()).isEqualTo(prefix);
+            assertThat(stored.getCreatedAt()).isNotNull();
+            assertThat(stored.getUpdatedAt()).isNotNull();
+            assertThat(conversations.history(23, 41)).extracting(row -> row.getId()).contains(id);
+            assertThat(conversations.history(24, 41)).extracting(row -> row.getId()).doesNotContain(id);
+
+            // 仅更新该对话的最新轮次位置。
+            conversations.use(id, next);
+            assertThat(conversations.lock(id).getLatestRequestId()).isEqualTo(next);
+        });
+    }
+
+    /**
+     * 有效捕获可以交付，已清理或过期的结果不能变成已交付。
+     */
     @Test
     void deliversOnlyCurrentCapturedResult() {
         withSession(session -> {
@@ -48,7 +76,9 @@ class QueryPersistenceIT {
         });
     }
 
-    /** 接管后拒绝旧心跳和新派发，只接受原执行编号的首份完整结果。 */
+    /**
+     * 接管后拒绝旧心跳和新派发，只接受原执行编号的首份完整结果。
+     */
     @Test
     void rejectsOldPermitsAndCapturesOnlyTheOriginalExecution() {
         withSession(session -> {
@@ -99,7 +129,9 @@ class QueryPersistenceIT {
         });
     }
 
-    /** 未知执行按当前用户、来源和指纹保留，不能借不同问题原文绕过核对。 */
+    /**
+     * 未知执行按当前用户、来源和指纹保留，不能借不同问题原文绕过核对。
+     */
     @Test
     void findsEquivalentUnresolvedExecutionOnlyInSameScope() {
         withSession(session -> {
@@ -207,16 +239,19 @@ class QueryPersistenceIT {
         }
     }
 
-    /** 明确指定库存验收平台库，禁止在通用开发或生产数据库写测试数据。 */
+    /**
+     * 将状态转换样例限制在已命名的独立验收平台库。
+     */
     private void withSession(Consumer<SqlSession> test) {
         var url = System.getenv("DO_QUERY_TEST_MYSQL_URL");
-        assertThat(url).matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/dataocean_inventory_e2e_[0-9]+(?:\\?.*)?");
+        assertThat(url)
+                .matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/(?:dataocean_inventory_e2e|do_mp_review)_[0-9]+(?:\\?.*)?");
         var source = new UnpooledDataSource(
                 "com.mysql.cj.jdbc.Driver",
                 url,
                 System.getenv("DO_QUERY_TEST_MYSQL_USER"),
                 System.getenv("DO_QUERY_TEST_MYSQL_PASSWORD"));
-        var config = new MybatisConfiguration(new Environment("query-review", new JdbcTransactionFactory(), source));
+        var config = new MapperTestConfiguration(new Environment("query-review", new JdbcTransactionFactory(), source));
         config.setMapUnderscoreToCamelCase(true);
         config.setArgNameBasedConstructorAutoMapping(true);
         config.addMapper(QueryRequestMapper.class);
@@ -233,7 +268,9 @@ class QueryPersistenceIT {
         }
     }
 
-    /** 精确布置目标状态与数据库时钟下的结果年龄及租约。 */
+    /**
+     * 精确布置目标状态与数据库时钟下的结果年龄及租约。
+     */
     private String seed(
             SqlSession session,
             String state,

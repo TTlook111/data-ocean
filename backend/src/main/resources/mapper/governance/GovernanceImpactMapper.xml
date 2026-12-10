@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.governance.mapper.GovernanceImpactMapper">
+    <!-- 来源复核完成后仍在等待知识处理的实际目标。 -->
+    <select
+        id="pendingKnowledge"
+        resultType="com.dataocean.module.governance.service.GovernanceKnowledgeProgress$Target"
+        parameterType="_long">
+        SELECT p.id,g.object_id,g.kind,g.target_id,p.baseline_revision_id
+        FROM gov_impact_task p JOIN gov_item g ON g.id=p.item_id
+        WHERE p.source_id=#{source} AND g.source_id=#{source} AND p.state='REVIEWED'
+          AND p.knowledge_required=TRUE AND p.knowledge_completed_at IS NULL
+        ORDER BY p.id
+    </select>
+</mapper>

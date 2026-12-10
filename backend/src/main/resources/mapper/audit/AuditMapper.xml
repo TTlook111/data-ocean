@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.audit.mapper.AuditMapper">
+    <sql id="filter">
+        <where><foreach collection="q.actorTerms" item="term">AND (JSON_UNQUOTE(JSON_EXTRACT(a.actor_snapshot,'$.username')) COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!' OR JSON_UNQUOTE(JSON_EXTRACT(a.actor_snapshot,'$.displayName')) COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!')</foreach><foreach collection="q.targetTerms" item="term">AND (a.target_name COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!' OR a.target_id LIKE #{term} ESCAPE '!')</foreach><if test="q.actionCode != null and q.actionCode != ''">AND a.action_code=#{q.actionCode}</if><if test="q.outcome != null and q.outcome != ''">AND a.outcome=#{q.outcome}</if><if test="from != null">AND a.occurred_at &gt;= #{from} AND a.occurred_at &lt; #{until}</if></where>
+    </sql>
+
+    <!-- 在数据库中使用同一过滤范围完成排序、统计及分页。 -->
+    <select id="page" resultType="com.dataocean.module.audit.entity.po.AuditPO">
+        SELECT a.* FROM audit_record a <include refid="filter" />
+    </select>
+</mapper>

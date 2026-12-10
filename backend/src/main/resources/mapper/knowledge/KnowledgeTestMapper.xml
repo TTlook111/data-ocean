@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper">
+    <sql id="current">
+        SELECT t.id,t.document_id,t.question,t.version,t.head_revision_id,t.reviewed_revision_id,
+               r.revision AS number,r.document_revision_id,d.confirmed_revision_id,r.content
+        FROM kn_test_case t JOIN kn_test_case_revision r ON r.id=t.head_revision_id
+          JOIN kn_document d ON d.id=t.document_id
+    </sql>
+
+    <!-- 同源内分页，另一来源的数据不可混入。 -->
+    <select id="list" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$Test">
+        <include refid="current" />
+        WHERE t.source_id=#{source} AND (#{document} IS NULL OR t.document_id=#{document})
+        ORDER BY t.id DESC
+    </select>
+
+    <!-- 发布准备只使用同一文档确认下本题的当前审核内容。 -->
+    <select id="reviewed" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$ReviewedTest">
+        SELECT r.id AS revision_id,r.content FROM kn_test_case t JOIN kn_test_case_revision r ON r.id=t.head_revision_id
+        JOIN kn_test_review a ON a.revision_id=r.id AND a.test_case_id=t.id
+        WHERE t.source_id=#{source} AND t.document_id=#{document}
+          AND t.reviewed_revision_id=r.id AND r.document_revision_id=#{revision}
+        ORDER BY t.id
+    </select>
+
+    <!-- 获取当前实际待审修订。 -->
+    <select id="get" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$Test">
+        <include refid="current" />
+         WHERE t.source_id=#{source} AND t.id=#{id}
+    </select>
+
+    <!-- 提供近期题干用于减少重复建议，期望、执行条件和样例不外发。 -->
+    <select id="recentQuestions" resultType="java.lang.String">
+        SELECT question FROM kn_test_case WHERE source_id=#{source} AND document_id=#{document}
+        ORDER BY id DESC LIMIT 60
+    </select>
+
+    <!-- 检查同一文档的题干，锁定读取可见同源刚刚提交的采纳结果。 -->
+    <select id="sameQuestion" resultType="java.lang.Long">
+        SELECT id FROM kn_test_case WHERE source_id=#{source} AND document_id=#{document}
+            AND LOWER(question)=LOWER(#{question}) ORDER BY id LIMIT 1 FOR UPDATE
+    </select>
+
+    <!-- 保存稳定身份和首份题目。 -->
+    <insert id="create">
+        INSERT INTO kn_test_case (id,source_id,document_id,question,head_revision_id)
+        VALUES (#{id},#{source},#{document},#{question},#{revision})
+    </insert>
+
+    <!-- 保存不可变题单修订。 -->
+    <insert id="append">
+        INSERT INTO kn_test_case_revision (id,test_case_id,document_revision_id,revision,content,created_by)
+        VALUES (#{revision},#{id},#{basis},#{number},#{content},#{actor})
+    </insert>
+
+    <!-- 编辑以实际读到的版本推进。 -->
+    <update id="advance">
+        UPDATE kn_test_case SET question=#{question},head_revision_id=#{revision},version=version+1
+        WHERE source_id=#{source} AND id=#{id} AND version=#{version}
+    </update>
+
+    <!-- 审核固定实际已保存的正文。 -->
+    <update id="review">
+        UPDATE kn_test_case SET reviewed_revision_id=#{revision},version=version+1
+        WHERE source_id=#{source} AND id=#{id} AND version=#{version} AND head_revision_id=#{revision}
+    </update>
+
+    <!-- 实际验证身份固定，任务接收时还要复核当前源权限。 -->
+    <insert id="recordReview">
+        INSERT INTO kn_test_review (test_case_id,revision_id,reviewed_by,executor_id)
+        VALUES (#{id},#{revision},#{actor},#{actor})
+    </insert>
+</mapper>

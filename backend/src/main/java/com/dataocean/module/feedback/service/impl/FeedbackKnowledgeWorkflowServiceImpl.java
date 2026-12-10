@@ -25,7 +25,7 @@ import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Check;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Step;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
-import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Workflow;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Activity;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
@@ -75,7 +75,9 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
      * 唯一当前知识修订范围和阶段分派。
      */
     private final FeedbackKnowledgeWorkflowMapper workflows;
-    /** 归因变更时只保留负责人核对后仍适用的独立修复。 */
+    /**
+     * 归因变更时只保留负责人核对后仍适用的独立修复。
+     */
     private final FeedbackTaskMapper tasks;
 
     /**
@@ -136,7 +138,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     public FeedbackKnowledgeWorkflowVO detail(String id) {
         permissions.require(VIEW);
         var row = requireIssue(feedback.issue(Ids.parse(id)));
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         if (row.mergedInto() != null) {
             return null;
         }
@@ -186,7 +188,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         }
         var selected = workflows.assignments(row.id()).stream()
                 .collect(Collectors.toMap(FeedbackKnowledgeWorkflowMapper.Assignment::stepCode, value -> value));
-        var handoff = workflows.handoff(row.id(), flow.scopeVersion());
+        var handoff = workflows.handoff(row.id(), flow.getScopeVersion());
         var steps = steps(flow).stream()
                 .map(code -> {
                     // 页面和办理校验从同一个环节取当前经办人。
@@ -200,17 +202,17 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         boolean visible = canRead(row, actor);
         boolean open = assignable(row);
         return new FeedbackKnowledgeWorkflowVO(
-                flow.route(),
-                flow.scopeVersion(),
-                open ? flow.stepCode() : "DONE",
-                visible && flow.objectId() != null
+                flow.getRoute(),
+                flow.getScopeVersion(),
+                open ? flow.getStepCode() : "DONE",
+                visible && flow.getObjectId() != null
                         ? new GovernanceTargetVO(
-                                Ids.text(flow.objectId()), flow.factKind(), Ids.text(flow.factTargetId()))
+                                Ids.text(flow.getObjectId()), flow.getFactKind(), Ids.text(flow.getFactTargetId()))
                         : null,
-                visible ? Ids.text(flow.factRevisionId()) : null,
-                visible && open && "GOVERNANCE".equals(flow.stepCode()) && revisedGovernance(row, flow),
-                visible ? Ids.text(flow.documentId()) : null,
-                visible ? flow.chapterIndex() : null,
+                visible ? Ids.text(flow.getFactRevisionId()) : null,
+                visible && open && "GOVERNANCE".equals(flow.getStepCode()) && revisedGovernance(row, flow),
+                visible ? Ids.text(flow.getDocumentId()) : null,
+                visible ? flow.getChapterIndex() : null,
                 steps,
                 visible
                         && open
@@ -223,7 +225,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         && !row.pendingSupplement()
                         && Objects.equals(row.assigneeId(), actor)
                         && permissions.has(PROCESS),
-                workflows.checks(row.id(), flow.scopeVersion()).stream()
+                workflows.checks(row.id(), flow.getScopeVersion()).stream()
                         .map(check -> new Check(
                                 check.checkId(),
                                 check.handlerName(),
@@ -247,7 +249,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         .toList(),
                 visible && open && canReopenChapter(row, flow, actor),
                 visible
-                        ? workflows.chapters(row.id(), flow.scopeVersion()).stream()
+                        ? workflows.chapters(row.id(), flow.getScopeVersion()).stream()
                                 .map(item -> new FeedbackKnowledgeWorkflowVO.Chapter(
                                         Ids.text(item.documentId()),
                                         item.chapterIndex(),
@@ -258,18 +260,20 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                                         Ids.text(item.bindingId())))
                                 .toList()
                         : List.of(),
-                "HANDOFF".equals(flow.stepCode()) && handoff != null && !handoff.accepted(),
+                "HANDOFF".equals(flow.getStepCode()) && handoff != null && !handoff.accepted(),
                 visible && handoff != null
                         ? new FeedbackKnowledgeWorkflowVO.Handoff(
                                 handoff.teamName(), handoff.ticketReference(), handoff.accepted())
                         : null);
     }
 
-    /** 只有实际可采用的治理修订变化才显示核对影响的动作。 */
-    private boolean revisedGovernance(Issue row, Workflow flow) {
+    /**
+     * 只有实际可采用的治理修订变化才显示核对影响的动作。
+     */
+    private boolean revisedGovernance(Issue row, FeedbackWorkflowPO flow) {
         try {
             var fact = governance.require(requireSource(row), factTarget(row, flow));
-            return !Objects.equals(flow.factRevisionId(), Ids.parse(fact.getRevisionId()));
+            return !Objects.equals(flow.getFactRevisionId(), Ids.parse(fact.getRevisionId()));
         } catch (BizIllegalException unavailable) {
             return false;
         }
@@ -294,7 +298,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         throw BizIllegalException.denied();
                     }
                     requireSource(row);
-                    var existing = workflows.find(row.id());
+                    var existing = workflows.selectById(row.id());
                     var proposed = reviewTarget(row, input);
                     // 旧事项有初步方向但没有主线时，保存待定位也应撤下原方向并暂停旧任务。
                     boolean changed = !sameTarget(existing, proposed)
@@ -306,16 +310,16 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                             retainTasks(row.id(), input.getCarryTaskIds());
                         }
                         if (proposed == null) {
-                            workflows.clear(row.id());
+                            workflows.deleteById(row.id());
                         } else {
                             workflows.save(proposed);
-                            if ("KNOWLEDGE".equals(proposed.route())) {
+                            if ("KNOWLEDGE".equals(proposed.getRoute())) {
                                 workflows.addChapter(
                                         row.id(),
-                                        proposed.scopeVersion(),
-                                        proposed.documentId(),
-                                        proposed.chapterIndex(),
-                                        proposed.documentRevisionId());
+                                        proposed.getScopeVersion(),
+                                        proposed.getDocumentId(),
+                                        proposed.getChapterIndex(),
+                                        proposed.getDocumentRevisionId());
                             }
                         }
                         if (workflows.reconfirm(row.id(), row.version(), direction(proposed)) != 1) {
@@ -355,7 +359,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     }
                     var path = steps(flow);
                     int position = path.indexOf(input.getStep());
-                    if (position < path.indexOf(flow.stepCode())
+                    if (position < path.indexOf(flow.getStepCode())
                             || Set.of("CLOSE", "EXPLAIN", "EXTERNAL_WAIT").contains(input.getStep())) {
                         throw BizIllegalException.state("请为当前或后续办理环节分派人员");
                     }
@@ -394,12 +398,12 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     requireCurrentHandler(row, flow);
                     var source = requireSource(row);
                     // 影响清单由治理修订进入，文档阶段由逐项确认自动推进。
-                    if (!"GOVERNANCE".equals(flow.stepCode())) {
+                    if (!"GOVERNANCE".equals(flow.getStepCode())) {
                         throw BizIllegalException.state("当前环节请通过对应办理入口操作");
                     }
                     var fact = governance.require(source, factTarget(row, flow));
                     long revision = Ids.parse(fact.getRevisionId());
-                    if (Objects.equals(flow.factRevisionId(), revision)) {
+                    if (Objects.equals(flow.getFactRevisionId(), revision)) {
                         throw BizIllegalException.state("请先确认新的治理依据");
                     }
                     var next = beginAffectedChapters(row, flow, revision);
@@ -411,35 +415,35 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                             UserContext.getUser(),
                             "STEP_COMPLETED",
                             null,
-                            flow.stepCode(),
+                            flow.getStepCode(),
                             "已核对该环节的修正结果",
                             null,
                             null));
-                    return List.of(new ChangeVO("step", "办理环节", flow.stepCode(), next.stepCode()));
+                    return List.of(new ChangeVO("step", "办理环节", flow.getStepCode(), next.getStepCode()));
                 });
     }
 
     /**
      * 治理修订进入独立工作区时，固定这一轮完整反向引用。
      */
-    private Workflow beginAffectedChapters(Issue row, Workflow flow, long revision) {
+    private FeedbackWorkflowPO beginAffectedChapters(Issue row, FeedbackWorkflowPO flow, long revision) {
         var affected = documents.affectedChapters(factTarget(row, flow));
         if (affected.isEmpty()) {
             throw BizIllegalException.state("尚未找到引用该治理条目的知识章节，请重新核对处理对象");
         }
-        workflows.clearChapters(row.id(), flow.scopeVersion());
+        workflows.clearChapters(row.id(), flow.getScopeVersion());
         for (var chapter : affected) {
             workflows.addChapter(
-                    row.id(), flow.scopeVersion(), chapter.documentId(), chapter.chapterIndex(), chapter.revisionId());
+                    row.id(), flow.getScopeVersion(), chapter.documentId(), chapter.chapterIndex(), chapter.revisionId());
         }
-        return new Workflow(
+        return new FeedbackWorkflowPO(
                 row.id(),
-                flow.scopeVersion(),
-                flow.route(),
+                flow.getScopeVersion(),
+                flow.getRoute(),
                 "DOCUMENT",
-                flow.objectId(),
-                flow.factKind(),
-                flow.factTargetId(),
+                flow.getObjectId(),
+                flow.getFactKind(),
+                flow.getFactTargetId(),
                 revision,
                 null,
                 null,
@@ -456,8 +460,8 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                 id, command, PROCESS, "feedback.knowledge.confirm-chapter", input.getExpectedVersion(), input, row -> {
                     var flow = requireWorkflow(row);
                     long documentId = Ids.parse(input.getDocumentId());
-                    chapter(row, flow.scopeVersion(), input.getDocumentId(), input.getChapterIndex());
-                    var affected = workflows.chapters(row.id(), flow.scopeVersion());
+                    chapter(row, flow.getScopeVersion(), input.getDocumentId(), input.getChapterIndex());
+                    var affected = workflows.chapters(row.id(), flow.getScopeVersion());
                     var item = affected.stream()
                             .filter(ref ->
                                     ref.documentId() == documentId && ref.chapterIndex() == input.getChapterIndex())
@@ -472,12 +476,12 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                             || sameChapter(baseline, current, index)) {
                         throw BizIllegalException.state("请先实际更新本章节的正文或治理依据");
                     }
-                    if ("GOVERNANCE".equals(flow.route())
+                    if ("GOVERNANCE".equals(flow.getRoute())
                             && current.getReferences().stream()
                                     .noneMatch(ref -> ref.getSectionIndex() == index
                                             && sameFact(ref.getTarget(), flow)
                                             && Objects.equals(
-                                                    Ids.parse(ref.getFactRevisionId()), flow.factRevisionId()))) {
+                                                    Ids.parse(ref.getFactRevisionId()), flow.getFactRevisionId()))) {
                         throw BizIllegalException.state("当前章节尚未采用本次确认的治理依据");
                     }
                     for (var reviewed : affected) {
@@ -498,7 +502,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         documents.confirm(row.sourceId(), documentId, command, confirmation);
                     }
                     if (workflows.confirmChapter(
-                                    row.id(), flow.scopeVersion(), documentId, index, Ids.parse(input.getRevisionId()))
+                                    row.id(), flow.getScopeVersion(), documentId, index, Ids.parse(input.getRevisionId()))
                             != 1) {
                         throw BizIllegalException.conflict();
                     }
@@ -545,7 +549,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     }
                     long document = Ids.parse(input.getDocumentId());
                     long revision = Ids.parse(input.getRevisionId());
-                    var item = workflows.chapters(row.id(), flow.scopeVersion()).stream()
+                    var item = workflows.chapters(row.id(), flow.getScopeVersion()).stream()
                             .filter(chapter -> chapter.documentId() == document
                                     && chapter.chapterIndex() == input.getChapterIndex())
                             .findFirst()
@@ -556,7 +560,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     }
                     documents.requireUnpublishedRevision(row.sourceId(), document, revision);
                     if (workflows.reopenUnpublishedChapter(
-                                    row.id(), flow.scopeVersion(), document, input.getChapterIndex(), revision)
+                                    row.id(), flow.getScopeVersion(), document, input.getChapterIndex(), revision)
                             != 1) {
                         throw BizIllegalException.conflict();
                     }
@@ -579,8 +583,8 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 发布前保留原章节分派人修改自己的确认，其他人员继续按当前发布权限办理。
      */
-    private boolean canReopenChapter(Issue row, Workflow flow, long actor) {
-        if (row.pendingSupplement() || !Set.of("DOCUMENT", "RELEASE").contains(flow.stepCode())) {
+    private boolean canReopenChapter(Issue row, FeedbackWorkflowPO flow, long actor) {
+        if (row.pendingSupplement() || !Set.of("DOCUMENT", "RELEASE").contains(flow.getStepCode())) {
             // 未到章节环节或结果已经生效时没有撤回入口。
             return false;
         }
@@ -617,19 +621,19 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     var flow = requireWorkflow(row);
                     requireSource(row);
                     requireCurrentHandler(row, flow);
-                    if (!"HANDOFF".equals(flow.stepCode())) {
+                    if (!"HANDOFF".equals(flow.getStepCode())) {
                         throw BizIllegalException.state("当前事项不在移交环节");
                     }
                     String team = requiredText(input.getTeam(), "请填写接手团队");
                     String reference = requiredText(input.getReference(), "请填写交接依据");
-                    workflows.saveHandoff(row.id(), flow.scopeVersion(), team, reference, input.isAccepted());
+                    workflows.saveHandoff(row.id(), flow.getScopeVersion(), team, reference, input.isAccepted());
                     if (input.isAccepted()) {
                         workflows.step(row.id(), "EXTERNAL_WAIT");
                     }
                     feedback.touchIssue(row.id());
                     String activity = input.isAccepted()
                             ? "STEP_COMPLETED"
-                            : "SOURCE_DATA".equals(flow.route()) ? "SOURCE_FOLLOW_UP" : "TECHNICAL_FOLLOW_UP";
+                            : "SOURCE_DATA".equals(flow.getRoute()) ? "SOURCE_FOLLOW_UP" : "TECHNICAL_FOLLOW_UP";
                     // 未确认接手时记录跟进，接手后才登记完成移交环节。
                     feedback.appendActivity(new Activity(
                             row.id(),
@@ -659,20 +663,20 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     if (!Objects.equals(row.assigneeId(), actor) || row.pendingSupplement()) {
                         throw BizIllegalException.denied();
                     }
-                    if ("EXPECTED".equals(flow.route()) && input.getReplacesCheckId() == null) {
+                    if ("EXPECTED".equals(flow.getRoute()) && input.getReplacesCheckId() == null) {
                         // 已纳入本轮的必要核查可以接续，说明结案不再新增核查。
                         throw BizIllegalException.state("已核实为预期行为，请继续说明结案");
                     }
                     var pending = input.getReplacesCheckId() == null
                             ? null
-                            : workflows.checks(row.id(), flow.scopeVersion()).stream()
+                            : workflows.checks(row.id(), flow.getScopeVersion()).stream()
                                     .filter(check -> check.checkId() == input.getReplacesCheckId()
                                             && check.remainingImpact() != null)
                                     .findFirst()
                                     .orElseThrow(() -> BizIllegalException.state("该核查没有待接续的影响"));
                     String step = pending == null ? optionalText(input.getRequiredStep()) : pending.requiredStep();
                     var route = steps(flow);
-                    if (step != null && route.indexOf(step) < route.indexOf(flow.stepCode())) {
+                    if (step != null && route.indexOf(step) < route.indexOf(flow.getStepCode())) {
                         throw BizIllegalException.state("请为当前或后续环节安排必要核查");
                     }
                     long handler = Ids.parse(input.getHandlerId());
@@ -685,9 +689,9 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         throw BizIllegalException.state("所选办理人尚无当前来源的核查权限");
                     }
                     var text = pending == null ? requiredText(input.getScope(), "请填写核查范围") : pending.remainingImpact();
-                    workflows.addCheck(row.id(), row.version() + 1, flow.scopeVersion(), handler, step, text);
+                    workflows.addCheck(row.id(), row.version() + 1, flow.getScopeVersion(), handler, step, text);
                     if (pending != null
-                            && workflows.settleCheck(row.id(), pending.checkId(), flow.scopeVersion()) != 1) {
+                            && workflows.settleCheck(row.id(), pending.checkId(), flow.getScopeVersion()) != 1) {
                         throw BizIllegalException.conflict();
                     }
                     feedback.touchIssue(row.id());
@@ -697,7 +701,9 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                 });
     }
 
-    /** 取消必要核查时登记未覆盖影响，原依赖在安排接续前继续生效。 */
+    /**
+     * 取消必要核查时登记未覆盖影响，原依赖在安排接续前继续生效。
+     */
     @Override
     @Transactional
     public MutationVO cancelCheck(String id, int checkId, String command, ChangeFeedbackTaskDTO input) {
@@ -716,7 +722,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         // 等待提问人补充期间保留核查和原依赖。
                         throw BizIllegalException.denied();
                     }
-                    var check = workflows.checks(row.id(), flow.scopeVersion()).stream()
+                    var check = workflows.checks(row.id(), flow.getScopeVersion()).stream()
                             .filter(entry -> entry.checkId() == checkId && "OPEN".equals(entry.state()))
                             .findFirst()
                             .orElseThrow(() -> BizIllegalException.state("当前核查状态已变化"));
@@ -727,7 +733,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     if (pending != null && pending.length() > 600) {
                         throw BizIllegalException.invalid("待接续的核查范围不能超过 600 字");
                     }
-                    if (workflows.cancelCheck(row.id(), check.checkId(), flow.scopeVersion(), pending) != 1) {
+                    if (workflows.cancelCheck(row.id(), check.checkId(), flow.getScopeVersion(), pending) != 1) {
                         throw BizIllegalException.conflict();
                     }
                     feedback.touchIssue(row.id());
@@ -767,7 +773,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                     }
                     long actor = UserContext.getUser();
                     var text = requiredText(input.getReason(), "请填写核查结论");
-                    if (workflows.submitCheck(row.id(), check, flow.scopeVersion(), actor, text) != 1) {
+                    if (workflows.submitCheck(row.id(), check, flow.getScopeVersion(), actor, text) != 1) {
                         throw BizIllegalException.state("当前核查范围或办理人已变化");
                     }
                     feedback.touchIssue(row.id());
@@ -787,13 +793,13 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         var flow = requireWorkflow(row);
         requireSource(row);
         if (documentId != null) {
-            var scope = chapter(row, flow.scopeVersion(), documentId, index);
+            var scope = chapter(row, flow.getScopeVersion(), documentId, index);
             return documents.detail(row.sourceId(), scope.documentId(), null);
         }
-        if (flow.documentId() == null) {
+        if (flow.getDocumentId() == null) {
             throw BizIllegalException.state("请先确认治理修订及受影响章节");
         }
-        return documents.detail(row.sourceId(), flow.documentId(), null);
+        return documents.detail(row.sourceId(), flow.getDocumentId(), null);
     }
 
     /**
@@ -808,10 +814,10 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         requireCurrentHandler(row, flow);
         permissions.require("knowledge.view");
         long document = Ids.parse(documentId);
-        if ("GOVERNANCE".equals(flow.stepCode())) {
+        if ("GOVERNANCE".equals(flow.getStepCode())) {
             return references.reviewChapter(source, affectedChapter(row, flow, document, index), index);
         }
-        var scope = chapter(row, flow.scopeVersion(), documentId, index);
+        var scope = chapter(row, flow.getScopeVersion(), documentId, index);
         if (scope.documentId() != document || scope.chapterIndex() != index) {
             throw BizIllegalException.invalid("请选择反馈已确认的修订章节");
         }
@@ -873,7 +879,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 按归因解析当前有效治理事实或指定知识章节。
      */
-    private Workflow reviewTarget(Issue row, FeedbackKnowledgeReviewDTO input) {
+    private FeedbackWorkflowPO reviewTarget(Issue row, FeedbackKnowledgeReviewDTO input) {
         var source = catalog.source(row.sourceId(), false);
         return switch (input.getRoute()) {
             case "UNLOCATED" -> null;
@@ -891,7 +897,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                 if (!Objects.equals(input.getFactRevisionId(), fact.getRevisionId())) {
                     throw BizIllegalException.conflict();
                 }
-                yield new Workflow(
+                yield new FeedbackWorkflowPO(
                         row.id(),
                         row.version() + 1,
                         "GOVERNANCE",
@@ -912,7 +918,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                                 >= current.getContent().getSections().size()) {
                     throw BizIllegalException.state("所选文档或章节已变化，请重新核对");
                 }
-                yield new Workflow(
+                yield new FeedbackWorkflowPO(
                         row.id(),
                         row.version() + 1,
                         "KNOWLEDGE",
@@ -925,7 +931,7 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         Ids.parse(input.getDocumentRevisionId()),
                         input.getChapterIndex());
             }
-            case "EXISTING", "SOURCE_DATA", "TECHNICAL", "EXPECTED" -> new Workflow(
+            case "EXISTING", "SOURCE_DATA", "TECHNICAL", "EXPECTED" -> new FeedbackWorkflowPO(
                     row.id(),
                     row.version() + 1,
                     input.getRoute(),
@@ -948,12 +954,12 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 初步方向维持既有处理结果协议，具体路线由独立流程列保存。
      */
-    private String direction(Workflow flow) {
+    private String direction(FeedbackWorkflowPO flow) {
         if (flow == null) {
             return "UNDETERMINED";
         }
-        return switch (flow.route()) {
-            case "TECHNICAL", "SOURCE_DATA" -> flow.route();
+        return switch (flow.getRoute()) {
+            case "TECHNICAL", "SOURCE_DATA" -> flow.getRoute();
             case "EXPECTED" -> "DEFINITION";
             default -> "KNOWLEDGE";
         };
@@ -962,25 +968,25 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 同一稳定对象补记依据时保留已完成步骤，重新选对象才更换流程范围。
      */
-    private boolean sameTarget(Workflow current, Workflow proposed) {
+    private boolean sameTarget(FeedbackWorkflowPO current, FeedbackWorkflowPO proposed) {
         if (current == null || proposed == null) {
             return current == null && proposed == null;
         }
-        return current.route().equals(proposed.route())
-                && ("GOVERNANCE".equals(proposed.route())
-                        ? Objects.equals(current.objectId(), proposed.objectId())
-                                && Objects.equals(current.factKind(), proposed.factKind())
-                                && Objects.equals(current.factTargetId(), proposed.factTargetId())
-                        : Objects.equals(current.documentId(), proposed.documentId())
-                                && Objects.equals(current.chapterIndex(), proposed.chapterIndex()));
+        return current.getRoute().equals(proposed.getRoute())
+                && ("GOVERNANCE".equals(proposed.getRoute())
+                        ? Objects.equals(current.getObjectId(), proposed.getObjectId())
+                                && Objects.equals(current.getFactKind(), proposed.getFactKind())
+                                && Objects.equals(current.getFactTargetId(), proposed.getFactTargetId())
+                        : Objects.equals(current.getDocumentId(), proposed.getDocumentId())
+                                && Objects.equals(current.getChapterIndex(), proposed.getChapterIndex()));
     }
 
     /**
      * 已认可的独立核查可以接续。原依赖环节消失时保守地改为复验前核齐。
      */
-    private void carryChecks(long issue, Workflow previous, Workflow next, List<Integer> selected) {
-        int from = previous == null ? 0 : previous.scopeVersion();
-        int to = next == null ? 0 : next.scopeVersion();
+    private void carryChecks(long issue, FeedbackWorkflowPO previous, FeedbackWorkflowPO next, List<Integer> selected) {
+        int from = previous == null ? 0 : previous.getScopeVersion();
+        int to = next == null ? 0 : next.getScopeVersion();
         var checks = workflows.checks(issue, from).stream()
                 .filter(check -> !"CANCELLED".equals(check.state()) || check.remainingImpact() != null)
                 .collect(Collectors.toMap(FeedbackKnowledgeWorkflowMapper.Check::checkId, value -> value));
@@ -1002,7 +1008,9 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         }
     }
 
-    /** 归因改变时停用不再适用的任务，保留的修复和以前的记录继续可追溯。 */
+    /**
+     * 归因改变时停用不再适用的任务，保留的修复和以前的记录继续可追溯。
+     */
     private void retainTasks(long issue, List<Integer> selected) {
         var keep = Set.copyOf(selected);
         for (var task : tasks.list(issue, true)) {
@@ -1023,8 +1031,8 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 归因决定已确认的阶段序列。
      */
-    private List<String> steps(Workflow flow) {
-        return switch (flow.route()) {
+    private List<String> steps(FeedbackWorkflowPO flow) {
+        return switch (flow.getRoute()) {
             case "GOVERNANCE" -> List.of("GOVERNANCE", "DOCUMENT", "RELEASE", "VERIFY", "CLOSE");
             case "EXISTING" -> List.of("EXISTING", "VERIFY", "CLOSE");
             case "TECHNICAL", "SOURCE_DATA" -> List.of("HANDOFF", "EXTERNAL_WAIT", "EXTERNAL_VERIFY", "CLOSE");
@@ -1036,23 +1044,23 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 治理身份归属当前事项的源。
      */
-    private GovernanceTarget factTarget(Issue row, Workflow flow) {
-        return new GovernanceTarget(row.sourceId(), flow.objectId(), flow.factKind(), flow.factTargetId());
+    private GovernanceTarget factTarget(Issue row, FeedbackWorkflowPO flow) {
+        return new GovernanceTarget(row.sourceId(), flow.getObjectId(), flow.getFactKind(), flow.getFactTargetId());
     }
 
     /**
      * 章节实际引用必须来自已确认的稳定对象。
      */
-    private boolean sameFact(GovernanceTargetVO target, Workflow flow) {
-        return Objects.equals(Ids.parse(target.getObjectId()), flow.objectId())
-                && Objects.equals(target.getKind(), flow.factKind())
-                && Objects.equals(Ids.parse(target.getTargetId()), flow.factTargetId());
+    private boolean sameFact(GovernanceTargetVO target, FeedbackWorkflowPO flow) {
+        return Objects.equals(Ids.parse(target.getObjectId()), flow.getObjectId())
+                && Objects.equals(target.getKind(), flow.getFactKind())
+                && Objects.equals(Ids.parse(target.getTargetId()), flow.getFactTargetId());
     }
 
     /**
      * 只允许核对实际引用本轮治理对象的同源章节。
      */
-    private KnowledgeDocumentVO affectedChapter(Issue row, Workflow flow, long document, int index) {
+    private KnowledgeDocumentVO affectedChapter(Issue row, FeedbackWorkflowPO flow, long document, int index) {
         var current = documents.detail(row.sourceId(), document, null);
         if (index < 0
                 || index >= current.getContent().getSections().size()
@@ -1066,8 +1074,8 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 只有仍可办理的未结事项具有当前工作流。
      */
-    private Workflow requireWorkflow(Issue row) {
-        var flow = workflows.find(row.id());
+    private FeedbackWorkflowPO requireWorkflow(Issue row) {
+        var flow = workflows.selectById(row.id());
         if (flow == null || !assignable(row)) {
             throw BizIllegalException.state("当前事项尚未进入知识办理流程");
         }
@@ -1080,27 +1088,27 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     private Scope chapter(Issue row, int version, String documentId, Integer chapterIndex) {
         requireSource(row);
         var flow = requireWorkflow(row);
-        Long document = documentId == null ? flow.documentId() : Ids.parse(documentId);
-        Integer index = chapterIndex == null ? flow.chapterIndex() : chapterIndex;
+        Long document = documentId == null ? flow.getDocumentId() : Ids.parse(documentId);
+        Integer index = chapterIndex == null ? flow.getChapterIndex() : chapterIndex;
         if (document == null || index == null || (documentId == null) != (chapterIndex == null)) {
             throw BizIllegalException.state("请先确认修订章节");
         }
         chapters.require(row.sourceId(), row.id(), version, document, index, UserContext.getUser());
         return new Scope(
-                flow.issueId(),
-                flow.scopeVersion(),
+                flow.getIssueId(),
+                flow.getScopeVersion(),
                 document,
                 index,
-                flow.objectId(),
-                flow.factKind(),
-                flow.factTargetId(),
-                flow.factRevisionId());
+                flow.getObjectId(),
+                flow.getFactKind(),
+                flow.getFactTargetId(),
+                flow.getFactRevisionId());
     }
 
     /**
      * 阶段操作必须发生在前置环节已经完成且补充齐全的范围内。
      */
-    private void requireCurrentHandler(Issue row, Workflow flow) {
+    private void requireCurrentHandler(Issue row, FeedbackWorkflowPO flow) {
         if (row.pendingSupplement()
                 || workflows.waitingOnCheck(row.id())
                 || !canWork(row, flow, UserContext.getUser())) {
@@ -1111,10 +1119,10 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
     /**
      * 实际办理身份与阶段动作权限同时有效。
      */
-    private boolean canWork(Issue row, Workflow flow, long actor) {
-        var handler = workflows.handler(row.id(), assignmentStep(flow.stepCode()));
+    private boolean canWork(Issue row, FeedbackWorkflowPO flow, long actor) {
+        var handler = workflows.handler(row.id(), assignmentStep(flow.getStepCode()));
         return Objects.equals(handler == null ? row.assigneeId() : handler, actor)
-                && canUseStep(flow.stepCode(), actor);
+                && canUseStep(flow.getStepCode(), actor);
     }
 
     /**

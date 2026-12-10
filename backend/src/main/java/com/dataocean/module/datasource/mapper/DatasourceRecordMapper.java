@@ -4,11 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.datasource.entity.po.DatasourcePO;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
-import org.apache.ibatis.annotations.Update;
 
 /**
  * 执行数据源身份表的查询和更新。
@@ -18,38 +14,21 @@ public interface DatasourceRecordMapper extends BaseMapper<DatasourcePO> {
     /**
      * 建立数据源身份，用同一数据库时刻初始化创建和更新时间并回填主键。
      */
-    @Insert(
-            """
-            INSERT INTO ds_source (name,name_key,lifecycle,created_by,created_at,updated_at)
-            VALUES (#{row.name},#{nameKey},#{row.lifecycle},#{actor},UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "row.id")
     int create(@Param("row") DatasourcePO row, @Param("nameKey") byte[] nameKey, @Param("actor") long actor);
 
     /**
      * 锁定来源当前行，使运行配置切换和采集任务接收串行化。
      */
-    @Select("SELECT * FROM ds_source WHERE id=#{id} FOR UPDATE")
     DatasourcePO lock(long id);
 
     /**
      * 锁定问数核对的来源版本，允许其他读者并行并阻止配置变更。
      */
-    @Select("SELECT * FROM ds_source WHERE id=#{id} FOR SHARE")
     DatasourcePO lockForRead(long id);
 
     /**
      * 切换生效配置，并根据已确定的范围变化刷新目录版本和陈旧标记。
      */
-    @Update(
-            """
-            UPDATE ds_source SET current_connection_revision_id=#{revision},name=#{name},name_key=#{nameKey},
-                version=version+1,catalog_version=catalog_version+IF(#{scopeChanged},1,0),
-                scope_changed_at=IF(#{scopeChanged},UTC_TIMESTAMP(3),scope_changed_at),
-                stale_since=IF(#{scopeChanged},NULL,stale_since),
-                stale_scope_key=IF(#{scopeChanged},NULL,stale_scope_key),updated_at=UTC_TIMESTAMP(3)
-            WHERE id=#{source}
-            """)
     int configure(
             @Param("source") long source,
             @Param("revision") long revision,

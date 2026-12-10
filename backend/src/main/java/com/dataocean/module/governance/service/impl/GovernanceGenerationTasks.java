@@ -517,10 +517,10 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         eligible(task, source);
         inputs(task);
         var invocation = models.invocation(task.getModelRevisionId(), remaining);
-        var update = new GovernanceGenerationPO();
-        update.setRequestId(task.getRequestId());
-        update.setModelStartedAt(LocalDateTime.now(ZoneOffset.UTC));
-        tasks.updateById(update);
+        if (tasks.markModelStarted(task.getRequestId(), runVersion) != 1) {
+            // 只在持久记录成功后向执行方交付许可。
+            throw stale();
+        }
         return invocation;
     }
 

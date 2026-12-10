@@ -7,7 +7,6 @@ import com.dataocean.module.iam.entity.po.MembershipPO;
 import java.util.Collection;
 import java.util.List;
 
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 
 /**
@@ -84,8 +83,6 @@ public interface MembershipMapper extends BaseMapper<MembershipPO> {
     /**
      * 建立一条明确主兼任性质的当前成员关系。
      */
-    @Insert(
-            "INSERT INTO iam_user_department(user_id,department_id,is_primary,joined_by,joined_at) VALUES(#{user},#{department},#{primary},#{actor},UTC_TIMESTAMP(3))")
     int add(
             @Param("user") long user,
             @Param("department") long department,

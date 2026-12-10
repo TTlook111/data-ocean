@@ -4,8 +4,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.datasource.entity.po.CatalogObjectPO;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
 
 /**
  * 保存并查询目录对象的稳定身份。
@@ -15,12 +13,6 @@ public interface CatalogObjectMapper extends BaseMapper<CatalogObjectPO> {
     /**
      * 建立新身份并取得数据库生成的主键，首次出现时间取数据库时钟。
      */
-    @Insert(
-            """
-            INSERT INTO ds_object (source_id,generation,source_identity_key,predecessor_object_id,first_seen_at)
-            VALUES (#{sourceId},#{generation},#{sourceIdentityKey},#{predecessorObjectId},UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int create(CatalogObjectPO object);
 
     /**

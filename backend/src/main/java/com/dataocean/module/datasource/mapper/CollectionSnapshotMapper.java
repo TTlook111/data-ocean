@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.datasource.entity.po.CollectionSnapshotPO;
 
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
 
 /**
  * 查询采集快照及其固定的配置修订。
@@ -15,13 +14,6 @@ public interface CollectionSnapshotMapper extends BaseMapper<CollectionSnapshotP
     /**
      * 只在范围与比较协议一致的同源成功快照中选择最近一条。
      */
-    @Select(
-            """
-            SELECT previous.id FROM ds_snapshot previous JOIN ds_snapshot newer
-              ON newer.scope_key=previous.scope_key AND newer.comparison_contract_key=previous.comparison_contract_key
-            WHERE previous.source_id=#{source} AND newer.id=#{candidate} AND previous.status='SUCCEEDED'
-            ORDER BY previous.committed_at DESC,previous.id DESC LIMIT 1
-            """)
     Long comparable(@Param("source") long source, @Param("candidate") long candidate);
 
     /**

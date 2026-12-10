@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper">
+    <sql id="run">
+        SELECT v.*,c.task_id,s.source_id
+        FROM kn_release_validation v JOIN kn_release_candidate c ON c.id=v.candidate_id
+        JOIN kn_release_scope s ON s.id=c.scope_id
+    </sql>
+
+    <!-- 记录后台运行，实际调度只处理已提交的事务。 -->
+    <insert id="create">
+        INSERT INTO kn_release_validation
+        (id,candidate_id,build_id,requested_by,authentication_version,operation_code,connection_revision_id,state,
+         recovery_pause_id,recovery_binding_id)
+        VALUES(#{id},#{candidate},#{build},#{actor},#{auth},#{operation},#{connection},'QUEUED',#{pause},#{binding})
+    </insert>
+
+    <!-- 原子切换当前运行与任务并发版本。 -->
+    <update id="activate">
+        UPDATE kn_release_candidate SET current_validation_id=#{run},status='VALIDATING',version=version+1
+        WHERE id=#{candidate} AND current_build_id=#{build} AND status=#{previous}
+    </update>
+
+    <!-- 锁定候选冻结的题目并为本轮记录执行权限快照。 -->
+    <insert id="addQuestion">
+        INSERT INTO kn_release_validation_result
+        (id,run_id,test_revision_id,authentication_version,access_digest,state,failure_code,observed_at)
+        VALUES(#{id},#{run},#{test},#{auth},#{access},
+            IF(#{auth} IS NULL,'CONDITIONS_INVALID','PENDING'),
+            IF(#{auth} IS NULL,'ACCESS_CHANGED',NULL),IF(#{auth} IS NULL,UTC_TIMESTAMP(3),NULL))
+    </insert>
+
+    <!-- 执行人由审核事实确定，不能在验证请求中指定。 -->
+    <select id="executor" resultType="_long" parameterType="_long">
+        SELECT executor_id FROM kn_test_review WHERE revision_id=#{revision}
+    </select>
+
+    <!-- 从固定修订回读题目，用写入独立表的裁定覆盖展示状态。 -->
+    <select
+        id="questions"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper$Question"
+        parameterType="java.lang.String">
+        SELECT q.id,q.test_revision_id,r.test_case_id AS test_id,r.revision,a.executor_id,
+               q.authentication_version,q.access_digest,r.content,q.state,q.actual_count,q.actual_metric,
+               q.observed_chunks,q.statement_text,q.failure_code,j.decision,j.reason,j.decided_by,j.created_at AS decided_at
+        FROM kn_release_validation_result q JOIN kn_test_case_revision r ON r.id=q.test_revision_id
+        JOIN kn_test_review a ON a.revision_id=r.id
+        LEFT JOIN kn_release_validation_judgment j ON j.result_id=q.id
+        WHERE q.run_id=#{run} ORDER BY q.id
+    </select>
+
+    <!-- 原编号回读实际运行。 -->
+    <select
+        id="get"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper$Run"
+        parameterType="java.lang.String">
+        <include refid="run" />
+         WHERE v.id=#{id}
+    </select>
+
+    <!-- 查询同一任务的所有旧运行，供详情显示历史入口。 -->
+    <select
+        id="history"
+        resultType="com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper$Run"
+        parameterType="_long">
+        <include refid="run" />
+         WHERE c.task_id=#{task} AND v.recovery_pause_id IS NULL ORDER BY v.created_at DESC,v.id DESC
+    </select>
+
+    <!-- 隔离任务历史仅回读同一次暂停与正式绑定的恢复运行。 -->
+    <select id="recoveryHistory" resultType="com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper$Run">
+        <include refid="run" />
+         WHERE v.recovery_pause_id=#{pause} AND v.recovery_binding_id=#{binding}
+         ORDER BY v.created_at DESC,v.id DESC
+    </select>
+
+    <!-- 只领取具备持久派发资格的下一笔运行。 -->
+    <select id="next" resultType="java.lang.String">
+        SELECT id FROM kn_release_validation WHERE state IN ('QUEUED','RUNNING') AND poll_at&lt;=UTC_TIMESTAMP(3)
+        ORDER BY poll_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+    </select>
+
+    <!-- 保留短租约，多实例可以继续核实同一编号。 -->
+    <update id="reserve">
+        UPDATE kn_release_validation SET dispatch_token=#{token},poll_at=UTC_TIMESTAMP(3)+INTERVAL 12 SECOND
+        WHERE id=#{id}
+    </update>
+
+    <!-- 等待工作者结果时只延后回读原编号。 -->
+    <update id="postpone">
+        UPDATE kn_release_validation SET poll_at=UTC_TIMESTAMP(3)+INTERVAL 1 SECOND,dispatch_token=NULL
+        WHERE id=#{id} AND dispatch_token=#{token} AND state IN ('QUEUED','RUNNING')
+    </update>
+
+    <!-- 同一运行只允许取得一次真实外发输入。 -->
+    <update id="claimInput" parameterType="java.lang.String">
+        UPDATE kn_release_validation SET state='RUNNING' WHERE id=#{id} AND state='QUEUED'
+    </update>
+
+    <!-- 固定本题原始技术结果和实际回读证据。 -->
+    <update id="result">
+        UPDATE kn_release_validation_result SET state=#{state},actual_count=#{count},observed_chunks=#{hits},
+            statement_text=#{statement},failure_code=#{failure},observed_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='PENDING'
+    </update>
+
+    <!-- 按原运行行一次写入实际数值、召回章节和无参数模板，重复回报不会覆盖结论。 -->
+    <update id="metricResult">
+        UPDATE kn_release_validation_result SET state=#{state},actual_metric=#{actual},observed_chunks=#{hits},
+            statement_text=#{statement},observed_at=UTC_TIMESTAMP(3) WHERE id=#{id} AND state='PENDING'
+    </update>
+
+    <!-- 原始技术结果不修改，人工依据以独立记录保留。 -->
+    <insert id="judge">
+        INSERT INTO kn_release_validation_judgment(result_id,decision,reason,decided_by)
+        VALUES(#{id},#{decision},#{reason},#{actor})
+    </insert>
+
+    <!-- 保存本轮实际汇总结论。 -->
+    <update id="settle">
+        UPDATE kn_release_validation SET state=#{state},dispatch_token=NULL WHERE id=#{id}
+    </update>
+
+    <!-- 只有仍挂在该候选上的运行才可以推进当前任务阶段。 -->
+    <update id="advance">
+        UPDATE kn_release_candidate SET status=#{state},version=version+1
+        WHERE id=#{candidate} AND current_validation_id=#{run} AND status&lt;&gt;'CANCELED'
+    </update>
+</mapper>

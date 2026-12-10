@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeDocumentDependencyMapper">
+    <!-- 在新正文修订下固定必要引用。 -->
+    <insert id="add">
+        INSERT INTO kn_document_dependency(revision_id,required_document_id)
+        VALUES(#{revision},#{document})
+    </insert>
+
+    <!-- 回读实际文档入口，排序用于一致核对。 -->
+    <select id="requiredDocuments" resultType="java.lang.Long" parameterType="_long">
+        SELECT required_document_id FROM kn_document_dependency
+        WHERE revision_id=#{revision} ORDER BY required_document_id
+    </select>
+
+    <!-- 发布时固定该正式版本采用的已核实依赖。 -->
+    <insert id="pin">
+        INSERT INTO kn_binding_dependency(binding_id,required_binding_id)
+        VALUES(#{binding},#{required})
+    </insert>
+
+    <!-- 真实取用只接受同一版本已核对的依赖组合。 -->
+    <select id="requiredBindings" resultType="java.lang.Long" parameterType="_long">
+        SELECT required_binding_id FROM kn_binding_dependency
+        WHERE binding_id=#{binding} ORDER BY required_binding_id
+    </select>
+</mapper>

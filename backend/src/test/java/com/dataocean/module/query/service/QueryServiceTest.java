@@ -53,7 +53,7 @@ import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
-import com.dataocean.module.query.mapper.QueryConversationMapper.Conversation;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
@@ -118,7 +118,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 模拟未必容易从实库复现的失败时序，按真实业务入口核验阶段、权限及请求归属。
  */
 class QueryServiceTest {
-    /** 固定为业务测试身份，并使测试后续可模拟重试及连接改绑。 */
+    /**
+     * 固定为业务测试身份，并使测试后续可模拟重试及连接改绑。
+     */
     private static final long USER = 7L;
 
     private static final long SOURCE = 72L;
@@ -132,7 +134,9 @@ class QueryServiceTest {
     private final Plan plan = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), List.of());
     private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
 
-    /** 保留真实控制逻辑，替换平台数据库及外部系统输入。 */
+    /**
+     * 保留真实控制逻辑，替换平台数据库及外部系统输入。
+     */
     private final QueryRequestMapper requests = mock(QueryRequestMapper.class);
 
     private final QueryConversationMapper conversations = mock(QueryConversationMapper.class);
@@ -149,10 +153,14 @@ class QueryServiceTest {
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
     private final Fingerprints fingerprints = mock(Fingerprints.class);
     private final AccessScopeVO grant = new AccessScopeVO(null, List.of(), List.of());
-    /** 提问和结果读取使用正式接口服务。 */
+    /**
+     * 提问和结果读取使用正式接口服务。
+     */
     private QueryService service;
 
-    /** 队列执行和过期处理使用独立工作者。 */
+    /**
+     * 队列执行和过期处理使用独立工作者。
+     */
     private QueryWorker worker;
 
     private Request row;
@@ -252,8 +260,8 @@ class QueryServiceTest {
     @Test
     void restoresOnlyAuthorizedHistoryAndConversationTurns() {
         var conversationId = row.conversationId();
-        var own = new Conversation(conversationId, USER, SOURCE, "物流对话", id, time, time);
-        var other = new Conversation(conversationId, USER + 1, SOURCE, "他人对话", id, time, time);
+        var own = new QueryConversationPO(conversationId, USER, SOURCE, "物流对话", id, time, time);
+        var other = new QueryConversationPO(conversationId, USER + 1, SOURCE, "他人对话", id, time, time);
         var history = List.of(new History(id, "物流状态", "RESULT_DELIVERED", time));
         var enabled = new AccessScopeVO(new AccessSourceOptionVO("72", "物流"), List.of(), List.of());
         var inactive = new AccessScopeVO(new AccessSourceOptionVO("73", "归档"), List.of(), List.of());
@@ -263,7 +271,7 @@ class QueryServiceTest {
                 .thenReturn(new Source(73L, "归档", "DISABLED", 4L, 3L, 1, false, null, null, null, null));
         when(requests.history(USER, SOURCE)).thenReturn(history);
         when(conversations.history(USER, SOURCE)).thenReturn(List.of(own));
-        when(conversations.get(conversationId)).thenReturn(own, other, own);
+        when(conversations.selectById(conversationId)).thenReturn(own, other, own);
         when(conversations.turns(conversationId)).thenReturn(history);
 
         assertThat(service.sources()).extracting(item -> item.getId()).containsExactly("72");
@@ -555,7 +563,7 @@ class QueryServiceTest {
     @Test
     void commandsHonorRequestIdentityAndSource() {
         var first = service.ask(new AskQueryDTO("72", "  物流状态  ", null, null, null), command);
-        verify(conversations).insert(first.getId(), USER, SOURCE, "物流状态", first.getId());
+        verify(conversations).create(first.getId(), USER, SOURCE, "物流状态", first.getId());
         when(requests.byCommand(USER, command)).thenReturn(row);
         when(row.commandFingerprint()).thenReturn(new byte[] {1});
         assertThat(service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command)
@@ -592,7 +600,7 @@ class QueryServiceTest {
                     assertThat(error.getMessage()).contains("SQL 生成");
                 });
         verify(requests, never()).insert(any());
-        verify(conversations, never()).insert(anyString(), anyLong(), anyLong(), anyString(), anyString());
+        verify(conversations, never()).create(anyString(), anyLong(), anyLong(), anyString(), anyString());
 
         when(requests.byCommand(USER, command)).thenReturn(row);
         when(row.commandFingerprint()).thenReturn(new byte[] {1});
@@ -605,7 +613,7 @@ class QueryServiceTest {
     @Test
     void continuationRejectsWrongSourceAndKeepsOwnParent() {
         String conversation = row.conversationId();
-        var entry = new QueryConversationMapper.Conversation(conversation, USER, SOURCE, "原对话", id, time, time);
+        var entry = new QueryConversationPO(conversation, USER, SOURCE, "原对话", id, time, time);
         when(conversations.lock(conversation)).thenReturn(entry);
         var accepted = service.ask(new AskQueryDTO("72", "改看妥投状态", null, conversation, true), command);
         verify(conversations).use(conversation, accepted.getId());
@@ -1097,7 +1105,9 @@ class QueryServiceTest {
         verify(models).retrieve(any(), eq("物流状态"), anyList(), anyInt());
     }
 
-    /** 独立的上周追问只询问缺少的对象和指标，保留已经明确的日期。 */
+    /**
+     * 独立的上周追问只询问缺少的对象和指标，保留已经明确的日期。
+     */
     @Test
     void asksOnlyForMissingScopeOnStandalonePreviousWeek() throws SQLException {
         ready();
@@ -1112,7 +1122,9 @@ class QueryServiceTest {
         verify(requests, never()).permit(any());
     }
 
-    /** 可选摘要成功和不可用都在理解之前固定，不因后续恢复更换上下文。 */
+    /**
+     * 可选摘要成功和不可用都在理解之前固定，不因后续恢复更换上下文。
+     */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void freezesSelectedHistoryAndReusesItAfterClaim(boolean succeeded) throws SQLException {
@@ -1159,7 +1171,9 @@ class QueryServiceTest {
         verify(models).summarize(any(), eq(35L), anyInt(), anyString(), any());
     }
 
-    /** 摘要在途撤权禁止回填或继续发出任何后续模型输入。 */
+    /**
+     * 摘要在途撤权禁止回填或继续发出任何后续模型输入。
+     */
     @Test
     void stopsWhenHistoryPermissionIsRevokedBeforeDelivery() throws SQLException {
         ready();
@@ -1180,7 +1194,9 @@ class QueryServiceTest {
         verify(requests).stop(eq(id), eq(2), eq("PERMISSION_DENIED"), eq("NOT_SUBMITTED"), any(), any(), isNull());
     }
 
-    /** 重排只读取已获权正文，原阶段的排序或回退在规划前固定。 */
+    /**
+     * 重排只读取已获权正文，原阶段的排序或回退在规划前固定。
+     */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void freezesRerankOrFallbackBeforePlanningAndReusesItsOrder(boolean applied) throws SQLException {
@@ -1230,7 +1246,9 @@ class QueryServiceTest {
         verify(models).rerank(any(), eq(51L), anyInt(), anyString(), anyList());
     }
 
-    /** 旧版片段校验失败不能送到重排，模型等待期间撤权也不能继续规划。 */
+    /**
+     * 旧版片段校验失败不能送到重排，模型等待期间撤权也不能继续规划。
+     */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void rejectsUnusableRerankEvidenceBeforeAndAfterItsCall(boolean beforeCall) throws SQLException {
@@ -1258,7 +1276,9 @@ class QueryServiceTest {
         verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
     }
 
-    /** 补充后固定新一批召回顺序，不借用补充前的排序。 */
+    /**
+     * 补充后固定新一批召回顺序，不借用补充前的排序。
+     */
     @Test
     void usesSeparateRerankDecisionAfterClarification() throws SQLException {
         ready();
@@ -2660,7 +2680,9 @@ class QueryServiceTest {
         verify(requests, never()).permit(any());
     }
 
-    /** 使用同源两段已批准正文替换默认单条召回。 */
+    /**
+     * 使用同源两段已批准正文替换默认单条召回。
+     */
     private List<Hit> rerankCandidates() {
         var first = new Hit("6", 0, "digest");
         var second = new Hit("6", 1, "another-digest");
@@ -2930,7 +2952,9 @@ class QueryServiceTest {
         verify(requests, never()).permit(any());
     }
 
-    /** 没有生效知识保存可归组的确切事实，模型不会被用来猜测根因。 */
+    /**
+     * 没有生效知识保存可归组的确切事实，模型不会被用来猜测根因。
+     */
     @Test
     void absentPublishedKnowledgeCreatesSourceLevelDiagnostic() throws SQLException {
         ready();
@@ -2975,7 +2999,9 @@ class QueryServiceTest {
         verify(requests, never()).stop(anyString(), anyInt(), anyString(), anyString(), any(), any(), any());
     }
 
-    /** 校验自动事项的允许范围，其他终态保持空诊断。 */
+    /**
+     * 校验自动事项的允许范围，其他终态保持空诊断。
+     */
     private String diagnostic(String state) {
         return switch (state) {
             case "KNOWLEDGE_INSUFFICIENT" -> "INSUFFICIENT_KNOWLEDGE";

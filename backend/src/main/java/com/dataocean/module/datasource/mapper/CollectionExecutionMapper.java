@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.datasource.entity.po.CollectionExecutionPO;
 
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 
 /**
@@ -15,12 +14,6 @@ public interface CollectionExecutionMapper extends BaseMapper<CollectionExecutio
     /**
      * 在源端开始读取前保存连接证据和数据库登记时间。
      */
-    @Insert(
-            """
-            INSERT INTO ds_collection_execution (id,task_id,run_version,source_instance_key,adapter_version,
-                locator_envelope,state,registered_at)
-            VALUES (#{id},#{task},#{runVersion},#{sourceKey},'1',#{envelope},'REGISTERED',UTC_TIMESTAMP(3))
-            """)
     int register(
             @Param("id") String id,
             @Param("task") String task,

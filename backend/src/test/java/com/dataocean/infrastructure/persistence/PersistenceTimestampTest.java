@@ -7,7 +7,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.dataocean.module.datasource.entity.po.CollectionSnapshotPO;
 import com.dataocean.module.datasource.entity.po.DatasourcePO;
@@ -39,7 +38,7 @@ class PersistenceTimestampTest {
      */
     @Test
     void datasourceInsertUsesDatabaseTimeAndReturnsGeneratedId() throws SQLException {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(DatasourceRecordMapper.class);
         var insert = configuration.getMappedStatement(DatasourceRecordMapper.class.getName() + ".create");
 
@@ -63,7 +62,7 @@ class PersistenceTimestampTest {
      */
     @Test
     void roleInsertBindsBuiltinFlagAndReturnsGeneratedId() throws SQLException {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(RoleMapper.class);
         var insert = configuration.getMappedStatement(RoleMapper.class.getName() + ".insertCreated");
         var role = new RolePO();
@@ -86,7 +85,7 @@ class PersistenceTimestampTest {
      */
     @Test
     void snapshotInsertBindsRequiredFieldsWithoutAStoredId() {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(CollectionSnapshotMapper.class);
         var insert = configuration.getMappedStatement(CollectionSnapshotMapper.class.getName() + ".insert");
         var row = new CollectionSnapshotPO();
@@ -135,7 +134,7 @@ class PersistenceTimestampTest {
      */
     @Test
     void entityUpdateLeavesPersistedTimestampsToExplicitSql() {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(DatasourceRecordMapper.class);
         String statementPrefix = DatasourceRecordMapper.class.getName() + ".";

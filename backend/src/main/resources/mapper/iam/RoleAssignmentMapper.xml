@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.iam.mapper.RoleAssignmentMapper">
+    <!-- 批量统计本页角色的当前分配，停用人员仍计入。 -->
+    <select
+        id="memberCounts"
+        resultType="com.dataocean.module.iam.mapper.RoleAssignmentMapper$MemberCount"
+        parameterType="java.util.Collection">
+        SELECT role_id AS roleId, COUNT(*) AS memberCount
+        FROM iam_user_role
+        WHERE ended_at IS NULL AND role_id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        GROUP BY role_id
+    </select>
+
+    <!-- 建立角色分配并绑定当时的角色修订。 -->
+    <insert id="assign">
+        INSERT INTO iam_user_role(user_id,role_id,assigned_role_version,assigned_by,assigned_at) VALUES(#{user},#{role},#{version},#{actor},UTC_TIMESTAMP(3))
+    </insert>
+</mapper>

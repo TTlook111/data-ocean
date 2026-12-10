@@ -11,9 +11,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.Fingerprints;
@@ -39,7 +39,7 @@ import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
-import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Workflow;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
@@ -77,10 +77,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
-/** 覆盖事项办理权与业务证据隔离这一独立授权边界。 */
+/**
+ * 覆盖事项办理权与业务证据隔离这一独立授权边界。
+ */
 class FeedbackIssueServicesTest {
 
-    /** 使用正在负责事项的合成身份。 */
+    /**
+     * 使用正在负责事项的合成身份。
+     */
     private static final long ACTOR = 7L;
 
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
@@ -190,7 +194,9 @@ class FeedbackIssueServicesTest {
             mock(com.dataocean.module.knowledge.service.KnowledgeDocuments.class),
             mock(com.dataocean.module.knowledge.service.KnowledgePublicationBatchService.class));
 
-    /** 模拟真实登录主体，避免跨测试残留线程身份。 */
+    /**
+     * 模拟真实登录主体，避免跨测试残留线程身份。
+     */
     @BeforeEach
     void login() {
         SecurityContextHolder.getContext()
@@ -198,13 +204,17 @@ class FeedbackIssueServicesTest {
                         new IamPrincipal(ACTOR, 1L, "triage", "处理员"), null, List.of()));
     }
 
-    /** 归还测试线程的身份上下文。 */
+    /**
+     * 归还测试线程的身份上下文。
+     */
     @AfterEach
     void logout() {
         SecurityContextHolder.clearContext();
     }
 
-    /** 非证据角色可办理事项，服务不会回查或回送正文。 */
+    /**
+     * 非证据角色可办理事项，服务不会回查或回送正文。
+     */
     @Test
     void taskOwnershipDoesNotDiscloseEvidence() {
         var row = issue(ACTOR);
@@ -225,7 +235,9 @@ class FeedbackIssueServicesTest {
         verifyNoInteractions(access, queries);
     }
 
-    /** 其他负责人持有同一个角色也不能写入当前核查。 */
+    /**
+     * 其他负责人持有同一个角色也不能写入当前核查。
+     */
     @Test
     void reviewRejectsAnotherAssignee() {
         when(feedback.lockIssue(3L)).thenReturn(issue(8L));
@@ -236,7 +248,9 @@ class FeedbackIssueServicesTest {
         verifyNoInteractions(audit);
     }
 
-    /** 复验失败真实退回处理中，不能接收到已解决回告。 */
+    /**
+     * 复验失败真实退回处理中，不能接收到已解决回告。
+     */
     @Test
     void failedVerificationReturnsToProcessing() {
         var row = pending(null);
@@ -261,7 +275,9 @@ class FeedbackIssueServicesTest {
         verifyNoInteractions(notices);
     }
 
-    /** 曾经通过的复验在测试身份失去源授权后不能继续结案。 */
+    /**
+     * 曾经通过的复验在测试身份失去源授权后不能继续结案。
+     */
     @Test
     void successfulVerificationWithRevokedAccessCannotClose() {
         var row = pending(4);
@@ -599,7 +615,7 @@ class FeedbackIssueServicesTest {
      */
     @Test
     void verificationCandidatesAreNotTruncatedByThePageLimit() {
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(FeedbackMapper.class);
         var statement = configuration.getMappedStatement(FeedbackMapper.class.getName() + ".verificationCandidates");
         var params = Map.of("canClose", false, "verifySources", List.of(1L), "source", 1L);
@@ -624,8 +640,8 @@ class FeedbackIssueServicesTest {
     @Test
     void pendingHandoffGoesToOwnedProgressInsteadOfMainTodo() {
         var row = issue(ACTOR);
-        var flow = new Workflow(3, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null);
-        when(workflows.byIssues(List.of(3L))).thenReturn(List.of(flow));
+        var flow = new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null);
+        when(workflows.selectByIds(List.of(3L))).thenReturn(List.of(flow));
         when(workflows.pendingHandoffs(List.of(3L))).thenReturn(List.of(3L));
         when(feedback.list(
                         any(),
@@ -652,7 +668,7 @@ class FeedbackIssueServicesTest {
         });
 
         // 主线待办在取数阶段按当期移交记录排除，关联任务仍由各自查询产生。
-        var configuration = new MybatisConfiguration();
+        var configuration = new MapperTestConfiguration();
         configuration.addMapper(FeedbackKnowledgeWorkflowMapper.class);
         var statement = configuration.getMappedStatement(FeedbackKnowledgeWorkflowMapper.class.getName() + ".todos");
         assertThat(statement
@@ -672,8 +688,8 @@ class FeedbackIssueServicesTest {
         var row = issue(ACTOR, "KNOWLEDGE");
         var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
         when(feedback.issue(3L)).thenReturn(row);
-        when(workflows.find(3L))
-                .thenReturn(new Workflow(3, 2, "EXISTING", "EXISTING", null, null, null, null, null, null, null));
+        when(workflows.selectById(3L))
+                .thenReturn(new FeedbackWorkflowPO(3L, 2, "EXISTING", "EXISTING", null, null, null, null, null, null, null));
         when(workflows.handler(3L, "EXISTING")).thenReturn(null);
         when(permissions.has("feedback.process")).thenReturn(true);
         when(permissions.has("releases.view")).thenReturn(true);
@@ -720,8 +736,8 @@ class FeedbackIssueServicesTest {
         when(queries.feedbackRuleSignature(scope)).thenReturn("当前规则");
         when(fingerprints.command(eq("feedback.verify.context"), eq("1"), any()))
                 .thenReturn(new byte[32]);
-        when(workflows.find(3L))
-                .thenReturn(new Workflow(3, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null));
+        when(workflows.selectById(3L))
+                .thenReturn(new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null));
         when(tasks.list(3L, false)).thenReturn(List.of(task));
         when(resolutions.result(3L, 3))
                 .thenReturn(new FeedbackResolutionMapper.ResultRecord(
@@ -871,8 +887,8 @@ class FeedbackIssueServicesTest {
         var row = pending(4, true);
         String id = UUID.randomUUID().toString();
         when(feedback.lockIssue(3L)).thenReturn(row);
-        when(workflows.find(3L))
-                .thenReturn(new Workflow(3, 2, "TECHNICAL", "CLOSE", null, null, null, null, null, null, null));
+        when(workflows.selectById(3L))
+                .thenReturn(new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "CLOSE", null, null, null, null, null, null, null));
         when(lifecycle.supplement(id))
                 .thenReturn(
                         new Supplement(id, 3, row.requestId(), "原请求", null, row.updatedAt(), null, null, null, null));
@@ -895,8 +911,8 @@ class FeedbackIssueServicesTest {
     void guidedVerificationKeepsRelatedRepairWithFeedbackOwner() {
         var row = pending(null);
         var task = new Task(3L, 2, "TECHNICAL", 8L, null, null, "SUBMITTED", true, 3, null, row.updatedAt(), false);
-        when(workflows.find(3L))
-                .thenReturn(new Workflow(3, 2, "GOVERNANCE", "VERIFY", 1L, "TABLE", 1L, 2L, null, null, null));
+        when(workflows.selectById(3L))
+                .thenReturn(new FeedbackWorkflowPO(3L, 2, "GOVERNANCE", "VERIFY", 1L, "TABLE", 1L, 2L, null, null, null));
         when(workflows.handler(3L, "VERIFY")).thenReturn(8L);
 
         assertThat(verification.canVerifyStep(row, task, ACTOR)).isTrue();
@@ -1014,7 +1030,9 @@ class FeedbackIssueServicesTest {
         verifyNoInteractions(resolutions, notices);
     }
 
-    /** 为实际复验条件建立具有当前处理能力的测试账号。 */
+    /**
+     * 为实际复验条件建立具有当前处理能力的测试账号。
+     */
     private void eligibleActor() {
         var user = new Account();
         user.setLifecycle("ENABLED");
@@ -1025,7 +1043,9 @@ class FeedbackIssueServicesTest {
         when(guard.currentVersion()).thenReturn(0L);
     }
 
-    /** 固定有原处理结果的待验证版本。 */
+    /**
+     * 固定有原处理结果的待验证版本。
+     */
     private Issue pending(Integer verification) {
         return pending(verification, false);
     }
@@ -1057,7 +1077,9 @@ class FeedbackIssueServicesTest {
                 waiting);
     }
 
-    /** 固定当前可办理、带确切版本的事项记录。 */
+    /**
+     * 固定当前可办理、带确切版本的事项记录。
+     */
     private Issue issue(long assignee) {
         return issue(assignee, "TECHNICAL");
     }

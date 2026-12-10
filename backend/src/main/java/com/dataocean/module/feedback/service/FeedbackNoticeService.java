@@ -37,24 +37,31 @@ import java.util.UUID;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
 
-/** 回告只发送给原提问人，站内送达复用已持久化的 Outbox。 */
+/**
+ * 回告只发送给原提问人，站内送达复用已持久化的 Outbox。
+ */
 @Service
 @RequiredArgsConstructor
 public class FeedbackNoticeService implements OutboxLocalConsumer {
 
-    /** 事件和本地消费回执分别标识。 */
+    /**
+     * 事件和本地消费回执分别标识。
+     */
     private static final String EVENT = "feedback.completion.recorded";
 
     private static final String CONSUMER = "FEEDBACK_NOTICE";
     private static final String LIMITED = "该反馈已完成处理，详细结果受当前权限限制。";
     private static final String UNAVAILABLE = "接收账号当前不可用，本次仅记录回告状态。";
 
-    /** 收件箱、操作与原复验均使用平台的权威状态。 */
+    /**
+     * 收件箱、操作与原复验均使用平台的权威状态。
+     */
     private final FeedbackNoticeMapper notices;
 
     private final IdentityDirectory users;
@@ -195,13 +202,17 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 null));
     }
 
-    /** 处理同一结案事实的既有派发和重试。 */
+    /**
+     * 处理同一结案事实的既有派发和重试。
+     */
     @Override
     public String eventType() {
         return EVENT;
     }
 
-    /** 站内副作用和消费回执一致，丢失 Redis 回执时不会重复展示。 */
+    /**
+     * 站内副作用和消费回执一致，丢失 Redis 回执时不会重复展示。
+     */
     @Override
     public boolean consume(OutboxPO event) {
         return Boolean.TRUE.equals(transactions.execute(status -> {
@@ -235,14 +246,18 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         }));
     }
 
-    /** 本人站内回告，权限变化会裁剪链接和模板。 */
-    @Transactional
+    /**
+     * 在同一读快照内统计本人回告并按当前权限裁剪。
+     */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<FeedbackNoticeVO> inbox(PageQuery page) {
         guard.lockShared();
         return PageVO.from(notices.list(page.toFixedOrderMpPage(), UserContext.getUser()), this::view);
     }
 
-    /** 受理后首次查看才记录已读，重复点击返回同一事实。 */
+    /**
+     * 受理后首次查看才记录已读，重复点击返回同一事实。
+     */
     @Transactional
     public FeedbackNoticeVO read(String id) {
         guard.lockShared();
@@ -255,13 +270,17 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         return view(notice);
     }
 
-    /** 只在已有本人授权的回答中增加已交付的回告卡。 */
+    /**
+     * 只在已有本人授权的回答中增加已交付的回告卡。
+     */
     FeedbackNoticeVO answer(long recipient, String id) {
         var notice = notices.forAnswer(recipient, id);
         return notice == null ? null : view(notice);
     }
 
-    /** 后台有权关闭的角色查看当前回告实际投递和阅读状态。 */
+    /**
+     * 后台有权关闭的角色查看当前回告实际投递和阅读状态。
+     */
     public Notice status(long issue) {
         return notices.latest(issue);
     }
@@ -273,7 +292,9 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         return notices.rounds(issue);
     }
 
-    /** 停用和待改密账号不发送通知。 */
+    /**
+     * 停用和待改密账号不发送通知。
+     */
     private boolean active(Account user) {
         return user != null && "ENABLED".equals(user.getLifecycle()) && !user.isMustChangePassword();
     }
@@ -321,7 +342,9 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 allowed ? eligibility.requestIds() : List.of());
     }
 
-    /** 产品内模板只来自固定枚举，内部结论和自由文本不参与。 */
+    /**
+     * 产品内模板只来自固定枚举，内部结论和自由文本不参与。
+     */
     private String message(String template, boolean canAsk) {
         return switch (template) {
             case "RESOLVED" -> "这次问数的问题已处理并通过复验。" + (canAsk ? "可以重新查询原问题。" : "");
@@ -333,7 +356,9 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
         };
     }
 
-    /** 数据库时间按平台 UTC 解释。 */
+    /**
+     * 数据库时间按平台 UTC 解释。
+     */
     private Instant instant(LocalDateTime value) {
         return value == null ? null : value.toInstant(ZoneOffset.UTC);
     }

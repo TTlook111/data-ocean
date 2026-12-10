@@ -16,6 +16,7 @@ import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.po.GovernanceNoteChangePO;
 import com.dataocean.module.governance.mapper.GovernanceControlMapper;
 import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
+import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.mapper.GovernanceNoteChangeMapper;
 import com.dataocean.module.governance.mapper.GovernanceReadMapper;
 import com.dataocean.module.governance.mapper.GovernanceRevisionMapper;
@@ -76,6 +77,11 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
      * 当前和历史来源引用的投影查询。
      */
     private final GovernanceReadMapper reads;
+
+    /**
+     * 读取影响对应的稳定治理身份。
+     */
+    private final GovernanceItemMapper items;
 
     /**
      * 按固定修订取得实际引用条目。
@@ -552,7 +558,7 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
             }
             return;
         }
-        var item = reads.item(itemId);
+        var item = items.selectById(itemId);
         if (item == null || item.getSourceId() != source) {
             // 拒绝任何跨源的来源写入。
             throw BizIllegalException.missing();

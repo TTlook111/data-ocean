@@ -7,9 +7,7 @@ import com.dataocean.module.iam.entity.po.RoleAssignmentPO;
 import java.util.Collection;
 import java.util.List;
 
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
 
 /**
  * 读取当前角色分配及其成员范围。
@@ -50,16 +48,6 @@ public interface RoleAssignmentMapper extends BaseMapper<RoleAssignmentPO> {
     /**
      * 批量统计本页角色的当前分配，停用人员仍计入。
      */
-    @Select(
-            """
-            <script>
-              SELECT role_id AS roleId, COUNT(*) AS memberCount
-              FROM iam_user_role
-              WHERE ended_at IS NULL AND role_id IN
-                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-              GROUP BY role_id
-            </script>
-            """)
     List<MemberCount> memberCounts(@Param("ids") Collection<Long> ids);
 
     /**
@@ -73,8 +61,6 @@ public interface RoleAssignmentMapper extends BaseMapper<RoleAssignmentPO> {
     /**
      * 建立角色分配并绑定当时的角色修订。
      */
-    @Insert(
-            "INSERT INTO iam_user_role(user_id,role_id,assigned_role_version,assigned_by,assigned_at) VALUES(#{user},#{role},#{version},#{actor},UTC_TIMESTAMP(3))")
     int assign(
             @Param("user") long user,
             @Param("role") long role,

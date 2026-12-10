@@ -225,7 +225,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
     private void recordSupplementCompletion(Issue main, Issue member, String action, String note) {
         if (TO_VERIFY.equals(main.status())
                 && !lifecycle.groupWaiting(main.id())
-                && workflows.find(main.id()) == null) {
+                && workflows.selectById(main.id()) == null) {
             // 原有事项回到处理；主线保留已提交的结果，在原复验环节重新核对。
             lifecycle.resumeHandling(main.id());
         }
@@ -503,7 +503,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
                     }
                     tasks.reopen(row.id());
                     workflows.clearAssignments(row.id());
-                    workflows.clear(row.id());
+                    workflows.deleteById(row.id());
                     lifecycle.activity(row.id(), row.version() + 1, actor, "REOPENED", normalized.getReason(), null);
                     return List.of(
                             new ChangeVO("status", "状态", row.status(), IN_PROGRESS),
@@ -545,7 +545,7 @@ public class FeedbackIssueLifecycleServiceImpl implements FeedbackIssueLifecycle
      */
     private boolean canAskSupplement(Issue row, long actor) {
         return canHandleSupplement(row, actor)
-                && (IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) == null
+                && (IN_PROGRESS.equals(row.status()) && workflows.selectById(row.id()) == null
                         || feedback.hasCurrentReview(row.id(), actor));
     }
 

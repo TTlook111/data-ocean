@@ -2,10 +2,7 @@ package com.dataocean.module.datasource.mapper;
 
 import java.util.List;
 
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
 
 import lombok.Data;
 
@@ -15,62 +12,23 @@ import lombok.Data;
 public interface DatasourceConfigurationMapper {
 
     /**
-     * 单条和批量回读共用的连接修订投影。
-     */
-    String REVISION_SELECTION =
-            """
-            SELECT r.id,r.revision,s.name AS source_label,r.database_type,r.host,r.port,r.database_name,
-                r.account,r.credential_revision_id,r.purpose,CAST(r.technical_contact_id AS CHAR) AS technical_contact_id,
-                CAST(r.business_contact_id AS CHAR) AS business_contact_id,r.max_connections,r.collection_concurrency,
-                r.retry_limit,r.task_timeout_seconds,r.query_timeout_seconds,r.row_limit,r.sync_hours,
-                r.window_start_minute,r.window_end_minute,r.scope_key
-            FROM ds_connection_revision r JOIN ds_source s ON s.id=r.source_id
-            """;
-
-    /**
      * 读取指定来源下的修订及当前源名称。
      */
-    @Select(REVISION_SELECTION + "WHERE r.source_id=#{source} AND r.id=#{revision}")
     RevisionData revision(@Param("source") long source, @Param("revision") long revision);
 
     /**
      * 按同一来源和本页所引用的非空配置编号批量读取修订。
      */
-    @Select(
-            "<script>"
-                    + REVISION_SELECTION
-                    + """
-                      WHERE r.source_id=#{source} AND r.id IN
-                        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-                      </script>
-                      """)
     List<RevisionData> revisions(@Param("source") long source, @Param("ids") List<Long> ids);
 
     /**
      * 按原顺序读取所属来源的配置 Schema。
      */
-    @Select(
-            """
-            SELECT x.schema_name FROM ds_connection_schema x
-            JOIN ds_connection_revision r ON r.id=x.connection_revision_id
-            WHERE r.source_id=#{source} AND r.id=#{revision} ORDER BY x.ordinal
-            """)
     List<String> schemas(@Param("source") long source, @Param("revision") long revision);
 
     /**
      * 批量读取本次修订的 Schema，按配置内原有顺序排列。
      */
-    @Select(
-            """
-            <script>
-              SELECT x.connection_revision_id AS revisionId, x.schema_name AS schemaName
-              FROM ds_connection_schema x
-              JOIN ds_connection_revision r ON r.id=x.connection_revision_id
-              WHERE r.source_id=#{source} AND r.id IN
-                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-              ORDER BY r.id, x.ordinal
-            </script>
-            """)
     List<RevisionSchema> revisionSchemas(@Param("source") long source, @Param("ids") List<Long> ids);
 
     /**
@@ -84,28 +42,11 @@ public interface DatasourceConfigurationMapper {
     /**
      * 写入固定配置并用数据库时钟生成创建时间，回填修订编号。
      */
-    @Insert(
-            """
-            INSERT INTO ds_connection_revision (source_id,revision,database_type,host,port,database_name,account,
-                credential_revision_id,purpose,technical_contact_id,business_contact_id,max_connections,collection_concurrency,
-                retry_limit,task_timeout_seconds,query_timeout_seconds,row_limit,sync_hours,window_start_minute,
-                window_end_minute,scope_key,created_by,created_at)
-            VALUES (#{sourceId},#{revision},#{databaseType},#{host},#{port},#{databaseName},#{account},
-                #{credentialRevisionId},#{purpose},#{technicalContactId},#{businessContactId},#{maxConnections},
-                #{collectionConcurrency},#{retryLimit},#{taskTimeoutSeconds},#{queryTimeoutSeconds},#{rowLimit},#{syncHours},
-                #{windowStartMinute},#{windowEndMinute},#{scopeKey},#{createdBy},UTC_TIMESTAMP(3))
-            """)
-    @Options(useGeneratedKeys = true, keyProperty = "id")
     int create(RevisionData row);
 
     /**
      * 在同一配置修订下保存原 Schema 名、字节身份和显示顺序。
      */
-    @Insert(
-            """
-            INSERT INTO ds_connection_schema (connection_revision_id,schema_name,schema_key,ordinal)
-            VALUES (#{revision},#{name},#{key},#{ordinal})
-            """)
     int addSchema(
             @Param("revision") long revision,
             @Param("name") String name,

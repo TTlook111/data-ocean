@@ -19,13 +19,16 @@ import com.dataocean.module.access.entity.query.AccessListQuery;
 import com.dataocean.module.access.entity.vo.AccessGrantVO;
 import com.dataocean.module.access.entity.vo.AccessOriginVO;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
+import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.DepartmentGrantVO;
 import com.dataocean.module.access.entity.vo.GrantDirectoryVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.mapper.AccessGrantMapper;
 import com.dataocean.module.access.mapper.AccessReadMapper;
+import com.dataocean.module.access.mapper.AccessReadMapper.GrantDetails;
 import com.dataocean.module.access.mapper.AccessRequestItemMapper;
 import com.dataocean.module.access.mapper.AccessRequestMapper;
+import com.dataocean.module.access.mapper.DepartmentSourceMapper;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.DatasourceDirectory;
 import com.dataocean.module.iam.entity.dto.VersionActionDTO;
@@ -33,6 +36,7 @@ import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
+import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -40,8 +44,10 @@ import com.dataocean.module.iam.service.ReviewService;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -72,6 +78,11 @@ public class AccessScopeServiceImpl implements AccessScopeService {
      * 个人来源关联审批子项。
      */
     private final AccessRequestItemMapper items;
+
+    /**
+     * 统计部门初始来源的有效配置区间。
+     */
+    private final DepartmentSourceMapper departmentSources;
 
     /**
      * 按实际实时条件查询可用来源。
@@ -169,17 +180,17 @@ public class AccessScopeServiceImpl implements AccessScopeService {
      */
     @Override
     public PageVO<AccessGrantVO> grants(AccessListQuery query) {
-        return PageVO.from(
-                reads.grants(
-                        query.toFixedOrderMpPage(OrderItem.desc("g.id")),
-                        Ids.nullable(query.getSourceId()),
-                        Ids.nullable(query.getRequestId()),
-                        pattern(query.getApplicant()),
-                        pattern(query.getHandler()),
-                        query.getState(),
-                        start(query.getDateFrom(), query.getTimeZone()),
-                        stop(query.getDateTo(), query.getTimeZone())),
-                this::grant);
+        var page = reads.grants(
+                query.toFixedOrderMpPage(OrderItem.desc("g.id")),
+                Ids.nullable(query.getSourceId()),
+                Ids.nullable(query.getRequestId()),
+                pattern(query.getApplicant()),
+                pattern(query.getHandler()),
+                query.getState(),
+                start(query.getDateFrom(), query.getTimeZone()),
+                stop(query.getDateTo(), query.getTimeZone()));
+        var details = grantDetails(page.getRecords().stream().map(AccessGrantPO::getId).toList());
+        return PageVO.from(page, row -> grant(details.get(row.getId())));
     }
 
     /**
@@ -187,10 +198,10 @@ public class AccessScopeServiceImpl implements AccessScopeService {
      */
     @Override
     public PageVO<AccessGrantVO> userGrants(long user, AccessListQuery query) {
-        return PageVO.from(
-                reads.userGrants(
-                        query.toFixedOrderMpPage(OrderItem.desc("g.id")), user, Ids.nullable(query.getSourceId())),
-                this::grant);
+        var page = reads.userGrants(
+                query.toFixedOrderMpPage(OrderItem.desc("g.id")), user, Ids.nullable(query.getSourceId()));
+        var details = grantDetails(page.getRecords().stream().map(AccessGrantPO::getId).toList());
+        return PageVO.from(page, row -> grant(details.get(row.getId())));
     }
 
     /**
@@ -213,11 +224,15 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                 query.getState(),
                 start(query.getDateFrom(), query.getTimeZone()),
                 stop(query.getDateTo(), query.getTimeZone()));
+        var details = grantDetails(page.getRecords().stream()
+                .filter(entry -> "REQUEST".equals(entry.kind()))
+                .map(AccessReadMapper.GrantDirectoryRow::recordId)
+                .toList());
         return PageVO.from(page, entry -> {
-            // 申请来源复用独立授权的正式历史结构。
+            // 按原分页顺序组装两类来源，只载入本页个人授权的详情。
             if ("REQUEST".equals(entry.kind())) {
                 return new GrantDirectoryVO(
-                        "request:" + entry.recordId(), grant(grants.selectById(entry.recordId())), null);
+                        "request:" + entry.recordId(), grant(details.get(entry.recordId())), null);
             }
             var department = departmentGrant(new AccessReadMapper.DepartmentGrantRow(
                     entry.recordId(),
@@ -229,7 +244,12 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                     entry.startedAt(),
                     entry.endedAt(),
                     entry.state(),
-                    entry.ruleSnapshot()));
+                    entry.ruleSnapshot(),
+                    entry.username(),
+                    entry.displayName(),
+                    entry.userLifecycle(),
+                    entry.userVersion(),
+                    entry.sourceName()));
             return new GrantDirectoryVO("department:" + department.getId(), null, department);
         });
     }
@@ -263,8 +283,8 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                 row.configurationId() + ":" + row.membershipId(),
                 Long.toString(row.departmentId()),
                 row.departmentName(),
-                facts.person(row.userId()),
-                facts.source(row.sourceId()),
+                person(row.userId(), row.username(), row.displayName(), row.userLifecycle(), row.userVersion()),
+                new AccessSourceOptionVO(Ids.text(row.sourceId()), row.sourceName()),
                 row.state(),
                 Times.instant(row.startedAt()),
                 Times.instant(row.endedAt()),
@@ -330,9 +350,9 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                     end(before, UserContext.getUser(), input.getReason().trim());
                     request.setVersion(request.getVersion() + 1);
                     requests.updateById(request);
-                    var snapshot = before.stream()
-                            .map(grant -> grant(grants.selectById(grant.getId())))
-                            .toList();
+                    var ids = before.stream().map(AccessGrantPO::getId).toList();
+                    var details = grantDetails(ids);
+                    var snapshot = ids.stream().map(key -> grant(details.get(key))).toList();
                     reads.revision(
                             request.getId(),
                             request.getVersion(),
@@ -394,7 +414,7 @@ public class AccessScopeServiceImpl implements AccessScopeService {
      */
     @Override
     public boolean hasDepartmentConfiguration(long department) {
-        return reads.configured(department);
+        return departmentSources.hasActiveForDepartment(department);
     }
 
     /**
@@ -404,7 +424,7 @@ public class AccessScopeServiceImpl implements AccessScopeService {
     public List<ImpactCountVO> sourceImpact(long source) {
         return List.of(
                 new ImpactCountVO("个人授权来源", reads.grantImpact(source)),
-                new ImpactCountVO("部门初始配置", reads.departmentImpact(source)));
+                new ImpactCountVO("部门初始配置", Math.toIntExact(departmentSources.countActiveForSource(source))));
     }
 
     /**
@@ -476,30 +496,55 @@ public class AccessScopeServiceImpl implements AccessScopeService {
     }
 
     /**
-     * 构造来源历史及当前可用状态，审批人取实际办理事实。
+     * 在当前事务内批量读取已核权编号的回看数据。
      */
-    private AccessGrantVO grant(AccessGrantPO row) {
-        var item = items.selectById(row.getItemId());
-        var request = requests.selectById(item.getRequestId());
-        var source = sources.source(item.getSourceId());
-        boolean available = facts.enabledUser(request.getApplicantId())
-                && "ENABLED".equals(source.getLifecycle())
-                && (!request.getJoint() || reads.jointAvailable(request.getId()));
-        String state = row.getEndedAt() != null ? "ENDED" : available ? "EFFECTIVE" : "SUSPENDED";
+    private Map<Long, GrantDetails> grantDetails(List<Long> ids) {
+        if (ids.isEmpty()) {
+            // 空页或纯部门页无需读取个人授权。
+            return Map.of();
+        }
+        return reads.grantDetails(ids).stream().collect(Collectors.toMap(GrantDetails::id, row -> row));
+    }
+
+    /**
+     * 根据已组合的数据库事实构造个人授权回看结果。
+     */
+    private AccessGrantVO grant(GrantDetails row) {
+        var grantee = person(
+                row.applicantId(),
+                row.applicantUsername(),
+                row.applicantName(),
+                row.applicantLifecycle(),
+                row.applicantVersion());
+        var approver = row.handlerId() == null
+                ? null
+                : person(
+                        row.handlerId(),
+                        row.handlerUsername(),
+                        row.handlerName(),
+                        row.handlerLifecycle(),
+                        row.handlerVersion());
         return new AccessGrantVO(
-                row.getId().toString(),
-                facts.person(request.getApplicantId()),
-                facts.person(item.getHandledBy()),
-                AccessFacts.sourceOption(source),
-                request.getId().toString(),
-                request.getVersion(),
-                request.getJoint(),
-                state,
-                Times.instant(item.getHandledAt()),
-                Times.instant(row.getStartedAt()),
-                Times.instant(row.getEndedAt()),
-                row.getEndReason(),
-                facts.snapshot(item.getRuleSnapshot()));
+                Ids.text(row.id()),
+                grantee,
+                approver,
+                new AccessSourceOptionVO(Ids.text(row.sourceId()), row.sourceName()),
+                Ids.text(row.requestId()),
+                row.requestVersion(),
+                row.joint(),
+                row.state(),
+                Times.instant(row.approvedAt()),
+                Times.instant(row.startedAt()),
+                Times.instant(row.endedAt()),
+                row.endReason(),
+                facts.snapshot(row.ruleSnapshot()));
+    }
+
+    /**
+     * 将授权查询投影转换为回看所需的最小人员选项。
+     */
+    private UserOptionVO person(long id, String username, String name, String lifecycle, int version) {
+        return new UserOptionVO(Ids.text(id), username, name, lifecycle, version, "ENABLED".equals(lifecycle));
     }
 
     /**

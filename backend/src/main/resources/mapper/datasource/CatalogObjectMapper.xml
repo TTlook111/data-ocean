@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.CatalogObjectMapper">
+    <!-- 建立新身份并取得数据库生成的主键，首次出现时间取数据库时钟。 -->
+    <insert
+        id="create"
+        parameterType="com.dataocean.module.datasource.entity.po.CatalogObjectPO"
+        useGeneratedKeys="true"
+        keyProperty="id">
+        INSERT INTO ds_object (source_id,generation,source_identity_key,predecessor_object_id,first_seen_at)
+        VALUES (#{sourceId},#{generation},#{sourceIdentityKey},#{predecessorObjectId},UTC_TIMESTAMP(3))
+    </insert>
+</mapper>

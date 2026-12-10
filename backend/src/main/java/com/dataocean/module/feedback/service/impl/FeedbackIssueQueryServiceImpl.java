@@ -22,6 +22,7 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.owns
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.common.Ids;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
@@ -224,12 +225,12 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 List.copyOf(verificationTodos.keySet()),
                 canClose);
         var workflowByIssue = page.getRecords().isEmpty()
-                ? Map.<Long, FeedbackKnowledgeWorkflowMapper.Workflow>of()
-                : workflows.byIssues(page.getRecords().stream().map(Issue::id).toList()).stream()
-                        .collect(Collectors.toMap(FeedbackKnowledgeWorkflowMapper.Workflow::issueId, value -> value));
+                ? Map.<Long, FeedbackWorkflowPO>of()
+                : workflows.selectByIds(page.getRecords().stream().map(Issue::id).toList()).stream()
+                        .collect(Collectors.toMap(FeedbackWorkflowPO::getIssueId, value -> value));
         var handoffIssues = workflowByIssue.values().stream()
-                .filter(flow -> "HANDOFF".equals(flow.stepCode()))
-                .map(FeedbackKnowledgeWorkflowMapper.Workflow::issueId)
+                .filter(flow -> "HANDOFF".equals(flow.getStepCode()))
+                .map(FeedbackWorkflowPO::getIssueId)
                 .toList();
         var pendingHandoffs =
                 handoffIssues.isEmpty() ? Set.<Long>of() : Set.copyOf(workflows.pendingHandoffs(handoffIssues));
@@ -322,7 +323,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      */
     private Todo verificationTodo(Issue row, long actor, boolean canClose) {
         var work = tasks.list(row.id(), false);
-        if (workflows.find(row.id()) != null) {
+        if (workflows.selectById(row.id()) != null) {
             boolean valid =
                     verification.validVerification(row, null, verification.currentVerification(row, null), false);
             if (canClose
@@ -376,10 +377,10 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     }
 
     /**
-     * 分派候选只返回启用且同时具有反馈查看、处理权限的人员。
+     * 在同一读快照中分页统计具有反馈查看、处理权限的启用人员。
      */
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<UserOptionVO> candidates(PageQuery query, String keyword) {
         guard.lockShared();
         permissions.require(ASSIGN);
@@ -436,7 +437,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 ? Map.<Integer, Progress>of()
                 : tasks.currentProgress(row.id(), evidenceAllowed).stream()
                         .collect(Collectors.toMap(Progress::taskId, Function.identity()));
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         var remaining = work.isEmpty()
                 ? Map.<Integer, String>of()
                 : tasks.remainingImpacts(row.id()).stream()
@@ -480,10 +481,10 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         guard.lockShared();
         permissions.require(VIEW);
         var row = requireIssue(feedback.issue(Ids.parse(id)));
-        var flow = workflows.find(row.id());
+        var flow = workflows.selectById(row.id());
         long actor = UserContext.getUser();
         if (flow == null
-                || !"EXISTING".equals(flow.stepCode())
+                || !"EXISTING".equals(flow.getStepCode())
                 || row.pendingSupplement()
                 || !verification.canSubmitKnowledge(row, null, actor)) {
             // 仅当前可关联生效版本的人能回看本事项的失败依据。
@@ -511,7 +512,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      * 基础信息在列表和详情保持一致。
      */
     private IssueRow summary(
-            Issue row, FeedbackKnowledgeWorkflowMapper.Workflow flow, Todo todo, boolean handoffPending) {
+            Issue row, FeedbackWorkflowPO flow, Todo todo, boolean handoffPending) {
         String status = displayStatus(row);
         return new IssueRow(
                 Ids.text(row.id()),
@@ -532,9 +533,9 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                             case WAITING -> "等待用户补充";
                             case IN_PROGRESS, TO_VERIFY -> flow == null
                                     ? "核查并确认归因"
-                                    : switch (flow.stepCode()) {
+                                    : switch (flow.getStepCode()) {
                                         case "GOVERNANCE" -> "修改治理条目";
-                                        case "DOCUMENT" -> "GOVERNANCE".equals(flow.route()) ? "核对受影响文档" : "修订知识章节";
+                                        case "DOCUMENT" -> "GOVERNANCE".equals(flow.getRoute()) ? "核对受影响文档" : "修订知识章节";
                                         case "RELEASE" -> "核对并发布";
                                         case "EXISTING" -> "核对已生效版本";
                                         case "HANDOFF" -> handoffPending ? "等待接手确认" : "记录移交";
@@ -583,7 +584,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      */
     private FeedbackIssueDetailVO.Resolution resolution(
             Issue row, Task task, long actor, AccessScopeVO scope, List<Task> work) {
-        var flow = task == null ? workflows.find(row.id()) : null;
+        var flow = task == null ? workflows.selectById(row.id()) : null;
         boolean separate = task == null && !work.isEmpty() && flow == null;
         var result = separate ? null : verification.currentResult(row, task);
         var record = separate ? null : verification.currentVerification(row, task);

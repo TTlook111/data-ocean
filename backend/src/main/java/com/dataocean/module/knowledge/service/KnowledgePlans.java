@@ -163,20 +163,20 @@ public class KnowledgePlans {
      */
     public KnowledgePlanVO detail(long sourceId, long id) {
         permissions.require("knowledge.view");
-        var row = plans.get(id);
+        var row = plans.selectById(id);
         if (row == null
-                || !"PLAN".equals(row.operation())
-                || row.sourceId() != sourceId
-                || row.requestedBy() != UserContext.getUser()) {
+                || !"PLAN".equals(row.getOperation())
+                || row.getSourceId() != sourceId
+                || row.getRequestedBy() != UserContext.getUser()) {
             // 同一任务不可通过其他数据源或后台账号访问。
             throw BizIllegalException.missing();
         }
-        if (row.result() == null) {
+        if (row.getResult() == null) {
             // 失败或执行过程只给出状态，未完成输入不进入界面。
             return new KnowledgePlanVO(
-                    Ids.text(id), row.state(), row.failureCode(), List.of(), List.of(), List.of(), List.of());
+                    Ids.text(id), row.getState(), row.getFailureCode(), List.of(), List.of(), List.of(), List.of());
         }
-        var snapshot = json.read(row.snapshot(), Snapshot.class);
+        var snapshot = json.read(row.getSnapshot(), Snapshot.class);
         var facts = snapshot.facts().stream()
                 .map(input -> {
                     var fact = input.fact();
@@ -192,9 +192,9 @@ public class KnowledgePlans {
                 .toList();
         return new KnowledgePlanVO(
                 Ids.text(id),
-                row.state(),
+                row.getState(),
                 null,
-                json.read(row.result(), Response.class).documents(),
+                json.read(row.getResult(), Response.class).documents(),
                 facts,
                 snapshot.existingDocuments(),
                 plans.draftTasks(id).stream()
@@ -218,25 +218,25 @@ public class KnowledgePlans {
             // 并行实例的活跃任务已由实际领取者负责。
             return;
         }
-        var job = plans.get(id);
-        if ("WRITE".equals(job.operation()) || "FEEDBACK_WRITE".equals(job.operation())) {
+        var job = plans.selectById(id);
+        if ("WRITE".equals(job.getOperation()) || "FEEDBACK_WRITE".equals(job.getOperation())) {
             // 正文和规划各自解析固定输入，领取与终态保护共用。
             drafts.dispatch(job, client);
             return;
         }
-        if (KnowledgeTestSuggestions.OPERATION.equals(job.operation())) {
+        if (KnowledgeTestSuggestions.OPERATION.equals(job.getOperation())) {
             // 标准题建议只向其独立节点发出已确认的正文输入。
             questions.dispatch(job, client);
             return;
         }
         try {
-            var snapshot = json.read(job.snapshot(), Snapshot.class);
+            var snapshot = json.read(job.getSnapshot(), Snapshot.class);
             var model = actors.asActor(
-                    job.requestedBy(),
-                    job.authenticationVersion(),
+                    job.getRequestedBy(),
+                    job.getAuthenticationVersion(),
                     () -> {
-                        verifySnapshot(eligibleSource(job.sourceId()), snapshot);
-                        return models.invocation(job.modelRevisionId(), 55);
+                        verifySnapshot(eligibleSource(job.getSourceId()), snapshot);
+                        return models.invocation(job.getModelRevisionId(), 55);
                     },
                     "knowledge.view",
                     GENERATE);
@@ -245,7 +245,7 @@ public class KnowledgePlans {
                     .body(new Request(Ids.text(id), model, snapshot))
                     .retrieve()
                     .body(Response.class);
-            actors.require(job.requestedBy(), job.authenticationVersion(), "knowledge.view", GENERATE);
+            actors.require(job.getRequestedBy(), job.getAuthenticationVersion(), "knowledge.view", GENERATE);
             if (!valid(result, snapshot)) {
                 // 模型不能补造确认身份或引用其他文档。
                 plans.fail(id, "INVALID_PLAN");

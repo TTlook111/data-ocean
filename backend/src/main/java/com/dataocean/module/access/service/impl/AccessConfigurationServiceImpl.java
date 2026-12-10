@@ -24,6 +24,7 @@ import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.entity.vo.ResponsibilityVO;
 import com.dataocean.module.access.mapper.AccessReadMapper;
 import com.dataocean.module.access.mapper.AccessReadMapper.RuleSourceUse;
+import com.dataocean.module.access.mapper.AccessRequestItemMapper;
 import com.dataocean.module.access.mapper.DepartmentSourceMapper;
 import com.dataocean.module.access.mapper.OutputRuleMapper;
 import com.dataocean.module.access.mapper.ResponsibilityMapper;
@@ -79,6 +80,11 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
      * 部门历史配置与当前生效区间。
      */
     private final DepartmentSourceMapper departmentSources;
+
+    /**
+     * 统计来源交接影响的待办申请。
+     */
+    private final AccessRequestItemMapper requestItems;
 
     /**
      * 读取组织状态及配置版本。
@@ -398,7 +404,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                                 "替代负责人",
                                 row == null ? null : name(row.getAlternateUserId()),
                                 name(alternate))),
-                List.of(new ImpactCountVO("待办理子项", reads.pendingImpact(id))),
+                List.of(new ImpactCountVO("待办理子项", Math.toIntExact(requestItems.countPending(id)))),
                 List.of());
     }
 
@@ -451,7 +457,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                 row.name(),
                 row.version(),
                 row.accessReviewRequired(),
-                reads.memberCount(id),
+                departments.activeMemberCount(id),
                 activeSources(id).stream()
                         .map(source -> new AccessScopeVO(
                                 facts.source(source.getSourceId()),
@@ -522,7 +528,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                             }
                         }
                     });
-                    departments.confirmDepartmentAccess(id);
+                    departments.confirmDepartmentAccess(id, row.version());
                     return facts.record(
                             operation,
                             "department",
@@ -566,7 +572,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                 department.version(),
                 input,
                 changes,
-                List.of(new ImpactCountVO("直属成员", Math.toIntExact(reads.memberCount(id)))),
+                List.of(new ImpactCountVO("直属成员", Math.toIntExact(departments.activeMemberCount(id)))),
                 List.of());
     }
 
