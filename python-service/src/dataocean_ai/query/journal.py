@@ -9,7 +9,7 @@ import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, TypedDict, override
 from uuid import UUID
 
 from fastapi import HTTPException, Request
@@ -61,6 +61,7 @@ class QueryRedisSaver(AsyncRedisSaver):
     RedisVL 在检查索引存在后才创建索引，多个冷请求可同时经过检查。
     """
 
+    @override
     async def asetup(self) -> None:
         """
         已有索引由 LangGraph 验证和使用，冷初始化时容纳两个索引各自的重名竞争。

@@ -30,7 +30,16 @@ public interface KnowledgeValidationMapper {
             Long recoveryPauseId,
             Long recoveryBindingId,
             long taskId,
-            long sourceId) {}
+            long sourceId) {
+
+        /**
+         * 通过验证编号和状态定位执行过程，派发凭据仅供当前租约核验。
+         */
+        @Override
+        public final String toString() {
+            return "Run[id=" + id + ", state=" + state + "]";
+        }
+    }
 
     /**
      * 实际冻结的审核题、执行人、技术结果与裁定快照。

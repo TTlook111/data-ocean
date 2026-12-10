@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -17,26 +18,19 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @Slf4j
 @ConditionalOnProperty(name = "dataocean.governance-ai.enabled", havingValue = "true")
+@RequiredArgsConstructor
 public class KnowledgeValidationDispatch {
 
     /**
      * 复用现有有界机器身份 HTTP 客户端。
      */
+    @Qualifier("governancePythonClient")
     private final RestClient worker;
 
     /**
      * 确切运行及业务回执。
      */
     private final KnowledgeValidations validations;
-
-    /**
-     * 继续使用已有受认证的 Python 通信边界。
-     */
-    public KnowledgeValidationDispatch(
-            @Qualifier("governancePythonClient") RestClient worker, KnowledgeValidations validations) {
-        this.worker = worker;
-        this.validations = validations;
-    }
 
     /**
      * 网络结果未知时只重投原运行编号。

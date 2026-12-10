@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 /**
  * 与已提交业务一致的可靠事件及当前派发租约。
@@ -78,6 +79,7 @@ public final class OutboxPO {
     /**
      * 本次领取事件的随机租约标识，旧租约不能确认新领取。
      */
+    @ToString.Exclude
     private String leaseToken;
 
     /**

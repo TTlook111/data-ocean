@@ -24,10 +24,13 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -382,24 +385,30 @@ class QueryModelsTest {
     /**
      * 内部失败回执只接受精确已知的原因，原始文本或异常结构保持通用失败。
      */
-    @Test
-    void keepsOnlyRecognizedFailureReasons() {
+    @ParameterizedTest(name = "{index}：{1}")
+    @MethodSource("failureReasons")
+    void keepsOnlyRecognizedFailureReasons(String body, String diagnostic) {
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
-        var bodies = Map.of(
-                "{\"detail\":\"MODEL_AUTH\"}", "MODEL_AUTH",
-                "{\"detail\":\"MODEL_INVALID_RESPONSE\"}", "MODEL_FORMAT",
-                "{\"detail\":\"MODEL_RESULT_UNKNOWN\"}", "MODEL_RESULT_UNKNOWN",
-                "{\"detail\":\"MODEL_RECORD_UNAVAILABLE\"}", "MODEL_RECORD_UNAVAILABLE",
-                "{\"detail\":\"TIMEOUT\"}", "QUERY_STEP_TIMEOUT",
-                "{\"detail\":\"provider MODEL_AUTH https://private.invalid\"}", "QUERY_STEP_FAILED",
-                "{\"detail\":{\"message\":\"MODEL_RATE_LIMIT\"}}", "QUERY_STEP_FAILED");
-        for (var entry : bodies.entrySet()) {
-            // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
-            var models = client((request, bytes, execution) -> response(HttpStatus.FAILED_DEPENDENCY, entry.getKey()));
-            assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
-                    .isInstanceOfSatisfying(QueryFailure.class, error -> assertThat(error.diagnostic())
-                            .isEqualTo(entry.getValue()));
-        }
+
+        // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
+        var models = client((request, bytes, execution) -> response(HttpStatus.FAILED_DEPENDENCY, body));
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+                .isInstanceOfSatisfying(QueryFailure.class, error -> assertThat(error.diagnostic())
+                        .isEqualTo(diagnostic));
+    }
+
+    /**
+     * 每个原回执样本对应其对外诊断类别。
+     */
+    static Stream<Arguments> failureReasons() {
+        return Stream.of(
+                Arguments.of("{\"detail\":\"MODEL_AUTH\"}", "MODEL_AUTH"),
+                Arguments.of("{\"detail\":\"MODEL_INVALID_RESPONSE\"}", "MODEL_FORMAT"),
+                Arguments.of("{\"detail\":\"MODEL_RESULT_UNKNOWN\"}", "MODEL_RESULT_UNKNOWN"),
+                Arguments.of("{\"detail\":\"MODEL_RECORD_UNAVAILABLE\"}", "MODEL_RECORD_UNAVAILABLE"),
+                Arguments.of("{\"detail\":\"TIMEOUT\"}", "QUERY_STEP_TIMEOUT"),
+                Arguments.of("{\"detail\":\"provider MODEL_AUTH https://private.invalid\"}", "QUERY_STEP_FAILED"),
+                Arguments.of("{\"detail\":{\"message\":\"MODEL_RATE_LIMIT\"}}", "QUERY_STEP_FAILED"));
     }
 
     /**
@@ -593,21 +602,31 @@ class QueryModelsTest {
     /**
      * 非成功、空响应或不可解析的内部调用不会产生可执行计划。
      */
-    @Test
-    void rejectedOrMalformedResponseFailsClosed() {
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rejectedResponses")
+    void rejectedOrMalformedResponseFailsClosed(String scenario, ClientHttpRequestInterceptor handler) {
         when(steps.issue("query-a", 3, "retrieve")).thenReturn(1);
-        List<ClientHttpRequestInterceptor> failures = List.of(
-                (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}"), (request, bytes, execution) -> {
-                    if ("false".equals(request.getHeaders().getFirst("X-Query-Lookup"))) {
-                        throw new ResourceAccessException("lost reply");
-                    }
-                    return response(HttpStatus.CONFLICT, "{}");
-                });
-        for (var handler : failures) {
-            assertThatThrownBy(() -> client(handler).retrieve(run, "净能耗", List.of(), 1))
-                    .isInstanceOf(QueryFailure.class)
-                    .hasMessage("TECHNICAL_FAILURE");
-        }
+
+        assertThatThrownBy(() -> client(handler).retrieve(run, "净能耗", List.of(), 1))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("TECHNICAL_FAILURE");
+    }
+
+    /**
+     * 分别核对直接拒绝和只核实原回执时返回冲突。
+     */
+    static Stream<Arguments> rejectedResponses() {
+        ClientHttpRequestInterceptor forbidden = (request, bytes, execution) -> response(HttpStatus.FORBIDDEN, "{}");
+
+        ClientHttpRequestInterceptor conflict = (request, bytes, execution) -> {
+            // 首次调用丢失响应，只有随后查询回执时才得到冲突。
+            if ("false".equals(request.getHeaders().getFirst("X-Query-Lookup"))) {
+                throw new ResourceAccessException("lost reply");
+            }
+            return response(HttpStatus.CONFLICT, "{}");
+        };
+
+        return Stream.of(Arguments.of("访问被拒绝", forbidden), Arguments.of("回执冲突", conflict));
     }
 
     /**
@@ -627,7 +646,7 @@ class QueryModelsTest {
     /**
      * 使用可信的合成接口回包，避免在测试日志泄露正文。
      */
-    private MockClientHttpResponse response(HttpStatus status, String json) {
+    private static MockClientHttpResponse response(HttpStatus status, String json) {
         var response = new MockClientHttpResponse(json.getBytes(StandardCharsets.UTF_8), status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         return response;

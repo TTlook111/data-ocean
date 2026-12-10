@@ -184,6 +184,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 在当前权限和查询范围内过滤、统计并返回有效分页记录。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageVO<UserRowVO> list(UserQuery query) {
         guard.shared();
@@ -199,6 +200,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按当前查看资格读取完整业务详情或真实历史快照。
      */
+    @Override
     @Transactional(readOnly = true)
     public UserDetailVO detail(String id) {
         guard.shared();
@@ -209,6 +211,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 校验创建提案并生成绑定操作者和完整内容的核对凭据。
      */
+    @Override
     @Transactional(readOnly = true)
     public ImpactPreviewVO previewCreate(CreatePreviewDTO<NewUserProfileDTO> data) {
         guard.shared();
@@ -251,6 +254,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 在核对当前提案后原子建立人员、凭据、组织及获准角色。
      */
+    @Override
     public MutationVO create(CreateUserDTO data, String command) {
         return mutations.execute("users.create", command, "create", data, null, true, false, () -> {
             NewUserProfileDTO profile = BeanUtil.copyProperties(data, NewUserProfileDTO.class);
@@ -299,6 +303,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 核对当前动作的完整提案、影响与版本，不在预览阶段写入业务事实。
      */
+    @Override
     @Transactional(readOnly = true)
     public ImpactPreviewVO preview(String textId, UserImpactPreviewDTO data) {
         guard.shared();
@@ -411,6 +416,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 完整保存获准的人员资料及归属变化，任一失败整份表单回滚。
      */
+    @Override
     public MutationVO update(String textId, UpdateUserDTO data, String command) {
         long id = Ids.parse(textId);
         boolean authChange = !assignments.membershipMatches(id, data.getMembership());
@@ -466,6 +472,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 完整调整人员主兼任归属，不同时更改个人角色。
      */
+    @Override
     public MutationVO transfer(String textId, TransferUserDTO data, String command) {
         long id = Ids.parse(textId);
         return mutations.execute(
@@ -499,6 +506,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按当前版本和完整能力直接保存个人角色分配。
      */
+    @Override
     public MutationVO assignRoles(String textId, RoleAssignmentDTO data, String command) {
         long id = Ids.parse(textId);
         return mutations.execute("users.assign", command, textId, data, data.getExpectedVersion(), true, false, () -> {
@@ -527,6 +535,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按核对凭据和当前版本停用账号，并可靠通知旧认证失效。
      */
+    @Override
     public MutationVO disable(String textId, VersionActionDTO data, String command) {
         long id = Ids.parse(textId);
         return mutations.execute("users.disable", command, textId, data, data.getExpectedVersion(), true, false, () -> {
@@ -555,6 +564,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 复核当前归属、角色及来源后恢复账号，不复活旧会话和任务。
      */
+    @Override
     public MutationVO enable(String textId, EnableUserDTO data, String command) {
         long id = Ids.parse(textId);
         return mutations.execute("users.enable", command, textId, data, data.getExpectedVersion(), true, false, () -> {
@@ -595,6 +605,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 核对生命周期及未处理关联后归档人员并保存历史归属。
      */
+    @Override
     public MutationVO archive(String textId, VersionActionDTO data, String command) {
         long id = Ids.parse(textId);
         return mutations.execute("users.archive", command, textId, data, data.getExpectedVersion(), true, false, () -> {
@@ -642,6 +653,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 管理员重置目标初始凭据并保留恢复途径检查及全会话失效。
      */
+    @Override
     public MutationVO resetPassword(String textId, ResetPasswordDTO data, String command) {
         long id = Ids.parse(textId);
         PasswordPolicy.requireStrong(data.getInitialPassword());
@@ -670,6 +682,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 读取当前登录本人的资料和组织角色，不要求管理他人的权限。
      */
+    @Override
     @Transactional(readOnly = true)
     public AccountVO account() {
         guard.shared();
@@ -679,6 +692,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 以当前本人身份和版本原子保存联系方式，允许显式清空。
      */
+    @Override
     public AccountVO contact(UpdateContactDTO data, String command) {
         long id = UserContext.getUser();
         mutations.execute(
@@ -712,6 +726,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按具体动作核验并返回可选部门及原已选只读项。
      */
+    @Override
     @Transactional(readOnly = true)
     public List<DepartmentOptionVO> departmentOptions(DepartmentOptionQuery query) {
         guard.shared();
@@ -756,6 +771,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按用途、当前状态、完整能力及授予上限生成可选择或只读保留角色。
      */
+    @Override
     @Transactional(readOnly = true)
     public List<RoleOptionVO> roleOptions(RoleOptionQuery query) {
         guard.shared();
@@ -815,6 +831,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 按部门负责人或加入成员的具体动作资格返回可选人员。
      */
+    @Override
     @Transactional(readOnly = true)
     public List<UserOptionVO> userOptions(UserOptionQuery query) {
         guard.shared();

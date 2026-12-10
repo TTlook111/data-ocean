@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -17,26 +18,19 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @Slf4j
 @ConditionalOnProperty(name = "dataocean.governance-ai.enabled", havingValue = "true")
+@RequiredArgsConstructor
 public class GovernanceGenerationDispatch {
 
     /**
      * Python 内部服务请求使用固定身份与超时。
      */
+    @Qualifier("governancePythonClient")
     private final RestClient worker;
 
     /**
      * 已接收背景命令通过原租约提交其真实结果。
      */
     private final GovernanceGenerationTasks tasks;
-
-    /**
-     * 仅使用治理机器连接，避免复用其他上游请求。
-     */
-    public GovernanceGenerationDispatch(
-            @Qualifier("governancePythonClient") RestClient worker, GovernanceGenerationTasks tasks) {
-        this.worker = worker;
-        this.tasks = tasks;
-    }
 
     /**
      * 对同一句柄派发和回读，HTTP 超时后继续核实原任务。

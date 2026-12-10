@@ -361,5 +361,14 @@ class QueryCrossSourceIT {
 
     /** 实际驱动及其对应的合成源配置。 */
     private record Runtime(
-            Source source, SourceConnection destination, SourceJdbc sourceJdbc, QueryJdbc jdbc, String password) {}
+            Source source, SourceConnection destination, SourceJdbc sourceJdbc, QueryJdbc jdbc, String password) {
+
+        /**
+         * 测试诊断仅标记运行配置类型，连接口令留在实际调用参数中。
+         */
+        @Override
+        public final String toString() {
+            return "Runtime[configured]";
+        }
+    }
 }

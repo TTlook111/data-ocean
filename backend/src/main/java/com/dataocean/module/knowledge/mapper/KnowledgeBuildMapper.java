@@ -33,7 +33,16 @@ public interface KnowledgeBuildMapper {
             LocalDateTime modelClaimedAt,
             LocalDateTime createdAt,
             Integer vectorDimension,
-            Integer verifiedChunks) {}
+            Integer verifiedChunks) {
+
+        /**
+         * 通过构建编号和状态定位执行过程，派发凭据仅供当前租约核验。
+         */
+        @Override
+        public final String toString() {
+            return "Build[id=" + id + ", state=" + state + "]";
+        }
+    }
 
     /**
      * 只定位当前候选，避免已归档候选被工作者继续处理。

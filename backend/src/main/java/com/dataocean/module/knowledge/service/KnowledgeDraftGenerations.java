@@ -54,6 +54,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -61,6 +62,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class KnowledgeDraftGenerations {
 
     /**
@@ -111,6 +113,7 @@ public class KnowledgeDraftGenerations {
     /**
      * 判断知识内部服务是否在当前部署启用。
      */
+    @Qualifier("knowledgePlanPythonClient")
     private final ObjectProvider<RestClient> worker;
 
     /**
@@ -142,38 +145,6 @@ public class KnowledgeDraftGenerations {
      * 反馈登记、撤权及换对象时的当前章节资格。
      */
     private final FeedbackChapterAccess feedbackAccess;
-
-    /**
-     * 使用规划现有的受认证内部连接，避免为同类生成建立新客户端。
-     */
-    public KnowledgeDraftGenerations(
-            KnowledgePlanMapper tasks,
-            KnowledgeDocuments documents,
-            KnowledgeReferences references,
-            GovernanceCatalog catalog,
-            GovernanceKnowledgeService governance,
-            ModelRegistry models,
-            @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker,
-            ServiceActorPermission actors,
-            PermissionService permissions,
-            MutationService commands,
-            AuditService audit,
-            JsonCodec json,
-            FeedbackChapterAccess feedbackAccess) {
-        this.tasks = tasks;
-        this.documents = documents;
-        this.references = references;
-        this.catalog = catalog;
-        this.governance = governance;
-        this.models = models;
-        this.worker = worker;
-        this.actors = actors;
-        this.permissions = permissions;
-        this.commands = commands;
-        this.audit = audit;
-        this.json = json;
-        this.feedbackAccess = feedbackAccess;
-    }
 
     /**
      * 受理用户核对后的建议，冻结确切依据及当前正文模型修订。

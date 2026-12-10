@@ -26,7 +26,16 @@ public final class KnowledgePublicationVO {
             String buildId,
             String runId,
             int verifiedChunks,
-            String reviewToken) {}
+            String reviewToken) {
+
+        /**
+         * 诊断仅显示可关联的构建和验证标识，核对凭据只通过响应字段交付。
+         */
+        @Override
+        public final String toString() {
+            return "Preview[buildId=" + buildId + ", runId=" + runId + "]";
+        }
+    }
 
     /**
      * 正式版本中的原始引用及当前使用状态。

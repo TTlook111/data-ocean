@@ -12,7 +12,6 @@ import org.hibernate.validator.constraints.CodePointLength;
 
 import lombok.Data;
 import lombok.EqualsAndHashCode;
-import lombok.NoArgsConstructor;
 import lombok.ToString;
 
 /**
@@ -20,7 +19,6 @@ import lombok.ToString;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@NoArgsConstructor
 @ToString(callSuper = true)
 public class NewUserProfileDTO extends UserProfileDTO {
 

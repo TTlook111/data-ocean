@@ -3,7 +3,7 @@
 """
 
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Literal, override
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -38,6 +38,7 @@ class QueryRoute(APIRoute):
     内部问数路由只返回固定诊断，避免回显模型凭据和输入。
     """
 
+    @override
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         """包装同一个参数和身份边界的处理器。"""
         original = super().get_route_handler()

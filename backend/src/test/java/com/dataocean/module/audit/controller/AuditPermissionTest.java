@@ -25,7 +25,6 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -43,12 +42,6 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 @SpringJUnitWebConfig(AuditPermissionTest.MvcConfiguration.class)
 @MockitoBean(types = {GuardMapper.class, RoleAssignmentMapper.class, RoleMapper.class})
 class AuditPermissionTest {
-
-    /**
-     * 承载正式控制器代理与异常处理器的测试上下文。
-     */
-    @Autowired
-    private WebApplicationContext context;
 
     /**
      * 模拟审计查询服务，观察未授权请求是否进入业务查询。
@@ -69,9 +62,11 @@ class AuditPermissionTest {
 
     /**
      * 构造身份过滤器完成登录核验后交给接口的可信身份及功能目录。
+     *
+     * @param context 承载正式控制器代理和异常处理器的测试上下文
      */
     @BeforeEach
-    void prepareRequestIdentity() {
+    void prepareRequestIdentity(WebApplicationContext context) {
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
 
         var principal = new IamPrincipal(17L, 1L, "audit-test", "审计测试人员");

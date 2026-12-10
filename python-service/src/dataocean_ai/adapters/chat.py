@@ -6,7 +6,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cached_property
-from typing import Literal
+from typing import Literal, override
 from urllib.parse import urlsplit
 
 import httpx
@@ -113,6 +113,7 @@ class _ControlledAnthropic(ChatAnthropic):
     _transport: httpx2.AsyncClient = PrivateAttr()
 
     @cached_property
+    @override
     def _async_client(self) -> AsyncAnthropic:
         """沿用 LangChain 的消息及结构化处理，固定 SDK 出站传输。"""
         return AsyncAnthropic(

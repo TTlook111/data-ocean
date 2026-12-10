@@ -79,6 +79,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 以本次可信人员身份保存同事务成功审计。
      */
+    @Override
     public void record(AuditWriteDTO data) {
         var actor = UserContext.current();
         persist(data, new AuditActorVO("USER", Long.toString(actor.userId()), actor.username(), actor.displayName()));
@@ -87,6 +88,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 以受控初始化主体保存真实初始化审计。
      */
+    @Override
     public void bootstrap(AuditWriteDTO data) {
         persist(data, new AuditActorVO("BOOTSTRAP", null, null, "受控初始化"));
     }
@@ -129,6 +131,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 确保关键业务变化已在同一事务保存对应的成功审计。
      */
+    @Override
     public void assertRecorded(long actor, String command, String action, String target) {
         if (!mapper.recorded(actor, command, action, target)) {
             throw new IllegalStateException("Critical mutation has no matching audit");
@@ -138,6 +141,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 在当前权限和查询范围内过滤、统计并返回有效分页记录。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageVO<AuditRowVO> list(AuditQuery query) {
         LocalDateTime from = null, until = null;
@@ -223,6 +227,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 按当前查看资格读取完整业务详情或真实历史快照。
      */
+    @Override
     public AuditDetailVO detail(long id) {
         var data = mapper.selectById(id);
         if (data == null) {
@@ -250,6 +255,7 @@ public class AuditServiceImpl implements AuditService {
     /**
      * 从真实关联目标人员的成功审计读取可核验的历史角色依据。
      */
+    @Override
     public List<RoleVersionRefVO> recoveryRoles(long userId, long auditId) {
         var data = mapper.successfulUserAction(auditId, userId);
         if (data == null) {

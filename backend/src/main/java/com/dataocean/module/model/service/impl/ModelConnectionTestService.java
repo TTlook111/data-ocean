@@ -15,10 +15,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
+
 /**
  * 用固定合成请求测试已保存的模型，按实际修订保存结果。
  */
 @Service
+@RequiredArgsConstructor
 public class ModelConnectionTestService {
 
     /**
@@ -40,19 +43,8 @@ public class ModelConnectionTestService {
     /**
      * 部署启用内部服务时使用的带身份客户端。
      */
+    @Qualifier("modelTestPythonClient")
     private final ObjectProvider<RestClient> clients;
-
-    /**
-     * 独立选择较长测试超时的内部连接，兼容 AI 服务尚未开启的部署。
-     */
-    public ModelConnectionTestService(
-            ModelRegistry registry,
-            ModelMapper models,
-            @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> clients) {
-        this.registry = registry;
-        this.models = models;
-        this.clients = clients;
-    }
 
     /**
      * 分配顺序标识后执行测试，阻止旧请求晚完成覆盖更新的结果。

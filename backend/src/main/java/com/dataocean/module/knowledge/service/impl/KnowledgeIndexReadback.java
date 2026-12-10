@@ -17,15 +17,19 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
+
 /**
  * 由内部存储读取服务核验实际完整代次，控制层不能自报索引就绪。
  */
 @Component
+@RequiredArgsConstructor
 public class KnowledgeIndexReadback {
 
     /**
      * 沿用既有机器身份和固定可信地址，部署关闭时不尝试连接。
      */
+    @Qualifier("governancePythonClient")
     private final ObjectProvider<RestClient> worker;
 
     /**
@@ -37,18 +41,6 @@ public class KnowledgeIndexReadback {
      * 读取持久片段中同版的治理证明。
      */
     private final JsonCodec json;
-
-    /**
-     * 核验复用现有内部通信，凭据不借浏览器转发。
-     */
-    public KnowledgeIndexReadback(
-            @Qualifier("governancePythonClient") ObjectProvider<RestClient> worker,
-            KnowledgeBuildMapper builds,
-            JsonCodec json) {
-        this.worker = worker;
-        this.builds = builds;
-        this.json = json;
-    }
 
     /**
      * 正式检查验证整个输出和同版组合，不能仅凭曾经成功过的构建回执。

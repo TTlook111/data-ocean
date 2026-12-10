@@ -32,6 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -39,6 +40,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService {
 
     /**
@@ -74,34 +76,13 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 取得已签名的内部调用端点与有界响应时间。
      */
+    @Qualifier("modelTestPythonClient")
     private final ObjectProvider<RestClient> clients;
 
     /**
      * 在模型调用前后分别取得当前快照，锁不跨越外部等待。
      */
     private final TransactionTemplate transactions;
-
-    /**
-     * 使用现有模型传输与事务设施核验反馈证据。
-     */
-    public FeedbackSimilarityServiceImpl(
-            FeedbackMapper issues,
-            PermissionService permissions,
-            AccessScopeService access,
-            QueryService queries,
-            AuthorizationGuard guard,
-            ModelRegistry models,
-            @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> clients,
-            TransactionTemplate transactions) {
-        this.issues = issues;
-        this.permissions = permissions;
-        this.access = access;
-        this.queries = queries;
-        this.guard = guard;
-        this.models = models;
-        this.clients = clients;
-        this.transactions = transactions;
-    }
 
     /**
      * 原问及候选绑定事项版本，减少授权或状态变化时的陈旧披露。

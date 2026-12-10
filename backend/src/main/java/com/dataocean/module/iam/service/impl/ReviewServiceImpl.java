@@ -66,6 +66,7 @@ public class ReviewServiceImpl implements ReviewService {
     /**
      * 核对当前动作的完整提案、影响与版本，不在预览阶段写入业务事实。
      */
+    @Override
     public ImpactPreviewVO preview(
             String action,
             String target,
@@ -94,6 +95,7 @@ public class ReviewServiceImpl implements ReviewService {
     /**
      * 在正式提交时重核签名、主体、内容、当前版本和到期时间。
      */
+    @Override
     public void verify(String action, String target, Integer version, Object proposal, String token) {
         // 权威存储故障必须保留依赖错误语义，不混入客户端核对失效。
         String currentSecurityVersion = Long.toString(guard.selectById(1).getSecurityVersion());

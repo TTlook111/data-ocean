@@ -89,6 +89,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 在可信身份、当前能力、命令防重和审计约束下原子执行业务动作。
      */
+    @Override
     @Transactional
     public MutationVO execute(
             String operation,
@@ -172,6 +173,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 按当前事务是否改变授权计算应记录的安全修订。
      */
+    @Override
     public long auditSecurityVersion(boolean authorizationChange) {
         return guard.selectById(1).getSecurityVersion() + (authorizationChange ? 1 : 0);
     }
@@ -179,6 +181,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 登记认证失效的可靠事件，权威版本校验不等待事件送达。
      */
+    @Override
     public void invalidateAuthentication(long id, String reason) {
         var user = users.selectById(id);
         enqueue(
@@ -216,6 +219,7 @@ public class MutationServiceImpl implements MutationService {
     /**
      * 查询原主体本次命令的可披露提交事实，并重核当前动作资格。
      */
+    @Override
     public CommandStatusVO status(String command, String operation) {
         var found = commands.find(Long.toString(UserContext.getUser()), operation, normalizeCommand(command));
         if (found == null) {

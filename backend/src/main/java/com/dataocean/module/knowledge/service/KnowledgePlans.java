@@ -46,6 +46,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -53,6 +54,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class KnowledgePlans {
 
     /**
@@ -93,6 +95,7 @@ public class KnowledgePlans {
     /**
      * 从受认证的 Java 客户端向 Python 内部路由投递。
      */
+    @Qualifier("knowledgePlanPythonClient")
     private final ObjectProvider<RestClient> worker;
 
     /**
@@ -129,38 +132,6 @@ public class KnowledgePlans {
      * 标准题建议复用知识任务领取、期限与失败状态。
      */
     private final KnowledgeTestSuggestions questions;
-
-    /**
-     * 内部客户选择带模型响应预算的现有签名连接。
-     */
-    public KnowledgePlans(
-            KnowledgePlanMapper plans,
-            KnowledgeDocumentMapper documents,
-            GovernanceCatalog catalog,
-            GovernanceKnowledgeService governance,
-            ModelRegistry models,
-            @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker,
-            ServiceActorPermission actors,
-            PermissionService permissions,
-            MutationService commands,
-            AuditService audit,
-            JsonCodec json,
-            KnowledgeDraftGenerations drafts,
-            KnowledgeTestSuggestions questions) {
-        this.plans = plans;
-        this.documents = documents;
-        this.catalog = catalog;
-        this.governance = governance;
-        this.models = models;
-        this.worker = worker;
-        this.actors = actors;
-        this.permissions = permissions;
-        this.commands = commands;
-        this.audit = audit;
-        this.json = json;
-        this.drafts = drafts;
-        this.questions = questions;
-    }
 
     /**
      * 受理时固定当前源、事实及模型修订，重复命令回原任务。

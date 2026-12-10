@@ -47,6 +47,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -54,6 +55,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class KnowledgeTestSuggestions {
 
     /**
@@ -129,6 +131,7 @@ public class KnowledgeTestSuggestions {
     /**
      * 检查当前部署是否配置了签名的 Python 客户端。
      */
+    @Qualifier("knowledgePlanPythonClient")
     private final ObjectProvider<RestClient> worker;
 
     /**
@@ -155,38 +158,6 @@ public class KnowledgeTestSuggestions {
      * 任务内容及回包以类型化 JSON 保存。
      */
     private final JsonCodec json;
-
-    /**
-     * 与另外两个知识节点共用受认证内网连接和实际派发预算。
-     */
-    public KnowledgeTestSuggestions(
-            KnowledgePlanMapper tasks,
-            KnowledgeDocumentMapper documents,
-            KnowledgeTestMapper questions,
-            KnowledgeTests tests,
-            GovernanceCatalog catalog,
-            KnowledgeReferences references,
-            ModelRegistry models,
-            @Qualifier("knowledgePlanPythonClient") ObjectProvider<RestClient> worker,
-            ServiceActorPermission actors,
-            PermissionService permissions,
-            MutationService commands,
-            AuditService audit,
-            JsonCodec json) {
-        this.tasks = tasks;
-        this.documents = documents;
-        this.questions = questions;
-        this.tests = tests;
-        this.catalog = catalog;
-        this.references = references;
-        this.models = models;
-        this.worker = worker;
-        this.actors = actors;
-        this.permissions = permissions;
-        this.commands = commands;
-        this.audit = audit;
-        this.json = json;
-    }
 
     /**
      * 固定用户选择的确认修订。同一用户和修订的活动任务只受理一次外发。
