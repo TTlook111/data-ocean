@@ -29,7 +29,6 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeDraftGenerationDTO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePlanMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePlanMapper.Row;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Basis;
@@ -40,6 +39,7 @@ import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Origi
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Request;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Response;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Snapshot;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.ArrayList;
@@ -188,7 +188,7 @@ public class KnowledgeDraftGenerations {
             }
             var suggestions = json.read(plan.result(), KnowledgePlanningWire.Response.class)
                     .documents();
-            int index = input.suggestionIndex();
+            int index = input.getSuggestionIndex();
             if (index >= suggestions.size()) {
                 // 建议序号在已保存结果中解析。
                 throw BizIllegalException.invalid("请重新选择规划建议");
@@ -316,7 +316,7 @@ public class KnowledgeDraftGenerations {
                     var origin = catalog.source(sourceId, true);
                     verify(origin, snapshot);
                     var changes = json.read(row.result(), Response.class).changes();
-                    var chosen = select(changes, input.changes(), snapshot.original() == null);
+                    var chosen = select(changes, input.getChanges(), snapshot.original() == null);
                     var saved = save(origin, command, snapshot, chosen);
                     if (tasks.applied(id, Ids.parse(saved.getTargetId())) != 1) {
                         // 草稿与采纳标记在同一事务回滚。
@@ -332,7 +332,7 @@ public class KnowledgeDraftGenerations {
     public MutationVO adoptFeedback(long sourceId, long issue, long id, String command, FeedbackChapterDraftDTO input) {
         return commands.execute(
                 "knowledge.edit", command, "feedback-chapter-adoption:" + id, input, null, false, false, () -> {
-                    if (input.basisFingerprint() != null) {
+                    if (input.getBasisFingerprint() != null) {
                         throw BizIllegalException.invalid("仅更新依据请使用手工修订入口");
                     }
                     permissions.require(GENERATE);
@@ -384,7 +384,7 @@ public class KnowledgeDraftGenerations {
                 () -> {
                     permissions.require("knowledge.view");
                     var origin = catalog.source(sourceId, true);
-                    var snapshot = captureFeedback(origin, flow, input.basisFingerprint());
+                    var snapshot = captureFeedback(origin, flow, input.getBasisFingerprint());
                     requireDraftBaseline(snapshot, input);
                     var basis = snapshot.brief().facts().stream()
                             .filter(Basis::selected)
@@ -490,7 +490,7 @@ public class KnowledgeDraftGenerations {
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "来源配置已变化，请重新规划");
         }
         var chosen = new ArrayList<Fact>();
-        for (int number : new HashSet<>(input.basis()).stream().sorted().toList()) {
+        for (int number : new HashSet<>(input.getBasis()).stream().sorted().toList()) {
             // 用户只能在当前规划已展示的范围内发起生成。
             if (number > prior.facts().size()) {
                 throw BizIllegalException.invalid("所选治理依据不在原规划范围内");
@@ -514,8 +514,8 @@ public class KnowledgeDraftGenerations {
         return bounded(new Snapshot(
                 source.configurationId(),
                 new Brief(
-                        input.title().strip(),
-                        input.purpose().strip(),
+                        input.getTitle().strip(),
+                        input.getPurpose().strip(),
                         suggestion.questions(),
                         suggestion.exclusions(),
                         suggestion.gaps(),
@@ -645,31 +645,31 @@ public class KnowledgeDraftGenerations {
             Source source, String command, Snapshot snapshot, FeedbackChapterDraftDTO input, List<Integer> basis) {
         int index = snapshot.feedback().chapterIndex();
         var old = snapshot.original().sections().get(index);
-        if (input.basisFingerprint() != null) {
-            if (input.body() != null) {
+        if (input.getBasisFingerprint() != null) {
+            if (input.getBody() != null) {
                 throw BizIllegalException.invalid("仅更新依据时请保留原正文");
             }
             // 依据更新沿用冻结原文，同文同据由文档写入拒绝产生新版本。
             return save(source, command, snapshot, List.of(new Change(index, old.getTitle(), old.getBody(), basis)));
         }
-        if (input.body() == null
-                || input.body().isBlank()
-                || old.getBody().strip().equals(input.body().strip())) {
+        if (input.getBody() == null
+                || input.getBody().isBlank()
+                || old.getBody().strip().equals(input.getBody().strip())) {
             throw BizIllegalException.invalid("请修改正文后再确认章节修订");
         }
         return save(
                 source,
                 command,
                 snapshot,
-                List.of(new Change(index, old.getTitle(), input.body().strip(), basis)));
+                List.of(new Change(index, old.getTitle(), input.getBody().strip(), basis)));
     }
 
     /**
      * 浏览器提交的正文来自其确实看到的范围和原文，不能覆盖后来产生的修改。
      */
     private void requireDraftBaseline(Snapshot snapshot, FeedbackChapterDraftDTO input) {
-        if (snapshot.feedback().scopeVersion() != input.scopeVersion()
-                || !snapshot.original().revisionId().equals(input.documentRevisionId())) {
+        if (snapshot.feedback().scopeVersion() != input.getScopeVersion()
+                || !snapshot.original().revisionId().equals(input.getDocumentRevisionId())) {
             throw BizIllegalException.conflict();
         }
     }

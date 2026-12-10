@@ -1,14 +1,9 @@
 package com.dataocean.module.datasource.mapper;
 
-import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.dataocean.common.PageQuery;
 import com.dataocean.module.datasource.entity.po.CollectionSchedulePO;
 import com.dataocean.module.datasource.entity.po.DatasourcePO;
 import com.dataocean.module.datasource.mapper.CollectionScheduleMapper.ScheduleRow;
-import com.dataocean.module.iam.entity.po.UserPO;
-import com.dataocean.module.iam.mapper.UserMapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,11 +19,6 @@ import lombok.RequiredArgsConstructor;
 @Repository
 @RequiredArgsConstructor
 public class SourceStateMapper {
-
-    /**
-     * 读取可作为数据源联系人的账号投影。
-     */
-    private final UserMapper users;
 
     /**
      * 访问来源选项和单表生命周期字段。
@@ -110,31 +100,5 @@ public class SourceStateMapper {
                         .set(DatasourcePO::getStaleScopeKey, scope)
                         .setSql("stale_since=UTC_TIMESTAMP(3),updated_at=UTC_TIMESTAMP(3)"))
                 == 1;
-    }
-
-    /**
-     * 验证新选联系人的账号仍处于正常生命周期。
-     */
-    public boolean validContact(long id) {
-        return users.exists(Wrappers.<UserPO>lambdaQuery().eq(UserPO::getId, id).eq(UserPO::getLifecycle, "ENABLED"));
-    }
-
-    /**
-     * 保留登录名和姓名的字面包含搜索，并只读取联系人选项所需字段。
-     */
-    public Page<UserPO> contacts(String keyword, PageQuery paging) {
-        var filters = Wrappers.<UserPO>lambdaQuery()
-                .eq(UserPO::getLifecycle, "ENABLED")
-                .apply("(LOCATE({0}, username) > 0 OR LOCATE({0}, display_name) > 0)", keyword);
-
-        var page = paging.<UserPO>toFixedOrderMpPage(OrderItem.asc("display_name"), OrderItem.asc("id"));
-        return users.selectPage(
-                page,
-                filters.select(
-                        UserPO::getId,
-                        UserPO::getUsername,
-                        UserPO::getDisplayName,
-                        UserPO::getLifecycle,
-                        UserPO::getVersion));
     }
 }

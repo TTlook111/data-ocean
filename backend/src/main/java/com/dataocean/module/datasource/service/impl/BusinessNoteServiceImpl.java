@@ -34,7 +34,7 @@ import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -116,7 +116,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
     /**
      * 读取可披露的提交人。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 公共同事务审计和命令防重。
@@ -626,7 +626,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
      * 披露提交人实际账号的最小公开字段。
      */
     private UserOptionVO person(long id) {
-        var user = users.selectById(id);
+        var user = users.account(id);
         return new UserOptionVO(
                 user.getId().toString(),
                 user.getUsername(),

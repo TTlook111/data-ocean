@@ -13,8 +13,8 @@ import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.governance.service.GovernanceTarget;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
@@ -73,13 +73,13 @@ public class QueryService {
             Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE", "WAITING", "WAIT_EXPIRED");
 
     /** 与授权修改共享放行锁。 */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
     /** 轮次的确切本人与固化状态。 */
     private final QueryRequestMapper requests;
     /** 会话与本人同源轮次的真实归属。 */
     private final QueryConversationMapper conversations;
     /** 串行同一用户的防重命令，避免并行新建孤立会话。 */
-    private final UserMapper users;
+    private final IdentityDirectory users;
     /**
      * 在同一可信身份下核对澄清时的当前来源权限。
      */
@@ -168,7 +168,7 @@ public class QueryService {
         }
         Set<String> known = knownVersions == null ? Set.of() : new HashSet<>(knownVersions);
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             permissions.require("query.view");
             long user = UserContext.getUser();
             var codes = permissions.effective(user);
@@ -409,8 +409,8 @@ public class QueryService {
                 : fingerprints.command("query.feedback.replay", original.id(), normalized);
         var actor = UserContext.current();
         return tx.execute(status -> {
-            guard.shared();
-            users.lock(actor.userId());
+            guard.lockShared();
+            users.lockAccount(actor.userId());
             actors.require(actor.userId(), actor.authenticationVersion(), "query.view", "query.ask");
             var scope = access.requireSource(actor.userId(), source);
             var replay = requests.byCommand(actor.userId(), command);
@@ -485,7 +485,7 @@ public class QueryService {
         String command = uuid(header);
         String value = text(answer, 600);
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var row = ownedRow(requests.lock(uuid(id)), UserContext.getUser());
             runAccess.actorScope(row);
             if (command.equals(row.clarificationCommand())) {
@@ -505,7 +505,7 @@ public class QueryService {
     public QueryAcceptedVO cancel(String id) {
         var actor = UserContext.current();
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var row = ownedRow(requests.lock(uuid(id)), actor.userId());
             access.requireSource(actor.userId(), row.sourceId());
             if (!TERMINAL.contains(row.state())) {
@@ -520,7 +520,7 @@ public class QueryService {
     /** 回读与流式订阅共用同一归属和实时鉴权。 */
     public QuerySnapshotVO read(String id) {
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var row = owned(id, UserContext.getUser());
             permissions.require("query.view");
             var scope = access.requireSource(row.userId(), row.sourceId());
@@ -603,18 +603,34 @@ public class QueryService {
         return "在「" + phase + "」阶段中断。" + cause;
     }
 
+    /**
+     * 评价消费在调用方事务内锁定原问，返回归属与来源，不读取回答正文。
+     */
+    public QueryProtocol.FeedbackOrigin lockFeedbackOrigin(String answerId) {
+        var row = requests.lock(answerId);
+        return row == null ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
+    }
+
+    /**
+     * 为已核对的站内回告确认原问归属，披露范围仍由反馈送达流程复核。
+     */
+    public QueryProtocol.FeedbackOrigin feedbackOrigin(String answerId) {
+        var row = requests.get(answerId);
+        return row == null ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
+    }
+
     /** 评价及重放使用原提问人、当前资格和确切的已交付回答。 */
     public RatingAnswer ratingAnswer(String id, int revision, boolean lock) {
         if (revision != 1) {
             // 当前查询只交付一个基础回答修订。
             throw BizIllegalException.missing();
         }
-        guard.shared();
+        guard.lockShared();
         var principal = UserContext.current();
         var answer = uuid(id);
         if (lock) {
             // 与现有问数写入沿用相同的安全锁、人员锁和请求锁顺序。
-            users.lock(principal.userId());
+            users.lockAccount(principal.userId());
         }
         var row = lock
                 ? ownedRow(requests.lockOwned(answer, principal.userId()), principal.userId())
@@ -668,12 +684,16 @@ public class QueryService {
                 // 查询结果和说明同时受当前权限、留存期限及原发布使用资格约束。
                 var data = requireReadableResult(row, scope);
                 dataScope = feedbackText(scope, data.getScope());
-                if (reportedAt != null && row.executedAt() != null && !row.executedAt().isAfter(reportedAt)) {
+                if (reportedAt != null
+                        && row.executedAt() != null
+                        && !row.executedAt().isAfter(reportedAt)) {
                     // 复用当时的结果顺序，仅投影工作区核查需要的前五行。
                     answerText = feedbackText(scope, explanations.completedTextAt(row.id(), reportedAt));
-                    if (data.getColumns() != null && data.getRows() != null && data.getColumns().stream()
-                            .allMatch(column -> feedbackText(scope, column.getName()) != null
-                                    && feedbackText(scope, column.getLabel()) != null)) {
+                    if (data.getColumns() != null
+                            && data.getRows() != null
+                            && data.getColumns().stream()
+                                    .allMatch(column -> feedbackText(scope, column.getName()) != null
+                                            && feedbackText(scope, column.getLabel()) != null)) {
                         // 表头及附带文本也沿用业务证据的披露规则。
                         data.setScope(dataScope);
                         data.setUnit(feedbackText(scope, data.getUnit()));
@@ -713,7 +733,9 @@ public class QueryService {
             return Map.of();
         }
         var row = requests.get(uuid(question.getAnswerId()));
-        if (row == null || row.sourceId() != source || !"SUCCEEDED".equals(row.executionState())
+        if (row == null
+                || row.sourceId() != source
+                || !"SUCCEEDED".equals(row.executionState())
                 || row.usageRefs() == null) {
             return Map.of();
         }
@@ -722,7 +744,8 @@ public class QueryService {
         if (usage.facts() != null) {
             for (var fact : usage.facts()) {
                 facts.put(
-                        new GovernanceTarget(source, Ids.parse(fact.objectId()), fact.kind(), Ids.parse(fact.targetId())),
+                        new GovernanceTarget(
+                                source, Ids.parse(fact.objectId()), fact.kind(), Ids.parse(fact.targetId())),
                         fact.factRevisionId());
             }
         }
@@ -841,7 +864,7 @@ public class QueryService {
     /** 订阅沿用当前源权限，完整答复通过结果回看门禁后才随状态交付。 */
     public Progress progress(String id, long user) {
         return tx.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var head = requests.readHeads(user, null, null, List.of(uuid(id))).stream()
                     .findFirst()
                     .orElseThrow(BizIllegalException::missing);

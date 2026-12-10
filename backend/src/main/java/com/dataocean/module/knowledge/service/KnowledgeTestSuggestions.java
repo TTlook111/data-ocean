@@ -196,8 +196,8 @@ public class KnowledgeTestSuggestions {
             requireRights();
             var source = catalog.source(sourceId, true);
             requireWorker();
-            long document = Ids.parse(input.documentId());
-            long revision = Ids.parse(input.documentRevisionId());
+            long document = Ids.parse(input.getDocumentId());
+            long revision = Ids.parse(input.getDocumentRevisionId());
             var content = confirmed(source, document, revision);
             var actor = UserContext.current();
             var last = tasks.latestQuestions(sourceId, actor.userId(), document, revision, true);
@@ -259,7 +259,7 @@ public class KnowledgeTestSuggestions {
             }
             verify(source, row, snapshot(row));
             var report = json.read(row.result(), Report.class);
-            int index = input.index();
+            int index = input.getIndex();
             if (index >= report.candidates().size()) {
                 // 索引只能定位已经校验并保存的真实建议。
                 throw BizIllegalException.invalid("请选择可采纳的标准题建议");

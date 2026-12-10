@@ -15,13 +15,13 @@ import com.dataocean.module.access.mapper.OutputRuleMapper;
 import com.dataocean.module.access.mapper.ResponsibilityMapper;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
-import com.dataocean.module.datasource.entity.po.DatasourcePO;
-import com.dataocean.module.datasource.mapper.DatasourceRecordMapper;
-import com.dataocean.module.iam.entity.po.UserPO;
+import com.dataocean.module.datasource.service.DatasourceDirectory;
+import com.dataocean.module.datasource.service.DatasourceDirectory.SourceSummary;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
+import com.dataocean.module.iam.service.IdentityDirectory.Account;
 import com.dataocean.module.iam.service.MutationService;
 
 import java.util.List;
@@ -58,12 +58,12 @@ class AccessFacts {
     /**
      * 稳定数据源身份。
      */
-    private final DatasourceRecordMapper sources;
+    private final DatasourceDirectory sources;
 
     /**
      * 当前人员身份。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 与队列统一的资格条件。
@@ -135,8 +135,8 @@ class AccessFacts {
     /**
      * 读取开始审核或授予时允许使用的数据源。
      */
-    DatasourcePO enabledSource(long id) {
-        var row = sources.selectById(id);
+    SourceSummary enabledSource(long id) {
+        var row = sources.source(id);
         if (row == null || !"ENABLED".equals(row.getLifecycle())) {
             // 已停用或不存在的源不能建立新访问。
             throw BizIllegalException.state("数据源当前不可授予访问");
@@ -148,13 +148,13 @@ class AccessFacts {
      * 获得最小安全披露的数据源名称。
      */
     AccessSourceOptionVO source(Long id) {
-        return id == null ? null : sourceOption(sources.selectById(id));
+        return id == null ? null : sourceOption(sources.source(id));
     }
 
     /**
      * 将稳定源身份映射到配置选项。
      */
-    static AccessSourceOptionVO sourceOption(DatasourcePO row) {
+    static AccessSourceOptionVO sourceOption(SourceSummary row) {
         return new AccessSourceOptionVO(row.getId().toString(), row.getName());
     }
 
@@ -162,7 +162,7 @@ class AccessFacts {
      * 申请账号停用时停止新的批复和分派。
      */
     boolean enabledUser(long id) {
-        var row = users.selectById(id);
+        var row = users.account(id);
         return row != null && "ENABLED".equals(row.getLifecycle());
     }
 
@@ -170,13 +170,13 @@ class AccessFacts {
      * 披露当前账号的必要身份字段，办理权限另行核验。
      */
     UserOptionVO person(Long id) {
-        return id == null ? null : person(users.selectById(id));
+        return id == null ? null : person(users.account(id));
     }
 
     /**
      * 使用现有人员选项结构，审批候选本身已通过查询资格。
      */
-    static UserOptionVO person(UserPO row) {
+    static UserOptionVO person(Account row) {
         return new UserOptionVO(
                 row.getId().toString(),
                 row.getUsername(),
@@ -194,7 +194,7 @@ class AccessFacts {
             // 未核定源需要先分流。
             return null;
         }
-        var source = sources.selectById(sourceId);
+        var source = sources.source(sourceId);
         var configured = responsibilities.selectById(sourceId);
         if (source == null || !"ENABLED".equals(source.getLifecycle()) || configured == null) {
             // 源不可用或尚无具名责任，仍保留待分流。

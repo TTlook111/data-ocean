@@ -90,11 +90,13 @@ public interface FeedbackTaskMapper {
     void setRemainingImpact(long issue, int task, String note);
 
     /** 回读本事项需要负责人接续的影响。 */
-    @Select("SELECT task_id,remaining_impact AS note FROM fb_issue_task WHERE issue_id=#{issue} AND remaining_impact IS NOT NULL ORDER BY task_id")
+    @Select(
+            "SELECT task_id,remaining_impact AS note FROM fb_issue_task WHERE issue_id=#{issue} AND remaining_impact IS NOT NULL ORDER BY task_id")
     List<RemainingImpact> remainingImpacts(long issue);
 
     /** 取消后的剩余影响由反馈负责人接续，纳入本人待办。 */
-    @Select("""
+    @Select(
+            """
             <script>
             SELECT DISTINCT i.id FROM fb_issue i JOIN fb_issue_task t ON t.issue_id=i.id
             JOIN fb_issue_knowledge_workflow w ON w.issue_id=i.id
@@ -115,7 +117,8 @@ public interface FeedbackTaskMapper {
     /**
      * 一次回读当前页本人的关联工作，复验资格仍由业务服务判断。
      */
-    @Select("""
+    @Select(
+            """
             <script>
             SELECT x.issue_id,x.kind,x.task_id FROM (
               SELECT t.issue_id,t.task_id,
@@ -139,7 +142,8 @@ public interface FeedbackTaskMapper {
             ORDER BY x.kind IN ('REPAIR_IMPACT','CHECK_IMPACT') DESC,x.task_id,x.kind
             </script>
             """)
-    List<TaskTodo> pageTodos(List<Long> issues, long actor, boolean canProcess, boolean canAssign, List<Long> checkSources);
+    List<TaskTodo> pageTodos(
+            List<Long> issues, long actor, boolean canProcess, boolean canAssign, List<Long> checkSources);
 
     /**
      * 从事项台账取得每条任务当期的跟进内容。

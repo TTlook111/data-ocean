@@ -6,6 +6,8 @@ import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO.Recipient;
@@ -15,14 +17,11 @@ import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper.Notice;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.entity.po.UserPO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
+import com.dataocean.module.iam.service.IdentityDirectory.Account;
 import com.dataocean.module.iam.service.OutboxLocalConsumer;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.service.QueryService;
 
 import java.nio.charset.StandardCharsets;
@@ -58,12 +57,11 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
     /** 收件箱、操作与原复验均使用平台的权威状态。 */
     private final FeedbackNoticeMapper notices;
 
-    private final QueryRequestMapper requests;
-    private final UserMapper users;
+    private final IdentityDirectory users;
     private final PermissionService permissions;
     private final AccessScopeService access;
     private final QueryService queries;
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
     private final OutboxMapper outbox;
     private final JsonCodec json;
     private final TransactionTemplate transactions;
@@ -106,12 +104,12 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      * 主事项原问排在首位，合并及自动缺口关联的问数按原提问人分组。
      */
     private Map<Long, LinkedHashSet<String>> affected(Issue issue) {
-        var request = requests.get(issue.requestId());
+        var request = queries.feedbackOrigin(issue.requestId());
         if (request == null || request.sourceId() != issue.sourceId()) {
             throw BizIllegalException.state("无法核对原回答的接收人");
         }
         var group = new LinkedHashMap<Long, LinkedHashSet<String>>();
-        group.put(request.userId(), new LinkedHashSet<>(List.of(request.id())));
+        group.put(request.userId(), new LinkedHashSet<>(List.of(issue.requestId())));
         for (var origin : lifecycle.origins(issue.id())) {
             // 去重维度使用提问人与原问，保留该接收人的全部定位。
             group.computeIfAbsent(origin.recipientId(), ignored -> new LinkedHashSet<>())
@@ -124,7 +122,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      * 各人只按自己的账号和业务权限预览可公开通知。
      */
     private Recipient previewRecipient(long source, long recipient, List<String> requestIds, String template) {
-        var user = users.selectById(recipient);
+        var user = users.account(recipient);
         if (!active(user)) {
             return new Recipient(
                     Ids.text(recipient), user == null ? "原提问人" : user.getDisplayName(), "SUPPRESSED", UNAVAILABLE);
@@ -207,7 +205,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
     @Override
     public boolean consume(OutboxPO event) {
         return Boolean.TRUE.equals(transactions.execute(status -> {
-            guard.shared();
+            guard.lockShared();
             var lease = outbox.lockEvent(event.getEventId());
             if (lease == null
                     || !"CLAIMED".equals(lease.getDeliveryState())
@@ -223,7 +221,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                 return true;
             }
             if ("QUEUED".equals(notice.state())) {
-                var recipient = users.selectById(notice.recipientId());
+                var recipient = users.account(notice.recipientId());
                 var next = !active(recipient)
                         ? "SUPPRESSED"
                         : eligibility(notice.recipientId(), notice.sourceId(), requestIds(notice))
@@ -240,14 +238,14 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
     /** 本人站内回告，权限变化会裁剪链接和模板。 */
     @Transactional
     public PageVO<FeedbackNoticeVO> inbox(PageQuery page) {
-        guard.shared();
+        guard.lockShared();
         return PageVO.from(notices.list(page.toFixedOrderMpPage(), UserContext.getUser()), this::view);
     }
 
     /** 受理后首次查看才记录已读，重复点击返回同一事实。 */
     @Transactional
     public FeedbackNoticeVO read(String id) {
-        guard.shared();
+        guard.lockShared();
         long actor = UserContext.getUser();
         notices.read(id, actor);
         var notice = notices.own(id, actor);
@@ -276,7 +274,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
     }
 
     /** 停用和待改密账号不发送通知。 */
-    private boolean active(UserPO user) {
+    private boolean active(Account user) {
         return user != null && "ENABLED".equals(user.getLifecycle()) && !user.isMustChangePassword();
     }
 

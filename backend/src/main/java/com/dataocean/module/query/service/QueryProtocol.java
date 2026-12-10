@@ -252,6 +252,14 @@ public final class QueryProtocol {
             List<CandidateExclusion> excluded,
             CandidateEvidence selected) {}
 
+    /**
+     * 已受理评价在消费事务内使用的原问归属。
+     *
+     * @param userId 原提问账号
+     * @param sourceId 原问的数据源
+     */
+    public record FeedbackOrigin(long userId, long sourceId) {}
+
     /** 当前已获权的内部证据引用，不包含结果行及 SQL 参数。 */
     public record RatingAnswer(
             QueryAnswerRefVO ref,

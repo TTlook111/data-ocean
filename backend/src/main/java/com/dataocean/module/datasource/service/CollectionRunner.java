@@ -20,8 +20,8 @@ import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceProbe;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 
 import java.nio.charset.StandardCharsets;
@@ -107,12 +107,12 @@ public class CollectionRunner {
     /**
      * 与 IAM 并发授予和收回使用同一权威访问边界。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 读取保存任务对应人员的当前在职／启用状态。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 异步阶段使用真实任务主体的当前权限。
@@ -187,7 +187,7 @@ public class CollectionRunner {
         }
         CollectionTaskPO task = transaction.execute(status -> {
             // 权限系统先于来源与任务加锁。
-            guard.shared();
+            guard.lockShared();
             DatasourcePO source = sources.lock(known.getSourceId());
             CollectionTaskPO current = tasks.task(id, true);
             if (!"QUEUED".equals(current.getState()) || !Objects.equals(source.getActiveTaskId(), id)) {
@@ -368,7 +368,7 @@ public class CollectionRunner {
         boolean proved = verifyStop(task, target);
         transaction.executeWithoutResult(status -> {
             // 成功切换与撤权、取消都在此锁序重新核对。
-            guard.shared();
+            guard.lockShared();
             DatasourcePO source = sources.lock(task.getSourceId());
             CollectionTaskPO current = tasks.task(task.getId(), true);
             if (!"RUNNING".equals(current.getState())
@@ -503,7 +503,7 @@ public class CollectionRunner {
         if (task.getActorId() == null) {
             return true;
         }
-        var user = users.selectById(task.getActorId());
+        var user = users.account(task.getActorId());
         if (user == null || !"ENABLED".equals(user.getLifecycle())) {
             return false;
         }
@@ -545,7 +545,7 @@ public class CollectionRunner {
                         .changes(List.of(new ChangeVO("state", "任务状态", task.getState(), state)))
                         .beforeRoles(List.of())
                         .afterRoles(List.of())
-                        .securityVersion(guard.selectById(1).getSecurityVersion())
+                        .securityVersion(guard.currentVersion())
                         .build(),
                 "结构采集");
     }

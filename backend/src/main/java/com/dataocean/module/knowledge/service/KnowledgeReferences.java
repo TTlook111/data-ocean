@@ -14,7 +14,6 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO.Blocker;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeChapterBasisVO.Change;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -312,4 +311,19 @@ public class KnowledgeReferences {
             this.blocker = blocker;
         }
     }
+
+    /**
+     * 实际治理对象及修订的固定归属。
+     */
+    public record Reference(
+            int sectionIndex,
+            long sourceId,
+            long objectId,
+            int generation,
+            String kind,
+            long targetId,
+            long factRevisionId,
+            long structureRevisionId,
+            boolean selected,
+            String label) {}
 }

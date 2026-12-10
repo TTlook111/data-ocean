@@ -318,11 +318,15 @@ public class KnowledgePlans {
      */
     private Snapshot capture(Source source, KnowledgePlanDTO input) {
         var facts = new ArrayList<Fact>();
-        if (input.facts() == null) {
+        if (input.getFacts() == null) {
             for (long page = 1; ; page++) {
                 // 缺省从源内全部可用确认中规划，不能只取第一分页。
                 var options = governance.list(
-                        source, null, null, null, new PageQuery().setPageNum(page).setPageSize(100L));
+                        source,
+                        null,
+                        null,
+                        null,
+                        new PageQuery().setPageNum(page).setPageSize(100L));
                 options.getItems().stream()
                         .filter(option -> option.getFact() != null)
                         .forEach(option -> facts.add(new Fact(facts.size() + 1, option.getFact())));
@@ -335,7 +339,7 @@ public class KnowledgePlans {
             }
         } else {
             var selected = new HashSet<GovernanceTarget>();
-            for (var choice : input.facts()) {
+            for (var choice : input.getFacts()) {
                 // 指定范围时核对确切确认修订，并拒绝重复身份。
                 var target = new GovernanceTarget(
                         source.id(),
@@ -365,7 +369,11 @@ public class KnowledgePlans {
             }
         }
         var snapshot = new Snapshot(
-                source.configurationId(), Objects.toString(input.goal(), "").strip(), source.name(), facts, existing);
+                source.configurationId(),
+                Objects.toString(input.getGoal(), "").strip(),
+                source.name(),
+                facts,
+                existing);
         if (json.write(snapshot).length() > MAX_INPUT_LENGTH) {
             throw new BizIllegalException(ErrorCode.CAPACITY_EXCEEDED, "资料超过单次规划容量，请选择本次范围");
         }

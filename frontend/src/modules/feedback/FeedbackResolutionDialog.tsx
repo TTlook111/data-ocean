@@ -270,8 +270,12 @@ export function FeedbackResolutionDialog({
     queryFn: () => api<{ state: string }>('/query/requests/' + recheck),
     enabled: Boolean(recheck),
     retry: false,
-    refetchInterval: (query) =>
-      isRunning(query.state.data?.state) && !query.state.error ? 1500 : false,
+    refetchInterval: ({ state }) => {
+      // 待澄清仍会在后台到期，保持弹窗中的登记依据与实际问数状态同步。
+      if (state.error) return false;
+      if (state.data?.state === 'WAITING') return 3000;
+      return isRunning(state.data?.state) ? 1500 : false;
+    },
   });
   const replayState = completed.data?.state;
   const replayDelivered = replayState === 'RESULT_DELIVERED';

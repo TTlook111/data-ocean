@@ -32,7 +32,8 @@ public interface QueryExplanationMapper {
     /**
      * 只读取反馈发生前已经交付的说明，后续补写的新解释不冒充原回答。
      */
-    @Select("""
+    @Select(
+            """
             SELECT text FROM qry_explanation
             WHERE request_id=#{id} AND status='COMPLETED' AND updated_at <= #{at}
             ORDER BY revision DESC LIMIT 1

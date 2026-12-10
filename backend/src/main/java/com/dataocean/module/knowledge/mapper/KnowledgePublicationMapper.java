@@ -1,8 +1,8 @@
 package com.dataocean.module.knowledge.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
@@ -29,30 +29,6 @@ public interface KnowledgePublicationMapper {
             Long previous,
             long actor,
             String command) {}
-
-    /**
-     * 同源绑定及对应发布、文档和真实索引位置。
-     */
-    record Binding(
-            long id,
-            long scopeId,
-            long sourceId,
-            long taskId,
-            long candidateId,
-            long documentId,
-            long documentRevisionId,
-            int revision,
-            String title,
-            String buildId,
-            String validationId,
-            long embeddingRevisionId,
-            Long previousBindingId,
-            Long activeBindingId,
-            String collectionName,
-            long publishedBy,
-            LocalDateTime createdAt,
-            LocalDateTime verifiedAt,
-            long bindingEpoch) {}
 
     /**
      * 所有正式回读由固定绑定连接到当时实际发布的修订与代次。

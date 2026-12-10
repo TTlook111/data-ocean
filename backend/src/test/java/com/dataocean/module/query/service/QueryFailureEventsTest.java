@@ -12,7 +12,7 @@ import static org.mockito.Mockito.when;
 import com.dataocean.infrastructure.DataOceanProperties;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
-import com.dataocean.module.iam.mapper.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 

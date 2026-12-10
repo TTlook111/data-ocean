@@ -4,7 +4,7 @@
 
 ## 组合部署验收
 
-先运行 `./tools/check.ps1 -Install`。启动 `backend/target` 的 JAR、安装 `python-service/dist` 的 wheel 后启动 Python API 和 Worker，再以 `frontend/dist` 提供页面和 `/api` 代理。核对独立平台库、业务只读账号、会话和任务前缀、检查点和向量索引前缀。验收只访问传入的回环地址。普通 IAM 用例会改变隔离管理员会话。
+先运行 `./tools/check.ps1 -Install`。从检查入口打印的 `output/check` 子目录取 `java` 下的 JAR，安装 `python-service/dist` 的 wheel 后启动 Python API 和 Worker，再以 `frontend/dist` 提供页面和 `/api` 代理。核对独立平台库、业务只读账号、会话和任务前缀、检查点和向量索引前缀。验收只访问传入的回环地址。普通 IAM 用例会改变隔离管理员会话。
 
 ```powershell
 node tools/acceptance/deployment.mjs --java-url http://127.0.0.1:18240 `

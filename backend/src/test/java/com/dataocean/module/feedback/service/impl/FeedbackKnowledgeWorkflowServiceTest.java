@@ -16,8 +16,8 @@ import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
-import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackChapterRevisionDTO;
+import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.dto.ReviewIssueDTO;
@@ -201,9 +201,19 @@ class FeedbackKnowledgeWorkflowServiceTest {
         when(workflows.find(9L)).thenReturn(null);
         when(workflows.reconfirm(9L, 8, "UNDETERMINED")).thenReturn(1);
 
-        service.confirm("9", "command", new FeedbackKnowledgeReviewDTO(
-                new ReviewIssueDTO(8, "仍需核对跨月单据", null), "UNLOCATED", null, null, null, null, null,
-                List.of(), List.of()));
+        service.confirm(
+                "9",
+                "command",
+                new FeedbackKnowledgeReviewDTO(
+                        new ReviewIssueDTO(8, "仍需核对跨月单据", null),
+                        "UNLOCATED",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(),
+                        List.of()));
 
         verify(workflows).reconfirm(9L, 8, "UNDETERMINED");
     }
@@ -214,10 +224,12 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @Test
     void reopensOnlyTheRequestedUnpublishedChapter() {
         when(workflows.handler(9L, "DOCUMENT")).thenReturn(null);
-        when(workflows.find(9L)).thenReturn(new Workflow(9, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
-        when(workflows.chapters(9L, 8)).thenReturn(List.of(
-                new Chapter(24L, 0, 41L, 42L, null, "能耗口径", "净能耗"),
-                new Chapter(24L, 1, 41L, 42L, null, "能耗口径", "时间范围")));
+        when(workflows.find(9L))
+                .thenReturn(new Workflow(9, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
+        when(workflows.chapters(9L, 8))
+                .thenReturn(List.of(
+                        new Chapter(24L, 0, 41L, 42L, null, "能耗口径", "净能耗"),
+                        new Chapter(24L, 1, 41L, 42L, null, "能耗口径", "时间范围")));
         when(workflows.reopenUnpublishedChapter(9L, 8, 24L, 0, 42L)).thenReturn(1);
 
         service.reopenChapter("9", "command", new FeedbackChapterRevisionDTO(8, "24", 0, "42"));

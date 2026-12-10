@@ -4,9 +4,9 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeVersionPauseDTO;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 
 /**
@@ -79,4 +79,28 @@ public interface KnowledgeVersionService {
      * 使用控制的表单和写操作同时核验页面、正文及源访问。
      */
     void requireOperator(long source);
+
+    /**
+     * 同源绑定及对应发布、文档和真实索引位置。
+     */
+    record Binding(
+            long id,
+            long scopeId,
+            long sourceId,
+            long taskId,
+            long candidateId,
+            long documentId,
+            long documentRevisionId,
+            int revision,
+            String title,
+            String buildId,
+            String validationId,
+            long embeddingRevisionId,
+            Long previousBindingId,
+            Long activeBindingId,
+            String collectionName,
+            long publishedBy,
+            LocalDateTime createdAt,
+            LocalDateTime verifiedAt,
+            long bindingEpoch) {}
 }

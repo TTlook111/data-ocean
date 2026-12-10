@@ -1,8 +1,8 @@
 package com.dataocean.module.datasource.service;
 
 import com.dataocean.infrastructure.JsonCodec;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.mapper.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 
 import java.util.UUID;
 

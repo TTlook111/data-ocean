@@ -121,7 +121,8 @@ public interface KnowledgePlanMapper {
     /**
      * 按反馈、文档、章节和操作者查找最近的建议，避免同一输入重复外发。
      */
-    @Select("""
+    @Select(
+            """
             SELECT * FROM kn_document_plan
             WHERE feedback_issue_id=#{issue} AND feedback_document_id=#{document}
                 AND suggestion_index=#{chapter} AND requested_by=#{actor}
@@ -132,15 +133,23 @@ public interface KnowledgePlanMapper {
     /**
      * 将反馈任务放入同一知识队列，绑定已确认的目标章节。
      */
-    @Insert("""
+    @Insert(
+            """
             INSERT INTO kn_document_plan(id,source_id,requested_by,authentication_version,model_revision_id,
                 snapshot,operation,feedback_issue_id,feedback_document_id,suggestion_index)
             VALUES(#{id},#{source},#{actor},#{authentication},#{model},#{snapshot},
                 'FEEDBACK_WRITE',#{issue},#{document},#{chapter})
             """)
     int insertFeedbackDraft(
-            long id, long source, long actor, long authentication, long model, String snapshot,
-            long issue, long document, int chapter);
+            long id,
+            long source,
+            long actor,
+            long authentication,
+            long model,
+            String snapshot,
+            long issue,
+            long document,
+            int chapter);
 
     /**
      * 采纳与实际文档写入在同一事务完成。

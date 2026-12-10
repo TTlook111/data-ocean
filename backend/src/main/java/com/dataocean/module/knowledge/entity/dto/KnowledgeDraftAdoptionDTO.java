@@ -7,11 +7,18 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
+import lombok.Data;
+
 /**
- * 用户明确采纳的生成章节，在原任务中按顺序编号。
+ * 采纳原任务中经核对的知识章节建议。
  */
-public record KnowledgeDraftAdoptionDTO(
-        /**
-         * 选中的建议序号，从零开始。已有文档可逐节采纳。
-         */
-        @NotEmpty @Size(max = 12) List<@NotNull @PositiveOrZero Integer> changes) {}
+@Data
+public class KnowledgeDraftAdoptionDTO {
+
+    /**
+     * 选中的建议序号，从零开始，已有文档可逐节采纳。
+     */
+    @NotEmpty
+    @Size(max = 12)
+    private List<@NotNull @PositiveOrZero Integer> changes;
+}

@@ -8,8 +8,6 @@ import com.dataocean.module.datasource.mapper.CatalogObjectMapper;
 import com.dataocean.module.datasource.mapper.CollectionSnapshotMapper;
 import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Fact;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -258,4 +256,56 @@ public class GovernanceCatalog {
                     .orElse(null);
         }
     }
+
+    /**
+     * 来源字段的固定结构修订。
+     *
+     * @param columnId 稳定字段编号
+     * @param revisionId 当前对象修订的字段成员
+     * @param name 来源字段名
+     * @param nativeType 源数据库原生类型
+     * @param nullable 是否允许空值
+     * @param sourceComment 原始注释
+     * @param ordinal 来源字段顺序
+     */
+    public record Column(
+            long columnId,
+            long revisionId,
+            String name,
+            String nativeType,
+            boolean nullable,
+            String sourceComment,
+            int ordinal) {}
+
+    /**
+     * 保留前后两侧原观察和值，供治理按各自快照定位。
+     *
+     * @param id 结构事实编号
+     * @param changeType 事实类型
+     * @param targetKind 目标类型
+     * @param attributeKind 发生变化的结构属性
+     * @param objectId 核实后对象身份
+     * @param comparisonObjectId 原对象身份
+     * @param beforeSnapshotId 比较基准快照
+     * @param afterSnapshotId 发现变化的成功快照
+     * @param beforeObservationId 前侧实际观察
+     * @param afterObservationId 后侧实际观察
+     * @param beforeValue 前侧结构值
+     * @param afterValue 后侧结构值
+     * @param discoveredAt 发现时的 UTC 时间
+     */
+    public record Fact(
+            long id,
+            String changeType,
+            String targetKind,
+            String attributeKind,
+            Long objectId,
+            Long comparisonObjectId,
+            long beforeSnapshotId,
+            long afterSnapshotId,
+            Long beforeObservationId,
+            Long afterObservationId,
+            String beforeValue,
+            String afterValue,
+            LocalDateTime discoveredAt) {}
 }

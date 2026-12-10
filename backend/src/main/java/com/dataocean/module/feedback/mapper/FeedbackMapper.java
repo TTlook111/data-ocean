@@ -2,7 +2,6 @@ package com.dataocean.module.feedback.mapper;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.dataocean.module.iam.entity.po.UserPO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
 import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
 
@@ -487,11 +486,17 @@ public interface FeedbackMapper {
     /**
      * 回看首次点踩的实际发生时刻，避免使用延后的入队时间来确定原回答。
      */
-    @Select("""
+    @Select(
+            """
             SELECT MIN(f.occurred_at) FROM fb_issue_evidence e JOIN fb_event f ON f.id=e.feedback_event_id
             WHERE e.issue_id=#{id} AND f.action='DISLIKE'
             """)
     LocalDateTime firstReportAt(long id);
+
+    /**
+     * 反馈分派候选人展示所需的字段。
+     */
+    record HandlerCandidate(long id, String username, String displayName, int version) {}
 
     /** 候选按当前有效角色筛选，分页发生在权限过滤之后。 */
     @Select(
@@ -512,7 +517,7 @@ public interface FeedbackMapper {
             ORDER BY u.display_name,u.id
             </script>
             """)
-    IPage<UserPO> candidates(Page<UserPO> page, String pattern);
+    IPage<HandlerCandidate> candidates(Page<HandlerCandidate> page, String pattern);
 
     /** 按积压点踩补足仅靠租约重投无法覆盖的队列缺口。 */
     @Select(

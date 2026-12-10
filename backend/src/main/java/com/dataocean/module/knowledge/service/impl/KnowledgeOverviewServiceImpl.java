@@ -8,7 +8,7 @@ import com.dataocean.common.overview.OverviewPeriod;
 import com.dataocean.common.overview.OverviewPeriod.Window;
 import com.dataocean.common.overview.OverviewQuery;
 import com.dataocean.common.overview.OverviewSourceVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeOverviewVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeOverviewVO.Detail;
@@ -42,7 +42,7 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
     private static final Set<String> ACTIVITY = Set.of("PUBLISHED", "FAILED", "EXECUTION_ERROR");
 
     /** 角色和账号状态的共同读边界。 */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /** 区分看板、文档及发布明细查看权。 */
     private final PermissionService permissions;
@@ -59,14 +59,13 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public KnowledgeOverviewVO overview(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("knowledge-dashboard.view");
         var options = mapper.sources();
         Long source = selectedSource(query, options);
         var now = mapper.now();
         var period = OverviewPeriod.resolve(query, now, true);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 权限核验与重复计算期末文档存量分开。
             return null;
         }
@@ -92,7 +91,7 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PageVO<Detail> details(OverviewQuery query) {
-        var authorization = guard.shared();
+        var authorization = guard.lockShared();
         permissions.require("knowledge-dashboard.view");
         String metric = query.getMetric();
         if (metric == null || !STOCK.contains(metric) && !ACTIVITY.contains(metric)) {
@@ -105,8 +104,7 @@ public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
         Long source = selectedSource(query, options);
         var now = mapper.now();
         var period = OverviewPeriod.resolve(query, now, true);
-        if (query.usesRefreshValidation()
-                && query.matchesSnapshot(period, authorization.getSecurityVersion(), options)) {
+        if (query.usesRefreshValidation() && query.matchesSnapshot(period, authorization, options)) {
             // 存量和活动各自的明细权限已经核对，沿用固定时点。
             return null;
         }

@@ -15,7 +15,7 @@ import com.dataocean.module.feedback.entity.vo.FeedbackSimilarityCandidateVO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.service.FeedbackSimilarityService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
@@ -64,7 +64,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 只在两次本地快照内与权限变更协调。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 单独固定反馈节点的实际模型修订。
@@ -89,7 +89,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
             PermissionService permissions,
             AccessScopeService access,
             QueryService queries,
-            GuardMapper guard,
+            AuthorizationGuard guard,
             ModelRegistry models,
             @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> clients,
             TransactionTemplate transactions) {
@@ -164,7 +164,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
      * 在当前权限下固定候选来源、可访问的原问及证据签名。
      */
     private Selection select(long id) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(VIEW);
         permissions.require(ASSIGN);
         permissions.require("feedback.evidence");

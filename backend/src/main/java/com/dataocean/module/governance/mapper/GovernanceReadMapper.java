@@ -1,7 +1,7 @@
 package com.dataocean.module.governance.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.dataocean.module.datasource.mapper.DatasourcePageMapper;
+import com.dataocean.module.datasource.catalog.CatalogObservationSql;
 import com.dataocean.module.governance.entity.po.GovernanceEvidencePO;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 
@@ -36,7 +36,7 @@ public interface GovernanceReadMapper {
                        COALESCE(r.resolved_object_id,o.object_id) AS object_id,
                        COALESCE(r.resolved_object_revision_id,o.object_revision_id) AS revision_id
             """
-                    + DatasourcePageMapper.CATALOG_JOINS
+                    + CatalogObservationSql.OBSERVATION_JOINS
                     + """
                 WHERE s.source_id=#{source} AND s.id=#{snapshot} AND s.status='SUCCEEDED'
                   AND o.read_status='COMPLETE'

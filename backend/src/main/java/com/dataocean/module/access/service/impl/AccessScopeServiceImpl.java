@@ -27,13 +27,13 @@ import com.dataocean.module.access.mapper.AccessReadMapper;
 import com.dataocean.module.access.mapper.AccessRequestItemMapper;
 import com.dataocean.module.access.mapper.AccessRequestMapper;
 import com.dataocean.module.access.service.AccessScopeService;
-import com.dataocean.module.datasource.mapper.DatasourceRecordMapper;
+import com.dataocean.module.datasource.service.DatasourceDirectory;
 import com.dataocean.module.iam.entity.dto.VersionActionDTO;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.DepartmentMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.ReviewService;
 
@@ -81,12 +81,12 @@ public class AccessScopeServiceImpl implements AccessScopeService {
     /**
      * 读取部门历史名称。
      */
-    private final DepartmentMapper departments;
+    private final IdentityDirectory departments;
 
     /**
      * 按来源当前生命周期确定访问。
      */
-    private final DatasourceRecordMapper sources;
+    private final DatasourceDirectory sources;
 
     /**
      * 双来源共用的规则核对。
@@ -116,12 +116,12 @@ public class AccessScopeServiceImpl implements AccessScopeService {
         var effective = new LinkedHashMap<Long, List<AccessOriginVO>>();
         for (var row : reads.departmentSources(user)) {
             // 直属兼任与主部门同口径，来源仅在成员关系有效时计入。
-            var department = departments.selectById(row.getDepartmentId());
+            var department = departments.department(row.getDepartmentId());
             var origin = new AccessOriginVO(
                     row.getId().toString(),
                     "DEPARTMENT",
-                    department.getId().toString(),
-                    department.getName(),
+                    Long.toString(department.id()),
+                    department.name(),
                     facts.currentRules(reads.departmentRules(row.getId())));
             effective
                     .computeIfAbsent(row.getSourceId(), ignored -> new ArrayList<>())
@@ -481,7 +481,7 @@ public class AccessScopeServiceImpl implements AccessScopeService {
     private AccessGrantVO grant(AccessGrantPO row) {
         var item = items.selectById(row.getItemId());
         var request = requests.selectById(item.getRequestId());
-        var source = sources.selectById(item.getSourceId());
+        var source = sources.source(item.getSourceId());
         boolean available = facts.enabledUser(request.getApplicantId())
                 && "ENABLED".equals(source.getLifecycle())
                 && (!request.getJoint() || reads.jointAvailable(request.getId()));

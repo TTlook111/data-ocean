@@ -282,11 +282,15 @@ record QueryRequestedScope(
                 && EXPLICIT_CODE.matcher(term.value()).matches()
                 && !NEGATIVE_SELECTION.matcher(term.phrase()).find()
                 && !EXAMPLE_MENTION.matcher(term.phrase()).find()
-                && Pattern.compile("(?<!非)" + Pattern.quote(term.field())
-                                + "[\\s:：]*" + Pattern.quote(term.value()) + "(?![A-Za-z0-9_$-])")
-                        .matcher(term.phrase()).find()
+                && Pattern.compile("(?<!非)" + Pattern.quote(term.field()) + "[\\s:：]*" + Pattern.quote(term.value())
+                                + "(?![A-Za-z0-9_$-])")
+                        .matcher(term.phrase())
+                        .find()
                 && Pattern.compile("(?<![A-Za-z0-9_$-])" + Pattern.quote(term.value()) + "(?![A-Za-z0-9_$-])")
-                                .matcher(term.phrase()).results().limit(2).count()
+                                .matcher(term.phrase())
+                                .results()
+                                .limit(2)
+                                .count()
                         == 1;
     }
 
@@ -294,10 +298,16 @@ record QueryRequestedScope(
      * 在正式指标必填字段中核对对象简称。规划须原样采用该编码，多列或多来源仍保留歧义。
      */
     private static void locateShorthandIdentifier(
-            QuerySql compiler, Basis basis, Plan plan, RequestedTerm term,
+            QuerySql compiler,
+            Basis basis,
+            Plan plan,
+            RequestedTerm term,
             LinkedHashMap<PhysicalField, MatchedField> matches) {
-        if (plan.filters() == null || plan.filters().stream()
-                .noneMatch(filter -> filter != null && !filter.excluded() && term.value().equals(filter.value()))) {
+        if (plan.filters() == null
+                || plan.filters().stream()
+                        .noneMatch(filter -> filter != null
+                                && !filter.excluded()
+                                && term.value().equals(filter.value()))) {
             return;
         }
         try {
@@ -305,17 +315,21 @@ record QueryRequestedScope(
             if (rules == null || rules.getRequiredFilterFieldIds() == null) {
                 return;
             }
-            var name = Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(term.field())
-                    + "(?:\\s*(?:编号|编码|标识|代码)|[\\s_-]+(?:id|number|code))$", Pattern.CASE_INSENSITIVE);
+            var name = Pattern.compile(
+                    "(?<![A-Za-z0-9_])" + Pattern.quote(term.field())
+                            + "(?:\\s*(?:编号|编码|标识|代码)|[\\s_-]+(?:id|number|code))$",
+                    Pattern.CASE_INSENSITIVE);
             for (var id : rules.getRequiredFilterFieldIds()) {
                 var field = basis.fields().get(id);
                 var fact = basis.fact("COLUMN", Ids.parse(id));
-                if (field == null || fact == null || Stream.of(
-                                fact.getLabel(),
-                                fact.getContent().path("businessName").asText(""),
-                                fact.getContent().path("meaning").asText(""))
-                        .filter(Objects::nonNull)
-                        .noneMatch(label -> name.matcher(label.strip()).find())) {
+                if (field == null
+                        || fact == null
+                        || Stream.of(
+                                        fact.getLabel(),
+                                        fact.getContent().path("businessName").asText(""),
+                                        fact.getContent().path("meaning").asText(""))
+                                .filter(Objects::nonNull)
+                                .noneMatch(label -> name.matcher(label.strip()).find())) {
                     continue;
                 }
                 var condition = new Condition(field, term.value());
@@ -326,8 +340,11 @@ record QueryRequestedScope(
                 // 不让规划在多个已确认编号里自行选一个；没有规划佐证的匹配也计入消歧。
                 var found = matches.computeIfAbsent(
                         physical(basis, field), ignored -> new MatchedField(basis, new LinkedHashMap<>()));
-                if (plan.filters().stream().anyMatch(filter -> filter != null && !filter.excluded()
-                        && field.equals(filter.field()) && term.value().equals(filter.value()))) {
+                if (plan.filters().stream()
+                        .anyMatch(filter -> filter != null
+                                && !filter.excluded()
+                                && field.equals(filter.field())
+                                && term.value().equals(filter.value()))) {
                     found.values().putIfAbsent(bound, condition);
                 }
             }

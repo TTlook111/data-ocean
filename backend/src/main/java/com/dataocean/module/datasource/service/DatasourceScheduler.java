@@ -11,7 +11,7 @@ import com.dataocean.module.datasource.mapper.DatasourceMapper.RevisionRow;
 import com.dataocean.module.datasource.mapper.SourceStateMapper;
 import com.dataocean.module.datasource.service.impl.CollectionServiceImpl;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -77,7 +77,7 @@ public class DatasourceScheduler {
     /**
      * 审计写入使用当前安全版本。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 可用于验证窗口边界的 UTC 时钟。
@@ -106,7 +106,7 @@ public class DatasourceScheduler {
      * 从受控平台时钟推算下一次检查或接收最新到期项。
      */
     private void admit(long sourceId) {
-        guard.shared();
+        guard.lockShared();
         DatasourcePO source = sources.lock(sourceId);
         if (!"ENABLED".equals(source.getLifecycle())) {
             return;
@@ -157,7 +157,7 @@ public class DatasourceScheduler {
                             .changes(List.of(new ChangeVO("task", "采集任务", null, task)))
                             .beforeRoles(List.of())
                             .afterRoles(List.of())
-                            .securityVersion(guard.selectById(1).getSecurityVersion())
+                            .securityVersion(guard.currentVersion())
                             .commandId(command)
                             .build(),
                     "结构采集调度");

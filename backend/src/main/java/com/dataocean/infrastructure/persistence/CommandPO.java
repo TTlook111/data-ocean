@@ -1,4 +1,4 @@
-package com.dataocean.module.iam.entity.po;
+package com.dataocean.infrastructure.persistence;
 
 import java.time.LocalDateTime;
 

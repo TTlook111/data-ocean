@@ -12,6 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
 @EnableScheduling
 @MapperScan({
+    "com.dataocean.infrastructure.persistence",
     "com.dataocean.module.iam.mapper",
     "com.dataocean.module.audit.mapper",
     "com.dataocean.module.access.mapper",

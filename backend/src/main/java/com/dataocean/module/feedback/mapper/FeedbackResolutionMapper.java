@@ -64,7 +64,8 @@ public interface FeedbackResolutionMapper {
     /**
      * 从最新到最早读取同一生效绑定的失败记录，也识别整批发布中的成员版本。
      */
-    @Select("""
+    @Select(
+            """
             SELECT v.actual,v.data_basis,r.check_method FROM fb_issue_result r
             JOIN fb_issue_verification v ON v.issue_id=r.issue_id AND v.result_version=r.version
             WHERE r.issue_id=#{issue} AND v.decision='FAILED' AND (r.knowledge_binding_id=#{binding}

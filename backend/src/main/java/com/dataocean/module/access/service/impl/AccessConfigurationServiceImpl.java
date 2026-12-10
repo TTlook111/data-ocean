@@ -29,15 +29,15 @@ import com.dataocean.module.access.mapper.OutputRuleMapper;
 import com.dataocean.module.access.mapper.ResponsibilityMapper;
 import com.dataocean.module.access.service.AccessConfigurationService;
 import com.dataocean.module.access.service.OutputRuleSupport;
-import com.dataocean.module.datasource.entity.po.DatasourcePO;
-import com.dataocean.module.datasource.mapper.DatasourceRecordMapper;
-import com.dataocean.module.iam.entity.po.DepartmentPO;
+import com.dataocean.module.datasource.service.DatasourceDirectory;
+import com.dataocean.module.datasource.service.DatasourceDirectory.SourceSummary;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.ImpactCountVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
-import com.dataocean.module.iam.mapper.DepartmentMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
+import com.dataocean.module.iam.service.IdentityDirectory.Department;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -83,12 +83,12 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     /**
      * 读取组织状态及配置版本。
      */
-    private final DepartmentMapper departments;
+    private final IdentityDirectory departments;
 
     /**
      * 稳定数据源读取。
      */
-    private final DatasourceRecordMapper sources;
+    private final DatasourceDirectory sources;
 
     /**
      * 多表队列、时间与部门锚点。
@@ -212,14 +212,12 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
      */
     @Override
     public PageVO<AccessSourceOptionVO> sourceOptions(AccessListQuery query) {
-        var filter = Wrappers.<DatasourcePO>lambdaQuery().eq(DatasourcePO::getLifecycle, "ENABLED");
-        for (String term : TextSearch.terms(query.getKeyword())) {
-            // 搜索不披露连接信息。
-            filter.apply("LOWER(name) LIKE {0} ESCAPE '!'", term);
-        }
-        return PageVO.from(
-                sources.selectPage(query.toFixedOrderMpPage(OrderItem.asc("name"), OrderItem.asc("id")), filter),
-                AccessFacts::sourceOption);
+        var page = sources.enabledSources(query.getKeyword(), query);
+        return new PageVO<>(
+                page.getItems().stream().map(AccessFacts::sourceOption).toList(),
+                page.getTotal(),
+                page.getPageNum(),
+                page.getPageSize());
     }
 
     /**
@@ -425,7 +423,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     /**
      * 组装未配置、可分派或待复核的责任视图。
      */
-    private ResponsibilityVO responsibility(DatasourcePO source) {
+    private ResponsibilityVO responsibility(SourceSummary source) {
         var option = AccessFacts.sourceOption(source);
         var row = responsibilities.selectById(source.getId());
         if (row == null) {
@@ -450,9 +448,9 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
         var row = checkedDepartment(id);
         return new DepartmentAccessVO(
                 Long.toString(id),
-                row.getName(),
-                row.getVersion(),
-                row.isAccessReviewRequired(),
+                row.name(),
+                row.version(),
+                row.accessReviewRequired(),
                 reads.memberCount(id),
                 activeSources(id).stream()
                         .map(source -> new AccessScopeVO(
@@ -473,12 +471,12 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                 operation, command, Long.toString(id), input, input.getExpectedVersion(), true, false, () -> {
                     // 当前成员修改、配置变化及恢复都会更新部门版本。
                     var row = checkedDepartment(id);
-                    if (!Objects.equals(row.getVersion(), input.getExpectedVersion())) {
+                    if (!Objects.equals(row.version(), input.getExpectedVersion())) {
                         // 预览后的成员或配置发生变化需重新核对。
                         throw BizIllegalException.conflict();
                     }
-                    confirm("DEPARTMENT_ACCESS_EDIT", id, row.getVersion(), input, input.getReviewToken());
-                    if (!input.getSources().isEmpty() && !"ENABLED".equals(row.getLifecycle())) {
+                    confirm("DEPARTMENT_ACCESS_EDIT", id, row.version(), input, input.getReviewToken());
+                    if (!input.getSources().isEmpty() && !"ENABLED".equals(row.lifecycle())) {
                         // 停用部门只可结束现有配置。
                         throw BizIllegalException.state("请先恢复部门再配置初始访问");
                     }
@@ -498,9 +496,9 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                             throw BizIllegalException.invalid("请合并重复的数据源");
                         }
                     }
-                    if (previous.equals(desired) && !row.isAccessReviewRequired()) {
+                    if (previous.equals(desired) && !row.accessReviewRequired()) {
                         // 规则仅改变顺序时保持原来源和配置版本。
-                        return new MutationVO(command, "department", Long.toString(id), row.getVersion());
+                        return new MutationVO(command, "department", Long.toString(id), row.version());
                     }
                     for (var old : before) {
                         // 仅结束被移除或规则实质改变的旧来源。
@@ -524,13 +522,13 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                             }
                         }
                     });
-                    reads.confirmDepartment(id);
+                    departments.confirmDepartmentAccess(id);
                     return facts.record(
                             operation,
                             "department",
                             id,
-                            row.getName(),
-                            row.getVersion() + 1,
+                            row.name(),
+                            row.version() + 1,
                             command,
                             input.getReason(),
                             List.of(new ChangeVO("sources", "初始数据访问", json.write(previous), json.write(desired))));
@@ -544,7 +542,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     public ImpactPreviewVO previewDepartment(long id, DepartmentAccessDTO input) {
         permissions.require(departmentOperation(input));
         var department = checkedDepartment(id);
-        verifyVersion(department.getVersion(), input.getExpectedVersion());
+        verifyVersion(department.version(), input.getExpectedVersion());
         var before = activeSources(id).stream()
                 .collect(Collectors.toMap(
                         DepartmentSourcePO::getSourceId,
@@ -565,7 +563,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
         return reviews.preview(
                 "DEPARTMENT_ACCESS_EDIT",
                 Long.toString(id),
-                department.getVersion(),
+                department.version(),
                 input,
                 changes,
                 List.of(new ImpactCountVO("直属成员", Math.toIntExact(reads.memberCount(id)))),
@@ -612,9 +610,9 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
     /**
      * 归档部门只提供现有组织历史读取，不能再设置配置。
      */
-    private DepartmentPO checkedDepartment(long id) {
-        var row = departments.selectById(id);
-        if (row == null || "ARCHIVED".equals(row.getLifecycle())) {
+    private Department checkedDepartment(long id) {
+        var row = departments.department(id);
+        if (row == null || "ARCHIVED".equals(row.lifecycle())) {
             // 禁止通过配置接口扩展归档资源的披露。
             throw BizIllegalException.missing();
         }

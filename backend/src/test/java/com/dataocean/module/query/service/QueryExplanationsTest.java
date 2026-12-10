@@ -19,7 +19,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.AccessScopeService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -111,7 +111,7 @@ class QueryExplanationsTest {
                 mock(KnowledgeVersionService.class),
                 access,
                 new TransactionTemplate(transactions),
-                mock(GuardMapper.class),
+                mock(AuthorizationGuard.class),
                 models,
                 json);
     }

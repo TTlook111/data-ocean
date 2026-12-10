@@ -19,14 +19,14 @@ import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentDependencyMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeWithdrawalMapper;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
 import com.dataocean.module.knowledge.service.KnowledgeReferences;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.time.LocalDateTime;

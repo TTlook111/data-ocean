@@ -5,6 +5,7 @@ import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
 import com.dataocean.common.result.Result;
 import com.dataocean.module.governance.entity.vo.GovernanceFactOptionVO;
+import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.security.RequirePermission;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO;
@@ -19,7 +20,6 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO;
 import com.dataocean.module.knowledge.service.KnowledgeDocuments;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerations;
 import com.dataocean.module.knowledge.service.KnowledgePlans;
-import com.dataocean.module.governance.service.GovernanceTarget;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
@@ -168,8 +168,10 @@ public class KnowledgeDocumentController {
             @RequestParam String targetId,
             @RequestParam(required = false) @Size(max = 120) String keyword,
             PageQuery page) {
-        return Result.success(documents.affected(new GovernanceTarget(
-                Ids.parse(source), Ids.parse(objectId), kind, Ids.parse(targetId)), keyword, page));
+        return Result.success(documents.affected(
+                new GovernanceTarget(Ids.parse(source), Ids.parse(objectId), kind, Ids.parse(targetId)),
+                keyword,
+                page));
     }
 
     /**

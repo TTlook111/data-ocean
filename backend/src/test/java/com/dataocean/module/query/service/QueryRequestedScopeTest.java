@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
@@ -568,8 +568,8 @@ class QueryRequestedScopeTest {
             String value = "XQ-018A";
             String question = example.getKey() + " " + value + " 的总量";
             var basis = identifierBasis(30, example.getValue(), true);
-            var plan = new Plan("READY", null, "1", "SUM", "总量", null,
-                    List.of(quantity), List.of(new Condition(code, value)));
+            var plan = new Plan(
+                    "READY", null, "1", "SUM", "总量", null, List.of(quantity), List.of(new Condition(code, value)));
             var term = new RequestedTerm(question, value, example.getKey(), "INCLUDE");
 
             assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), question, null, exact))
@@ -586,15 +586,20 @@ class QueryRequestedScopeTest {
         var quantity = new Field("measurements", "quantity");
         var code = new Field("measurements", "entity_code");
         var basis = identifierBasis(30, "库存商品编号", true);
-        var plan = new Plan("READY", null, "1", "SUM", "总量", null,
-                List.of(quantity), List.of(new Condition(code, "XQ-018A")));
+        var plan = new Plan(
+                "READY", null, "1", "SUM", "总量", null, List.of(quantity), List.of(new Condition(code, "XQ-018A")));
         var original = new RequestedTerm("商品 XQ-018A 的总量", "XQ-018A", "商品", "INCLUDE");
         var otherSource = identifierBasis(40, "商品编码", true);
         assertThat(QueryRequestedScope.resolve(
                         List.of(basis, otherSource), plan, List.of(original), original.phrase(), null, null))
                 .isNull();
-        assertThat(QueryRequestedScope.resolve(List.of(identifierBasis(30, "库存商品编号", false)), plan,
-                        List.of(original), original.phrase(), null, null))
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(identifierBasis(30, "库存商品编号", false)),
+                        plan,
+                        List.of(original),
+                        original.phrase(),
+                        null,
+                        null))
                 .isNull();
         var substituted = new QuerySql().withTime(plan, List.of(new Condition(code, "XQ-019A")), null);
         assertThat(QueryRequestedScope.resolve(
@@ -617,14 +622,25 @@ class QueryRequestedScopeTest {
         var quantity = new Field("measurements", "quantity");
         String codeId = Long.toString(object + 1);
         String amountId = Long.toString(object + 2);
-        var entry = new Entry(object, 1, false, null, List.of(
-                new Column(object + 1, object + 1, code.column(), "varchar", false, "", 1),
-                new Column(object + 2, object + 2, quantity.column(), "int", false, "", 2)));
+        var entry = new Entry(
+                object,
+                1,
+                false,
+                null,
+                List.of(
+                        new Column(object + 1, object + 1, code.column(), "varchar", false, "", 1),
+                        new Column(object + 2, object + 2, quantity.column(), "int", false, "", 2)));
         var json = JsonMapper.builder().build();
         String objectId = Long.toString(object);
         var identity = new GovernanceTargetVO(objectId, "COLUMN", codeId);
-        var identityFact = new GovernanceFactVO(identity, codeId, 1, codeId, code.column(),
-                json.createObjectNode().put("meaning", identifierName), List.of());
+        var identityFact = new GovernanceFactVO(
+                identity,
+                codeId,
+                1,
+                codeId,
+                code.column(),
+                json.createObjectNode().put("meaning", identifierName),
+                List.of());
         var content = json.createObjectNode().put("rule", "SUM(measurements.quantity)");
         var rules = content.putObject("metricRules").put("dateMode", "NONE").put("unitMode", "NONE");
         rules.putArray("fixedFilters");
@@ -632,9 +648,19 @@ class QueryRequestedScopeTest {
         if (required) {
             requiredIds.add(codeId);
         }
-        var metric = new GovernanceFactVO(new GovernanceTargetVO(objectId, "METRIC", objectId),
-                objectId, 1, objectId, "总量", content, List.of(identity));
-        return new Basis(null, null, 0, "",
+        var metric = new GovernanceFactVO(
+                new GovernanceTargetVO(objectId, "METRIC", objectId),
+                objectId,
+                1,
+                objectId,
+                "总量",
+                content,
+                List.of(identity));
+        return new Basis(
+                null,
+                null,
+                0,
+                "",
                 Map.of(code.table(), new Table(entry, Map.of(code.column(), identifierName, quantity.column(), "数量"))),
                 Map.of(codeId, code, amountId, quantity),
                 Map.of("COLUMN:" + codeId, identityFact, "METRIC:" + objectId, metric),

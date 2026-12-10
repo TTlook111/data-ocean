@@ -26,7 +26,6 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeReleaseDetailVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeReleaseHistoryVO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
-import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper;
@@ -40,6 +39,7 @@ import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Status;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Verified;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
 import com.dataocean.module.model.service.ModelRegistry;
 

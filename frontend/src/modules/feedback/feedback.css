@@ -1018,7 +1018,8 @@
 
 .feedback-chapter-comparison {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  /* 同幅对照让正文换行尽量一致，长内容随对照区一起展开。 */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow: hidden;
   border: 1px solid var(--do-line);
   border-radius: 6px;

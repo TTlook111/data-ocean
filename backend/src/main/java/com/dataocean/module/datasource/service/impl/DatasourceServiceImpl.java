@@ -7,6 +7,7 @@ import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.SecretKeyProvider;
+import com.dataocean.infrastructure.persistence.CommandMapper;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.entity.dto.ConnectionCheckDTO;
@@ -29,8 +30,7 @@ import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.CommandMapper;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -111,7 +111,7 @@ public class DatasourceServiceImpl implements DatasourceService {
     /**
      * 写入探测结果时重核授权，避免源库访问期间的撤权造成越权回执。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 独立的检查结果保存事务。
@@ -188,7 +188,7 @@ public class DatasourceServiceImpl implements DatasourceService {
         try {
             return transactions.execute(status -> {
                 // 按同一命令原子保存报告、回执和当前可信的读取资格。
-                guard.shared();
+                guard.lockShared();
                 permissions.require("sources.test");
                 commandRecords.insert(actor, "sources.test", key, request);
                 if (source != null && !Objects.equals(mapper.lock(sourceId).getVersion(), input.getExpectedVersion())) {

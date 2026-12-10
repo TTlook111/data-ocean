@@ -3,6 +3,7 @@
 import asyncio
 import os
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -146,6 +147,79 @@ def test_registration_reply_loss_is_not_confirmed_unstarted(monkeypatch):
         # 普通 503 保持既有回读语义，避免下一代重发原节点。
         asyncio.run(journal.journal(envelope(str(uuid4()), "plan"), {}, no_dispatch))
     assert (failed.value.status_code, failed.value.detail) == (503, "QUERY_CHECKPOINT_UNAVAILABLE")
+
+
+def test_checkpoint_initialization_reuses_pool_but_retries_failed_index_setup(monkeypatch):
+    """
+    冷请求共用同一次初始化，存储恢复后复用原连接，迟到的失败回调不得清掉新代次。
+    """
+    client = SimpleNamespace(aclose=AsyncMock())
+    pool_factory = Mock(return_value=client)
+    saver = SimpleNamespace(
+        asetup=AsyncMock(side_effect=[ConnectionError("初始化暂不可用"), None]),
+        aset_client_info=AsyncMock(),
+    )
+    graph = object()
+    monkeypatch.setattr(journal.Redis, "from_url", pool_factory)
+    monkeypatch.setattr(journal, "query_saver", Mock(return_value=saver))
+    monkeypatch.setattr(journal, "build", Mock(return_value=graph))
+
+    async def exercise():
+        """
+        检查两个并行等待者使用同一任务，随后验证下一轮及服务退出。
+        """
+        store = journal.QueryCheckpoints("redis://127.0.0.1:1", "测试问数回执")
+        first = store.ready()
+        assert store.ready() is first
+        with pytest.raises(ConnectionError, match="初始化暂不可用"):
+            await first
+        recovered = store.ready()
+        assert recovered is not first
+        assert await recovered == (client, graph)
+
+        # 旧请求退出不能迫使正在使用的连接重复初始化。
+        store.invalidate(first)
+        assert store.ready() is recovered
+        await store.aclose()
+
+    asyncio.run(exercise())
+    pool_factory.assert_called_once()
+    assert saver.asetup.await_count == 2
+    saver.aset_client_info.assert_awaited_once()
+    client.aclose.assert_awaited_once()
+
+
+def test_shared_checkpoint_store_invalidates_storage_failure_for_next_request(monkeypatch):
+    """
+    共享检查点读写故障由原轮按派发阶段分类，并让下一轮重新初始化。
+    """
+    store = journal.QueryCheckpoints("redis://127.0.0.1:1", "测试问数回执")
+    first_handle = (object(), object())
+    second_handle = (object(), object())
+    initialize = AsyncMock(side_effect=[first_handle, second_handle])
+    monkeypatch.setattr(store, "_initialize", initialize)
+    request = Request(
+        {
+            "type": "http",
+            "app": SimpleNamespace(
+                state=SimpleNamespace(query_checkpoints=store),
+            ),
+        }
+    )
+
+    async def exercise():
+        """
+        模拟已借到连接的请求遇到存储异常，再用同一个应用借下一代连接。
+        """
+        with pytest.raises(ConnectionError, match="回执暂不能读取"):
+            async with journal.checkpoint_connection(request, store.url, store.prefix) as first:
+                assert first == first_handle
+                raise ConnectionError("回执暂不能读取")
+        async with journal.checkpoint_connection(request, store.url, store.prefix) as second:
+            assert second == second_handle
+
+    asyncio.run(exercise())
+    assert initialize.await_count == 2
 
 
 @pytest.mark.parametrize("shared", [False, True])

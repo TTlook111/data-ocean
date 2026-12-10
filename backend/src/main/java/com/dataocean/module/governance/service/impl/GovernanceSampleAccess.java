@@ -3,8 +3,8 @@ package com.dataocean.module.governance.service.impl;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.access.service.OutputRuleSupport;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.governance.mapper.GovernanceControlMapper;
 import com.dataocean.module.governance.mapper.GovernanceSampleMapper.Attempt;
 

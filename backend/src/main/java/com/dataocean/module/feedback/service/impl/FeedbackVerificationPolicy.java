@@ -30,10 +30,10 @@ import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.ResultRecor
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.Verification;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.service.QueryService;
 
 import java.time.LocalDateTime;
@@ -72,7 +72,7 @@ class FeedbackVerificationPolicy {
     /**
      * 核对账号状态或串行同一账号的办理命令。
      */
-    private final UserMapper users;
+    private final IdentityDirectory users;
 
     /**
      * 读取当前来源和输出权限。
@@ -142,8 +142,9 @@ class FeedbackVerificationPolicy {
             // 主线仍须先提交正式结果。
             return TO_VERIFY.equals(row.status());
         }
-        return !tasksPaused(row) && (TO_VERIFY.equals(row.status())
-                || IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) != null);
+        return !tasksPaused(row)
+                && (TO_VERIFY.equals(row.status())
+                        || IN_PROGRESS.equals(row.status()) && workflows.find(row.id()) != null);
     }
 
     /**
@@ -368,7 +369,7 @@ class FeedbackVerificationPolicy {
      * 每个人名下的来源和输出规则都要使用当前版本，比对时不展示凭据或业务数据。
      */
     String verificationContext(long tester, long source) {
-        var user = users.selectById(tester);
+        var user = users.account(tester);
         if (user == null || !"ENABLED".equals(user.getLifecycle()) || user.isMustChangePassword()) {
             // 停用或尚未完成初始化的账号无法继续提供复验依据。
             return null;
@@ -409,7 +410,7 @@ class FeedbackVerificationPolicy {
      * 任务与事项使用同一套当前人员资格。
      */
     private boolean eligibleAssignee(long assignee) {
-        var user = users.selectById(assignee);
+        var user = users.account(assignee);
         return user != null
                 && "ENABLED".equals(user.getLifecycle())
                 && !user.isMustChangePassword()

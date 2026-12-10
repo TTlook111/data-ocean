@@ -2,13 +2,13 @@ package com.dataocean.module.feedback.service;
 
 import com.dataocean.infrastructure.DataOceanProperties;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Event;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.mapper.OutboxMapper;
 import com.dataocean.module.iam.service.OutboxLocalConsumer;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
-import com.dataocean.module.query.mapper.QueryRequestMapper;
+import com.dataocean.module.query.service.QueryService;
 
 import java.util.Map;
 import java.util.Objects;
@@ -40,7 +40,7 @@ public class FeedbackIntake implements OutboxLocalConsumer {
     private final FeedbackMapper feedback;
 
     /** 复用问数原轮次作为同一回答的串行边界。 */
-    private final QueryRequestMapper requests;
+    private final QueryService query;
 
     /** 共用派发、重试和消费回执。 */
     private final OutboxMapper outbox;
@@ -91,7 +91,7 @@ public class FeedbackIntake implements OutboxLocalConsumer {
             return true;
         }
         return Boolean.TRUE.equals(transactions.execute(status -> {
-            var request = requests.lock(event.answerId());
+            var request = query.lockFeedbackOrigin(event.answerId());
             var lease = outbox.lockEvent(event.id());
             if (lease == null
                     || !"CLAIMED".equals(lease.getDeliveryState())
@@ -162,7 +162,7 @@ public class FeedbackIntake implements OutboxLocalConsumer {
         try {
             var event = readEvent(id);
             transactions.executeWithoutResult(status -> {
-                requests.lock(event.answerId());
+                query.lockFeedbackOrigin(event.answerId());
                 var dispatched = outbox.lockEvent(id);
                 var linked = feedback.linkedIssue(id);
                 boolean received = outbox.hasReceipt(id, CONSUMER);

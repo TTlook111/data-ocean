@@ -21,9 +21,9 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgeTestMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeTestMapper.Test;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.util.List;
 import java.util.Objects;

@@ -286,6 +286,37 @@ it.each([
   );
 });
 
+/**
+ * 已打开的复验窗口应回读待澄清到期，同时保持未交付结果禁止通过。
+ */
+it('等待澄清到期时无需关闭弹窗即可读到新状态', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ state: 'WAITING' })
+    .mockResolvedValue({ state: 'WAIT_EXPIRED' });
+  const { dialog } = await mount('verify', {
+    ...detail,
+    resolution: {
+      ...detail.resolution!,
+      canReplayQuestion: true,
+      recheckRequestId: 'replay-waiting',
+      result: {
+        version: 3,
+        impact: 'KNOWLEDGE',
+        summary: '按原问复验已确认章节',
+        checkMethod: '核对实际返回结果',
+        reference: null,
+        regression: null,
+        submittedAt: detail.issue.updatedAt,
+        knowledgeBindingId: '33',
+      },
+    },
+  });
+  expect(await dialog.findByText('待澄清')).toBeVisible();
+  expect(await dialog.findByText('澄清已到期', {}, { timeout: 6000 })).toBeVisible();
+  expect(dialog.getByRole('radio', { name: '通过' })).toBeDisabled();
+  expect(dialog.getByRole('radio', { name: '未通过' })).toBeEnabled();
+}, 8000);
+
 /** 通过实际下拉操作选择当前字段的选项。 */
 async function select(label: string, value: string) {
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: label }));

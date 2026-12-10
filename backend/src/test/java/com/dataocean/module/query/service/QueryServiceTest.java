@@ -30,8 +30,8 @@ import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -40,12 +40,12 @@ import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -181,8 +181,8 @@ class QueryServiceTest {
         row = record("RETRIEVING");
         when(requests.get(id)).thenReturn(row);
         when(requests.lock(id)).thenReturn(row);
-        var guard = mock(GuardMapper.class);
-        var users = mock(UserMapper.class);
+        var guard = mock(AuthorizationGuard.class);
+        var users = mock(IdentityDirectory.class);
         var tx = new TransactionTemplate(transactions);
         var runAccess = new QueryRunAccess(requests, actors, access, catalog, versions);
         service = new QueryService(
@@ -214,7 +214,8 @@ class QueryServiceTest {
                 jdbc,
                 tx,
                 json,
-                fingerprints);
+                fingerprints,
+                new QueryEvidenceRetrieval(runAccess, corpus, context, models, requests, json));
     }
 
     /**
@@ -223,6 +224,26 @@ class QueryServiceTest {
     @AfterEach
     void cleanup() {
         SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 入队锁定原问，回告只回查归属。原问缺失时两个入口均不给出可用归属。
+     */
+    @Test
+    void feedbackReadsOnlyOriginAndLocksOnlyForIntake() {
+        when(requests.lock(id)).thenReturn(row);
+        when(requests.get(id)).thenReturn(row);
+        when(row.userId()).thenReturn(USER);
+        when(row.sourceId()).thenReturn(SOURCE);
+
+        var origin = new QueryProtocol.FeedbackOrigin(USER, SOURCE);
+        assertThat(service.lockFeedbackOrigin(id)).isEqualTo(origin);
+        assertThat(service.feedbackOrigin(id)).isEqualTo(origin);
+        verify(requests).lock(id);
+
+        var missing = UUID.randomUUID().toString();
+        assertThat(service.lockFeedbackOrigin(missing)).isNull();
+        assertThat(service.feedbackOrigin(missing)).isNull();
     }
 
     /**
@@ -833,7 +854,8 @@ class QueryServiceTest {
         ready();
         when(requests.unresolvedEquivalentExecution(
                         eq(USER), eq(SOURCE), any(), eq(id), eq(QueryJdbc.MAX_QUERY_SECONDS)))
-                .thenReturn(new EquivalentExecution("already-running", true), null);
+                .thenReturn(new EquivalentExecution("already-running", true))
+                .thenReturn(null);
 
         worker.work();
 

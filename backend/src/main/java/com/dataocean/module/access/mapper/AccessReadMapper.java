@@ -4,8 +4,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.module.access.entity.po.AccessGrantPO;
 import com.dataocean.module.access.entity.po.AccessRequestPO;
 import com.dataocean.module.access.entity.po.DepartmentSourcePO;
-import com.dataocean.module.datasource.entity.po.DatasourcePO;
-import com.dataocean.module.iam.entity.po.UserPO;
+import com.dataocean.module.datasource.service.DatasourceDirectory.SourceSummary;
+import com.dataocean.module.iam.service.IdentityDirectory.Account;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -14,7 +14,6 @@ import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
-import org.apache.ibatis.annotations.Update;
 
 /**
  * 访问授权涉及人员、部门和数据源的关联读取及历史写入。
@@ -368,13 +367,14 @@ public interface AccessReadMapper {
     @Select(
             """
             <script>
-            SELECT u.* FROM iam_user u WHERE u.id IN (""" + ELIGIBLE
+            SELECT u.id,u.username,u.display_name,u.lifecycle,u.version FROM iam_user u WHERE u.id IN ("""
+                    + ELIGIBLE
                     + """
             )
             <if test="pattern != null">AND (LOWER(u.display_name) LIKE #{pattern} ESCAPE '!' OR LOWER(u.username) LIKE #{pattern} ESCAPE '!')</if>
             </script>
             """)
-    Page<UserPO> approvers(Page<UserPO> page, @Param("pattern") String pattern);
+    Page<Account> approvers(Page<Account> page, @Param("pattern") String pattern);
 
     /**
      * 当前可办理资格在锁内与列表使用相同条件。
@@ -388,7 +388,7 @@ public interface AccessReadMapper {
     @Select(
             """
             <script>
-            SELECT s.* FROM ds_source s
+            SELECT s.id,s.name,s.lifecycle FROM ds_source s
             LEFT JOIN access_responsibility rs ON rs.source_id=s.id
             LEFT JOIN iam_user a ON a.id=rs.primary_user_id
             LEFT JOIN iam_user b ON b.id=rs.alternate_user_id
@@ -407,8 +407,8 @@ public interface AccessReadMapper {
             </if>
             </script>
             """)
-    Page<DatasourcePO> responsibilities(
-            Page<DatasourcePO> page,
+    Page<SourceSummary> responsibilities(
+            Page<SourceSummary> page,
             @Param("sourceName") String sourceName,
             @Param("primary") String primary,
             @Param("alternate") String alternate,
@@ -664,13 +664,6 @@ public interface AccessReadMapper {
     @Select(
             "SELECT COUNT(*) FROM access_grant g JOIN access_request_item i ON i.id=g.item_id WHERE i.source_id=#{source} AND g.ended_at IS NULL")
     int grantImpact(long source);
-
-    /**
-     * 归档前保留已结束的配置历史；配置核对完成后开启新的部门修订。
-     */
-    @Update(
-            "UPDATE iam_department SET access_review_required=0,version=version+1,updated_at=UTC_TIMESTAMP(3) WHERE id=#{id}")
-    void confirmDepartment(long id);
 
     /**
      * 当前业务时间统一以平台库为准。

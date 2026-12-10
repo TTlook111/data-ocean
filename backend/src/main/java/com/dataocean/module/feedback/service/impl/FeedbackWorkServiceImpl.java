@@ -47,11 +47,11 @@ import com.dataocean.module.feedback.service.FeedbackWorkService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeDocuments;
-import com.dataocean.module.knowledge.service.impl.KnowledgePublicationBatches;
+import com.dataocean.module.knowledge.service.KnowledgePublicationBatchService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryAcceptedVO;
 import com.dataocean.module.query.service.QueryService;
 
@@ -80,7 +80,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
     /**
      * 与权限、人员状态及授权变化协调。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 查询当前办理及证据权限。
@@ -135,7 +135,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
     /**
      * 只有知识模块实际核实的完整发布批次才可登记进反馈。
      */
-    private final KnowledgePublicationBatches publicationBatches;
+    private final KnowledgePublicationBatchService publicationBatches;
 
     /**
      * 技术修复可登记的影响类别。
@@ -275,7 +275,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                     // 已确定主负责人后，才能将问题拆成独立任务。
                     if (row.assigneeId() == null || !assignable(row) || tasksPaused(row)) {
                         // 先存在可办理的主事项责任，才能分派其独立任务。
-                            throw BizIllegalException.state("请先确认反馈负责人、归因及必要补充");
+                        throw BizIllegalException.state("请先确认反馈负责人、归因及必要补充");
                     }
                     var flow = workflows.find(row.id());
                     if (flow != null && "EXPECTED".equals(flow.route()) && taskId == null) {
@@ -296,17 +296,36 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                                 .filter(impact -> impact.taskId() == taskId)
                                 .findFirst()
                                 .orElseThrow(() -> BizIllegalException.state("该任务没有待接续的影响"));
-                        if (!Objects.equals(row.assigneeId(), UserContext.getUser()) || Objects.equals(row.assigneeId(), assignee)
+                        if (!Objects.equals(row.assigneeId(), UserContext.getUser())
+                                || Objects.equals(row.assigneeId(), assignee)
                                 || !direction.equals(task.direction())) {
                             throw BizIllegalException.denied();
                         }
                         verification.requireCandidate(assignee);
                         int replacement = row.version() + 1;
-                        tasks.insert(new Task(row.id(), replacement, direction, assignee, null, pending.note(),
-                                IN_PROGRESS, false, null, null, null, false));
+                        tasks.insert(new Task(
+                                row.id(),
+                                replacement,
+                                direction,
+                                assignee,
+                                null,
+                                pending.note(),
+                                IN_PROGRESS,
+                                false,
+                                null,
+                                null,
+                                null,
+                                false));
                         tasks.setRemainingImpact(row.id(), taskId, null);
-                        return recordTask(row, replacement, "TASK_ASSIGNED", assignee, direction,
-                                "接续任务 #" + taskId + "：" + reason, null, row.status());
+                        return recordTask(
+                                row,
+                                replacement,
+                                "TASK_ASSIGNED",
+                                assignee,
+                                direction,
+                                "接续任务 #" + taskId + "：" + reason,
+                                null,
+                                row.status());
                     }
                     verification.requireCandidate(assignee);
                     var work = tasks.list(row.id(), true);
@@ -390,9 +409,9 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
             // 退出前确认剩余影响已覆盖并使用有效的退出类型。
             throw BizIllegalException.invalid("请确认剩余影响均已覆盖后办理退出");
         }
-        var normalized = new ChangeFeedbackTaskDTO(input.getExpectedVersion(), status, reason, impact,
-                !restore && input.isRemainingImpactCovered());
-        guard.shared();
+        var normalized = new ChangeFeedbackTaskDTO(
+                input.getExpectedVersion(), status, reason, impact, !restore && input.isRemainingImpactCovered());
+        guard.lockShared();
         String permission = permissions.has(ASSIGN) ? ASSIGN : PROCESS;
         return mutations.change(
                 id,
@@ -970,7 +989,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
     @Override
     @Transactional
     public QueryAcceptedVO replayQuestion(String id, Integer taskId, String command) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(VIEW);
         permissions.require(VERIFY);
         var row = requireIssue(feedback.issue(Ids.parse(id)));
@@ -1186,7 +1205,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
     @Override
     @Transactional
     public FeedbackClosurePreviewVO closurePreview(String id, String outcome, String reason) {
-        guard.shared();
+        guard.lockShared();
         permissions.require(CLOSE);
         var row = requireIssue(feedback.issue(Ids.parse(id)));
         if (!verification.canCloseIssue(row, UserContext.getUser())) {

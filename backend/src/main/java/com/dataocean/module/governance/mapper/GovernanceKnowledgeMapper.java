@@ -43,6 +43,9 @@ public interface GovernanceKnowledgeMapper {
             ORDER BY f.kind, f.object_id, f.target_id
             """)
     Page<Ref> confirmed(
-            Page<Ref> page, @Param("source") long source, @Param("kind") String kind, @Param("object") Long object,
+            Page<Ref> page,
+            @Param("source") long source,
+            @Param("kind") String kind,
+            @Param("object") Long object,
             @Param("keyword") String keyword);
 }

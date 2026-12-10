@@ -1,8 +1,7 @@
-package com.dataocean.module.iam.mapper;
+package com.dataocean.infrastructure.persistence;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.dataocean.module.iam.entity.po.OutboxPO;
 
 import java.util.List;
 

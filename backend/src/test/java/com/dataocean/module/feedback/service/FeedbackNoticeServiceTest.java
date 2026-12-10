@@ -6,17 +6,16 @@ import static org.mockito.Mockito.when;
 
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper;
 import com.dataocean.module.feedback.mapper.FeedbackNoticeMapper.Notice;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
-import com.dataocean.module.iam.mapper.UserMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
+import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.service.QueryService;
 
 import java.time.LocalDateTime;
@@ -43,12 +42,11 @@ class FeedbackNoticeServiceTest {
         var queries = mock(QueryService.class);
         var service = new FeedbackNoticeService(
                 mapper,
-                mock(QueryRequestMapper.class),
-                mock(UserMapper.class),
+                mock(IdentityDirectory.class),
                 permissions,
                 access,
                 queries,
-                mock(GuardMapper.class),
+                mock(AuthorizationGuard.class),
                 mock(OutboxMapper.class),
                 mock(JsonCodec.class),
                 mock(TransactionTemplate.class),

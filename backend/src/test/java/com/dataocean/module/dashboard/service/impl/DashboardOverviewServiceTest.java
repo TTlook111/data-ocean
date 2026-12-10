@@ -19,7 +19,7 @@ import com.dataocean.module.dashboard.mapper.DashboardOverviewMapper.Usage;
 import com.dataocean.module.datasource.service.SourceOverviewService;
 import com.dataocean.module.feedback.service.FeedbackOverviewService;
 import com.dataocean.module.governance.service.GovernanceOverviewService;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.service.KnowledgeOverviewService;
 
@@ -62,7 +62,7 @@ class DashboardOverviewServiceTest {
                 });
 
         var service = new DashboardOverviewServiceImpl(
-                mock(GuardMapper.class),
+                mock(AuthorizationGuard.class),
                 mock(PermissionService.class),
                 access,
                 mapper,

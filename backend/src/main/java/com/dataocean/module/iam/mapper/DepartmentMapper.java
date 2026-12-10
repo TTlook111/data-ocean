@@ -12,6 +12,7 @@ import java.util.Objects;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 /**
  * 部门与成员的持久化适配，业务状态和权限由所属服务核验。
@@ -84,6 +85,13 @@ public interface DepartmentMapper extends BaseMapper<DepartmentPO> {
                 .setIncrBy(DepartmentPO::getVersion, 1)
                 .setSql("updated_at=UTC_TIMESTAMP(3)"));
     }
+
+    /**
+     * 复核完成时更新部门状态和并发版本。
+     */
+    @Update(
+            "UPDATE iam_department SET access_review_required=0,version=version+1,updated_at=UTC_TIMESTAMP(3) WHERE id=#{id}")
+    void confirmAccess(long id);
 
     /**
      * 在组织配置锁内变更子部门父节点并递增其版本。

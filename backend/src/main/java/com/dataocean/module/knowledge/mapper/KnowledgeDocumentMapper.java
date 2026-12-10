@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -41,21 +42,6 @@ public interface KnowledgeDocumentMapper {
      * 不可变正文修订的读视图。
      */
     record Revision(long id, long documentId, int revision, String content, long createdBy, LocalDateTime createdAt) {}
-
-    /**
-     * 实际治理对象及修订的固定归属。
-     */
-    record Reference(
-            int sectionIndex,
-            long sourceId,
-            long objectId,
-            int generation,
-            String kind,
-            long targetId,
-            long factRevisionId,
-            long structureRevisionId,
-            boolean selected,
-            String label) {}
 
     /**
      * 用实际来源及关键词稳定分页。

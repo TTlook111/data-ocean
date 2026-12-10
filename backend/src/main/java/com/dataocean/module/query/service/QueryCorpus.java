@@ -1,21 +1,18 @@
 package com.dataocean.module.query.service;
 
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
-import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
-import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Chunk;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
-import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
@@ -36,7 +33,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.stream.Collectors;
@@ -62,14 +58,15 @@ public class QueryCorpus {
      */
     private static final int MAX_PLAN_EVIDENCE = 8;
 
-    /** 同源正式版本及确认历史。 */
-    private final KnowledgePublicationMapper publications;
-    /** 复用当前治理禁止及正式知识使用控制。 */
+    /**
+     * 读取同源正式入口及固定发布的实际片段。
+     */
+    private final KnowledgeQueryIndex publishedIndex;
+
+    /**
+     * 复用当前治理禁止及正式知识使用控制。
+     */
     private final KnowledgeVersionService versions;
-    /** 取发布候选内容指纹而非最新草稿。 */
-    private final KnowledgeReleaseCandidateMapper candidates;
-    /** 查阅固定片段及实际代次。 */
-    private final KnowledgeBuildMapper builds;
     /** 源端可信结构和实际标识。 */
     private final GovernanceCatalog catalog;
     /** 固定向量模型修订的回读标识。 */
@@ -86,9 +83,7 @@ public class QueryCorpus {
         int pageSize = MAX_QUERY_BINDINGS + 1;
         while (true) {
             // 只按已读取的最小编号推进，跳过不可用版本后仍可读取更早的有效发布。
-            var rows = publications
-                    .current(new Page<>(1, pageSize, false), source, null, "", "", before)
-                    .getRecords();
+            var rows = publishedIndex.current(source, before, pageSize);
             for (var row : rows) {
                 try {
                     // 暂停、撤下、待核实和禁止的版本不进入外发及召回语料。
@@ -116,9 +111,9 @@ public class QueryCorpus {
         var allowed = new ArrayList<Index<RevisionReference>>();
         for (var id : frozen) {
             var binding = versions.requirePinnedForQuery(source, id);
-            var candidate = candidates.selectById(binding.candidateId());
+            String fingerprint = publishedIndex.fingerprint(binding);
             var chunks = verifiedChunks(binding);
-            if (candidate == null) {
+            if (fingerprint == null) {
                 // 正式索引必须保留确切候选身份。
                 throw QueryFailure.technical();
             }
@@ -126,7 +121,7 @@ public class QueryCorpus {
                     Ids.text(binding.id()),
                     Ids.text(binding.candidateId()),
                     Ids.text(binding.documentRevisionId()),
-                    candidate.getFingerprint(),
+                    fingerprint,
                     binding.collectionName(),
                     chunks.stream()
                             .map(chunk -> new Fragment(chunk.ordinal(), chunk.digest()))
@@ -191,9 +186,8 @@ public class QueryCorpus {
      * 复用已验证的构建片段清单，召回和补查均按同一发布代次定位。
      */
     private List<Chunk> verifiedChunks(Binding binding) {
-        var build = builds.get(binding.buildId());
-        var chunks = builds.chunks(binding.buildId());
-        if (build == null || chunks.isEmpty() || !Objects.equals(build.verifiedChunks(), chunks.size())) {
+        var chunks = publishedIndex.verifiedChunks(binding);
+        if (chunks.isEmpty()) {
             // 发布索引损坏属于技术失败，不能误判为没有相关知识。
             throw QueryFailure.technical();
         }
@@ -215,8 +209,7 @@ public class QueryCorpus {
             // 复用同一已核验绑定，每次重新召回或复核仍须读取当前权威状态。
             var published = verified.computeIfAbsent(Ids.parse(hit.binding()), binding -> {
                 var pinned = versions.readPinnedEvidenceForQuery(sourceId, binding);
-                return new VerifiedPublication(
-                        pinned, builds.chunks(pinned.binding().buildId()), new HashMap<>());
+                return new VerifiedPublication(pinned, publishedIndex.chunks(pinned.binding()), new HashMap<>());
             });
             result.add(basis(published, hit));
         }

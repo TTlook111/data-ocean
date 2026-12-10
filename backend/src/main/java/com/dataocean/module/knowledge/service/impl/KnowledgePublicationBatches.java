@@ -10,7 +10,7 @@ import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.ReviewService;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeBatchPublishDTO;
@@ -23,9 +23,10 @@ import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper.Batch;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks.PlannedLink;
+import com.dataocean.module.knowledge.service.KnowledgePublicationBatchService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.knowledge.service.impl.KnowledgePublications.Checked;
 import com.dataocean.module.model.service.ModelRegistry;
 
@@ -48,7 +49,7 @@ import lombok.RequiredArgsConstructor;
  */
 @Service
 @RequiredArgsConstructor
-public class KnowledgePublicationBatches {
+public class KnowledgePublicationBatches implements KnowledgePublicationBatchService {
 
     /**
      * 组合发布还是原发布操作权限。
@@ -108,7 +109,7 @@ public class KnowledgePublicationBatches {
     /**
      * 核实入口遵守权限变更锁顺序。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 保存整批提交和后续核实的审计。
@@ -123,6 +124,7 @@ public class KnowledgePublicationBatches {
     /**
      * 逐条报告当前版本、目标及实际检查问题，不产生业务写入。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Preview preview(long sourceId, List<Member> requested) {
         publications.requirePublisher(sourceId);
@@ -137,6 +139,7 @@ public class KnowledgePublicationBatches {
     /**
      * 整批创建实际绑定、固定引用及切换指针，任一失败均回滚。
      */
+    @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MutationVO publish(long sourceId, String command, KnowledgeBatchPublishDTO input) {
         return commands.execute(PUBLISH, command, key(sourceId), input, null, false, false, () -> {
@@ -187,9 +190,10 @@ public class KnowledgePublicationBatches {
     /**
      * 自动核实只读取实际组合，失败由批次入口继续办理。
      */
+    @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void verifyCommitted(long source, long id) {
-        guard.shared();
+        guard.lockShared();
         catalog.source(source, true);
         if (publications.canPublish(source)) {
             confirm(source, batch(source, id));
@@ -199,6 +203,7 @@ public class KnowledgePublicationBatches {
     /**
      * 对结果待核实的原组合重新回读，不重发原切换。
      */
+    @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MutationVO reconcile(long source, long id, String command) {
         return commands.execute(
@@ -216,6 +221,7 @@ public class KnowledgePublicationBatches {
     /**
      * 回看原发布批次与当前实际生效组合。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result result(long source, long id) {
         versionUse.requireOperator(source);
@@ -225,6 +231,7 @@ public class KnowledgePublicationBatches {
     /**
      * 任一发布成员均可定位其原批次。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result forBinding(long source, long id) {
         versionUse.requireOperator(source);
@@ -236,6 +243,7 @@ public class KnowledgePublicationBatches {
     /**
      * 回看从这个问题版本发起、或把此版恢复为生效入口的原回退。
      */
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result rollbackForBinding(long source, long id) {
         versionUse.requireOperator(source);

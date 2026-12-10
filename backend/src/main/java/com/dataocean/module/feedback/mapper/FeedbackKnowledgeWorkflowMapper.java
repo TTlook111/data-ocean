@@ -151,7 +151,8 @@ public interface FeedbackKnowledgeWorkflowMapper {
     /**
      * 发布前按确切版本退回一个章节，变更仅作用于当前轮次的一项确认。
      */
-    @Update("""
+    @Update(
+            """
             UPDATE fb_issue_knowledge_chapter
             SET baseline_revision_id=confirmed_revision_id,confirmed_revision_id=NULL
             WHERE issue_id=#{issue} AND scope_version=#{scope} AND document_id=#{document} AND chapter_index=#{chapter}
@@ -219,7 +220,8 @@ public interface FeedbackKnowledgeWorkflowMapper {
     /**
      * 批量定位当前页已移交、仍未接手的事项，只使用当期归因范围。
      */
-    @Select("""
+    @Select(
+            """
             <script>
             SELECT h.issue_id FROM fb_issue_external_handoff h
             JOIN fb_issue_knowledge_workflow w ON w.issue_id=h.issue_id AND w.scope_version=h.scope_version
@@ -403,14 +405,16 @@ public interface FeedbackKnowledgeWorkflowMapper {
     int submitCheck(long issue, int check, int scope, long actor, String text);
 
     /** 取消当前核查并保留核实后仍须接续的范围。 */
-    @Update("""
+    @Update(
+            """
             UPDATE fb_issue_knowledge_check SET state='CANCELLED',remaining_impact=#{impact}
             WHERE issue_id=#{issue} AND check_id=#{check} AND scope_version=#{scope} AND state='OPEN'
             """)
     int cancelCheck(long issue, int check, int scope, String impact);
 
     /** 新核查创建后，当前范围内该影响只由接续任务负责。 */
-    @Update("""
+    @Update(
+            """
             UPDATE fb_issue_knowledge_check SET remaining_impact=NULL
             WHERE issue_id=#{issue} AND check_id=#{check} AND scope_version=#{scope} AND remaining_impact IS NOT NULL
             """)
@@ -439,7 +443,8 @@ public interface FeedbackKnowledgeWorkflowMapper {
     /**
      * 已通过的主线复验失效后，从待结案回到该归因的复验阶段。
      */
-    @Update("""
+    @Update(
+            """
             UPDATE fb_issue_knowledge_workflow
             SET step_code=CASE WHEN route IN ('TECHNICAL','SOURCE_DATA') THEN 'EXTERNAL_VERIFY' ELSE 'VERIFY' END
             WHERE issue_id=#{issue} AND step_code='CLOSE'

@@ -10,16 +10,16 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
-import com.dataocean.module.iam.entity.po.OutboxPO;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
-import com.dataocean.module.iam.mapper.GuardMapper;
-import com.dataocean.module.iam.mapper.OutboxMapper;
+import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
@@ -34,7 +34,6 @@ import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
-import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.Binding;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper.InsertBinding;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseCandidateMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper;
@@ -42,6 +41,8 @@ import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper.Task;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
 import com.dataocean.module.knowledge.service.KnowledgeReferences;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.ArrayList;
@@ -153,7 +154,7 @@ public class KnowledgePublications {
     /**
      * 自动核实与命令办理使用相同授权变更顺序。
      */
-    private final GuardMapper guard;
+    private final AuthorizationGuard guard;
 
     /**
      * 查询和写操作继续执行现有页面及文档权限。
@@ -327,7 +328,7 @@ public class KnowledgePublications {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void verifyCommitted(long sourceId, long taskId, long bindingId) {
         // 自动回读可能发生在重放旧命令时，仍须在真实锁下复核当前权限。
-        guard.shared();
+        guard.lockShared();
         catalog.source(sourceId, true);
         if (!canPublish(sourceId)) {
             // 确认期间失权由仍有资格者后续办理。
@@ -687,7 +688,7 @@ public class KnowledgePublications {
     /**
      * 按权威治理服务检查当前引用可用性。
      */
-    private String usable(Source source, Binding binding, List<KnowledgeDocumentMapper.Reference> refs) {
+    private String usable(Source source, Binding binding, List<Reference> refs) {
         if (source.scopePending() || source.snapshotId() == null) {
             return "REVIEW_REQUIRED";
         }

@@ -4,7 +4,7 @@ import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.sql.SQLException;
 import java.util.List;

@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.mapper;
 
 import com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,11 +34,6 @@ public interface KnowledgeBuildMapper {
             LocalDateTime createdAt,
             Integer vectorDimension,
             Integer verifiedChunks) {}
-
-    /**
-     * 锁定范围时固定的片段正文、证据映射和校验摘要。
-     */
-    record Chunk(int ordinal, String body, String evidence, String digest) {}
 
     /**
      * 只定位当前候选，避免已归档候选被工作者继续处理。

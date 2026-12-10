@@ -3,9 +3,9 @@ package com.dataocean.module.iam.service;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.DataOceanProperties;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 import com.dataocean.module.iam.entity.dto.AuthenticationInvalidatedDTO;
-import com.dataocean.module.iam.entity.po.OutboxPO;
-import com.dataocean.module.iam.mapper.OutboxMapper;
 
 import java.util.ArrayList;
 import java.util.List;

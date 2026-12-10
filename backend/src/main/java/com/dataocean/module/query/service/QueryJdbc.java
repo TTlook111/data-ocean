@@ -1,11 +1,9 @@
 package com.dataocean.module.query.service;
 
-import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
-import com.dataocean.module.datasource.source.SourceConnection;
+import com.dataocean.module.datasource.service.QuerySourceConnections;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
-import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
@@ -48,11 +46,10 @@ class QueryJdbc {
     static final int MAX_RESULT_ROWS = 2000;
 
     /** 已核对的真实连接及其查询限制。 */
-    private final DatasourceMapper sources;
-    /** 采集共用的安全 JDBC 通道。 */
+    private final QuerySourceConnections connections;
+    /** 采集与问数共用的只读检查和会话核验。 */
     private final SourceJdbc jdbc;
-    /** 凭据只在打开真实连接时解密。 */
-    private final SourceSecretCodec cipher;
+
     /**
      * 按真实源执行编号保留本机 JDBC 句柄，供核实及取消。
      */
@@ -66,8 +63,8 @@ class QueryJdbc {
     /** 从已授权目录和固定运算编译读语句。 */
     Compiled compile(QueryCorpus.Basis basis, Plan plan) {
         var source = basis.source();
-        var config = sources.revision(source.id(), source.configurationId()).configuration();
-        return new QuerySql().compile(basis, plan, "MYSQL".equals(config.getDatabaseType()), config.getDatabaseName());
+        var database = connections.database(source.id(), source.configurationId());
+        return new QuerySql().compile(basis, plan, "MYSQL".equals(database.type()), database.name());
     }
 
     /**
@@ -75,21 +72,23 @@ class QueryJdbc {
      */
     boolean sameTextValue(QueryCorpus.Basis basis, Field field, String first, String second, int remaining) {
         var source = basis.source();
-        var revision = sources.revision(source.id(), source.configurationId());
-        var target = connectionTarget(revision, remaining);
         var object = basis.tables()
                 .get(field.table())
                 .entry()
                 .observation()
                 .structure()
                 .object();
-        try (var connection = jdbc.open(target, password(source), "do-query-compare")) {
-            if (!jdbc.readOnlySafety(connection, target)) {
-                // 目录和参数比较同样必须确认源端账号可只读。
-                throw QueryFailure.denied();
+        try {
+            var opened = connections.open(source.id(), source.configurationId(), remaining, "do-query-compare");
+            var target = opened.target();
+            try (var connection = opened.connection()) {
+                if (!jdbc.readOnlySafety(connection, target)) {
+                    // 目录和参数比较同样必须确认源端账号可只读。
+                    throw QueryFailure.denied();
+                }
+                return jdbc.compareText(
+                        connection, target.type(), object, field.column(), first, second, target.queryTimeoutSeconds());
             }
-            return jdbc.compareText(
-                    connection, target.type(), object, field.column(), first, second, target.queryTimeoutSeconds());
         } catch (SQLException unavailable) {
             // 无法校验当前源的实际规则时，不能武断排除或采用候选。
             throw QueryFailure.technical();
@@ -123,12 +122,11 @@ class QueryJdbc {
         if (budgetSeconds < 1) {
             throw new SQLException("QUERY_BUDGET_EXHAUSTED");
         }
-        var revision = sources.revision(source.id(), source.configurationId());
-        int seconds = Math.min(
-                budgetSeconds, Math.min(MAX_QUERY_SECONDS, revision.limits().getQueryTimeoutSeconds()));
-        var target = connectionTarget(revision, seconds);
         String marker = "do-query-" + execution;
-        var connection = jdbc.open(target, password(source), marker);
+        var opened = connections.open(
+                source.id(), source.configurationId(), Math.min(budgetSeconds, MAX_QUERY_SECONDS), marker);
+        var target = opened.target();
+        var connection = opened.connection();
         boolean retained = false;
         Throwable failure = null;
         try (var statement = connection.prepareStatement(compiled.sql())) {
@@ -137,7 +135,7 @@ class QueryJdbc {
                 throw QueryFailure.denied();
             }
             var session = jdbc.session(connection, target, marker);
-            statement.setQueryTimeout(seconds);
+            statement.setQueryTimeout(target.queryTimeoutSeconds());
             statement.setMaxRows(MAX_RESULT_ROWS + 1);
             for (int i = 0; i < compiled.parameters().size(); i++) {
                 // 始终绑定已编译且受控的输入。
@@ -222,11 +220,10 @@ class QueryJdbc {
      * 从原配置的独立只读连接核实会话身份，连接变化或观察失败交给轮次继续等待。
      */
     boolean isStopped(long source, long configuration, Session session) throws SQLException {
-        var revision = sources.revision(source, configuration);
-        var target = connectionTarget(revision, 5);
-        try (var observer = jdbc.open(target, password(source, configuration), "do-query-check")) {
+        var opened = connections.open(source, configuration, 5, "do-query-check");
+        try (var observer = opened.connection()) {
             // 复用采集探针的同实例、同账号及会话标识约束。
-            return jdbc.isStopped(observer, target, session);
+            return jdbc.isStopped(observer, opened.target(), session);
         }
     }
 
@@ -272,36 +269,6 @@ class QueryJdbc {
      */
     boolean isInFlight(String execution) {
         return inFlight.containsKey(execution) || pending.containsKey(execution);
-    }
-
-    /**
-     * 源连接由固定修订和单次操作时限决定。
-     */
-    private SourceConnection connectionTarget(DatasourceMapper.RevisionRow revision, int budget) {
-        var config = revision.configuration();
-        return new SourceConnection(
-                SourceConnection.Type.valueOf(config.getDatabaseType()),
-                config.getHost(),
-                config.getPort(),
-                config.getDatabaseName(),
-                config.getSchemas(),
-                config.getAccount(),
-                Math.min(budget, revision.limits().getQueryTimeoutSeconds()));
-    }
-
-    /**
-     * 只在当前已授权只读连接建立时读取冻结的凭据修订。
-     */
-    private String password(Source source) {
-        return password(source.id(), source.configurationId());
-    }
-
-    /**
-     * 观察连接和原执行一致，均读取登记时固定的连接凭据。
-     */
-    private String password(long source, long configuration) {
-        var credential = sources.credential(source, configuration);
-        return cipher.decrypt(credential.ciphertext(), "datasource:credential:" + source, credential.keyVersion());
     }
 
     /**

@@ -1,6 +1,6 @@
 package com.dataocean.module.iam.service;
 
-import com.dataocean.module.iam.entity.po.OutboxPO;
+import com.dataocean.infrastructure.persistence.OutboxPO;
 
 /**
  * 可靠事件在通道发布前需落盘的本地业务消费边界。

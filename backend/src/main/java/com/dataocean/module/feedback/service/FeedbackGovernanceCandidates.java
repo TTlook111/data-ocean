@@ -110,8 +110,8 @@ public class FeedbackGovernanceCandidates {
         var scope = access.requireSource(UserContext.getUser(), sourceId);
         var source = catalog.source(sourceId, false);
         var evidence = new LinkedHashMap<GovernanceTarget, Basis>();
-        queries.feedbackExecutedFacts(question, sourceId).forEach((target, revision) ->
-                evidence.put(target, new Basis("EXECUTED", null, revision, 0)));
+        queries.feedbackExecutedFacts(question, sourceId)
+                .forEach((target, revision) -> evidence.put(target, new Basis("EXECUTED", null, revision, 0)));
         addCitedFacts(evidence, question, scope, source);
         if (evidence.isEmpty()) {
             addAnswerMatches(evidence, question, sourceId);
@@ -125,7 +125,8 @@ public class FeedbackGovernanceCandidates {
 
         var result = new ArrayList<FeedbackGovernanceCandidateVO>();
         for (var item : evidence.entrySet().stream()
-                .sorted(Comparator.comparingInt(candidate -> candidate.getValue().priority()))
+                .sorted(Comparator.comparingInt(
+                        candidate -> candidate.getValue().priority()))
                 .toList()) {
             try {
                 var fact = governance.require(source, item.getKey());
@@ -134,8 +135,12 @@ public class FeedbackGovernanceCandidates {
                     var basis = item.getValue();
                     // 章节正文只在服务端匹配，回传的名称和匹配词仍按问数范围分别校验。
                     result.add(new FeedbackGovernanceCandidateVO(
-                            fact.getTarget(), fact.getRevisionId(), label, basis.kind(),
-                            queries.feedbackText(scope, basis.match()), basis.revision()));
+                            fact.getTarget(),
+                            fact.getRevisionId(),
+                            label,
+                            basis.kind(),
+                            queries.feedbackText(scope, basis.match()),
+                            basis.revision()));
                 }
             } catch (BizIllegalException unavailable) {
                 // 已失效或无权读取的历史条目不可选，继续核对其余候选。
@@ -194,7 +199,8 @@ public class FeedbackGovernanceCandidates {
                         ? metricRules.entrySet().stream()
                                 .filter(entry -> mentions(entry.getValue(), label))
                                 .map(Map.Entry::getKey)
-                                .findFirst().orElse(null)
+                                .findFirst()
+                                .orElse(null)
                         : null;
                 if (metric != null) {
                     evidence.putIfAbsent(target, new Basis("CITED", metric + "的计算字段", ref.getFactRevisionId(), 2));
@@ -216,14 +222,16 @@ public class FeedbackGovernanceCandidates {
             List<Reference> refs, String question, AccessScopeVO scope, Source source) {
         var rules = new LinkedHashMap<String, String>();
         for (var ref : refs) {
-            if (!"METRIC".equals(ref.getTarget().getKind()) || ref.getLabel() == null
+            if (!"METRIC".equals(ref.getTarget().getKind())
+                    || ref.getLabel() == null
                     || !mentions(question, normalized(ref.getLabel()))) {
                 continue;
             }
             try {
                 var fact = governance.require(source, address(source.id(), ref.getTarget()));
                 if (ref.getFactRevisionId().equals(fact.getRevisionId()) && fact.getContent() != null) {
-                    var rule = queries.feedbackText(scope, fact.getContent().path("rule").asText());
+                    var rule = queries.feedbackText(
+                            scope, fact.getContent().path("rule").asText());
                     if (rule != null && !rule.isBlank()) {
                         rules.put(ref.getLabel(), normalized(rule));
                     }
@@ -243,15 +251,20 @@ public class FeedbackGovernanceCandidates {
         if (question.getAnswerData() != null && question.getAnswerData().getColumns() != null) {
             question.getAnswerData().getColumns().forEach(column -> names.add(column.getLabel()));
         }
-        QUOTED_NAME.matcher(Objects.toString(question.getAnswerText(), ""))
-                .results().map(match -> match.group(1).strip()).forEach(names::add);
-        for (String name : names.stream().filter(value -> value != null && value.length() >= 3 && value.length() <= 36)
-                .limit(LIMIT).toList()) {
+        QUOTED_NAME
+                .matcher(Objects.toString(question.getAnswerText(), ""))
+                .results()
+                .map(match -> match.group(1).strip())
+                .forEach(names::add);
+        for (String name : names.stream()
+                .filter(value -> value != null && value.length() >= 3 && value.length() <= 36)
+                .limit(LIMIT)
+                .toList()) {
             documents.facts(source, null, null, name, new PageQuery()).getItems().stream()
                     .map(GovernanceFactOptionVO::getFact)
                     .filter(fact -> fact != null && normalized(fact.getLabel()).equals(normalized(name)))
-                    .forEach(fact -> evidence.putIfAbsent(address(source, fact.getTarget()),
-                            new Basis("ANSWER_MATCH", fact.getLabel(), null, 3)));
+                    .forEach(fact -> evidence.putIfAbsent(
+                            address(source, fact.getTarget()), new Basis("ANSWER_MATCH", fact.getLabel(), null, 3)));
         }
     }
 
@@ -264,14 +277,17 @@ public class FeedbackGovernanceCandidates {
             if (!mentions(sentence, label)) {
                 continue;
             }
-            var namedScope = QUOTED_NAME.matcher(sentence).results()
+            var namedScope = QUOTED_NAME
+                    .matcher(sentence)
+                    .results()
                     .map(match -> match.group(1))
                     .filter(question::contains)
                     .findFirst();
             if (namedScope.isPresent()) {
                 return namedScope.get();
             }
-            for (var word : HAN.matcher(question).results().map(match -> match.group()).toList()) {
+            for (var word :
+                    HAN.matcher(question).results().map(match -> match.group()).toList()) {
                 for (int start = 0; start <= word.length() - 3; start++) {
                     for (int end = Math.min(word.length(), start + 12); end >= start + 3; end--) {
                         String portion = word.substring(start, end);
@@ -290,7 +306,9 @@ public class FeedbackGovernanceCandidates {
      */
     private static boolean mentions(String text, String name) {
         return name.matches("[a-z0-9_.]+")
-                ? Pattern.compile("(?<![a-z0-9_.])" + Pattern.quote(name) + "(?![a-z0-9_.])").matcher(text).find()
+                ? Pattern.compile("(?<![a-z0-9_.])" + Pattern.quote(name) + "(?![a-z0-9_.])")
+                        .matcher(text)
+                        .find()
                 : text.contains(name);
     }
 
@@ -305,7 +323,8 @@ public class FeedbackGovernanceCandidates {
      * 推荐中的目标仍使用治理模块认可的当前源内身份。
      */
     private static GovernanceTarget address(long source, GovernanceTargetVO target) {
-        return new GovernanceTarget(source, Ids.parse(target.getObjectId()), target.getKind(), Ids.parse(target.getTargetId()));
+        return new GovernanceTarget(
+                source, Ids.parse(target.getObjectId()), target.getKind(), Ids.parse(target.getTargetId()));
     }
 
     /**

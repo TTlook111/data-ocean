@@ -27,8 +27,8 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.AffectedChapter;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Document;
-import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
+import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.util.Comparator;
 import java.util.List;
@@ -102,7 +102,8 @@ public class KnowledgeDocuments {
      * 读取当前可选的已确认事实。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PageVO<GovernanceFactOptionVO> facts(long source, String kind, Long object, String keyword, PageQuery query) {
+    public PageVO<GovernanceFactOptionVO> facts(
+            long source, String kind, Long object, String keyword, PageQuery query) {
         return governance.list(catalog.source(source, false), kind, object, keyword, query);
     }
 

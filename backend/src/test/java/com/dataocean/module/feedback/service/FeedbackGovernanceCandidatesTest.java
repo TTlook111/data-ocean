@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -75,8 +76,9 @@ class FeedbackGovernanceCandidatesTest {
      */
     @BeforeEach
     void setUp() {
-        SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
-                new IamPrincipal(1L, 1L, "review", "核查员"), null, List.of()));
+        SecurityContextHolder.getContext()
+                .setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                        new IamPrincipal(1L, 1L, "review", "核查员"), null, List.of()));
         var issues = mock(FeedbackIssueQueryService.class);
         var access = mock(AccessScopeService.class);
         var catalog = mock(GovernanceCatalog.class);
@@ -125,10 +127,13 @@ class FeedbackGovernanceCandidatesTest {
         when(document.getContent()).thenReturn(content);
         var section = mock(KnowledgeDocumentVO.Section.class);
         when(content.getSections()).thenReturn(List.of(section));
-        when(section.getBody()).thenReturn("联验仓按 inventory.batch_code 筛选。统计使用 inventory.sellable_qty。陈列编号用 listing.sku。");
-        when(document.getReferences()).thenReturn(List.of(reference(metric), reference(batch), reference(quantity), reference(listing)));
+        when(section.getBody())
+                .thenReturn("联验仓按 inventory.batch_code 筛选。统计使用 inventory.sellable_qty。陈列编号用 listing.sku。");
+        when(document.getReferences())
+                .thenReturn(List.of(reference(metric), reference(batch), reference(quantity), reference(listing)));
 
-        assertThat(service.list("7")).extracting(FeedbackGovernanceCandidateVO::label)
+        assertThat(service.list("7"))
+                .extracting(FeedbackGovernanceCandidateVO::label)
                 .containsExactly("可售库存", "inventory.sellable_qty", "inventory.batch_code");
     }
 
@@ -141,8 +146,9 @@ class FeedbackGovernanceCandidatesTest {
         when(queries.feedbackExecutedFacts(question, 2L))
                 .thenReturn(Map.of(new GovernanceTarget(2, 8, "COLUMN", 13), "30"));
 
-        assertThat(service.list("7")).containsExactly(new FeedbackGovernanceCandidateVO(
-                fact.getTarget(), "43", fact.getLabel(), "EXECUTED", null, "30"));
+        assertThat(service.list("7"))
+                .containsExactly(new FeedbackGovernanceCandidateVO(
+                        fact.getTarget(), "43", fact.getLabel(), "EXECUTED", null, "30"));
     }
 
     /**
@@ -155,7 +161,8 @@ class FeedbackGovernanceCandidatesTest {
         when(documents.facts(eq(2L), eq(null), eq(null), eq("可售库存"), any()))
                 .thenReturn(new PageVO<>(List.of(new GovernanceFactOptionVO(fact.getTarget(), fact, null)), 1, 1, 10));
 
-        assertThat(service.list("7")).extracting(FeedbackGovernanceCandidateVO::basis)
+        assertThat(service.list("7"))
+                .extracting(FeedbackGovernanceCandidateVO::basis)
                 .containsExactly("ANSWER_MATCH");
     }
 
@@ -182,6 +189,7 @@ class FeedbackGovernanceCandidatesTest {
      * 将事实挂到实际命中的历史章节。
      */
     private KnowledgeDocumentVO.Reference reference(GovernanceFactVO fact) {
-        return new KnowledgeDocumentVO.Reference(0, fact.getTarget(), fact.getRevisionId(), 1, "6", true, fact.getLabel());
+        return new KnowledgeDocumentVO.Reference(
+                0, fact.getTarget(), fact.getRevisionId(), 1, "6", true, fact.getLabel());
     }
 }

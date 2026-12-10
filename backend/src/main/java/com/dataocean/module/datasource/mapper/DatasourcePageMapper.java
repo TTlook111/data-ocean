@@ -1,6 +1,7 @@
 package com.dataocean.module.datasource.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.module.datasource.catalog.CatalogObservationSql;
 import com.dataocean.module.datasource.mapper.CatalogMapper.LostAccess;
 
 import java.time.LocalDateTime;
@@ -52,18 +53,9 @@ public interface DatasourcePageMapper {
             """;
 
     /**
-     * 观察与其快照、已核实身份的共用关联。
-     */
-    String CATALOG_JOINS =
-            """
-            FROM ds_snapshot_object o JOIN ds_snapshot s ON s.id=o.snapshot_id
-            LEFT JOIN ds_change_review r ON r.change_id=o.identity_change_id AND r.resolved_object_id IS NOT NULL
-            """;
-
-    /**
      * 当前 Schema 范围与已核实身份共同限定成功目录。
      */
-    String CATALOG_FILTER = CATALOG_JOINS
+    String CATALOG_FILTER = CatalogObservationSql.OBSERVATION_JOINS
             + """
             WHERE s.source_id=#{source} AND s.id=#{snapshot} AND s.status='SUCCEEDED'
               AND (LOCATE(#{keyword},o.source_name)>0
@@ -178,14 +170,15 @@ public interface DatasourcePageMapper {
     /**
      * 内部读取指定快照的完整成员，支持尚处于候选状态的快照。
      */
-    @Select(CATALOG_SELECTION + CATALOG_JOINS + "WHERE s.id=#{snapshot} AND o.read_status='COMPLETE' ORDER BY o.id")
+    @Select(CATALOG_SELECTION + CatalogObservationSql.OBSERVATION_JOINS
+            + "WHERE s.id=#{snapshot} AND o.read_status='COMPLETE' ORDER BY o.id")
     List<CatalogRow> catalogMembers(@Param("snapshot") long snapshot);
 
     /**
      * 仅在源和成功快照范围内查成员，按调用语义使用观察或稳定对象编号。
      */
     @Select(
-            "<script>" + CATALOG_SELECTION + CATALOG_JOINS
+            "<script>" + CATALOG_SELECTION + CatalogObservationSql.OBSERVATION_JOINS
                     + """
             WHERE s.source_id=#{source} AND (#{snapshot} IS NULL OR s.id=#{snapshot}) AND s.status='SUCCEEDED'
             <choose>

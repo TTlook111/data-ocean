@@ -1,6 +1,4 @@
-package com.dataocean.module.iam.mapper;
-
-import com.dataocean.module.iam.entity.po.CommandPO;
+package com.dataocean.infrastructure.persistence;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;

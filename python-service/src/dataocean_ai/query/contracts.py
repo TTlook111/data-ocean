@@ -1,0 +1,501 @@
+"""
+问数内部 API 与模型适配共用的结构化传输契约。
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictInt,
+    model_serializer,
+)
+
+from dataocean_ai.adapters.chat import (
+    ChatConfiguration,
+    ModelConfiguration,
+    RerankProtocol,
+)
+from dataocean_ai.knowledge.index import Verified
+
+Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
+
+
+class RevisionReference(BaseModel):
+    """
+    回读使用原调用指纹所需的固定模型配置，无需模型凭据。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原轮次使用的不可变模型修订。
+    revision_id: Identity = Field(alias="revisionId")
+    # 子类按节点限定可用协议。
+    protocol: str
+    # 原调用地址仅用于匹配指纹。
+    endpoint: str
+    # 原调用的服务端模型名称。
+    model_name: str = Field(alias="modelName")
+
+
+class EmbeddingRevisionReference(RevisionReference):
+    """
+    向量召回按原索引配置核验对应的模型修订。
+    """
+
+    # 向量召回只接受已实现的 Embedding 协议。
+    protocol: Literal["OPENAI_EMBEDDINGS"]
+
+
+class Index(BaseModel):
+    """只接受 Java 已核验的正式索引身份和固定片段列表。"""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    binding: Identity
+    candidate: Identity
+    revision: Identity
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    collection: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{1,95}$")
+    fragments: list[Verified] = Field(min_length=1, max_length=12)
+    embedding: ModelConfiguration | EmbeddingRevisionReference = Field(repr=False)
+
+
+class Retrieval(BaseModel):
+    """使用同一个获准问题在有限的已发布代次中检索。"""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    # 包含有界的原问、补充、上轮检索上下文及模型整理表述。
+    question: str = Field(min_length=1, max_length=2600, repr=False)
+    indexes: list[Index] = Field(min_length=1, max_length=8)
+    remainingSeconds: int = Field(ge=1, le=120)  # noqa: N815
+
+
+class Hit(BaseModel):
+    """返回可回读的片段证明，正文仍使用 MySQL 固定快照。"""
+
+    binding: Identity
+    ordinal: int
+    digest: str
+
+
+class Column(BaseModel):
+    """模型只使用服务端提供的逻辑表名和列名。"""
+
+    table: str = Field(min_length=1, max_length=80)
+    column: str = Field(min_length=1, max_length=80)
+
+
+class Condition(BaseModel):
+    """业务值由 JDBC 参数化绑定。"""
+
+    field: Column
+    value: str = Field(min_length=1, max_length=120)
+    # 排除仅用于 Java 核对后交给复核的实际条件。
+    exclude: bool | None = None
+
+
+class TimeSelection(BaseModel):
+    """日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。"""
+
+    field: Column
+    mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
+    start: str | None = Field(default=None, min_length=10, max_length=10)
+    end: str | None = Field(default=None, min_length=10, max_length=10)
+    defaulted: bool | None = None
+
+
+class Grouping(BaseModel):
+    """
+    一个已确认的业务分组列，以及对分组后的聚合值进行排序和截取的提议。
+    """
+
+    # 组名随实际聚合结果交付，字段必须出自相同的已发布片段。
+    field: Column
+    # 排序针对聚合值，省略时由执行端按维度值稳定排序。
+    order: Literal["ASC", "DESC"] | None = None
+    # 仅在用户明确要取前几组时填写，该上限与 Java 结果容量一致。
+    limit: int | None = Field(default=None, ge=1, le=2000)
+
+
+class Plan(BaseModel):
+    """结构化提议不包含原始 SQL 或任何业务库实际结果。"""
+
+    decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
+    clarification: str | None = Field(default=None, max_length=180)
+    binding: Identity | None = None
+    operation: Literal["COUNT_DISTINCT", "SUM", "SUM_DIFFERENCE", "VALUES"] | None = None
+    metric: str | None = Field(default=None, max_length=120)
+    unit: str | None = Field(default=None, max_length=5)
+    fields: list[Column] = Field(default_factory=list, max_length=4)
+    filters: list[Condition] = Field(default_factory=list, max_length=8)
+    time: TimeSelection | None = None
+    # 业务维度分组与日期范围分别表达，旧计划可省略分组。
+    grouping: Grouping | None = None
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_plan_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        旧计划省略新增字段，以保留检查点中的原请求指纹。
+        """
+        data = handler(self)
+        if self.grouping is None:
+            # 无业务维度分组时序列化和历史计划一致。
+            data.pop("grouping", None)
+        return data
+
+
+class Check(BaseModel):
+    """独立节点对提议或实际输出语义使用封闭状态。"""
+
+    decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
+
+
+class ContextRevisionReference(RevisionReference):
+    """
+    问数上下文、规划及复核节点按固定生成模型修订回查。
+    """
+
+    # 仅接受问数生成模型支持的协议。
+    protocol: Literal["OPENAI_CHAT_COMPLETIONS", "ANTHROPIC_MESSAGES"]
+
+
+class RerankRevisionReference(RevisionReference):
+    """
+    重排回执核对原修订，不需要凭据。
+    """
+
+    # 回查只接受实际重排协议。
+    protocol: RerankProtocol
+
+
+class RerankConfiguration(ModelConfiguration):
+    """
+    首次调用使用已固定且仍允许外发的重排配置。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 其他模型能力不进入重排服务。
+    protocol: RerankProtocol
+
+
+class RerankJob(BaseModel):
+    """
+    只处理 Java 已按真实授权、版本和摘要核验的片段正文。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原调用使用冻结配置，回读使用无凭据的同修订引用。
+    model: RerankConfiguration | RerankRevisionReference = Field(repr=False)
+    # 与实际向量召回一致的本轮检索表述。
+    query: str = Field(min_length=1, max_length=2600, repr=False)
+    # 现有召回上限八条。每条由发布时的正文、用途和边界组成。
+    documents: list[Annotated[str, Field(min_length=1, max_length=8500)]] = Field(
+        min_length=2, max_length=8, repr=False
+    )
+
+
+class RerankOrder(BaseModel):
+    """
+    排序只返回原始索引，无权创建或删除候选。
+    """
+
+    # 零起始编号的完整排列。
+    order: list[Annotated[int, Field(ge=0, le=7)]] = Field(min_length=2, max_length=8)
+
+
+class ContextJob(BaseModel):
+    """检索前的上下文节点仅接受问题、获准记忆及该节点配置。"""
+
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    # 首次调用含有凭据，回读只校验同一修订的身份。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
+    # 用户本轮原话及补充内容。
+    question: str = Field(min_length=1, max_length=1210, repr=False)
+    # Java 核验过的同源历史和原业务时间锚点。
+    memory: dict | None = Field(default=None, repr=False)
+
+
+class RequestedTerm(BaseModel):
+    """
+    用户明确指定的筛选片段及肯定或否定方向。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 原样复制包含或排除的完整表达。
+    phrase: str = Field(min_length=1, max_length=1210)
+    # 完整片段中的业务值，不改写成业务编码。
+    value: str | None = Field(default=None, min_length=1, max_length=120)
+    # 原样复制用户提到的字段或维度，未提到时留空。
+    field: str | None = Field(default=None, min_length=1, max_length=80)
+    # 明确包含或排除。
+    mode: Literal["INCLUDE", "EXCLUDE"] | None = None
+    # 语义复核收到 Java 标记的实际来源。
+    source: Literal["QUESTION", "SUPPLEMENT"] | None = None
+    # 补充仅操作用户筛选，原问没有补充动作。
+    action: Literal["APPEND", "REPLACE", "REMOVE"] | None = None
+    # 从补充原文开头到当次值或字段末尾的前缀，用于验证实际位置。
+    through: str | None = Field(default=None, min_length=1, max_length=1210)
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_location_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        原问和旧回执未提供定位时，保留原响应与模型输入形状。
+        """
+        data = handler(self)
+        if self.through is None:
+            # 仅新补充有有效定位时才写入该字段。
+            data.pop("through", None)
+        return data
+
+
+class Intent(BaseModel):
+    """
+    检索表述和独立于任何发布定义的明确用户筛选。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 去掉无关口语后的业务检索表述。
+    retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
+    # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
+    conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
+    # 无法确定包含、排除、组合或补充覆盖范围时置为真。
+    ambiguous: bool | None = None
+    # 区分没有选定指标与明确维度内的范围歧义。
+    ambiguity: Literal["METRIC", "SCOPE"] | None = None
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_intent_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        普通回执及历史回读保留原字段形状。
+        """
+        data = handler(self)
+        if self.ambiguity is None:
+            data.pop("ambiguity", None)
+        return data
+
+
+class ScopeEdit(BaseModel):
+    """
+    模型只选择短片段及操作，原话位置由服务端核对。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 当前操作值或撤销字段所处的片段编号。
+    segment: int = Field(ge=1)
+    # 紧凑片段内相同词的出现次数，从 1 开始，唯一出现时可省略。
+    occurrence: int | None = Field(default=None, ge=1)
+    # 追加、整列替换或撤销。
+    action: Literal["APPEND", "REPLACE", "REMOVE"]
+    # 原话值和方向。整列撤销只填实际字段词。
+    value: str | None = Field(default=None, min_length=1, max_length=120)
+    mode: Literal["INCLUDE", "EXCLUDE"] | None = None
+    # 用户实际说出的字段词，未提及时空缺。
+    field: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class SupplementIntent(BaseModel):
+    """
+    补充节点的模型返回形状，不含重复的原句和前缀。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 只引用补充原文和合规历史的检索表达。
+    retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
+    # 每次编辑各占一条。
+    edits: list[ScopeEdit] = Field(max_length=8)
+    # 只有业务含义存在歧义时为真。
+    ambiguous: bool
+
+
+class HistorySummary(BaseModel):
+    """
+    可追溯的摘要引用，Java 只接受本轮旧计划中真实存在的编号。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 模型只选择来源，不能输出替换后的口径、结果或权限信息。
+    requestIds: list[Annotated[str, Field(pattern=r"^[0-9a-f-]{36}$")]] = Field(  # noqa: N815
+        min_length=1, max_length=5
+    )
+
+
+class RelationEvidence(BaseModel):
+    """
+    关联编译实际核对的已确认修订和键。
+    """
+
+    # 关系所属发布的确认修订和全部等值键对。
+    revision: Identity
+    keys: list[list[Column]]
+    # 正式关系和适用期的确认正文。
+    rule: str
+    usage: str
+    # 本轮实际判定该关系是否适用。
+    applicable: bool
+    # 人工确认的含首末日窗口，用于核对实际排除原因。
+    validFrom: str | None = None  # noqa: N815
+    validThrough: str | None = None  # noqa: N815
+
+
+class JoinAssessment(BaseModel):
+    """
+    关联失败时供独立复核重新判断适用性与连接范围。
+    """
+
+    # 实际无法编译的原因和需要接入的表。
+    reason: str
+    requiredTables: list[str]  # noqa: N815
+    # 参与适用期判断的日期列和实际区间。
+    dateField: Column | None = None  # noqa: N815
+    dateBounds: list[str]  # noqa: N815
+    # 此次选路中实际考察的已确认关联。
+    relations: list[RelationEvidence]
+
+
+class CandidateEvidence(BaseModel):
+    """
+    候选的正式片段、物理列及实际编译的范围。
+    """
+
+    # 已获准的正文和指标规则。
+    snippet: dict
+    # 能用来比较两个候选的物理列和当前修订。
+    columns: list[dict]
+    # 确实编译后的查询范围，未编译时留空。
+    observedPlan: Plan | None = None  # noqa: N815
+    # 实际读取的物理对象编号和绑定日期。
+    actualObjects: list[Identity]  # noqa: N815
+    boundDates: list[str]  # noqa: N815
+    # 实际 SQL 使用的等值关联键对。
+    joinKeys: list[list[Column]] | None = None  # noqa: N815
+    # 连接阶段落选的已确认关联和适用依据。
+    joinAssessment: JoinAssessment | None = None  # noqa: N815
+
+
+class ConditionComparison(BaseModel):
+    """
+    固定值与用户条件在实际源列规则下的比较事实。
+    """
+
+    # 与候选固定值核对的用户条件。
+    requested: Condition
+    # 两个绑定值在源列比较规则下是否相同。
+    equal: bool
+
+
+class CandidateExclusion(BaseModel):
+    """
+    Java 在本轮核对的候选身份和有限排除理由。
+    """
+
+    # 实际核验的发布绑定和正文片段位置。
+    binding: Identity
+    ordinal: int
+    # 服务端生成的排除原因。
+    reason: str
+    # 与用户范围冲突的正式固定条件。
+    fixedFilters: list[Condition] = Field(default_factory=list, max_length=8)  # noqa: N815
+    # 此候选参与比较时的正式依据。
+    evidence: CandidateEvidence | None = None
+    # 固定值冲突时的类型化比较事实。
+    comparison: ConditionComparison | None = None
+
+
+class SelectionReview(BaseModel):
+    """
+    供独立语义复核覆盖用户原话、绑定条件和未采用的候选。
+    """
+
+    # 提取的真实原话片段及其方向。
+    terms: list[RequestedTerm] = Field(max_length=16)
+    # Java 绑定后的正式用户范围。
+    conditions: list[Condition] = Field(max_length=8)
+    # 候选不能执行时的实际原因。
+    excluded: list[CandidateExclusion] = Field(max_length=16)
+    # 与落选候选同样的物理及实际范围证据。
+    selected: CandidateEvidence | None = None
+
+
+class ModelJob(BaseModel):
+    """外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。"""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    # 回读与首发使用相同的模型身份，只有首发提供凭据。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
+    question: str = Field(min_length=1, max_length=1210, repr=False)
+    evidence: list[dict] = Field(default_factory=list, max_length=8, repr=False)
+    rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
+    plan: Plan | None = Field(default=None, repr=False)
+    memory: dict | None = Field(default=None, repr=False)
+    # 问题理解节点先于召回提取的原话条件。
+    requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
+    # 仅语义复核读取服务端核对过的选路。
+    selection: SelectionReview | None = Field(default=None, repr=False)
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_receipt_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
+        """
+        data = handler(self)
+        for name in ("requestedTerms", "selection"):
+            # 明确的空条件列表属于新请求，仍保留。
+            if data.get(name) is None:
+                data.pop(name, None)
+        if data.get("plan") is not None:
+            # 旧条件只有字段和值，新排除标识在确有排除时才入指纹。
+            for condition in data["plan"].get("filters", ()):
+                if condition.get("exclude") is None:
+                    condition.pop("exclude", None)
+        selection = data.get("selection")
+        if selection is not None:
+            # 已冻结的旧复核输入只包含原范围和有限排除理由。
+            if selection.get("selected") is None:
+                selection.pop("selected", None)
+            for reason in selection["excluded"]:
+                if reason.get("evidence") is None:
+                    reason.pop("evidence", None)
+                if reason.get("comparison") is None:
+                    reason.pop("comparison", None)
+            candidates = [selection.get("selected")] + [
+                reason.get("evidence") for reason in selection["excluded"]
+            ]
+            for evidence in candidates:
+                # 保持已登记复核输入的原有字段形状。
+                if evidence is not None:
+                    for name in ("joinKeys", "joinAssessment"):
+                        if evidence.get(name) is None:
+                            evidence.pop(name, None)
+                    for relation in (evidence.get("joinAssessment") or {}).get("relations", []):
+                        # 已登记的旧复核输入没有结构化边界。
+                        for name in ("validFrom", "validThrough"):
+                            if relation.get(name) is None:
+                                relation.pop(name, None)
+        for term in (data.get("requestedTerms") or []) + (selection or {}).get("terms", []):
+            # 已登记旧条件没有这些定位字段，空值不进入回执指纹。
+            for name in ("source", "action"):
+                if term.get(name) is None:
+                    term.pop(name, None)
+        return data
+
+
+class ExplanationJob(BaseModel):
+    """解释服务只能收到 Java 授权的有限结果快照。"""
+
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    model: ChatConfiguration = Field(repr=False)
+    # 当前查询实际快照中可披露的统计范围。
+    scope: str | None = Field(default=None, repr=False)
+    # 结果按可信顺序列出，供模型引用的编号从 1 开始。
+    facts: list[str] = Field(min_length=1, max_length=20, repr=False)
+
+
+class ExplanationSelection(BaseModel):
+    """
+    说明模型只能选择授权结果中的事实。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 至多引用三条事实，正文由 Java 组装。
+    factIds: list[StrictInt] = Field(min_length=1, max_length=3)  # noqa: N815
