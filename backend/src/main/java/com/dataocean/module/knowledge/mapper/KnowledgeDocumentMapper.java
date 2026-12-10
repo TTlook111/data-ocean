@@ -69,6 +69,65 @@ public interface KnowledgeDocumentMapper {
     Page<Document> list(Page<Document> page, @Param("source") long source, @Param("keyword") String keyword);
 
     /**
+     * 以实际章节引用反查有待核对的同源文档。
+     */
+    @Select(
+            DOCUMENT
+                    + """
+            WHERE source_id=#{source} AND (#{keyword} IS NULL OR INSTR(title,#{keyword}) > 0)
+                AND EXISTS(SELECT 1 FROM kn_document_source_ref r WHERE r.revision_id=kn_document.head_revision_id
+                    AND r.object_id=#{object} AND r.kind=#{kind} AND r.target_id=#{target})
+            ORDER BY id DESC
+            """)
+    Page<Document> affected(Page<Document> page, long source, long object, String kind, long target, String keyword);
+
+    /**
+     * @param documentId 文档稳定身份
+     * @param chapterIndex 当前正文中的章节位置
+     * @param revisionId 反查时使用的文档修订
+     */
+    record AffectedChapter(long documentId, int chapterIndex, long revisionId) {}
+
+    /**
+     * 反馈办理一次需要完整的反查范围，同时包含仍生效的旧引用。
+     */
+    @Select(
+            """
+            SELECT DISTINCT d.id AS document_id,r.section_index AS chapter_index,d.head_revision_id AS revision_id
+            FROM kn_document d
+            LEFT JOIN kn_release_scope s ON s.document_id=d.id AND s.source_id=d.source_id
+            LEFT JOIN kn_release_binding b ON b.id=s.active_binding_id
+            JOIN kn_document_source_ref r ON (r.revision_id=d.head_revision_id OR r.revision_id=b.document_revision_id)
+            WHERE d.source_id=#{source} AND r.object_id=#{object} AND r.kind=#{kind} AND r.target_id=#{target}
+            ORDER BY d.id,r.section_index
+            """)
+    List<AffectedChapter> affectedChapters(long source, long object, String kind, long target);
+
+    /**
+     * 从原问确切使用过的历史修订定位同源当前文档。
+     */
+    @Select(
+            DOCUMENT
+                    + """
+            WHERE source_id=#{source} AND EXISTS(SELECT 1 FROM kn_document_revision r
+                WHERE r.id=#{revision} AND r.document_id=kn_document.id)
+            """)
+    Document documentFromRevision(long source, long revision);
+
+    /**
+     * 仍有正式绑定使用旧口径时，反馈不能把一篇已修订文档当作完整修复。
+     */
+    @Select(
+            """
+            SELECT EXISTS(SELECT 1 FROM kn_release_scope s
+            JOIN kn_release_binding b ON b.id=s.active_binding_id
+            JOIN kn_document_source_ref r ON r.revision_id=b.document_revision_id
+            WHERE s.source_id=#{source} AND r.object_id=#{object} AND r.kind=#{kind}
+                AND r.target_id=#{target} AND r.fact_revision_id<>#{factRevision})
+            """)
+    boolean stalePublishedFact(long source, long object, String kind, long target, long factRevision);
+
+    /**
      * 标准题维护者只需要同源已确认文档作为选项。
      */
     @Select(DOCUMENT + " WHERE source_id=#{source} AND confirmed_revision_id IS NOT NULL ORDER BY id DESC")

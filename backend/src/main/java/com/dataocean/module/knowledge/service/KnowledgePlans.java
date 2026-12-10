@@ -248,7 +248,7 @@ public class KnowledgePlans {
             return;
         }
         var job = plans.get(id);
-        if ("WRITE".equals(job.operation())) {
+        if ("WRITE".equals(job.operation()) || "FEEDBACK_WRITE".equals(job.operation())) {
             // 正文和规划各自解析固定输入，领取与终态保护共用。
             drafts.dispatch(job, client);
             return;
@@ -322,7 +322,7 @@ public class KnowledgePlans {
             for (long page = 1; ; page++) {
                 // 缺省从源内全部可用确认中规划，不能只取第一分页。
                 var options = governance.list(
-                        source, null, null, new PageQuery().setPageNum(page).setPageSize(100L));
+                        source, null, null, null, new PageQuery().setPageNum(page).setPageSize(100L));
                 options.getItems().stream()
                         .filter(option -> option.getFact() != null)
                         .forEach(option -> facts.add(new Fact(facts.size() + 1, option.getFact())));

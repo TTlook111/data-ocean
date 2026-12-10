@@ -28,6 +28,7 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
@@ -244,6 +245,36 @@ class QueryCrossSourceIT {
         assertThatThrownBy(() -> oracle(runtime, "SELECT amount FROM do_query_e2e_energy_20261122.daily_facts"))
                 .isInstanceOf(SQLException.class)
                 .hasMessageContaining("denied");
+
+        // 对已签收运单按运输线路去重排名，验证绑定 LIMIT 应用在真实分组之后。
+        var ranking = new Plan(
+                "READY",
+                null,
+                "89",
+                "COUNT_DISTINCT",
+                "签收运单量",
+                null,
+                List.of(id),
+                List.of(new Condition(state, "签收")),
+                null,
+                new Grouping(route, "DESC", 1));
+        var ranked = runtime.jdbc().compile(basis, ranking);
+        runtime.jdbc()
+                .execute(runtime.source(), "delivery-ranking", ranked, session -> permits.incrementAndGet(), sample -> {
+                    // 保留真实源端分组结果和去重指标，独立 SQL 负责复核排序。
+                    captured.set(sample);
+                    return true;
+                });
+        assertThat(captured.get().getRows()).containsExactly(List.of("T-17", "2"));
+        assertThat(captured.get().getRows().get(0).get(0))
+                .isEqualTo(
+                        oracle(
+                                runtime,
+                                """
+                SELECT route_code FROM daily_facts WHERE signed_state='签收'
+                GROUP BY route_code ORDER BY COUNT(DISTINCT amount) DESC, route_code LIMIT 1
+                """));
+        assertThat(ranked.projection()).contains(route);
     }
 
     /**

@@ -255,6 +255,19 @@ class TimeSelection(BaseModel):
     defaulted: bool | None = None
 
 
+class Grouping(BaseModel):
+    """
+    一个已确认的业务分组列，以及对分组后的聚合值进行排序和截取的提议。
+    """
+
+    # 组名随实际聚合结果交付，字段必须出自相同的已发布片段。
+    field: Column
+    # 排序针对聚合值，省略时由执行端按维度值稳定排序。
+    order: Literal["ASC", "DESC"] | None = None
+    # 仅在用户明确要取前几组时填写，该上限与 Java 结果容量一致。
+    limit: int | None = Field(default=None, ge=1, le=2000)
+
+
 class Plan(BaseModel):
     """结构化提议不包含原始 SQL 或任何业务库实际结果。"""
 
@@ -267,6 +280,19 @@ class Plan(BaseModel):
     fields: list[Column] = Field(default_factory=list, max_length=4)
     filters: list[Condition] = Field(default_factory=list, max_length=8)
     time: TimeSelection | None = None
+    # 业务维度分组与日期范围分别表达，旧计划可省略分组。
+    grouping: Grouping | None = None
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_plan_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        旧计划省略新增字段，以保留检查点中的原请求指纹。
+        """
+        data = handler(self)
+        if self.grouping is None:
+            # 无业务维度分组时序列化和历史计划一致。
+            data.pop("grouping", None)
+        return data
 
 
 class Check(BaseModel):
@@ -460,7 +486,8 @@ APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE �
 追加、替换和指定值撤销填写从对应片段原样复制的 value 以及 INCLUDE 或 EXCLUDE 的 mode。
 整列撤销仅填原样 field，不填 value 或 mode。字段在片段未出现时，field 留空。
 同一 value 或 field 在同段出现多次时，额外提供 occurrence，含义为该词第几次出现，从 1 数起。
-只有日期、趋势或指标变化时，edits 返回 []。不引入历史过滤、发布默认值或假设的字段。
+只有日期、趋势、指标、结果分组或排行榜组数变化时，edits 返回 []。
+不引入历史过滤、发布默认值或假设的字段。
 区分独立筛选动作与对同一指标的定义、计算过程、日期、完整范围和比较基准的说明。
 重述已有条件不产生新的筛选；只有明确同时生效的筛选才可拆成多个动作。
 仅当新增或要改变的筛选无法确定对象、方向或组合方式时，才设 ambiguous=true。
@@ -553,6 +580,25 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
     return Intent(retrievalQuery=job.question[:600], conditions=[], ambiguous=True)
 
 
+def repeats_natural_month(term: RequestedTerm) -> bool:
+    """
+    判断条件是否仅重复一个明确的自然月，日期窗口仍由 Java 的业务日期规则绑定。
+    """
+    if term.field is not None or term.mode != "INCLUDE":
+        # 明示字段或排除月份可能是实际业务筛选，不在这里改写。
+        return False
+    month_pattern = r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月"
+    stated = re.fullmatch(month_pattern, term.phrase)
+    if stated is None and term.value is not None and term.phrase.startswith(term.value):
+        # 模型有时把整句作为短语，仍可核实句首原样年月没有额外条件。
+        stated = re.fullmatch(month_pattern, term.value)
+    if stated is None:
+        return False
+    year, month_text = stated.groups()
+    month = int(month_text)
+    return 1 <= month <= 12 and term.value in (stated.group(), f"{year}-{month:02d}")
+
+
 def restore_question_clauses(result: Intent, clauses: list[str]) -> Intent:
     """
     从用户原话还原完整语境，只接受能唯一定位的原样证据。
@@ -560,12 +606,11 @@ def restore_question_clauses(result: Intent, clauses: list[str]) -> Intent:
     terms = []
     for term in result.conditions or []:
         # 先用模型引用的短语和值定位唯一原句。
-        matches = [
-            clause
-            for clause in clauses
-            if term.phrase in clause and term.value is not None and term.value in term.phrase
-        ]
-        if len(matches) != 1:
+        matches = [clause for clause in clauses if term.phrase in clause]
+        if len(matches) == 1 and repeats_natural_month(term):
+            # 同一个自然月被模型写为规范年月时，不应阻止实际日期规划。
+            continue
+        if len(matches) != 1 or term.value is None or term.value not in term.phrase:
             # 不能唯一定位时保留澄清状态，避免猜测该条件的否定范围。
             return result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
         # 只恢复原文位置，状态、单位和统计含义由同版治理与独立复核解释。
@@ -594,8 +639,11 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "逗号和换行属于原句，列表引导语及其否定范围一起复制。"
         "value 只复制业务取值本身，不要把品类、区域、状态等维度词或中、下等方位词附到值上。"
         "field 只可原样填写用户提到的维度名，未提到填 null。"
-        "明确查一个维度的整组对象时，保留该维度取值，不能要求其中某个具体对象。"
-        "对按某个指标排名的原话，排名档位单独填 value，原话里的指标名填 field，日期保持独立。"
+        "按维度分组、各维度分别统计、排序或取前几组时，"
+        "只在 retrievalQuery 保留维度、排序方向与组数。"
+        "这些是结果的组织要求，不是等值范围，不能把维度名称、前几名或组数填入 conditions，"
+        "也不能仅因用户要求列出各组而要求指定单个对象。"
+        "明确筛选已命名的档位或分档时才提取实际档位值，与按指标排序取前几组区分。"
         "排除用 EXCLUDE，包含用 INCLUDE。用户仅提及、举例或问某条件是否计入时不列为筛选。"
         "判断方向以用户要求包含还是排除该取值为准。取值本身有否定成分时复制完整状态名称。"
         "筛选列表只接受明确同时生效的条件。若有或选、范围不清或否定对象不明确，"
@@ -604,6 +652,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
         "明确两个统计月份和同一指标的比较，月份与基准由时间逻辑处理，不属于业务范围歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
+        "例如「2026 年 11 月，各设备组的停机时长从高到低列出」只有自然月、分组和排序，"
+        "conditions=[]、ambiguous=false、ambiguity=null。"
         "历史内容仅用于整理检索词，不把既有筛选重写成本轮原话。"
         "描述指标统计对象必须存在的记录、指标名称及其计算规则都不是等值筛选。"
         '例如 clauses=["查订单金额，华东区"] 时，conditions 为 '
@@ -877,6 +927,13 @@ FIXED 使用已确认的 unit，COLUMN 由服务端核验实际参与汇总的�
 有去重语义必须用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
 SUM 只接受一个字段。已确认公式需要两个字段相减后求和时，按被减数、减数的顺序填入 SUM_DIFFERENCE。
 需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
+要求按一个非时间业务维度分别聚合时，用 grouping.field 指向同一片段已确认的分组列。
+fields 只填写聚合公式所需列，分组列不放入 fields，也不把维度名当成 filters 的值。
+例如 SUM(runs.duration) 按设备组汇总时，fields 是 runs.duration，grouping.field 是 group.name。
+排序是对分组后的聚合值进行。高到低设 grouping.order=DESC，低到高设 ASC。
+用户明确要求取前几组时，设置排序方向和 grouping.limit 为要求的正整数；数量不能从正文示例猜测。
+没有显式排序或个数要求则省略对应字段；普通合计和 VALUES 不填 grouping。
+同一个计划的非时间业务分组可以与 DAY 或 RANGE 共用时间窗口，不与 TREND 或 MONTH_COMPARE 叠加。
 已发布口径明确提供所问的状态或预计算分组时，用其确认字段和值筛选。
 报表月份是 YYYY-MM 编码字段时通过 filters 做等值筛选，不要将文本字段填进 time。
 等值条件用 filters 的 field 和 value 表达。可用确认的映射把业务表述绑定到实际编码，
@@ -900,6 +957,9 @@ ALLOW、DENY 或 INSUFFICIENT。对照已发布内容核对日期、范围、指
 MONTH_COMPARE 以 start 所在月为基准、end 所在月为对比。两月分别汇总同一指标。
 差额和涨跌幅由系统计算。
 不能把明确要求分别比较的两个月用普通 RANGE 合计代替。
+按业务维度分别聚合时，核对 grouping.field 是该问实际指定的维度。
+核对 grouping.order 排的是所问的聚合值，grouping.limit 与用户明确要求的组数一致。
+拒绝把分组维度、排序方向或组数当作等值筛选，拒绝遗漏明确要求的分组或排行。
 结合候选证据中的物理列、已确认口径、实际对象和绑定日期核对理由，不能只凭理由码认定选路正确。
 固定值冲突还要核对 comparison 指向的用户条件和数据库等值事实。
 结合 source、through 和 action 核对补充按原话顺序追加、替换或撤销，核对最终仍然生效的条件。
@@ -926,6 +986,7 @@ plan.time.defaulted=true 是 Java 根据原锚点落实的日期默认值。单�
 ALLOW、DENY 或 INSUFFICIENT。禁止输出的业务含义不能通过别名、计算、聚合或派生来返回。
 仅在 WHERE 中使用不视为输出。没有计划时只判断提问明确要求返回的内容，明确命中返回 DENY。
 存在计划时查看真实投影字段、含义及运算。TREND 同时投影 plan.time.field 业务日期。
+普通业务维度分组同时投影 plan.grouping.field，需与其他实际输出列一同核对。
 发布材料中的其他示例和列只供辨认业务含义。\
 提问明确索取、实际输出或其派生计算涉及禁止内容时返回 DENY。
 规则只适用于规定的输出及其派生结果，其他字段仍按适用于本次执行的全部规则核对。

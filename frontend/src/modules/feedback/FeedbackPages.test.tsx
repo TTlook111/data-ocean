@@ -70,8 +70,89 @@ const assigned: IssueDetail = {
   ],
 };
 
+/** #9 型反馈的紧凑用例保留章节及其间接治理依据。 */
+const guidedDocument = {
+  document: { id: '24', title: '库存口径', version: 2 },
+  revisionId: '41',
+  content: { title: '库存口径', sections: [{ title: '库存净值', body: '沿用原正文。' }] },
+  references: [
+    {
+      sectionIndex: 0,
+      target: { objectId: '7', kind: 'COLUMN', targetId: '39' },
+      factRevisionId: '25',
+    },
+  ],
+};
+const guidedBasis = {
+  documentRevisionId: '41',
+  fingerprint: 'a'.repeat(64),
+  changes: [
+    {
+      target: { objectId: '7', kind: 'METRIC', targetId: '90' },
+      label: '库存净值指标',
+      previousRevisionId: '81',
+      currentRevisionId: '91',
+    },
+  ],
+  blocker: null,
+};
+
+/**
+ * 两个环节共享正式反馈详情形态，接口按实际对象返回数据。
+ */
+function knowledgeDetail(step: 'GOVERNANCE' | 'DOCUMENT'): IssueDetail {
+  return {
+    ...assigned,
+    knowledgeWorkflow: {
+      route: 'GOVERNANCE',
+      scopeVersion: 4,
+      currentStep: step,
+      canWork: true,
+      canAssign: true,
+      canReview: true,
+      fact: { objectId: '7', kind: 'COLUMN', targetId: '39' },
+      governanceRevised: step === 'GOVERNANCE',
+      documentId: step === 'DOCUMENT' ? '24' : null,
+      chapterIndex: step === 'DOCUMENT' ? 0 : null,
+      steps: [
+        { code: 'GOVERNANCE', handlerId: '7', handlerName: '治理办理人', delegated: false },
+        { code: 'DOCUMENT', handlerId: '7', handlerName: '章节办理人', delegated: false },
+      ],
+      checks: [],
+    },
+  };
+}
+
+/** 文档归因后从本轮已选章节办理，不走另行确认后手动推进的旧入口。 */
+const directChapter = { documentId: '24', chapterIndex: 0 };
+function directChapterDetail(): IssueDetail {
+  const detail = knowledgeDetail('DOCUMENT');
+  return {
+    ...detail,
+    knowledgeWorkflow: {
+      ...detail.knowledgeWorkflow!,
+      route: 'KNOWLEDGE',
+      chapters: [
+        {
+          ...directChapter,
+          title: '库存口径',
+          sectionTitle: '库存净值',
+          baselineRevisionId: '41',
+          confirmedRevisionId: null,
+          bindingId: null,
+        },
+      ],
+    },
+  };
+}
+const savedDocument = {
+  ...guidedDocument,
+  revisionId: '42',
+  document: { ...guidedDocument.document, version: 3 },
+};
+
 /** 每次页面用例拥有独立缓存和真实历史状态。 */
-function mount(path = '/feedback', state?: { feedbackFocus?: string }) {
+function mount(path = '/feedback?scope=ALL', state?: { feedbackFocus?: string }) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -112,6 +193,566 @@ beforeEach(() => {
   vi.mocked(mutation).mockReset();
 });
 
+/**
+ * 已确认的知识事项在正式页面区分反馈责任、阶段办理和补充核查。
+ */
+it('展示已确认知识主线及独立补充核查', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...assigned,
+    knowledgeWorkflow: {
+      route: 'GOVERNANCE',
+      scopeVersion: 4,
+      currentStep: 'DOCUMENT',
+      canWork: false,
+      canAssign: true,
+      canReview: true,
+      documentId: '24',
+      chapterIndex: 0,
+      steps: [
+        { code: 'GOVERNANCE', handlerId: '4', handlerName: '治理办理人', delegated: false },
+        { code: 'DOCUMENT', handlerId: '5', handlerName: '章节办理人', delegated: true },
+        { code: 'RELEASE', handlerId: '6', handlerName: '发布办理人', delegated: true },
+      ],
+      checks: [
+        {
+          id: 17,
+          handlerName: '核查办理人',
+          requiredStep: 'RELEASE',
+          scope: '核对跨月退货日期',
+          state: 'OPEN',
+          canSubmit: true,
+        },
+      ],
+    },
+  });
+  mount('/feedback/21');
+  expect(await screen.findByRole('tab', { name: /^办理$/ })).toBeVisible();
+  expect(screen.getByRole('button', { name: '转派反馈' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '分派环节' })).toBeVisible();
+  expect(
+    within(screen.getByRole('complementary', { name: '办理进度' })).getByText('章节办理人'),
+  ).toBeVisible();
+  expect(screen.getByText('核对跨月退货日期')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /补充核查 · 任务 #/ }));
+  expect(screen.getByRole('button', { name: '提交核查结论' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '修订知识章节' })).not.toBeInTheDocument();
+});
+
+/**
+ * 修正治理在反馈原位确认，随后固定整轮影响清单。
+ */
+it('原位确认同源治理条目后才进入影响清单', async () => {
+  const detail = knowledgeDetail('GOVERNANCE');
+  const path = '/governance/sources/17/objects/7/items/COLUMN/39';
+  let advanced = false;
+  vi.mocked(api).mockImplementation(async (entry) => {
+    if (entry === path)
+      return {
+        version: 8,
+        displayName: '库存净值',
+        structureBasis: { columnRevisionId: '42' },
+        currentRevision: { revision: 1, content: { meaning: '旧口径', unit: '箱' } },
+        actions: { canEdit: true, canConfirm: true },
+      };
+    if (entry === '/feedback/issues/21')
+      return {
+        ...detail,
+        knowledgeWorkflow: {
+          ...detail.knowledgeWorkflow!,
+          currentStep: advanced ? 'DOCUMENT' : 'GOVERNANCE',
+          governanceRevised: false,
+          chapters: advanced
+            ? [
+                {
+                  ...directChapter,
+                  title: '库存口径',
+                  sectionTitle: '库存净值',
+                  baselineRevisionId: '41',
+                  confirmedRevisionId: null,
+                  bindingId: null,
+                },
+              ]
+            : [],
+        },
+      };
+    throw new Error('未预期的读取 ' + entry);
+  });
+  vi.mocked(mutation).mockImplementation(async (entry) => {
+    if (entry.endsWith('/advancements')) advanced = true;
+    return { version: 3 };
+  });
+  const { router } = mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '修改治理条目' }));
+  const modal = within(await screen.findByRole('dialog', { name: '修改治理条目' }));
+  const save = modal.getByRole('button', { name: '确认治理修订' });
+  expect(save).toBeDisabled();
+  fireEvent.change(await modal.findByLabelText('修订后的治理定义'), {
+    target: { value: '按实际库存变化确认净值' },
+  });
+  fireEvent.click(save);
+  await screen.findByRole('button', { name: '核对受影响文档' });
+  expect(router.state.location.pathname).toBe('/feedback/21');
+  expect(mutation).toHaveBeenNthCalledWith(
+    1,
+    path + '/confirmations',
+    'POST',
+    {
+      action: 'CONFIRM',
+      precondition: { expectedVersion: 8, expectedStructureRevisionId: '42' },
+      draft: { content: { meaning: '按实际库存变化确认净值', unit: '箱' } },
+    },
+    'governance.confirm',
+    expect.any(String),
+  );
+  expect(mutation).toHaveBeenNthCalledWith(
+    2,
+    '/feedback/issues/21/knowledge-workflow/advancements',
+    'POST',
+    { expectedVersion: 2 },
+    'feedback.process',
+    expect.any(String),
+  );
+});
+
+/**
+ * 工作区逐篇处理前展示实际阻断的指标，复核后原选择可以继续提交。
+ */
+it('从受影响章节清单打开修订并拦住待复核指标', async () => {
+  let awaitingReview = true;
+  let advanced = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21') {
+      if (!advanced) return knowledgeDetail('GOVERNANCE');
+      const detail = knowledgeDetail('DOCUMENT');
+      return {
+        ...detail,
+        version: 3,
+        knowledgeWorkflow: {
+          ...detail.knowledgeWorkflow,
+          chapters: [
+            {
+              documentId: '24',
+              chapterIndex: 0,
+              title: '库存口径',
+              sectionTitle: '库存净值',
+              baselineRevisionId: '41',
+              confirmedRevisionId: null,
+              bindingId: null,
+            },
+          ],
+        },
+      };
+    }
+    if (path.includes('/document?')) return guidedDocument;
+    if (path.includes('/chapter-basis?')) {
+      return awaitingReview
+        ? {
+            ...guidedBasis,
+            fingerprint: null,
+            changes: [],
+            blocker: {
+              target: guidedBasis.changes[0].target,
+              label: '库存净值指标',
+              reason: '指标的审核依据需要复核',
+            },
+          }
+        : guidedBasis;
+    }
+    throw new Error('未预期的读取 ' + path);
+  });
+  vi.mocked(mutation).mockImplementation(async (path) => {
+    if (path.endsWith('/advancements')) advanced = true;
+    return { version: 3 };
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '核对受影响文档' }));
+  const workspace = await screen.findByRole('region', { name: '核对受影响的知识文档' });
+  fireEvent.click(within(workspace).getByRole('button', { name: '处理章节' }));
+  const dialog = await screen.findByRole('dialog', { name: '修订知识章节' });
+  expect(await within(dialog).findByText('库存净值指标需先核对')).toBeInTheDocument();
+  expect(within(dialog).getByText('生成建议或手工修订')).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: '手工修订' }));
+  expect(within(dialog).getByRole('button', { name: '确认章节修订' })).toBeDisabled();
+  expect(mutation).toHaveBeenCalledOnce();
+
+  awaitingReview = false;
+  fireEvent.click(within(dialog).getByRole('button', { name: '重新核对' }));
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole('checkbox', { name: '已核对修订正文与治理依据' }),
+    ).toBeEnabled(),
+  );
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/21/knowledge-workflow/advancements',
+    'POST',
+    { expectedVersion: 2 },
+    'feedback.process',
+    expect.any(String),
+  );
+});
+
+/** 事项 #9 型返工只打开指定章节，原批次的其他成员保留原生效版本。 */
+it('在影响清单定位复验退回的章节并保留已发布文档', async () => {
+  const detail = knowledgeDetail('DOCUMENT');
+  const chapter = {
+    documentId: '24',
+    chapterIndex: 0,
+    title: '库存口径',
+    sectionTitle: '库存净值',
+    baselineRevisionId: '41',
+    confirmedRevisionId: null,
+    bindingId: null,
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21')
+      return {
+        ...detail,
+        knowledgeWorkflow: {
+          ...detail.knowledgeWorkflow,
+          chapters: [
+            chapter,
+            {
+              ...chapter,
+              documentId: '25',
+              title: '月末盘点',
+              confirmedRevisionId: '52',
+              bindingId: '55',
+            },
+          ],
+        },
+        resolution: {
+          verification: { decision: 'FAILED', valid: false, actual: '库存净值章节漏掉退货条件' },
+        },
+      };
+    if (path.endsWith('/document?documentId=24&chapterIndex=0')) return guidedDocument;
+    if (path.includes('/chapter-basis?')) return guidedBasis;
+    throw new Error('未预期的返工读取 ' + path);
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '核对受影响文档' }));
+  const workspace = within(screen.getByRole('region', { name: '核对受影响的知识文档' }));
+  expect(workspace.getByText('1 篇待核对')).toBeVisible();
+  expect(workspace.getByText(/库存净值章节漏掉退货条件/)).toBeVisible();
+  const retained = within(workspace.getByRole('row', { name: /月末盘点/ }));
+  expect(retained.getByText('已发布')).toBeVisible();
+  expect(retained.getByRole('link', { name: '查看章节' })).toHaveAttribute(
+    'href',
+    '/knowledge/25?source=17&revisionId=52',
+  );
+  expect(workspace.queryByRole('button', { name: '核对并发布' })).not.toBeInTheDocument();
+  fireEvent.click(workspace.getByRole('button', { name: '核对依据' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '核对章节依据' }));
+  expect(await dialog.findByText('库存口径 · 库存净值')).toBeInTheDocument();
+  expect(dialog.queryByRole('textbox', { name: '修订正文' })).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button', { name: /取\s*消|cancel/i }));
+  expect(workspace.getByText('1 篇待核对')).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/** 核查工作区从原问证据发起，可继续按已经生效的修复版本办理。 */
+it('在独立核查页选择已有生效版本覆盖原问题', async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    expect(path).toBe('/feedback/issues/21');
+    return { ...assigned, direction: 'UNDETERMINED' };
+  });
+  vi.mocked(mutation).mockResolvedValue({ version: 3 });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '核查并确认归因' }));
+  const workspace = within(screen.getByRole('region', { name: '核查并确认归因' }));
+  expect(workspace.getByText('常温饮料还有多少库存？')).toBeInTheDocument();
+  expect(workspace.getByText('可售库存口径 · r2')).toBeInTheDocument();
+  expect(workspace.getByRole('button', { name: '确认归因' })).toBeDisabled();
+  fireEvent.click(workspace.getByRole('button', { name: '已有生效版本覆盖原问题' }));
+  await waitFor(() => expect(workspace.getByRole('button', { name: '确认归因' })).toBeEnabled());
+  fireEvent.change(await workspace.findByLabelText('核查结论与依据'), {
+    target: { value: '对账已发布知识覆盖问题范围' },
+  });
+  fireEvent.click(workspace.getByRole('button', { name: '确认归因' }));
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/21/knowledge-workflow/reviews',
+      'POST',
+      expect.objectContaining({
+        route: 'EXISTING',
+        review: { expectedVersion: 2, basis: '对账已发布知识覆盖问题范围' },
+      }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
+});
+
+/**
+ * 未定位可保存核查线索，工作区中可以返回原事项再继续办理。
+ */
+it('保存尚未定位的线索前可以返回事项重新核查', async () => {
+  vi.mocked(api).mockResolvedValue(assigned);
+  vi.mocked(mutation).mockResolvedValue({ version: 3 });
+  mount('/feedback/21');
+  const open = await screen.findByRole('button', { name: '核查并确认归因' });
+  fireEvent.click(open);
+  let workspace = within(screen.getByRole('region', { name: '核查并确认归因' }));
+  fireEvent.click(workspace.getByRole('button', { name: '返回事项 #21' }));
+  expect(screen.queryByRole('region', { name: '核查并确认归因' })).not.toBeInTheDocument();
+  fireEvent.click(open);
+  workspace = within(screen.getByRole('region', { name: '核查并确认归因' }));
+  fireEvent.click(workspace.getByRole('button', { name: '尚未定位' }));
+  fireEvent.change(await workspace.findByLabelText('已发现的线索'), {
+    target: { value: '来源范围已确认，具体治理对象仍待定位' },
+  });
+  fireEvent.click(workspace.getByRole('button', { name: '保存线索' }));
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/21/knowledge-workflow/reviews',
+      'POST',
+      expect.objectContaining({ route: 'UNLOCATED' }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
+});
+
+/**
+ * 核查人按原依据定位同源候选，确认具体字段和实际修订。
+ */
+it('独立核查页检索治理候选并固定选中版本', async () => {
+  const target = { objectId: '7', kind: 'COLUMN', targetId: '39' };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21') {
+      // 核查工作区展示原点踩关联的文字答复及有限结果。
+      return {
+        ...assigned,
+        question: {
+          ...assigned.question,
+          answerText: '原回答将退货计入了入库月份。',
+          answerData: {
+            columns: [{ name: 'qty', label: '库存数量' }],
+            rows: [['36']],
+            truncated: true,
+          },
+        },
+      };
+    }
+    if (path.endsWith('/governance-candidates')) {
+      return [
+        {
+          target: { ...target, targetId: '40' },
+          revisionId: '75',
+          label: '销售单位',
+          basis: 'EXECUTED',
+        },
+      ];
+    }
+    if (path.includes('/facts?keyword=')) {
+      // 同源检索可以找到相关列表以外的条目，并提交该条目的实际确认修订。
+      return { items: [{ fact: { target, revisionId: '74', label: '负库存计量字段' } }], total: 1 };
+    }
+    throw new Error('未预期的候选请求 ' + path);
+  });
+  vi.mocked(mutation).mockResolvedValue({ version: 3 });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '核查并确认归因' }));
+  const workspace = within(screen.getByRole('region', { name: '核查并确认归因' }));
+  expect(workspace.getByText('原回答将退货计入了入库月份。')).toBeVisible();
+  expect(workspace.getByText('36', { selector: 'td' })).toBeVisible();
+  expect(workspace.getByText('显示原结果的部分数据')).toBeVisible();
+  fireEvent.click(workspace.getByRole('button', { name: '治理定义缺失或有误' }));
+  expect(await workspace.findByRole('radio', { name: /销售单位/ })).not.toBeChecked();
+  expect(workspace.getByText(/实际执行使用/)).toBeVisible();
+  fireEvent.click(workspace.getByRole('button', { name: '搜索同源条目' }));
+  expect(api).not.toHaveBeenCalledWith(expect.stringContaining('/facts?page'));
+  fireEvent.change(workspace.getByLabelText('搜索同源治理条目'), { target: { value: '负库存' } });
+  fireEvent.click(await workspace.findByRole('radio', { name: /负库存计量字段/ }));
+  expect(workspace.queryByRole('radio', { name: /销售单位/ })).not.toBeInTheDocument();
+  fireEvent.click(workspace.getByRole('button', { name: '返回相关条目' }));
+  expect(workspace.getByRole('radio', { name: /负库存计量字段/ })).toBeChecked();
+  expect(api).toHaveBeenCalledWith(
+    expect.stringMatching(/facts\?keyword=.+&pageNum=1&pageSize=10/),
+  );
+  fireEvent.change(await workspace.findByLabelText('核查结论与依据'), {
+    target: { value: '数据源和编号核对一致' },
+  });
+  fireEvent.click(workspace.getByRole('button', { name: '确认归因和对象' }));
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/21/knowledge-workflow/reviews',
+      'POST',
+      expect.objectContaining({ route: 'GOVERNANCE', fact: target, factRevisionId: '74' }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
+});
+
+/**
+ * 确认受影响章节时使用保存回执的确切聚合版本，避免误确认他人的新草稿。
+ */
+it.each([false, true])('逐章保存后的确切修订核对（并发改稿 $0）', async (concurrent) => {
+  let saved = false;
+  const original = knowledgeDetail('DOCUMENT');
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21') {
+      return {
+        ...original,
+        knowledgeWorkflow: {
+          ...original.knowledgeWorkflow,
+          chapters: [
+            {
+              documentId: '24',
+              chapterIndex: 0,
+              title: '库存口径',
+              sectionTitle: '库存净值',
+              baselineRevisionId: '41',
+              confirmedRevisionId: null,
+              bindingId: null,
+            },
+          ],
+        },
+      };
+    }
+    if (path.includes('/document?')) {
+      return saved
+        ? {
+            ...guidedDocument,
+            revisionId: '42',
+            document: { ...guidedDocument.document, version: concurrent ? 4 : 3 },
+          }
+        : guidedDocument;
+    }
+    if (path.includes('/chapter-basis?')) return guidedBasis;
+    throw new Error('未预期的读取 ' + path);
+  });
+  vi.mocked(mutation).mockImplementation(async (path) => {
+    if (path.endsWith('/chapter-drafts')) saved = true;
+    return { targetId: '24', version: 3 };
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '核对受影响文档' }));
+  const workspace = await screen.findByRole('region', { name: '核对受影响的知识文档' });
+  fireEvent.click(within(workspace).getByRole('button', { name: '处理章节' }));
+  const dialog = await screen.findByRole('dialog', { name: '修订知识章节' });
+  fireEvent.click(await within(dialog).findByRole('button', { name: '手工修订' }));
+  const editor = await within(dialog).findByRole('textbox', { name: '修订正文' });
+  const checked = within(dialog).getByRole('checkbox', { name: '已核对修订正文与治理依据' });
+  await waitFor(() => expect(checked).toBeEnabled());
+  fireEvent.change(editor, { target: { value: '在当前业务日按调整后的口径核对。' } });
+  fireEvent.click(checked);
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认章节修订' }));
+  if (concurrent) {
+    expect(
+      await within(dialog).findByText('文档已产生其他修订，请重新核对本章后确认'),
+    ).toBeInTheDocument();
+    expect(mutation).toHaveBeenCalledOnce();
+  } else {
+    await waitFor(() =>
+      expect(mutation).toHaveBeenLastCalledWith(
+        '/feedback/issues/21/knowledge-workflow/chapter-confirmations',
+        'POST',
+        { expectedVersion: 2, documentId: '24', chapterIndex: 0, revisionId: '42' },
+        'feedback.process',
+        expect.any(String),
+      ),
+    );
+  }
+});
+
+/**
+ * 只更新依据需要显式核对，发送实际确认的指纹而不覆盖原正文。
+ */
+it('仅保存已核对的新治理依据并保留原正文', async () => {
+  let saved = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21') return directChapterDetail();
+    if (path.includes('/knowledge-workflow/document?'))
+      return saved ? savedDocument : guidedDocument;
+    if (path.includes('/chapter-basis?')) return guidedBasis;
+    throw new Error('未预期的读取 ' + path);
+  });
+  vi.mocked(mutation)
+    .mockRejectedValueOnce(new Error('暂时无法核实提交结果'))
+    .mockImplementation(async (path) => {
+      if (path.endsWith('/chapter-drafts')) saved = true;
+      return { targetId: '24', version: 3 };
+    });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '修订知识章节' }));
+  const dialog = screen.getByRole('dialog', { name: '修订知识章节' });
+  const changes = within(await within(dialog).findByRole('list', { name: '治理依据变更' }));
+  expect(changes.getByText('库存净值指标')).toBeInTheDocument();
+  expect(changes.getByText('依据已更新')).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: '手工修订' })).toBeEnabled();
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: '只更新治理依据' }));
+  expect(within(dialog).queryByRole('textbox', { name: '修订正文' })).not.toBeInTheDocument();
+  await waitFor(() => expect(within(dialog).getByText('沿用原正文。')).toBeVisible());
+  expect(within(dialog).getByRole('button', { name: '确认更新依据' })).toBeDisabled();
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: '已核对新的治理依据' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认更新依据' }));
+
+  // 结果未知时保留已确认依据，仍以原命令重试。
+  expect(await within(dialog).findByText('暂时无法核实提交结果')).toBeInTheDocument();
+  expect(within(dialog).getByRole('checkbox', { name: '已核对新的治理依据' })).toBeChecked();
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认更新依据' }));
+  await waitFor(() => expect(mutation).toHaveBeenCalledTimes(3));
+  expect(mutation).toHaveBeenNthCalledWith(
+    2,
+    '/feedback/issues/21/knowledge-workflow/chapter-drafts',
+    'POST',
+    {
+      scopeVersion: 4,
+      documentRevisionId: '41',
+      ...directChapter,
+      basisFingerprint: guidedBasis.fingerprint,
+    },
+    'knowledge.edit',
+    expect.any(String),
+  );
+  expect(vi.mocked(mutation).mock.calls[1]).toEqual(vi.mocked(mutation).mock.calls[0]);
+});
+
+/**
+ * 沿用正文修订时需要实际修改，手工提交保留正文模式的接口。
+ */
+it('保留正常正文修订入口和实际改动校验', async () => {
+  let saved = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/feedback/issues/21') return directChapterDetail();
+    if (path.includes('/knowledge-workflow/document?'))
+      return saved ? savedDocument : guidedDocument;
+    if (path.includes('/chapter-basis?')) return { ...guidedBasis, changes: [] };
+    throw new Error('未预期的读取 ' + path);
+  });
+  vi.mocked(mutation).mockImplementation(async (path) => {
+    if (path.endsWith('/chapter-drafts')) saved = true;
+    return { targetId: '24', version: 3 };
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '修订知识章节' }));
+  const dialog = screen.getByRole('dialog', { name: '修订知识章节' });
+  fireEvent.click(await within(dialog).findByRole('button', { name: '手工修订' }));
+  const editor = await within(dialog).findByRole('textbox', { name: '修订正文' });
+  const checked = within(dialog).getByRole('checkbox', { name: '已核对修订正文与治理依据' });
+  const save = within(dialog).getByRole('button', { name: '确认章节修订' });
+  expect(
+    within(dialog).queryByRole('checkbox', { name: '只更新治理依据' }),
+  ).not.toBeInTheDocument();
+  await waitFor(() => expect(checked).toBeEnabled());
+  fireEvent.click(checked);
+  expect(save).toBeDisabled();
+  fireEvent.change(editor, { target: { value: '核对后的库存正文。' } });
+  expect(checked).not.toBeChecked();
+  fireEvent.click(checked);
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/21/knowledge-workflow/chapter-drafts',
+      'POST',
+      { scopeVersion: 4, documentRevisionId: '41', ...directChapter, body: '核对后的库存正文。' },
+      'knowledge.edit',
+      expect.any(String),
+    ),
+  );
+});
+
 /** 分组、查询和换页均交给服务端，查看后返回原筛选、页码和焦点。 */
 it('在队列筛选、分页并通过同一编号返回', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
@@ -120,7 +761,7 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
     return page([issue], Number(params.get('pageNum') ?? 1), 22);
   });
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  await screen.findByRole('button', { name: '办理，事项 #21' });
   // 先选择范围，随后才读到筛选和表格，三者共用同一队列面板。
   const queue = screen.getByRole('region', { name: '问题队列与处理' });
   const scope = within(queue).getByRole('tab', { name: '全部事项', selected: true });
@@ -146,13 +787,11 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
       '/feedback/issues?sourceId=17&scope=MINE&pageNum=2&pageSize=10',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toHaveFocus();
   fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
   expect(router.state.location.search).toContain('pageNum=2');
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: '查看详情，事项 #21' })).toHaveFocus(),
-  );
+  await waitFor(() => expect(screen.getByRole('button', { name: '办理，事项 #21' })).toHaveFocus());
   expect(
     screen
       .getByRole('region', { name: '问题队列与处理' })
@@ -169,6 +808,7 @@ it.each([
   let detail: IssueDetail = {
     ...assigned,
     issue: { ...assigned.issue, status: 'PENDING_VERIFICATION' },
+    knowledgeWorkflow: { ...knowledgeDetail('DOCUMENT').knowledgeWorkflow!, currentStep: 'CLOSE' },
     resolution: {
       canSubmitResult: false,
       canVerify: false,
@@ -199,12 +839,17 @@ it.each([
   });
   vi.mocked(mutation).mockImplementation(async <T,>() => {
     // 只有确认写入后，服务端才将该事项切换为结案状态。
-    detail = { ...detail, version: 3, issue: { ...detail.issue, status: 'RESOLVED' } };
+    detail = {
+      ...detail,
+      version: 3,
+      issue: { ...detail.issue, status: 'RESOLVED' },
+      knowledgeWorkflow: { ...detail.knowledgeWorkflow!, currentStep: 'DONE' },
+    };
     return { targetId: '21', version: 3 } as T;
   });
   const { router } = mount('/feedback' + search);
-  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
-  fireEvent.click(await screen.findByRole('button', { name: '验证结案并回告' }));
+  fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '结案并回告' }));
   fireEvent.change(screen.getByLabelText('结案结论'), { target: { value: '库存已复验' } });
   fireEvent.change(screen.getByLabelText('结案依据'), { target: { value: '库存台账' } });
   fireEvent.click(screen.getByRole('button', { name: '核对结案与回告' }));
@@ -252,14 +897,14 @@ it('在队列同行展示时间、下一步与对应入口', async () => {
     ]),
   );
   mount();
-  const action = await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  const action = await screen.findByRole('button', { name: '办理，事项 #21' });
   const actionCell = action.closest('td')!;
   const nextCell = actionCell.previousElementSibling!;
   const timeCell = nextCell.previousElementSibling!;
   expect(timeCell).toHaveTextContent('更新 2026-11-22 18:00');
   expect(timeCell).toHaveTextContent('提出 2026-11-21 19:00');
   expect(nextCell).toHaveTextContent(/^分派负责人$/);
-  expect(actionCell).toHaveTextContent(/^查看详情$/);
+  expect(actionCell).toHaveTextContent(/^办理$/);
   const waiting = screen.getByRole('button', { name: '查看进度，事项 #22' });
   const waitingNext = waiting.closest('td')?.previousElementSibling;
   expect(waitingNext).toHaveTextContent(/^等待用户补充$/);
@@ -329,7 +974,7 @@ it('核对完整证据与尚无处理记录', async () => {
   expect(
     within(screen.getByRole('region', { name: '点踩原因' })).getByText('数量与台账不一致'),
   ).toBeVisible();
-  const basis = within(screen.getByRole('region', { name: '当次查询依据' }));
+  const basis = within(screen.getByRole('complementary', { name: '当次查询依据' }));
   expect(basis.getByText('可售库存口径 · r2 · 片段 4')).toBeVisible();
   expect(basis.getByText('answer-21')).toBeVisible();
   expect(basis.getByText('查看 SQL').closest('details')).not.toHaveAttribute('open');
@@ -359,6 +1004,22 @@ it('显示不完整证据、到期原因及受限的原问题', async () => {
   expect(screen.getByText('原问题受限')).toBeVisible();
   expect(screen.getByText('原文受限或已到期')).toBeVisible();
   expect(screen.queryByText('查看 SQL')).not.toBeInTheDocument();
+});
+
+/** 自动事项没有可见诊断时仍能回看原问编号，不显示空诊断段。 */
+it('诊断为空时保留原问证据及查询编号', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...assigned,
+    issue: { ...assigned.issue, origin: 'QUERY_KNOWLEDGE_GAP' },
+    question: { ...pending.question, evidence: null, incomplete: true },
+    incidents: [],
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('tab', { name: '原问题与证据' }));
+  expect(screen.queryByRole('region', { name: '问数诊断' })).not.toBeInTheDocument();
+  const basis = within(screen.getByRole('complementary', { name: '当次查询依据' }));
+  expect(basis.getByText('原问数编号')).toBeVisible();
+  expect(basis.getByText('answer-21')).toBeVisible();
 });
 
 /** 重新核权后撤下正在阅读的原文，保留负责人可执行的核查。 */
@@ -392,7 +1053,8 @@ it('证据撤权后清理旧正文并保留处理入口', async () => {
   await act(() => cache.invalidateQueries({ queryKey: ['feedback-issue'] }));
   expect(await screen.findByText('当前无权查看原问题与业务证据')).toBeVisible();
   expect(screen.queryByText('常温饮料还有多少库存？')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '记录核查' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '记录核查' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '核查并确认归因' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '重新分派' })).not.toBeInTheDocument();
 });
 
@@ -438,25 +1100,37 @@ it('完成详情中的核查并反映新记录', async () => {
     return { targetId: '21', version: 3 } as T;
   });
   mount('/feedback');
-  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
   expect(await screen.findByText('技术问题')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '重新分派' }));
-  expect(await screen.findByRole('dialog', { name: '重新分派' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '转派反馈' }));
+  expect(await screen.findByRole('dialog', { name: '转派反馈' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
   expect(mutation).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '记录核查' }));
-  expect(await screen.findByLabelText('核查依据')).toHaveValue('');
-  fireEvent.change(screen.getByLabelText('核查依据'), { target: { value: '定位到图表单位设置' } });
-  fireEvent.change(screen.getByLabelText('核实根因'), { target: { value: '图表显示单位' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存核查' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  expect(screen.getByText('图表显示单位')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '核查并确认归因' }));
+  fireEvent.click(screen.getByRole('button', { name: '尚未定位' }));
+  expect(await screen.findByLabelText('已发现的线索')).toHaveValue('');
+  fireEvent.change(screen.getByLabelText('已发现的线索'), {
+    target: { value: '定位到图表单位设置' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '保存线索' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('region', { name: '核查并确认归因' })).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByText('图表显示单位')).not.toBeInTheDocument();
+  expect(screen.queryByText('核查线索', { selector: 'summary' })).not.toBeInTheDocument();
+  expect(
+    screen.queryByText('核实原问题、原回答与实际引用，再确认要处理的对象。'),
+  ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
   const history = within(screen.getByRole('tabpanel', { name: '记录与回告' }));
-  expect(history.getByText('分派事项')).toBeVisible();
-  expect(history.getByText('负责人').nextElementSibling).toHaveTextContent('陈处理员');
-  expect(history.getByText('分派依据').nextElementSibling).toHaveTextContent('请复核库存展示');
-  expect(history.getByText('定位到图表单位设置')).toBeVisible();
+  fireEvent.click(history.getByRole('button', { name: /分派事项/ }));
+  let record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
+  expect(record.getByText('负责人').nextElementSibling).toHaveTextContent('陈处理员');
+  expect(record.getByText('分派依据').nextElementSibling).toHaveTextContent('请复核库存展示');
+  fireEvent.click(record.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(history.getByRole('button', { name: /记录核查/ }));
+  record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
+  await waitFor(() => expect(record.getByText('定位到图表单位设置')).toBeVisible());
 });
 
 /** 提交成功后读取异常时撤下旧表单，重试仅回读当前详情。 */
@@ -467,9 +1141,12 @@ it('核查后临时读失败时可重试，避免再次写入', async () => {
     .mockResolvedValue(assigned);
   vi.mocked(mutation).mockResolvedValue({ targetId: '21', version: 3 });
   mount('/feedback/21');
-  fireEvent.click(await screen.findByRole('button', { name: '记录核查' }));
-  fireEvent.change(screen.getByLabelText('核查依据'), { target: { value: '记录实际结果' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存核查' }));
+  fireEvent.click(await screen.findByRole('button', { name: '核查并确认归因' }));
+  fireEvent.click(screen.getByRole('button', { name: '尚未定位' }));
+  fireEvent.change(await screen.findByLabelText('已发现的线索'), {
+    target: { value: '记录实际结果' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '保存线索' }));
   fireEvent.click(await screen.findByRole('button', { name: '重新加载' }));
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toBeVisible();
   expect(mutation).toHaveBeenCalledOnce();
@@ -527,12 +1204,10 @@ it('显示当前复验条件与处理后的回告', async () => {
   expect(await screen.findByText('去掉重复答复')).toBeVisible();
   expect(screen.getByText('复验条件已变化，请重新登记')).toBeVisible();
   expect(screen.getByText('核查撤权场景')).toBeVisible();
-  expect(screen.queryByRole('button', { name: '验证结案并回告' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /更\s*多/ }));
-  expect(await screen.findByRole('menuitem', { name: '修订处理结果' })).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole('menuitem', { name: '说明并结案' }));
-  expect(await screen.findByRole('dialog', { name: '说明并结案' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
+  expect(
+    screen.queryByRole('button', { name: /验证结案并回告|修订处理结果|说明并结案/ }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '核查并确认归因' })).toBeEnabled();
   const completed = {
     ...stored,
     issue: { ...stored.issue, status: 'RESOLVED' },
@@ -549,7 +1224,8 @@ it('显示当前复验条件与处理后的回告', async () => {
   await act(() => cache.invalidateQueries({ queryKey: ['feedback-issue'] }));
   await screen.findByText('已解决');
   fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
-  expect(await screen.findByText('已核查并结案')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /办理结案/ }));
+  await waitFor(() => expect(screen.getByText('已核查并结案')).toBeVisible());
   expect(screen.getByText(/已投递/)).toBeVisible();
   expect(screen.getByText(/已读/)).toBeVisible();
 });
@@ -581,7 +1257,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
         : page([gap]),
   );
   const { router } = mount();
-  await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  await screen.findByRole('button', { name: '办理，事项 #21' });
   fireEvent.click(screen.getByRole('button', { name: '更多筛选' }));
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: '事项来源' }));
   fireEvent.click(await screen.findByRole('option', { name: '问数知识缺口' }));
@@ -591,16 +1267,20 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
   );
   fireEvent.click(screen.getByRole('tab', { name: '待我处理' }));
   await waitFor(() => expect(router.state.location.search).toContain('origin=QUERY_KNOWLEDGE_GAP'));
-  fireEvent.click(await screen.findByRole('button', { name: '查看详情，事项 #21' }));
-  expect(await screen.findByText('业务知识')).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
+  expect(await screen.findByRole('heading', { name: '为这条反馈分派负责人' })).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
-  expect(screen.getByText('数据源暂无生效知识')).toBeVisible();
+  expect(
+    within(screen.getByRole('region', { name: '问数诊断' })).getByText('数据源暂无生效知识'),
+  ).toBeVisible();
   expect(screen.getByText('query-gap-1')).toBeVisible();
   expect(screen.getByText('理解问题或检索知识')).toBeVisible();
   expect(screen.getByText('未执行')).toBeVisible();
   expect(screen.queryByText('点踩原因')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '分派负责人' }));
-  expect(await screen.findByRole('dialog', { name: '分派事项' })).toHaveTextContent('业务知识');
+  const assignment = within(await screen.findByRole('dialog', { name: '分派反馈负责人' }));
+  expect(assignment.getByRole('combobox', { name: '反馈负责人' })).toBeEnabled();
+  expect(assignment.queryByLabelText('初步方向')).not.toBeInTheDocument();
 });
 
 /** 技术协调者可看执行未知等有限诊断，原问、参数和连接错误保持受限。 */
@@ -706,17 +1386,22 @@ it('区分治理和技术的任务操作及历史归属', async () => {
   });
   mount('/feedback/21');
 
-  const governanceTask = within(await screen.findByRole('listitem', { name: '任务 #1 业务知识' }));
-  const technicalTask = within(screen.getByRole('listitem', { name: '任务 #6 技术问题' }));
+  const governanceTask = within(await screen.findByRole('row', { name: /业务知识 · 任务 #1/ }));
+  const technicalTask = within(screen.getByRole('row', { name: /技术问题 · 任务 #6/ }));
   expect(governanceTask.getByText('治理员')).toBeVisible();
-  expect(governanceTask.getByRole('link', { name: '发布与版本' })).toBeVisible();
-  expect(governanceTask.getByRole('button', { name: '提交治理结果' })).toBeEnabled();
+  fireEvent.click(governanceTask.getByRole('button', { name: /业务知识 · 任务 #1/ }));
+  expect(screen.getByRole('link', { name: '发布与版本' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '提交治理结果' })).toBeEnabled();
+  fireEvent.click(technicalTask.getByRole('button', { name: /技术问题 · 任务 #6/ }));
+  expect(technicalTask.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  expect(governanceTask.getByRole('button')).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByText('当前任务', { exact: true })).not.toBeInTheDocument();
   expect(technicalTask.getByText('技术员')).toBeVisible();
-  expect(technicalTask.getByRole('button', { name: '修订处理结果' })).toBeEnabled();
-  fireEvent.click(technicalTask.getByText('查看处理记录'));
-  expect(technicalTask.getByText('库存单位改为箱')).toBeVisible();
+  expect(screen.getByRole('button', { name: '修订处理结果' })).toBeEnabled();
+  fireEvent.click(screen.getByText('查看处理记录'));
+  expect(screen.getByText('库存单位改为箱')).toBeVisible();
   expect(screen.queryByRole('button', { name: '验证结案并回告' })).not.toBeInTheDocument();
-  fireEvent.click(technicalTask.getByRole('button', { name: '登记人工复验' }));
+  fireEvent.click(screen.getByRole('button', { name: '登记人工复验' }));
   await waitFor(() =>
     expect(screen.getByRole('dialog', { name: '登记人工复验 · 任务 #6' })).toBeVisible(),
   );
@@ -727,8 +1412,8 @@ it('区分治理和技术的任务操作及历史归属', async () => {
   );
 
   fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
-  expect(screen.getByText('取消任务 · 任务 #3')).toBeVisible();
-  expect(screen.getByText('其他任务已覆盖')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /取消任务 · 任务 #3/ }));
+  await waitFor(() => expect(screen.getByText('其他任务已覆盖')).toBeVisible());
 });
 
 /** 等待生效时用任务的最新进展开启办理，切换阶段不会丢失已填写的记录。 */
@@ -767,9 +1452,9 @@ it('等待生效的任务回填进展并保留阶段切换前的内容', async (
   };
   vi.mocked(api).mockResolvedValue(waiting);
   const { cache } = mount('/feedback/21');
-  const task = within(await screen.findByRole('listitem', { name: '任务 #2 技术问题' }));
-  expect(task.getByText('发布后检查原问题')).toBeVisible();
-  fireEvent.click(task.getByRole('button', { name: '更新进展' }));
+  fireEvent.click(await screen.findByRole('button', { name: '技术问题 · 任务 #2' }));
+  expect(screen.getByText('发布后检查原问题')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '更新进展' }));
   const dialog = within(await screen.findByRole('dialog', { name: '技术处理 · 任务 #2' }));
   const stages = within(dialog.getByRole('radiogroup', { name: '目前进展' }));
   expect(stages.getByRole('radio', { name: '等待修复生效' })).toBeChecked();
@@ -833,6 +1518,8 @@ it('核对同源主事项后才能确认合并', async () => {
   });
   vi.mocked(mutation).mockResolvedValue({ version: 3 });
   mount('/feedback/21');
+  // 看完原问题和证据后，直接从当前页签打开合并弹窗。
+  fireEvent.click(await screen.findByRole('tab', { name: '原问题与证据' }));
   fireEvent.click(await screen.findByRole('button', { name: '合并重复事项' }));
   const dialog = within(await screen.findByRole('dialog', { name: '合并重复事项' }));
   fireEvent.mouseDown(dialog.getByRole('combobox', { name: '同源主事项' }));
@@ -933,7 +1620,11 @@ it.each([
       },
     ],
   };
-  vi.mocked(api).mockResolvedValue({ ...assigned, lifecycle });
+  vi.mocked(api).mockResolvedValue({
+    ...assigned,
+    issue: path === 'reopens' ? { ...assigned.issue, status: 'RESOLVED' } : assigned.issue,
+    lifecycle,
+  });
   vi.mocked(mutation).mockResolvedValue({ version: 3 });
   mount('/feedback/21?scope=OWNED');
   expect(await screen.findByRole('link', { name: '原事项 #23' })).toHaveAttribute(
@@ -942,9 +1633,16 @@ it.each([
   );
   expect(screen.getByText('已收到补充')).toBeVisible();
   expect(screen.getByText('等待用户补充')).toBeVisible();
+  if (path === 'reopens') fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
   if (lifecycle.mainIssueId)
     expect(screen.getByRole('link', { name: '查看主事项 #22' })).toBeVisible();
-  fireEvent.click(await screen.findByRole('button', { name: label }));
+  const trigger =
+    path === 'supplement-requests'
+      ? within(screen.getByRole('region', { name: '当前反馈办理流程' })).getByRole('button', {
+          name: label,
+        })
+      : await screen.findByRole('button', { name: label });
+  fireEvent.click(trigger);
   const dialog = within(await screen.findByRole('dialog', { name: label }));
   fireEvent.change(dialog.getByLabelText(field), { target: { value: '已核实事项依据' } });
   fireEvent.click(dialog.getByRole('button', { name: label }));
@@ -1004,10 +1702,17 @@ it('在记录页回看合并依据与以往回告轮次', async () => {
   expect(screen.getByText('送达 2/4，已读 1')).toBeVisible();
   expect(screen.getByText('待投递 1')).toBeVisible();
   expect(screen.getByText('无法投递 1')).toBeVisible();
-  expect(screen.getByText('重开事项 · 第 2 轮')).toBeVisible();
-  expect(screen.getByText('按现有口径确认无误')).toBeVisible();
-  expect(screen.getByText('已解决')).toBeVisible();
-  expect(screen.getByRole('link', { name: '#22' })).toHaveAttribute('href', '/feedback/22');
+  fireEvent.click(screen.getByRole('button', { name: /重开事项 · 第 2 轮/ }));
+  let record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
+  expect(record.getByRole('link', { name: '#22' })).toHaveAttribute('href', '/feedback/22');
+  fireEvent.click(record.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('button', { name: /办理结案 · 第 1 轮/ }));
+  record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
+  await waitFor(() => expect(record.getByText('按现有口径确认无误')).toBeVisible());
+  fireEvent.click(record.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('button', { name: /办理结案 · 第 2 轮/ }));
+  record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
+  await waitFor(() => expect(record.getByText('已解决')).toBeVisible());
 });
 
 /**
@@ -1025,6 +1730,7 @@ it('重开冲突后重新核对事项版本并保留依据', async () => {
     .mockRejectedValueOnce(new ApiError(409001, '事项已更新'))
     .mockResolvedValue({ version: 4 });
   mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('tab', { name: '记录与回告' }));
   fireEvent.click(await screen.findByRole('button', { name: '凭新证据重开' }));
   const dialog = within(await screen.findByRole('dialog', { name: '凭新证据重开' }));
   fireEvent.change(dialog.getByLabelText('新证据或同范围复发依据'), {

@@ -8,6 +8,7 @@ import {
   DashboardOutlined,
   DatabaseOutlined,
   DeploymentUnitOutlined,
+  DownOutlined,
   InboxOutlined,
   ReadOutlined,
   SettingOutlined,
@@ -501,6 +502,8 @@ export function Application() {
     (item) => activePath && matchPath({ path: item.key, end: false }, activePath),
   );
   const pageLabel = selected?.label ?? '账号信息';
+  // 反馈队列和事项使用各自的页面及顶栏样式，导航沿用共用规则。
+  const feedbackView = activePath === '/feedback' || activePath === '/feedback/:id';
   const creatingRole = activePath === '/iam/roles/new';
   const editingRole = activePath === '/iam/roles/:id/edit';
   const collectionOrigin = location.state as { collectionSearch?: string } | null;
@@ -668,7 +671,7 @@ export function Application() {
   // 顶栏贯穿整个窗口，侧栏从顶栏下方开始，沿用原型的导航层级。
   return (
     <SessionContext.Provider value={session}>
-      <Layout className="admin-shell">
+      <Layout className={feedbackView ? 'admin-shell feedback-admin-shell' : 'admin-shell'}>
         <Layout.Header className="topbar">
           <a
             className="admin-brand"
@@ -766,11 +769,14 @@ export function Application() {
             }}
           >
             {/* 头像、姓名和部门共同形成账号菜单的触发区。 */}
-            <Avatar size={32}>{session.displayName.slice(0, 1)}</Avatar>
+            <Avatar size={feedbackView ? 30 : 32}>{session.displayName.slice(0, 1)}</Avatar>
             <span className="identity-text">
               {session.displayName}
               <small>{account.data?.primaryDepartment?.name ?? '—'}</small>
             </span>
+            {feedbackView && (
+              <DownOutlined className="feedback-account-chevron" aria-hidden="true" />
+            )}
           </ActionMenuButton>
         </Layout.Header>
         <Layout className="admin-body">

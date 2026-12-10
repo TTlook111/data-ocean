@@ -7,7 +7,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * 核查仅引用原问和实际执行依据，不复制查询结果行或绑定参数。
+ * 核查回看原问、获准的答复摘要和实际执行依据，结果行只投影有限预览。
  */
 @Data
 @NoArgsConstructor
@@ -48,6 +48,16 @@ public class FeedbackQuestionVO {
      * 仅在允许回看实际执行的条件下返回的 SQL。
      */
     private String sql;
+
+    /**
+     * 反馈提出时已经完成、现在仍可回看的文字答复。
+     */
+    private String answerText;
+
+    /**
+     * 同一历史回答的数据预览，沿用原结果门禁和截断语义。
+     */
+    private QueryDataVO answerData;
 
     /**
      * 该原问题有不可回看的证据或范围。

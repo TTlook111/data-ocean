@@ -402,6 +402,29 @@ class QueryServiceTest {
     }
 
     /**
+     * 文字答复固定到点踩发生时，结果预览继承留存和当期授权校验。
+     */
+    @Test
+    void feedbackAnswerUsesReportedTimeAndLimitsResultPreview() {
+        delivered(row);
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        data.setRows(List.of(List.of("一线"), List.of("二线"), List.of("三线"), List.of("四线"), List.of("五线"), List.of("六线")));
+        when(row.result()).thenReturn(json.write(data));
+        var reported = time.plusSeconds(1);
+        when(explanations.completedTextAt(id, reported)).thenReturn("当时汇总了六条线路。");
+
+        var visible = service.feedbackQuestion(id, grant, reported);
+        assertThat(visible.getAnswerText()).isEqualTo("当时汇总了六条线路。");
+        assertThat(visible.getAnswerData().getRows()).hasSize(5);
+        assertThat(visible.getAnswerData().isTruncated()).isTrue();
+
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        var restricted = service.feedbackQuestion(id, grant, reported);
+        assertThat(restricted.getAnswerText()).isNull();
+        assertThat(restricted.getAnswerData()).isNull();
+    }
+
+    /**
      * 外部召回即使返回有效格式，也不得引用本轮未冻结的发布。
      */
     @Test
@@ -466,6 +489,42 @@ class QueryServiceTest {
         assertThat(service.sourceFeedbackReplayMatches(id, originId, USER, SOURCE, time, "不同输出规则", true))
                 .isFalse();
         assertThat(service.feedbackReplayMatches(id, originId, USER, SOURCE, BINDING, time, rules, true))
+                .isFalse();
+    }
+
+    /**
+     * 已进入澄清的复验可据实登记未通过，须核对运行范围、归属和处理起点。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"WAITING", "WAIT_EXPIRED"})
+    void clarificationOnlyQualifiesAsFailedFeedbackReplay(String state) {
+        var originId = UUID.randomUUID().toString();
+        String rules = new QueryOutput().signature(List.of());
+        when(row.recheckOriginId()).thenReturn(originId);
+        when(row.state()).thenReturn(state);
+        when(row.runInput())
+                .thenReturn(json.write(new RunInput(
+                        rules, null, List.of(BINDING), 30L, 31L, null, null, 32L, null, null, null, null, null)));
+
+        assertThat(service.feedbackReplayMatches(id, originId, USER, SOURCE, BINDING, time, rules, false))
+                .isTrue();
+        assertThat(service.sourceFeedbackReplayMatches(id, originId, USER, SOURCE, time, rules, false))
+                .isTrue();
+        assertThat(service.feedbackReplayMatches(id, originId, USER, SOURCE, BINDING, time, rules, true))
+                .isFalse();
+        assertThat(service.sourceFeedbackReplayMatches(id, originId, USER, SOURCE, time, rules, true))
+                .isFalse();
+        assertThat(service.feedbackReplayMatches(id, originId, USER, SOURCE, BINDING, time, "旧规则", false))
+                .isFalse();
+        assertThat(service.feedbackReplayMatches(id, originId, USER + 1, SOURCE, BINDING, time, rules, false))
+                .isFalse();
+        assertThat(service.feedbackReplayMatches(
+                        id, originId, USER, SOURCE, BINDING, time.plusSeconds(1), rules, false))
+                .isFalse();
+
+        // 没有固化输出规则的旧请求不能借澄清状态登记复验。
+        when(row.runInput()).thenReturn(null);
+        assertThat(service.feedbackReplayMatches(id, originId, USER, SOURCE, BINDING, time, rules, false))
                 .isFalse();
     }
 

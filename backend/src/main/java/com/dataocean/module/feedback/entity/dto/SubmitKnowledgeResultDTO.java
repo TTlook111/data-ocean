@@ -1,5 +1,7 @@
 package com.dataocean.module.feedback.entity.dto;
 
+import java.util.List;
+
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -41,4 +43,22 @@ public class SubmitKnowledgeResultDTO {
     @NotBlank
     @Size(max = 1000)
     private String checkMethod;
+
+    /**
+     * 本次实际发布的全部绑定。只有一个成员时沿用单份发布。
+     */
+    @Size(max = 20)
+    private List<@NotBlank String> bindingIds;
+
+    /**
+     * 多文档同时切换使用的正式发布批次号。
+     */
+    private String batchId;
+
+    /**
+     * 原单文档处理结果仍以一个绑定登记。
+     */
+    public SubmitKnowledgeResultDTO(int expectedVersion, String bindingId, String summary, String checkMethod) {
+        this(expectedVersion, bindingId, summary, checkMethod, null, null);
+    }
 }

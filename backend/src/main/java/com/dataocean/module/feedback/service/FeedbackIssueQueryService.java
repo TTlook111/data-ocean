@@ -5,6 +5,7 @@ import com.dataocean.common.PageVO;
 import com.dataocean.module.feedback.entity.FeedbackProtocol.IssueRow;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
+import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeRetryVO;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
 
@@ -34,4 +35,9 @@ public interface FeedbackIssueQueryService {
      * 每次回看实时检查证据及源授权，主事项与任务使用相同的裁剪结果。
      */
     FeedbackIssueDetailVO detail(String id);
+
+    /**
+     * 从本事项回看所选生效版本的历史失败及重试依据。
+     */
+    FeedbackKnowledgeRetryVO knowledgeRetry(String id, String binding);
 }

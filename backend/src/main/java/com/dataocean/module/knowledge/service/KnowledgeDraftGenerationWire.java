@@ -22,8 +22,24 @@ final class KnowledgeDraftGenerationWire {
      * @param configuration 已核对的来源连接修订
      * @param brief 已核对的文档职责和依据
      * @param original 更新建议所依据的原文档修订
+     * @param feedback 仅反馈生成固定事项及选定章节
      */
-    record Snapshot(Long configuration, Brief brief, Original original) {}
+    record Snapshot(Long configuration, Brief brief, Original original, FeedbackChapter feedback) {
+
+        /**
+         * 知识规划继续使用只含文档范围的正文生成快照。
+         */
+        Snapshot(Long configuration, Brief brief, Original original) {
+            this(configuration, brief, original, null);
+        }
+    }
+
+    /**
+     * @param issueId 所属反馈事项
+     * @param scopeVersion 归因及对象已经确认的这一轮
+     * @param chapterIndex 文档内从零开始的目标章节
+     */
+    record FeedbackChapter(long issueId, int scopeVersion, int chapterIndex) {}
 
     /**
      * 模型使用的业务范围，以及主动根条目和已确认必要依赖。
@@ -69,8 +85,11 @@ final class KnowledgeDraftGenerationWire {
      * @param model 已固定的正文节点模型凭据
      * @param brief 本轮正文所用范围
      * @param original 更新时传入原章节
+     * @param feedbackChapter 是否按反馈节点计次及限制单章修订
      */
-    record Request(String taskId, ModelInvocation model, Brief brief, List<KnowledgeDocumentVO.Section> original) {}
+    record Request(
+            String taskId, ModelInvocation model, Brief brief, List<KnowledgeDocumentVO.Section> original,
+            boolean feedbackChapter) {}
 
     /**
      * Python 返回的结构化建议。

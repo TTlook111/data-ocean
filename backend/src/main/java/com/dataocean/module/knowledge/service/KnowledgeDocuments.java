@@ -25,8 +25,10 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeRevisionConfirmDTO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.AffectedChapter;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Document;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper.Reference;
+import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
 
 import java.util.Comparator;
 import java.util.List;
@@ -50,6 +52,11 @@ public class KnowledgeDocuments {
      * 文档正文、引用和版本。
      */
     private final KnowledgeDocumentMapper documents;
+
+    /**
+     * 当前发布事实用于区分待确认章节与已经生效的版本。
+     */
+    private final KnowledgePublicationMapper publications;
 
     /**
      * 当前有效目录及与 C 批共用的源锁。
@@ -95,8 +102,8 @@ public class KnowledgeDocuments {
      * 读取当前可选的已确认事实。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PageVO<GovernanceFactOptionVO> facts(long source, String kind, Long object, PageQuery query) {
-        return governance.list(catalog.source(source, false), kind, object, query);
+    public PageVO<GovernanceFactOptionVO> facts(long source, String kind, Long object, String keyword, PageQuery query) {
+        return governance.list(catalog.source(source, false), kind, object, keyword, query);
     }
 
     /**
@@ -106,6 +113,63 @@ public class KnowledgeDocuments {
     public PageVO<KnowledgeDocumentVO.Row> list(long source, String keyword, PageQuery query) {
         catalog.source(source, false);
         return PageVO.from(documents.list(query.toFixedOrderMpPage(), source, keyword), row -> row(row, state(row)));
+    }
+
+    /**
+     * 已确认治理对象的反查只返回当前来源中确实引用该对象的文档。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageVO<KnowledgeDocumentVO.Row> affected(GovernanceTarget target, String keyword, PageQuery query) {
+        var source = catalog.source(target.source(), false);
+        governance.require(source, target);
+        return PageVO.from(
+                documents.affected(
+                        query.toFixedOrderMpPage(),
+                        target.source(),
+                        target.object(),
+                        target.kind(),
+                        target.target(),
+                        keyword),
+                row -> row(row, state(row)));
+    }
+
+    /**
+     * 原问所用历史版本只用于定位现行文档，在当前来源内解析。
+     */
+    @Transactional(readOnly = true)
+    public KnowledgeDocumentVO.Row fromRevision(long source, long revision) {
+        catalog.source(source, false);
+        var row = documents.documentFromRevision(source, revision);
+        return row == null ? null : row(row, state(row));
+    }
+
+    /**
+     * 通过知识发布的同一来源锁，拒绝把已经切换生效的确切版本当成未发布确认撤回。
+     */
+    @Transactional
+    public void requireUnpublishedRevision(long source, long document, long revision) {
+        catalog.source(source, true);
+        var current = publications.activeForDocument(source, document);
+        if (current != null && current.documentRevisionId() == revision) {
+            // 生效后的处理沿用正式发布回退与复验，保留实际生效事实。
+            throw BizIllegalException.state("该修订已经发布，请从发布与版本处理");
+        }
+    }
+
+    /**
+     * 基于真实生效发布核对其他依赖文档是否仍引用旧治理内容。
+     */
+    public boolean stalePublishedFact(GovernanceTarget target, long factRevision) {
+        catalog.source(target.source(), false);
+        return documents.stalePublishedFact(
+                target.source(), target.object(), target.kind(), target.target(), factRevision);
+    }
+
+    /**
+     * 正式反馈办理固定头部文档和当前生效版本中的完整影响范围。
+     */
+    public List<AffectedChapter> affectedChapters(GovernanceTarget target) {
+        return documents.affectedChapters(target.source(), target.object(), target.kind(), target.target());
     }
 
     /**

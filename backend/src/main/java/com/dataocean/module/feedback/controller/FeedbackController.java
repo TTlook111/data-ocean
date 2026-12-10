@@ -24,6 +24,7 @@ import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
+import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeRetryVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackNoticeVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackSupplementVO;
 import com.dataocean.module.feedback.service.FeedbackIssueLifecycleService;
@@ -308,11 +309,14 @@ public class FeedbackController {
     /**
      * 记录已生效的源数据修正和只读复查依据，交由有权人员复验。
      */
-    @PostMapping("/api/v1/feedback/issues/{id}/tasks/{task}/source-results")
+    @PostMapping({
+        "/api/v1/feedback/issues/{id}/tasks/{task}/source-results",
+        "/api/v1/feedback/issues/{id}/source-results"
+    })
     @RequirePermission("feedback.process")
     public Result<MutationVO> submitSourceData(
             @PathVariable String id,
-            @PathVariable @Positive int task,
+            @PathVariable(required = false) @Positive Integer task,
             @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody SourceDataResultDTO input) {
         return Result.success(work.submitSourceData(id, task, command, input));
@@ -349,6 +353,15 @@ public class FeedbackController {
             @RequestHeader("Idempotency-Key") String command,
             @Valid @RequestBody SubmitKnowledgeResultDTO input) {
         return Result.success(work.submitKnowledge(id, task, command, input));
+    }
+
+    /**
+     * 核对所选已生效版本的历史失败与已用复验依据。
+     */
+    @GetMapping("/api/v1/feedback/issues/{id}/knowledge-results/{binding}/retry-evidence")
+    @RequirePermission("feedback.process")
+    public Result<FeedbackKnowledgeRetryVO> knowledgeRetry(@PathVariable String id, @PathVariable String binding) {
+        return Result.success(issueQuery.knowledgeRetry(id, binding));
     }
 
     /** 同一原问题按当前复验人的权限实际派发。 */

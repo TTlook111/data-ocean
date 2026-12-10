@@ -12,6 +12,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.mapper.GuardMapper;
 import com.dataocean.module.iam.mapper.UserMapper;
 import com.dataocean.module.iam.service.PermissionService;
@@ -36,6 +37,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.RatingAnswer;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
+import com.dataocean.module.query.service.QueryProtocol.RunInput;
 
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -45,7 +47,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -61,6 +65,12 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class QueryService {
+
+    /**
+     * 可据实登记未通过的原问复验状态，包含待澄清和澄清等待期已结束。
+     */
+    private static final Set<String> FAILED_FEEDBACK_REPLAY_STATES =
+            Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE", "WAITING", "WAIT_EXPIRED");
 
     /** 与授权修改共享放行锁。 */
     private final GuardMapper guard;
@@ -322,8 +332,7 @@ public class QueryService {
                         && Objects.equals(row.bindingId(), binding)
                         && !Objects.equals(original.bindingId(), row.bindingId())
                         && Objects.equals(row.supplement(), original.supplement())
-                : Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE")
-                        .contains(row.state());
+                : FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
     }
 
     /**
@@ -343,8 +352,7 @@ public class QueryService {
         }
         // 问数未交付可登记未通过，但不能作为修正已经生效的依据。
         if (!passed) {
-            return Set.of("RESULT_DELIVERED", "KNOWLEDGE_INSUFFICIENT", "TECHNICAL_FAILURE")
-                    .contains(row.state());
+            return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
         }
         var original = requests.get(origin);
         if (original == null
@@ -369,7 +377,22 @@ public class QueryService {
                 && row.sourceId() == source
                 && origin.equals(row.recheckOriginId())
                 && !row.createdAt().isBefore(after)
-                && Objects.equals(ruleSignature, evidenceRuleSignature(row));
+                && ruleSignature != null
+                && ruleSignature.equals(feedbackReplayRuleSignature(row));
+    }
+
+    /**
+     * 需要澄清的轮次尚未取得 SQL 执行许可，核对其实际运行时固化的输出规则。
+     */
+    private String feedbackReplayRuleSignature(Request row) {
+        var signature = evidenceRuleSignature(row);
+        if (signature == null
+                && row.runInput() != null
+                && ("WAITING".equals(row.state()) || "WAIT_EXPIRED".equals(row.state()))) {
+            // 等待到期也保留原有运行快照，可供复验人事后核对。
+            return json.read(row.runInput(), RunInput.class).signature();
+        }
+        return signature;
     }
 
     /** 普通问数和治理复验共用命令防重、认证、排队及真实执行路径。 */
@@ -616,6 +639,13 @@ public class QueryService {
 
     /** 反馈工作区使用已核验的当前源范围回查原问，授权差异时不给出历史正文。 */
     public FeedbackQuestionVO feedbackQuestion(String id, AccessScopeVO scope) {
+        return feedbackQuestion(id, scope, null);
+    }
+
+    /**
+     * 有反馈发生时刻时才读取原回答，其他调用方继续使用原问及执行依据。
+     */
+    public FeedbackQuestionVO feedbackQuestion(String id, AccessScopeVO scope, LocalDateTime reportedAt) {
         var row = requests.get(uuid(id));
         if (row == null
                 || !Ids.text(row.sourceId()).equals(scope.getSource().getId())
@@ -631,11 +661,29 @@ public class QueryService {
         }
         String dataScope = null;
         String sql = null;
+        String answerText = null;
+        QueryDataVO answerData = null;
         if (hasLiveResult(row)) {
             try {
-                // 查询口径与 SQL 模板沿用结果留存和当前发布资格，不返回原值及参数。
-                dataScope =
-                        feedbackText(scope, requireReadableResult(row, scope).getScope());
+                // 查询结果和说明同时受当前权限、留存期限及原发布使用资格约束。
+                var data = requireReadableResult(row, scope);
+                dataScope = feedbackText(scope, data.getScope());
+                if (reportedAt != null && row.executedAt() != null && !row.executedAt().isAfter(reportedAt)) {
+                    // 复用当时的结果顺序，仅投影工作区核查需要的前五行。
+                    answerText = feedbackText(scope, explanations.completedTextAt(row.id(), reportedAt));
+                    if (data.getColumns() != null && data.getRows() != null && data.getColumns().stream()
+                            .allMatch(column -> feedbackText(scope, column.getName()) != null
+                                    && feedbackText(scope, column.getLabel()) != null)) {
+                        // 表头及附带文本也沿用业务证据的披露规则。
+                        data.setScope(dataScope);
+                        data.setUnit(feedbackText(scope, data.getUnit()));
+                        if (data.getRows().size() > 5) {
+                            data.setRows(List.copyOf(data.getRows().subList(0, 5)));
+                            data.setTruncated(true);
+                        }
+                        answerData = data;
+                    }
+                }
                 if (reasoning != null && permissions.has("query.sql")) {
                     sql = feedbackText(scope, reasoning.sql());
                 }
@@ -652,7 +700,33 @@ public class QueryService {
                 evidence,
                 dataScope,
                 sql,
+                answerText,
+                answerData,
                 question == null || evidence == null || row.usageRefs() == null || dataScope == null);
+    }
+
+    /**
+     * 读取已核权可看执行依据的历史治理身份，SQL 和具体业务值继续留在原证据接口。
+     */
+    public Map<GovernanceTarget, String> feedbackExecutedFacts(FeedbackQuestionVO question, long source) {
+        if (question.getSql() == null) {
+            return Map.of();
+        }
+        var row = requests.get(uuid(question.getAnswerId()));
+        if (row == null || row.sourceId() != source || !"SUCCEEDED".equals(row.executionState())
+                || row.usageRefs() == null) {
+            return Map.of();
+        }
+        var usage = json.read(row.usageRefs(), QueryUsage.class);
+        var facts = new LinkedHashMap<GovernanceTarget, String>();
+        if (usage.facts() != null) {
+            for (var fact : usage.facts()) {
+                facts.put(
+                        new GovernanceTarget(source, Ids.parse(fact.objectId()), fact.kind(), Ids.parse(fact.targetId())),
+                        fact.factRevisionId());
+            }
+        }
+        return facts;
     }
 
     /** 原问、反馈原因及后台自由文本沿用相同的输出限制。 */

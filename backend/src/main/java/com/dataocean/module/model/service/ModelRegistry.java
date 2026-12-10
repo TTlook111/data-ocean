@@ -88,6 +88,11 @@ public class ModelRegistry {
     public static final String FEEDBACK_SIMILARITY = "feedback-similarity";
 
     /**
+     * 为反馈中已经确认的单个章节生成可人工采纳的修订建议。
+     */
+    public static final String FEEDBACK_CHAPTER_REVISION = "feedback-chapter-revision";
+
+    /**
      * 与正式业务适配器中当前可发出模型请求的节点对应，目录中的预配节点也可单独回看。
      */
     private static final Set<String> CONNECTED_NODES = Set.of(
@@ -101,6 +106,7 @@ public class ModelRegistry {
             HISTORY_SUMMARY,
             RAG_RERANK,
             FEEDBACK_SIMILARITY,
+            FEEDBACK_CHAPTER_REVISION,
             "intent",
             "sql-generate",
             "sql-semantic-check",

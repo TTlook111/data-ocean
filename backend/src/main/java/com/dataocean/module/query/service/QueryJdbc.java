@@ -42,6 +42,11 @@ class QueryJdbc {
      */
     static final int MAX_QUERY_SECONDS = 30;
 
+    /**
+     * 一轮查询可以完整保存和披露的最大结果行数。
+     */
+    static final int MAX_RESULT_ROWS = 2000;
+
     /** 已核对的真实连接及其查询限制。 */
     private final DatasourceMapper sources;
     /** 采集共用的安全 JDBC 通道。 */
@@ -133,7 +138,7 @@ class QueryJdbc {
             }
             var session = jdbc.session(connection, target, marker);
             statement.setQueryTimeout(seconds);
-            statement.setMaxRows(2001);
+            statement.setMaxRows(MAX_RESULT_ROWS + 1);
             for (int i = 0; i < compiled.parameters().size(); i++) {
                 // 始终绑定已编译且受控的输入。
                 statement.setObject(i + 1, compiled.parameters().get(i));
@@ -233,7 +238,7 @@ class QueryJdbc {
         String displayUnit = compiled.unit();
         String measuredUnit = null;
         while (result.next()) {
-            if (rows.size() == 2000) {
+            if (rows.size() == MAX_RESULT_ROWS) {
                 return new QueryDataVO(
                         compiled.columns(), rows, true, displayUnit, compiled.scope(), null, compiled.series());
             }

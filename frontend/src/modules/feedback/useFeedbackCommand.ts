@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ApiError, mutation } from '../../shared/api';
+import { ApiError, mutation, type MutationReceipt } from '../../shared/api';
 
 /**
  * 保留尚待核实的操作，让重试始终使用同一地址、权限、内容和编号。
@@ -33,13 +33,25 @@ export function useFeedbackCommand(refresh: () => Promise<unknown>) {
   /**
    * 网络结果不明时保留整次写入，等用户使用原编号重新核查。
    */
-  async function send(path: string, body: object, operation: string) {
+  async function send(
+    path: string,
+    body: object,
+    operation: string,
+    onReceipt?: (receipt: MutationReceipt) => void,
+  ) {
     const pending = attempt.current ?? { path, body, operation, key: crypto.randomUUID() };
     attempt.current = pending;
     try {
       // 共用传输层负责回查服务端已有的命令回执。
-      await mutation(pending.path, 'POST', pending.body, pending.operation, pending.key);
+      const receipt = await mutation(
+        pending.path,
+        'POST',
+        pending.body,
+        pending.operation,
+        pending.key,
+      );
       reset();
+      onReceipt?.(receipt);
       return pending.path;
     } catch (failure) {
       // 业务拒绝可修正，结果未知要保留已经发送的提案。

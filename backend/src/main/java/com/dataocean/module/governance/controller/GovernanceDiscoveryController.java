@@ -67,6 +67,14 @@ public class GovernanceDiscoveryController {
         return Result.success(discovery.list(Ids.parse(source), Ids.parse(object), kind, query));
     }
 
+    /** 查阅已选定的同源候选定义。 */
+    @GetMapping("/{candidate}")
+    @RequirePermission("governance.view")
+    public Result<GovernanceCandidateVO> detail(
+            @PathVariable String source, @PathVariable String object, @PathVariable String candidate) {
+        return Result.success(discovery.detail(Ids.parse(source), Ids.parse(object), Ids.parse(candidate)));
+    }
+
     /**
      * 直接保存人工定义或在权限及依赖齐全时一并确认。
      */

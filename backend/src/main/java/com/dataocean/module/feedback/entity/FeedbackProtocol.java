@@ -45,5 +45,6 @@ public final class FeedbackProtocol {
             Instant updatedAt,
             String summary,
             int referenceCount,
-            String nextAction) {}
+            String nextAction,
+            String todoTask) {}
 }

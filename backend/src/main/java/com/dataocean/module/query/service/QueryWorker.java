@@ -1139,7 +1139,10 @@ class QueryWorker {
                                             && !tables.contains(filter.field().table()))
                     || plan.time() != null
                             && plan.time().field() != null
-                            && !tables.contains(plan.time().field().table())) {
+                            && !tables.contains(plan.time().field().table())
+                    || plan.grouping() != null
+                            && plan.grouping().field() != null
+                            && !tables.contains(plan.grouping().field().table())) {
                 // 不能把错表提议作为发布知识缺口上报。
                 throw QueryFailure.planTargetMismatch();
             }
@@ -1157,6 +1160,10 @@ class QueryWorker {
         var matching = (named.isEmpty() ? sameBinding : named)
                 .stream()
                         .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
+                        .filter(value -> plan.grouping() == null
+                                || plan.grouping().field() != null
+                                        && value.labels()
+                                                .containsKey(plan.grouping().field()))
                         .toList();
         if (matching.isEmpty()) {
             // 找不到本发布支持指定投影的候选时，不能换用另一发布。

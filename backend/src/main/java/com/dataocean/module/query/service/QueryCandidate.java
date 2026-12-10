@@ -37,7 +37,8 @@ record QueryCandidate(
     static boolean sameInputs(Basis first, Basis second, Plan plan) {
         if (plan.filters() == null
                 || plan.filters().stream().anyMatch(filter -> filter == null || filter.field() == null)
-                || plan.time() != null && plan.time().field() == null) {
+                || plan.time() != null && plan.time().field() == null
+                || plan.grouping() != null && plan.grouping().field() == null) {
             // 不完整的模型提议无法作为跨发布的物理输入依据。
             return false;
         }
@@ -46,6 +47,10 @@ record QueryCandidate(
         if (plan.time() != null) {
             // 日期列也属于当前业务范围，不能从另一物理列读取相同日期值来替代。
             fields.add(plan.time().field());
+        }
+        if (plan.grouping() != null) {
+            // 分组投影必须在两个发布中指向同一确切目录列。
+            fields.add(plan.grouping().field());
         }
         for (var field : fields) {
             // 只承认证据已确认且来自相同对象世代的确切目录列。
@@ -83,6 +88,7 @@ record QueryCandidate(
         var right = second.compiled();
         if (!left.columns().equals(right.columns())
                 || !left.projection().equals(right.projection())
+                || !Objects.equals(plan.grouping(), second.plan().grouping())
                 || !Objects.equals(left.unit(), right.unit())
                 || left.verifiesUnit() != right.verifiesUnit()) {
             // 投影或计量口径不同，立即保留差异。

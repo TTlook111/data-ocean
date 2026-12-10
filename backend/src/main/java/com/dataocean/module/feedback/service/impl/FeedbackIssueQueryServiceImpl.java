@@ -18,6 +18,7 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.assi
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.canWork;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.displayStatus;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.owner;
+import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.ownsOpenWork;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 
@@ -33,15 +34,19 @@ import com.dataocean.module.feedback.entity.FeedbackProtocol.IssueRow;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO.Report;
+import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeRetryVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackTaskVO;
+import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.ActivityRow;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
+import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Progress;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
 import com.dataocean.module.feedback.service.FeedbackIssueQueryService;
+import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
 import com.dataocean.module.iam.entity.vo.UserOptionVO;
 import com.dataocean.module.iam.mapper.GuardMapper;
@@ -50,12 +55,14 @@ import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
 import com.dataocean.module.query.service.QueryFailureEvents;
 import com.dataocean.module.query.service.QueryService;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -117,6 +124,11 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     private final FeedbackTaskMapper tasks;
 
     /**
+     * 所选发布版本的历史复验事实。
+     */
+    private final FeedbackResolutionMapper resolutions;
+
+    /**
      * 共用复验、处理人资格和结案条件。
      */
     private final FeedbackVerificationPolicy verification;
@@ -125,6 +137,16 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      * 按当前证据权限组装补充与主从关系。
      */
     private final FeedbackIssueLifecycleServiceImpl lifecycleService;
+
+    /**
+     * 知识主线队列在分页前按实际阶段和资格查找。
+     */
+    private final FeedbackKnowledgeWorkflowMapper workflows;
+
+    /**
+     * 详情同步回读知识主线，避免界面拼接两份事项版本。
+     */
+    private final FeedbackKnowledgeWorkflowService knowledgeWorkflow;
 
     /**
      * 待验证事项先按当前复验资格筛选，列表和计数共享同一读快照。
@@ -171,16 +193,19 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                         .map(item -> Ids.parse(item.getSource().getId()))
                         .toList()
                 : List.<Long>of();
-        List<Long> verificationTodoIds = List.of();
-        if (mine && (status == null || TO_VERIFY.equals(status)) && (canClose || !verifySources.isEmpty())) {
-            // 只读取符合当前筛选的待验证候选，在主分页前核对实时的授权和发布状态。
+        Map<Long, Todo> verificationTodos = new LinkedHashMap<>();
+        if (mine && (status == null || TO_VERIFY.equals(status) || IN_PROGRESS.equals(status))
+                && (canClose || !verifySources.isEmpty())) {
+            // 关联修复可先于主线复验，在主分页前核对实时资格和实际结果。
             var candidates = feedback.verificationCandidates(
                     sourceId, issueId, origin, keywordPattern, status, assigneePattern, verifySources, canClose);
-            verificationTodoIds = candidates.stream()
-                    // 待验证行只在还有可复验或可结案动作时进入待办。
-                    .filter(row -> verificationTodo(row, actor, canClose))
-                    .map(Issue::id)
-                    .toList();
+            for (var candidate : candidates) {
+                var todo = verificationTodo(candidate, actor, canClose);
+                if (todo != null) {
+                    // 复用入队时判定的实际动作，列表与详情使用同一个入口。
+                    verificationTodos.put(candidate.id(), todo);
+                }
+            }
         }
         var page = feedback.list(
                 query.<Issue>toFixedOrderMpPage(),
@@ -194,33 +219,133 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 actor,
                 permissions.has(ASSIGN),
                 permissions.has(PROCESS),
-                verificationTodoIds,
+                mine ? knowledgeTodoIds(actor) : List.of(),
+                List.copyOf(verificationTodos.keySet()),
                 canClose);
-        return PageVO.from(page, this::summary);
+        var workflowByIssue = page.getRecords().isEmpty()
+                ? Map.<Long, FeedbackKnowledgeWorkflowMapper.Workflow>of()
+                : workflows.byIssues(page.getRecords().stream().map(Issue::id).toList()).stream()
+                        .collect(Collectors.toMap(FeedbackKnowledgeWorkflowMapper.Workflow::issueId, value -> value));
+        var handoffIssues = workflowByIssue.values().stream()
+                .filter(flow -> "HANDOFF".equals(flow.stepCode()))
+                .map(FeedbackKnowledgeWorkflowMapper.Workflow::issueId)
+                .toList();
+        var pendingHandoffs = handoffIssues.isEmpty() ? Set.<Long>of()
+                : Set.copyOf(workflows.pendingHandoffs(handoffIssues));
+        var related = mine && !page.getRecords().isEmpty()
+                ? relatedTodos(page.getRecords().stream().map(Issue::id).toList(), actor)
+                : Map.<Long, Todo>of();
+        return PageVO.from(page, row -> {
+            var ownedTask = related.get(row.id());
+            // 等待接续的必要影响优先，已经有效派给本人的复验其次。
+            var todo = ownedTask != null && "安排剩余影响".equals(ownedTask.action())
+                    ? ownedTask : verificationTodos.getOrDefault(row.id(), ownedTask);
+            return summary(row, workflowByIssue.get(row.id()), todo, pendingHandoffs.contains(row.id()));
+        });
+    }
+
+    /**
+     * @param action 列表说明的实际办理动作
+     * @param task 详情应打开的确切关联任务，无任务时进入主线
+     */
+    private record Todo(String action, String task) {}
+
+    /**
+     * 当前页的关联待办使用与详情相同的任务身份。
+     */
+    private Map<Long, Todo> relatedTodos(List<Long> issues, long actor) {
+        var codes = permissions.effective(actor);
+        var checkSources = codes.containsAll(Set.of(PROCESS, "feedback.evidence", "query.view"))
+                ? access.current(actor).stream().map(item -> Ids.parse(item.getSource().getId())).toList()
+                : List.<Long>of();
+        var todos = new LinkedHashMap<Long, Todo>();
+        for (var item : tasks.pageTodos(issues, actor, permissions.has(PROCESS), permissions.has(ASSIGN), checkSources)) {
+            // 排序后的第一项是当前事项最需要本人处理的关联工作。
+            var todo = switch (item.kind()) {
+                case "REPAIR_IMPACT" -> new Todo("安排剩余影响", "repair:" + item.taskId());
+                case "CHECK_IMPACT" -> new Todo("安排剩余影响", "check:" + item.taskId());
+                case "CHECK" -> new Todo("提交核查结论", "check:" + item.taskId());
+                default -> new Todo("办理关联修复", "repair:" + item.taskId());
+            };
+            todos.putIfAbsent(item.issueId(), todo);
+        }
+        return todos;
+    }
+
+    /**
+     * 阶段待办先核对角色具备的原有治理、知识及发布功能。
+     */
+    private List<Long> knowledgeTodoIds(long actor) {
+        var codes = permissions.effective(actor);
+        if (!codes.containsAll(Set.of(PROCESS, "feedback.evidence", "query.view"))) {
+            return List.of();
+        }
+        var steps = new java.util.ArrayList<String>();
+        if (codes.containsAll(Set.of("governance.view", "governance.confirm"))) {
+            steps.add("GOVERNANCE");
+        }
+        if (codes.containsAll(Set.of("knowledge.edit", "knowledge.view"))) {
+            steps.add("DOCUMENT");
+        }
+        if (codes.containsAll(Set.of("releases.view", "releases.publish"))) {
+            steps.add("RELEASE");
+        }
+        if (codes.contains("releases.view")) {
+            steps.add("EXISTING");
+        }
+        steps.add("HANDOFF");
+        if (codes.contains(CLOSE)) {
+            steps.add("EXPLAIN");
+        }
+        var sources = access.current(actor).stream()
+                .map(item -> Ids.parse(item.getSource().getId()))
+                .toList();
+        if (sources.isEmpty()) {
+            return List.of();
+        }
+        var work = steps.isEmpty() ? List.<Long>of() : workflows.todos(actor, steps, sources);
+        return java.util.stream.Stream.of(work, workflows.checkTodos(actor, sources), tasks.remainingImpactTodos(actor, sources))
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
     }
 
     /**
      * 待验证的主事项或独立任务使用详情同一套复验与结案判断。
      */
-    private boolean verificationTodo(Issue row, long actor, boolean canClose) {
+    private Todo verificationTodo(Issue row, long actor, boolean canClose) {
         var work = tasks.list(row.id(), false);
+        if (workflows.find(row.id()) != null) {
+            boolean valid =
+                    verification.validVerification(row, null, verification.currentVerification(row, null), false);
+            if (canClose && verification.canCloseIssue(row, actor) && valid
+                    && verification.associatedVerified(row, false)) {
+                return new Todo("结案并回告", "main");
+            }
+            if (verification.canVerifyResult(row, null, verification.currentResult(row, null), valid, actor)) {
+                return new Todo(null, "main");
+            }
+            // 知识主线尚未通过时不以关联任务的复验替代事项结案资格。
+            canClose = false;
+        }
         if (work.isEmpty()) {
             // 旧单任务使用事项当前结果和复验引用。
             boolean valid =
                     verification.validVerification(row, null, verification.currentVerification(row, null), false);
-            return (canClose && valid)
-                    || verification.canVerifyResult(row, null, verification.currentResult(row, null), valid, actor);
+            if (canClose && valid) {
+                return new Todo("结案并回告", "main");
+            }
+            return verification.canVerifyResult(row, null, verification.currentResult(row, null), valid, actor)
+                    ? new Todo("复验实际修复", "main") : null;
         }
-        return (canClose && verification.verifiedTasks(row, work, false))
-                || work.stream()
-                        // 只要一项必要结果可以重新复验，复验人的待办就应恢复。
-                        .anyMatch(task -> verification.canVerifyResult(
-                                row,
-                                task,
-                                verification.currentResult(row, task),
-                                verification.validVerification(
-                                        row, task, verification.currentVerification(row, task), false),
-                                actor));
+        if (canClose && verification.verifiedTasks(row, work, false)) {
+            return new Todo("结案并回告", "main");
+        }
+        return work.stream()
+                // 只要一项必要结果可以重新复验，直接定位该关联任务。
+                .filter(task -> verification.canVerifyResult(row, task, verification.currentResult(row, task),
+                        verification.validVerification(row, task, verification.currentVerification(row, task), false), actor))
+                .findFirst().map(task -> new Todo("复验关联修复", "repair:" + task.taskId())).orElse(null);
     }
 
     /**
@@ -267,9 +392,10 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         var scope = permissions.has("feedback.evidence") && permissions.has("query.view")
                 ? access.findSource(actor, row.sourceId()).orElse(null)
                 : null;
-        var question = scope == null ? null : queries.feedbackQuestion(row.requestId(), scope);
-        boolean evidenceAllowed = question != null;
         boolean fromRating = "USER_DISLIKE".equals(row.origin());
+        var question = scope == null ? null : queries.feedbackQuestion(row.requestId(), scope,
+                fromRating ? feedback.firstReportAt(row.id()) : null);
+        boolean evidenceAllowed = question != null;
         var reports = evidenceAllowed && fromRating
                 ? feedback.reports(row.id()).stream()
                         .map(report -> new Report(
@@ -297,8 +423,12 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 ? Map.<Integer, Progress>of()
                 : tasks.currentProgress(row.id(), evidenceAllowed).stream()
                         .collect(Collectors.toMap(Progress::taskId, Function.identity()));
+        var flow = workflows.find(row.id());
+        var remaining = work.isEmpty() ? Map.<Integer, String>of() : tasks.remainingImpacts(row.id()).stream()
+                .collect(Collectors.toMap(FeedbackTaskMapper.RemainingImpact::taskId, FeedbackTaskMapper.RemainingImpact::note));
+        var currentWorkflow = knowledgeWorkflow.detail(id);
         return new FeedbackIssueDetailVO(
-                summary(row),
+                summary(row, flow, null, currentWorkflow != null && currentWorkflow.handoffPending()),
                 row.version(),
                 row.direction(),
                 assignable(row) && permissions.has(ASSIGN),
@@ -312,15 +442,45 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 resolution(row, null, actor, visibleScope, work),
                 work.stream()
                         // 按任务逐项投影，沿用同一原问证据的裁剪结果。
-                        .map(task -> taskDetail(row, task, progress.get(task.taskId()), actor, visibleScope))
+                        .map(task -> taskDetail(row, task, progress.get(task.taskId()), actor, visibleScope, flow != null, remaining.get(task.taskId())))
                         .toList(),
-                lifecycleService.lifecycleDetail(row, actor, scope, work));
+                lifecycleService.lifecycleDetail(row, actor, scope, work),
+                currentWorkflow);
+    }
+
+    /**
+     * 复用现有办理资格，在同一事项和版本下按原问可见性回看失败依据。
+     */
+    @Override
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    public FeedbackKnowledgeRetryVO knowledgeRetry(String id, String binding) {
+        guard.shared();
+        permissions.require(VIEW);
+        var row = requireIssue(feedback.issue(Ids.parse(id)));
+        var flow = workflows.find(row.id());
+        long actor = UserContext.getUser();
+        if (flow == null || !"EXISTING".equals(flow.stepCode()) || row.pendingSupplement()
+                || !verification.canSubmitKnowledge(row, null, actor)) {
+            // 仅当前可关联生效版本的人能回看本事项的失败依据。
+            throw BizIllegalException.denied();
+        }
+        var scope = access.requireSource(actor, row.sourceId());
+        var attempts = resolutions.failedKnowledgeAttempts(row.id(), Ids.parse(binding));
+        if (attempts.isEmpty()) {
+            // 同事项、同版本尚无失败，按首次关联流程办理。
+            return null;
+        }
+        var latest = attempts.get(0);
+        return new FeedbackKnowledgeRetryVO(visibleText(scope, latest.actual()),
+                visibleText(scope, latest.dataBasis()),
+                attempts.stream().flatMap(attempt -> Stream.of(attempt.checkMethod(), attempt.dataBasis()))
+                        .map(text -> visibleText(scope, text)).filter(Objects::nonNull).distinct().toList());
     }
 
     /**
      * 基础信息在列表和详情保持一致。
      */
-    private IssueRow summary(Issue row) {
+    private IssueRow summary(Issue row, FeedbackKnowledgeWorkflowMapper.Workflow flow, Todo todo, boolean handoffPending) {
         String status = displayStatus(row);
         return new IssueRow(
                 Ids.text(row.id()),
@@ -334,14 +494,27 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 instant(row.updatedAt()),
                 row.summary(),
                 row.referenceCount(),
-                switch (status) {
+                todo != null && todo.action() != null ? todo.action() : switch (status) {
                     case PENDING -> "分派负责人";
                     case WAITING -> "等待用户补充";
-                    case IN_PROGRESS -> "核查与处理";
-                    case TO_VERIFY -> row.verificationVersion() == null ? "复验处理结果" : "核对复验与结案";
+                    case IN_PROGRESS, TO_VERIFY -> flow == null
+                            ? "核查并确认归因"
+                            : switch (flow.stepCode()) {
+                                case "GOVERNANCE" -> "修改治理条目";
+                                case "DOCUMENT" -> "GOVERNANCE".equals(flow.route()) ? "核对受影响文档" : "修订知识章节";
+                                case "RELEASE" -> "核对并发布";
+                                case "EXISTING" -> "核对已生效版本";
+                                case "HANDOFF" -> handoffPending ? "等待接手确认" : "记录移交";
+                                case "EXTERNAL_WAIT" -> "等待修复生效";
+                                case "EXTERNAL_VERIFY" -> "复验实际修复";
+                                case "VERIFY" -> "用原问题复验";
+                                case "CLOSE" -> "结案并回告";
+                                case "EXPLAIN" -> "说明并结案";
+                                default -> "核查并确认归因";
+                            };
                     case MERGED -> "查看主事项";
                     default -> "查看结果";
-                });
+                }, todo == null ? null : todo.task());
     }
 
     /**
@@ -376,17 +549,22 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
      */
     private FeedbackIssueDetailVO.Resolution resolution(
             Issue row, Task task, long actor, AccessScopeVO scope, List<Task> work) {
-        boolean separate = task == null && !work.isEmpty();
+        var flow = task == null ? workflows.find(row.id()) : null;
+        boolean separate = task == null && !work.isEmpty() && flow == null;
         var result = separate ? null : verification.currentResult(row, task);
         var record = separate ? null : verification.currentVerification(row, task);
         boolean valid = verification.validVerification(row, task, record, false);
-        boolean canClose = task == null && permissions.has(CLOSE);
+        boolean canClose = task == null && permissions.has(CLOSE) && verification.canCloseIssue(row, actor);
         String direction = task == null ? row.direction() : task.direction();
-        boolean canSubmit = !separate
-                && (task == null ? ownsOpenWork(row, actor) : canWork(row, task, actor))
-                && "TECHNICAL".equals(direction)
-                && permissions.has(PROCESS)
-                && (task == null ? feedback.hasCurrentReview(row.id(), actor) : task.reviewed());
+        boolean external = task == null && verification.canRecordExternalResult(row, actor);
+        boolean canSubmit = external && "TECHNICAL".equals(direction)
+                || !separate
+                        && (task == null ? ownsOpenWork(row, actor) : canWork(row, task, actor))
+                        && "TECHNICAL".equals(direction)
+                        && permissions.has(PROCESS)
+                        && (task == null
+                                ? flow == null && feedback.hasCurrentReview(row.id(), actor)
+                                : task.reviewed());
         boolean canVerify = verification.canVerifyResult(row, task, result, valid, actor);
         boolean canReplay = canVerify
                 && scope != null
@@ -434,8 +612,10 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 canClose
                         && !row.pendingSupplement()
                         && TO_VERIFY.equals(row.status())
-                        && (separate ? verification.verifiedTasks(row, work, false) : valid),
-                canClose && verification.canExplainClose(row, work),
+                        && (separate ? verification.verifiedTasks(row, work, false) : valid)
+                        && (flow == null || (!workflows.waitingOnCheck(row.id())
+                                && verification.associatedVerified(row, false))),
+                canClose && !workflows.waitingOnCheck(row.id()) && verification.canExplainClose(row, work),
                 summary,
                 checked,
                 delivery,
@@ -444,18 +624,22 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 canReplay
                         ? queries.latestFeedbackReplay(row.requestId(), verification.replayAfter(task, result))
                         : null,
-                task != null
-                        && SOURCE_DATA.equals(task.direction())
-                        && canWork(row, task, actor)
-                        && task.reviewed()
-                        && permissions.has(PROCESS));
+                external && SOURCE_DATA.equals(direction)
+                        || task != null
+                                && SOURCE_DATA.equals(task.direction())
+                                && canWork(row, task, actor)
+                                && task.reviewed()
+                                && permissions.has(PROCESS));
     }
 
     /**
      * 展示单个任务的责任、当前结果及协调操作，正文仍受原问证据授权约束。
      */
-    private FeedbackTaskVO taskDetail(Issue row, Task task, Progress progress, long actor, AccessScopeVO scope) {
-        boolean canAssign = assignable(row) && permissions.has(ASSIGN);
+    private FeedbackTaskVO taskDetail(Issue row, Task task, Progress progress, long actor, AccessScopeVO scope,
+            boolean guided, String remainingImpact) {
+        boolean owns = Objects.equals(row.assigneeId(), actor);
+        boolean open = assignable(row) && !tasksPaused(row);
+        boolean canAssign = open && permissions.has(ASSIGN) && (!guided || owns && remainingImpact != null);
         return new FeedbackTaskVO(
                 task.taskId(),
                 task.direction(),
@@ -465,12 +649,14 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 task.status(),
                 canWork(row, task, actor) && IN_PROGRESS.equals(task.status()) && permissions.has(PROCESS),
                 canAssign,
-                !task.waitingExternal()
+                remainingImpact == null && (!task.waitingExternal() || guided)
                         && (canAssign
-                                || (assignable(row)
-                                        && Objects.equals(row.assigneeId(), actor)
+                                || (open
+                                        && owns
                                         && permissions.has(PROCESS))),
                 task.waitingExternal(),
+                remainingImpact != null,
+                visibleText(scope, remainingImpact),
                 progress == null
                         ? null
                         : new FeedbackTaskVO.Progress(

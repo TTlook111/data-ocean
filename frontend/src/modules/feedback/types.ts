@@ -1,3 +1,6 @@
+import type { KnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
+import type { QueryResult } from '../query/types';
+
 /** 队列的基础事项与当前责任。 */
 export type Issue = {
   id: string;
@@ -12,6 +15,8 @@ export type Issue = {
   summary?: string;
   referenceCount?: number;
   nextAction?: string;
+  /** 个人待办应直接打开的关联任务，主线以 main 标识。 */
+  todoTask?: string | null;
 };
 
 /** 业务自由文本可能受限，操作人与责任关系仍可核对。 */
@@ -19,6 +24,12 @@ export type Activity = {
   version: number;
   action:
     | 'ASSIGNED'
+    | 'STEP_ASSIGNED'
+    | 'STEP_COMPLETED'
+    | 'STEP_REOPENED'
+    | 'CHECK_ASSIGNED'
+    | 'CHECK_SUBMITTED'
+    | 'CHECK_CANCELLED'
     | 'REVIEWED'
     | 'RESULT_SUBMITTED'
     | 'VERIFIED'
@@ -82,9 +93,13 @@ export type IssueDetail = {
     question: string | null;
     supplement: string | null;
     executedAt: string | null;
-    evidence: { title: string; revision: number; fragment: number } | null;
+    evidence: { title: string; revision: number; fragment: number; revisionId?: string } | null;
     scope: string | null;
     sql: string | null;
+    /** 反馈发生时已经交付且仍可回看的说明。 */
+    answerText?: string | null;
+    /** 原结果的限量预览，沿用问数的数据结构和可见范围。 */
+    answerData?: QueryResult | null;
     incomplete: boolean;
   } | null;
   reports: { id: string; reason: string | null; occurredAt: string }[];
@@ -97,6 +112,8 @@ export type IssueDetail = {
   tasks?: FeedbackTask[];
   /** 原问题补充和主从记录仍保留各自归属。 */
   lifecycle?: FeedbackLifecycle;
+  /** 与当前详情版本一起返回的知识主线。 */
+  knowledgeWorkflow?: KnowledgeWorkflow | null;
 };
 
 /**
@@ -198,6 +215,9 @@ export type FeedbackTask = {
   canChangeStatus: boolean;
   /** 等待技术修复生效、源系统修正或同步期间继续保留跟进责任。 */
   waitingExternal?: boolean;
+  /** 已取消任务的剩余影响必须接续后才能完成主事项。 */
+  hasRemainingImpact?: boolean;
+  remainingImpact?: string | null;
   /** 本轮仍有效的进展，正文按原问证据权限裁剪。 */
   progress: {
     /** 已完成的排查、沟通或核对工作。 */

@@ -53,13 +53,127 @@ const preview = {
   message: '你提交的反馈已完成处理并通过复验。',
 };
 
+/** 已确认归因的最小工作区，补足与实际页一致的阶段和权限。 */
+const guided = {
+  scopeVersion: 4,
+  canWork: true,
+  canAssign: true,
+  canReview: true,
+  steps: [],
+  checks: [],
+};
+
 beforeEach(() => {
   vi.mocked(api).mockReset().mockResolvedValue(preview);
   vi.mocked(mutation).mockReset().mockResolvedValue({ targetId: '8', version: 5 });
 });
 
+/**
+ * 已确认预期行为时，预览与回告统一使用现有口径已确认的原因。
+ */
+it('预期行为的结案原因沿用确认归因', async () => {
+  const { dialog } = await mount('explain', {
+    ...detail,
+    knowledgeWorkflow: { ...guided, route: 'EXPECTED', currentStep: 'EXPLAIN' },
+  });
+  expect(dialog.getByText('按现有口径确认无误')).toBeVisible();
+  fireEvent.change(dialog.getByLabelText('结案结论'), { target: { value: '核查与现有规则一致' } });
+  fireEvent.change(dialog.getByLabelText('结案依据'), {
+    target: { value: '已核对原口径和实际记录' },
+  });
+  fireEvent.click(dialog.getByRole('button', { name: /核对|预览/ }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(expect.stringContaining('reason=DEFINITION_CONFIRMED')),
+  );
+});
+
+/**
+ * 关联曾复验失败的版本时展示失败事实，并拦截重复依据。
+ */
+it('改选更早失败的版本时核对它自己的历史并拦截重复依据', async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.endsWith('/12/retry-evidence')) {
+      // 最近一次失败仍是初次打开时的默认版本。
+      return { actual: '跨月退货仍漏扣', dataBasis: '最近台账', usedEvidence: ['最近台账'] };
+    }
+    if (path.endsWith('/11/retry-evidence')) {
+      // 改选较早版本后只回看该版本的失败和用过的证据。
+      return {
+        actual: '退货归属月份有误',
+        dataBasis: '旧口径台账',
+        usedEvidence: ['旧口径台账', '更早的凭证'],
+      };
+    }
+    if (path.endsWith('/13/retry-evidence')) return null;
+    return {
+      items: [
+        { id: '11', title: '库存口径', revision: 3, availability: 'AVAILABLE' },
+        { id: '12', title: '库存口径', revision: 4, availability: 'AVAILABLE' },
+        { id: '13', title: '库存口径', revision: 5, availability: 'AVAILABLE' },
+      ],
+    };
+  });
+  const { dialog } = await mount('knowledge', {
+    ...detail,
+    knowledgeWorkflow: { ...guided, route: 'EXISTING', currentStep: 'EXISTING' },
+    resolution: {
+      ...detail.resolution!,
+      canSubmitKnowledge: true,
+      result: {
+        version: 2,
+        impact: 'KNOWLEDGE',
+        summary: '库存口径',
+        checkMethod: '上月截图',
+        reference: null,
+        regression: null,
+        submittedAt: detail.issue.updatedAt,
+        knowledgeBindingId: '12',
+      },
+      verification: {
+        version: 3,
+        decision: 'FAILED',
+        valid: false,
+        testScope: null,
+        expected: null,
+        actual: '跨月退货仍漏扣',
+        dataBasis: '旧口径台账',
+        verifiedAt: detail.issue.updatedAt,
+      },
+    },
+  });
+  expect(await dialog.findByText('跨月退货仍漏扣')).toBeVisible();
+  await select('已发布版本', '库存口径 · r5');
+  expect(await dialog.findByLabelText('原问题的覆盖依据')).toBeVisible();
+  expect(dialog.queryByText('跨月退货仍漏扣')).not.toBeInTheDocument();
+  await select('已发布版本', '库存口径 · r3');
+  expect(await dialog.findByText('退货归属月份有误')).toBeVisible();
+  expect(dialog.getByText('旧口径台账')).toBeVisible();
+  fireEvent.change(dialog.getByLabelText('补齐的知识'), { target: { value: '覆盖退货入账月份' } });
+  const basis = dialog.getByLabelText('新的复验依据');
+  fireEvent.change(basis, { target: { value: '更早的凭证' } });
+  fireEvent.click(dialog.getByRole('button', { name: /提交/ }));
+  expect(await dialog.findByText(/已经用于本版本复验/)).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.change(basis, { target: { value: '新增跨月退回凭证' } });
+  fireEvent.click(dialog.getByRole('button', { name: /提交/ }));
+  await waitFor(() =>
+    expect(mutation).toHaveBeenCalledWith(
+      '/feedback/issues/8/knowledge-results',
+      'POST',
+      expect.objectContaining({ bindingId: '11', checkMethod: '新增跨月退回凭证' }),
+      'feedback.process',
+      expect.any(String),
+    ),
+  );
+});
+
 /** 为每次实际表单打开独立缓存和可观察父级回调。 */
-async function mount(kind: ResolutionAction, issue = detail, task?: FeedbackTask) {
+async function mount(
+  kind: ResolutionAction,
+  issue = detail,
+  task?: FeedbackTask,
+  knowledgeRoute?: 'GOVERNANCE' | 'KNOWLEDGE',
+) {
   const close = vi.fn();
   const refresh = vi.fn<() => Promise<IssueDetail | undefined>>().mockResolvedValue(issue);
   const cache = new QueryClient();
@@ -72,6 +186,7 @@ async function mount(kind: ResolutionAction, issue = detail, task?: FeedbackTask
               detail={issue}
               kind={kind}
               task={task}
+              knowledgeRoute={knowledgeRoute}
               close={close}
               refresh={refresh}
             />
@@ -83,6 +198,93 @@ async function mount(kind: ResolutionAction, issue = detail, task?: FeedbackTask
   await waitFor(() => expect(screen.getByRole('dialog')).toBeVisible());
   return { close, refresh, dialog: within(screen.getByRole('dialog')) };
 }
+
+/**
+ * 治理复验失败必须明确是口径返工还是返回哪一个受影响章节。
+ */
+it.each([
+  ['RESULT_DELIVERED', '已返回结果'],
+  ['WAITING', '待澄清'],
+  ['WAIT_EXPIRED', '澄清已到期'],
+])('原问复验为 %s 时可登记未通过并退回指定章节', async (state, statusText) => {
+  vi.mocked(api).mockResolvedValue({ state });
+  const guided: IssueDetail = {
+    ...detail,
+    knowledgeWorkflow: {
+      route: 'GOVERNANCE',
+      currentStep: 'VERIFY',
+      scopeVersion: 3,
+      canWork: true,
+      canAssign: true,
+      canReview: false,
+      steps: [],
+      checks: [],
+      chapters: [
+        {
+          documentId: '30',
+          chapterIndex: 0,
+          title: '能耗口径',
+          sectionTitle: '净额',
+          baselineRevisionId: '31',
+          confirmedRevisionId: '32',
+          bindingId: '33',
+        },
+        {
+          documentId: '40',
+          chapterIndex: 2,
+          title: '月末核对',
+          sectionTitle: '依据说明',
+          baselineRevisionId: '41',
+          confirmedRevisionId: '42',
+          bindingId: '43',
+        },
+      ],
+    },
+    resolution: {
+      ...detail.resolution!,
+      canReplayQuestion: true,
+      recheckRequestId: 'question-9',
+      result: {
+        version: 3,
+        impact: 'KNOWLEDGE',
+        summary: '修订口径',
+        checkMethod: '核对原问',
+        reference: null,
+        regression: null,
+        submittedAt: '2026-12-08T10:00:00Z',
+        knowledgeBindingId: '33',
+      },
+    },
+  };
+  const { dialog, close } = await mount('verify', guided, undefined, 'GOVERNANCE');
+  expect(await screen.findByText(statusText)).toBeInTheDocument();
+  if (state !== 'RESULT_DELIVERED') {
+    // 澄清类状态可填写未通过，仍没有通过复验的选项。
+    expect(dialog.getByRole('radio', { name: '通过' })).toBeDisabled();
+  }
+  fireEvent.click(screen.getByRole('radio', { name: '未通过' }));
+  await select('退回环节', '更新知识章节');
+  await select('返工章节', '月末核对 · 依据说明');
+  fill('复验场景', '按原问题与原计量日期重跑');
+  fill('期望结果', '正文应说明计量口径');
+  fill('实际结果', '只有月末核对章节缺少说明');
+  fill('数据与复验依据', '以实时查询和原始读数对账');
+  fireEvent.click(dialog.getByRole('button', { name: '登记复验结论' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/8/verifications',
+    'POST',
+    expect.objectContaining({
+      decision: 'FAILED',
+      returnStep: 'DOCUMENT',
+      returnDocumentId: '40',
+      returnChapterIndex: 2,
+      recheckRequestId: 'question-9',
+    }),
+    'feedback.verify',
+    expect.any(String),
+  );
+});
 
 /** 通过实际下拉操作选择当前字段的选项。 */
 async function select(label: string, value: string) {
@@ -210,7 +412,7 @@ it.each([false, true])('区分只读人工核对和原问复验 %s', async (repl
       command: expect.any(String),
     });
   }
-  await select('复验结论', '通过');
+  fireEvent.click(screen.getByRole('radio', { name: '通过' }));
   fill('复验场景', '样例商品');
   fill('期望结果', '八箱');
   fill('实际结果', '八箱');
@@ -295,7 +497,9 @@ it('治理复验关联原问题的实际查询并核对结果', async () => {
   );
   await dialog.findByText('已返回结果');
   expect(vi.mocked(api).mock.calls[0][1]).toEqual(vi.mocked(api).mock.calls[1][1]);
-  await select('复验结论', '通过');
+  expect(dialog.queryByLabelText('复验场景')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('radio', { name: '通过' }));
+  await dialog.findByLabelText('复验场景');
   fill('复验场景', '按原问题复验');
   fill('期望结果', '260 箱');
   fill('实际结果', '260 箱');
@@ -394,7 +598,7 @@ it('复验冲突后保留失败结论并重新核对版本', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(409001, '已变化'));
   const { dialog, refresh, close } = await mount('verify');
   refresh.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ ...detail, version: 6 });
-  await select('复验结论', '未通过');
+  fireEvent.click(screen.getByRole('radio', { name: '未通过' }));
   fill('复验场景', '回看原问题');
   fill('期望结果', '只出现一次');
   fill('实际结果', '出现两次');
@@ -448,6 +652,52 @@ it('核对回告模板与原提问人后提交结案', async () => {
   );
 });
 
+/** 已通过的原问复验提供真实结案依据，可以直接确认回告。 */
+it('用有效复验内容直接核对回告', async () => {
+  const issue: IssueDetail = {
+    ...detail,
+    knowledgeWorkflow: {
+      route: 'GOVERNANCE',
+      currentStep: 'CLOSE',
+      scopeVersion: 2,
+      canWork: true,
+      canAssign: false,
+      canReview: true,
+      steps: [],
+      checks: [],
+    },
+    resolution: {
+      ...detail.resolution!,
+      verification: {
+        version: 4,
+        decision: 'PASSED',
+        valid: true,
+        testScope: '原问题',
+        expected: '库存口径正确',
+        actual: '当前已发布口径匹配原问题',
+        dataBasis: '原问复验及只读对账',
+        verifiedAt: detail.issue.updatedAt,
+      },
+    },
+  };
+  const { dialog, close } = await mount('resolve', issue);
+  const confirm = await dialog.findByRole('button', { name: '结案并确认回告' });
+  expect(dialog.getByText('原问复验及只读对账', { selector: 'span' })).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/8/closures',
+    'POST',
+    expect.objectContaining({
+      conclusion: '当前已发布口径匹配原问题',
+      basis: '原问复验及只读对账',
+    }),
+    'feedback.close',
+    expect.any(String),
+  );
+});
+
 /** 其他结案明确原因，取消或预览失败均不写入。 */
 it('说明结案保留真实原因并允许预览重试', async () => {
   vi.mocked(api)
@@ -478,7 +728,7 @@ it('说明结案保留真实原因并允许预览重试', async () => {
 it('复验被拒绝时重读资格', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(403003, '当前无复验资格'));
   const { dialog, refresh, close } = await mount('verify');
-  await select('复验结论', '通过');
+  fireEvent.click(screen.getByRole('radio', { name: '通过' }));
   fill('复验场景', '原问');
   fill('期望结果', '一句');
   fill('实际结果', '一句');

@@ -29,6 +29,16 @@ public interface QueryExplanationMapper {
     @Select("SELECT * FROM qry_explanation WHERE request_id=#{id} ORDER BY revision DESC LIMIT 1")
     Explanation latest(String id);
 
+    /**
+     * 只读取反馈发生前已经交付的说明，后续补写的新解释不冒充原回答。
+     */
+    @Select("""
+            SELECT text FROM qry_explanation
+            WHERE request_id=#{id} AND status='COMPLETED' AND updated_at <= #{at}
+            ORDER BY revision DESC LIMIT 1
+            """)
+    String completedTextAt(String id, LocalDateTime at);
+
     /** 相同解释命令在任何时刻都返回原修订。 */
     @Select("SELECT * FROM qry_explanation WHERE request_id=#{id} AND command_id=#{command}")
     Explanation byCommand(String id, String command);

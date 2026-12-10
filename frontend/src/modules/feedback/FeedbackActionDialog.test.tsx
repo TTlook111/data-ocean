@@ -90,8 +90,8 @@ const technicalTask: FeedbackTask = {
 };
 
 /** 通过真实下拉搜索和候选选项填写分派人。 */
-async function chooseAssignee() {
-  const employee = await screen.findByRole('combobox', { name: '负责人' });
+async function chooseAssignee(label = '负责人') {
+  const employee = await screen.findByRole('combobox', { name: label });
   fireEvent.mouseDown(employee);
   fireEvent.change(employee, { target: { value: '林' } });
   fireEvent.click(await screen.findByRole('option', { name: '林处理员（lin）' }));
@@ -214,23 +214,16 @@ it('主负责人恢复已退出任务', async () => {
 });
 
 /** 核对、返回和确认使用同一份提案，提交进行中阻止再发一条命令。 */
-it('验证分派字段，保留草稿并确认一次', async () => {
+it('首次分派只选择反馈负责人并确认一次', async () => {
   const { close, refresh } = await openDialog('assign');
-  fireEvent.click(await screen.findByRole('button', { name: '核对分派' }));
-  expect(await screen.findByText('请选择负责人')).toBeVisible();
-  expect(screen.getByText('请填写分派依据')).toBeVisible();
-  expect(mutation).not.toHaveBeenCalled();
-  await chooseAssignee();
-  expect(api).toHaveBeenCalledWith('/feedback/assignees?keyword=%E6%9E%97&pageSize=30');
-  fillReason();
-  fireEvent.click(screen.getByRole('button', { name: '核对分派' }));
-  const confirm = await screen.findByRole('button', { name: '确认分派' });
-  await waitFor(() => expect(confirm).toHaveFocus());
-  expect(screen.getByText('核对库存展示', { selector: 'span' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '返回修改' }));
-  expect(screen.getByLabelText('分派依据')).toHaveValue('  核对库存展示  ');
-  fireEvent.click(screen.getByRole('button', { name: '核对分派' }));
   const button = await screen.findByRole('button', { name: '确认分派' });
+  expect(button).toBeDisabled();
+  expect(screen.queryByLabelText('初步方向')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('分派依据')).not.toBeInTheDocument();
+  expect(mutation).not.toHaveBeenCalled();
+  await chooseAssignee('反馈负责人');
+  expect(api).toHaveBeenCalledWith('/feedback/assignees?keyword=%E6%9E%97&pageSize=30');
+  await waitFor(() => expect(button).toBeEnabled());
   let finish: (value: { targetId: string }) => void = () => undefined;
   const submit = new Promise<{ targetId: string }>((resolve) => {
     // 用待定回执模拟同一时刻用户连续触发确认。
@@ -239,14 +232,14 @@ it('验证分派字段，保留草稿并确认一次', async () => {
   vi.mocked(mutation).mockReturnValueOnce(submit);
   fireEvent.click(button);
   fireEvent.click(button);
-  expect(mutation).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1));
   expect(mutation).toHaveBeenCalledWith(
     '/feedback/issues/21/assignments',
     'POST',
     {
       assigneeId: '7',
       direction: 'UNDETERMINED',
-      reason: '核对库存展示',
+      reason: '首次分派反馈负责人',
       expectedVersion: 2,
     },
     'feedback.assign',
@@ -264,9 +257,11 @@ it('重试候选读取并保留跨搜索选中的人员', async () => {
     ...issue,
     issue: { ...issue.issue, assigneeId: '3', assigneeName: '原负责人' },
   });
-  expect(await screen.findByRole('dialog', { name: '重新分派' })).toBeVisible();
+  expect(await screen.findByRole('dialog', { name: '转派反馈' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '确认转派' })).toBeDisabled();
+  expect(screen.queryByRole('combobox', { name: '初步方向' })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '重新读取负责人' }));
-  const employee = await chooseAssignee();
+  const employee = await chooseAssignee('接手人');
   vi.mocked(api).mockResolvedValue({ ...result, items: [], total: 0 });
   fireEvent.mouseDown(employee);
   fireEvent.change(employee, { target: { value: '未匹配' } });
@@ -275,15 +270,25 @@ it('重试候选读取并保留跨搜索选中的人员', async () => {
       '/feedback/assignees?keyword=%E6%9C%AA%E5%8C%B9%E9%85%8D&pageSize=30',
     ),
   );
-  fillReason('保留跨搜索选中的负责人');
-  fireEvent.click(screen.getByRole('button', { name: '核对分派' }));
-  expect(
-    await screen.findByText('林处理员（lin）', { selector: '.ant-descriptions-item-content' }),
-  ).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '返回修改' }));
-  fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
-  expect(close).toHaveBeenCalledOnce();
-  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('转派依据'), {
+    target: { value: '保留跨搜索选中的负责人' },
+  });
+  const confirm = screen.getByRole('button', { name: '确认转派' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/21/assignments',
+    'POST',
+    {
+      expectedVersion: 2,
+      assigneeId: '7',
+      direction: issue.direction,
+      reason: '保留跨搜索选中的负责人',
+    },
+    'feedback.assign',
+    expect.any(String),
+  );
 });
 
 /** 核查冲突不会丢草稿，只有使用重新读到的版本才允许提交。 */
@@ -353,7 +358,7 @@ it('禁用无权限的分派弹窗', async () => {
   await openDialog('assign', { ...issue, canAssign: false });
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByText('当前已无权执行此操作')).toBeVisible();
-  expect(within(dialog).getByRole('button', { name: '核对分派' })).toBeDisabled();
+  expect(within(dialog).getByRole('button', { name: '确认分派' })).toBeDisabled();
   expect(api).not.toHaveBeenCalled();
   expect(mutation).not.toHaveBeenCalled();
 });

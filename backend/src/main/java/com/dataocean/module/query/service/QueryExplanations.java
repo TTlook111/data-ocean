@@ -153,6 +153,13 @@ public class QueryExplanations {
     }
 
     /**
+     * 根据原反馈发生时刻回看已经交付的文字说明。
+     */
+    String completedTextAt(String request, LocalDateTime reportedAt) {
+        return revisions.completedTextAt(request, reportedAt);
+    }
+
+    /**
      * 在业务详情区分当前限制、已生成和待生成的说明。
      */
     private QueryExplanationVO snapshotRevision(Explanation row, Request query, QueryDataVO data) {

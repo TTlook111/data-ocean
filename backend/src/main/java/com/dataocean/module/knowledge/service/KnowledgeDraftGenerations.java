@@ -10,6 +10,8 @@ import com.dataocean.module.audit.entity.dto.AuditWriteDTO;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.feedback.service.FeedbackChapterAccess;
+import com.dataocean.module.feedback.service.FeedbackChapterAccess.Scope;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
@@ -17,6 +19,7 @@ import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.entity.dto.FeedbackChapterDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO.Fact;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO.Section;
@@ -32,6 +35,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgePlanMapper.Row;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Basis;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Brief;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Change;
+import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.FeedbackChapter;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Original;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Request;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Response;
@@ -135,6 +139,11 @@ public class KnowledgeDraftGenerations {
     private final JsonCodec json;
 
     /**
+     * 反馈登记、撤权及换对象时的当前章节资格。
+     */
+    private final FeedbackChapterAccess feedbackAccess;
+
+    /**
      * 使用规划现有的受认证内部连接，避免为同类生成建立新客户端。
      */
     public KnowledgeDraftGenerations(
@@ -149,7 +158,8 @@ public class KnowledgeDraftGenerations {
             PermissionService permissions,
             MutationService commands,
             AuditService audit,
-            JsonCodec json) {
+            JsonCodec json,
+            FeedbackChapterAccess feedbackAccess) {
         this.tasks = tasks;
         this.documents = documents;
         this.references = references;
@@ -162,6 +172,7 @@ public class KnowledgeDraftGenerations {
         this.commands = commands;
         this.audit = audit;
         this.json = json;
+        this.feedbackAccess = feedbackAccess;
     }
 
     /**
@@ -214,6 +225,57 @@ public class KnowledgeDraftGenerations {
     public KnowledgeDraftGenerationVO detail(long source, long planId, long id) {
         permissions.require("knowledge.view");
         var row = draft(tasks.get(id), source, planId);
+        return read(row);
+    }
+
+    /**
+     * 为反馈办理人明确选定的章节受理建议，同一冻结输入沿用任务。
+     */
+    public MutationVO createFeedback(long sourceId, Scope flow, String command) {
+        return commands.execute(
+                GENERATE, command, "feedback-chapter:" + flow.issueId(), flow, null, false, false, () -> {
+                    permissions.require("knowledge.view");
+                    permissions.require("knowledge.edit");
+                    var actor = UserContext.current();
+                    var source = eligibleSource(sourceId);
+                    var snapshot = captureFeedback(source, flow, null);
+                    var last = tasks.latestFeedbackDraft(
+                            flow.issueId(), flow.documentId(), flow.chapterIndex(), actor.userId());
+                    if (last != null && !"FAILED".equals(last.state()) && Objects.equals(snapshot, snapshot(last))) {
+                        // 同一冻结输入的任务仍可回读，无需再次外发。
+                        return accepted(command, last.id(), source.name());
+                    }
+                    long revision = models.requireBinding(ModelRegistry.FEEDBACK_CHAPTER_REVISION);
+                    models.verifyActive(revision);
+                    long id = IdWorker.getId();
+                    tasks.insertFeedbackDraft(
+                            id,
+                            sourceId,
+                            actor.userId(),
+                            actor.authenticationVersion(),
+                            revision,
+                            json.write(snapshot),
+                            flow.issueId(),
+                            flow.documentId(),
+                            flow.chapterIndex());
+                    return accepted(command, id, source.name());
+                });
+    }
+
+    /**
+     * 只向当前有权办理的任务发起者回读反馈章节建议。
+     */
+    public KnowledgeDraftGenerationVO feedbackDetail(long source, long issue, long id) {
+        permissions.require("knowledge.view");
+        var row = feedbackDraft(tasks.get(id), source, issue);
+        verifyFeedback(source, snapshot(row));
+        return read(row);
+    }
+
+    /**
+     * 回读同一队列保存的旧文与候选差异。
+     */
+    private KnowledgeDraftGenerationVO read(Row row) {
         var snapshot = snapshot(row);
         if (snapshot.original() != null) {
             // 更新差异包含原人工正文，回看时继续核对编辑资格。
@@ -225,7 +287,7 @@ public class KnowledgeDraftGenerations {
                         .map(change -> view(snapshot, change))
                         .toList();
         return new KnowledgeDraftGenerationVO(
-                Ids.text(id),
+                Ids.text(row.id()),
                 row.suggestionIndex(),
                 row.state(),
                 row.failureCode(),
@@ -265,6 +327,74 @@ public class KnowledgeDraftGenerations {
     }
 
     /**
+     * 人工编辑后采纳一条反馈建议，确认对象版本及当次治理依据。
+     */
+    public MutationVO adoptFeedback(long sourceId, long issue, long id, String command, FeedbackChapterDraftDTO input) {
+        return commands.execute(
+                "knowledge.edit", command, "feedback-chapter-adoption:" + id, input, null, false, false, () -> {
+                    if (input.basisFingerprint() != null) {
+                        throw BizIllegalException.invalid("仅更新依据请使用手工修订入口");
+                    }
+                    permissions.require(GENERATE);
+                    permissions.require("knowledge.view");
+                    var row = feedbackDraft(tasks.lock(id), sourceId, issue);
+                    var snapshot = snapshot(row);
+                    requireDraftBaseline(snapshot, input);
+                    var latest = tasks.latestFeedbackDraft(
+                            issue,
+                            Ids.parse(snapshot.original().id()),
+                            snapshot.feedback().chapterIndex(),
+                            UserContext.getUser());
+                    if (!"SUCCEEDED".equals(row.state())
+                            || row.appliedDocumentId() != null
+                            || latest == null
+                            || latest.id() != id) {
+                        // 旧建议或已办理的建议只能回看。
+                        throw BizIllegalException.state("本次正文建议已变更，请刷新后核对");
+                    }
+                    var origin = catalog.source(sourceId, true);
+                    verify(origin, snapshot);
+                    var changes = json.read(row.result(), Response.class).changes();
+                    if (changes.isEmpty()) {
+                        // 模型返回无需变更时仍可走独立手工修订。
+                        throw BizIllegalException.state("本次未生成可采纳的章节建议");
+                    }
+                    var change = changes.get(0);
+                    var saved = saveFeedbackChapter(origin, command, snapshot, input, change.basis());
+                    if (tasks.applied(id, Ids.parse(saved.getTargetId())) != 1) {
+                        // 正文写入和采纳标记在同一事务中推进。
+                        throw BizIllegalException.conflict();
+                    }
+                    return saved;
+                });
+    }
+
+    /**
+     * 未配置模型或建议不适用时，仍可对同一确认章节手工保存草稿。
+     */
+    public MutationVO manualFeedback(long sourceId, Scope flow, String command, FeedbackChapterDraftDTO input) {
+        return commands.execute(
+                "knowledge.edit",
+                command,
+                "feedback-chapter-manual:" + flow.issueId(),
+                input,
+                null,
+                false,
+                false,
+                () -> {
+                    permissions.require("knowledge.view");
+                    var origin = catalog.source(sourceId, true);
+                    var snapshot = captureFeedback(origin, flow, input.basisFingerprint());
+                    requireDraftBaseline(snapshot, input);
+                    var basis = snapshot.brief().facts().stream()
+                            .filter(Basis::selected)
+                            .map(Basis::number)
+                            .toList();
+                    return saveFeedbackChapter(origin, command, snapshot, input, basis);
+                });
+    }
+
+    /**
      * 共用队列领取后独立调用正文模型，续查失败时记录外发未知且不重放。
      */
     void dispatch(Row row, RestClient client) {
@@ -286,11 +416,20 @@ public class KnowledgeDraftGenerations {
             var original = snapshot.original() == null
                     ? List.<KnowledgeDocumentVO.Section>of()
                     : snapshot.original().sections();
+            boolean chapter = snapshot.feedback() != null;
+            if (chapter) {
+                // 反馈只外发正在修订的一节，不发送无关章节。
+                original = List.of(original.get(snapshot.feedback().chapterIndex()));
+            }
             var result = client.post()
                     .uri("/internal/v1/knowledge/document-drafts")
-                    .body(new Request(Ids.text(id), model, snapshot.brief(), original))
+                    .body(new Request(Ids.text(id), model, snapshot.brief(), original, chapter))
                     .retrieve()
                     .body(Response.class);
+            if (chapter) {
+                // 模型只知道局部序号，服务端映射回冻结的实际章节编号。
+                result = feedbackResponse(result, snapshot.feedback().chapterIndex());
+            }
             if (!valid(result, snapshot)) {
                 // 模型结果只引用核对过的章节和主动治理依据。
                 tasks.fail(id, "INVALID_DRAFT");
@@ -324,6 +463,23 @@ public class KnowledgeDraftGenerations {
     }
 
     /**
+     * 对单章节工作拒绝跨节返回和模型自行新增章节。
+     */
+    private Response feedbackResponse(Response response, int index) {
+        if (response == null || response.changes() == null || response.changes().size() > 1) {
+            return null;
+        }
+        if (response.changes().isEmpty()) {
+            return response;
+        }
+        var change = response.changes().get(0);
+        if (change == null || !Objects.equals(change.sectionIndex(), 0)) {
+            return null;
+        }
+        return new Response(List.of(new Change(index, change.title(), change.body(), change.basis())));
+    }
+
+    /**
      * 固定主动事实、必要依赖、核对后的文档职责及旧正文版本。
      */
     private Snapshot capture(
@@ -343,6 +499,34 @@ public class KnowledgeDraftGenerations {
             verifyFact(source, fact);
             chosen.add(factInput(fact));
         }
+        var basis = bindBasis(source, chosen);
+        Original original = null;
+        if (suggestion.existingDocumentId() != null) {
+            // 已有文档的更新以当前正文为对照，只有编辑者可同意外发。
+            permissions.require("knowledge.edit");
+            var current = documents.detail(source.id(), Ids.parse(suggestion.existingDocumentId()), null);
+            original = new Original(
+                    current.getDocument().getId(),
+                    current.getRevisionId(),
+                    current.getDocument().getVersion(),
+                    current.getContent().getSections());
+        }
+        return bounded(new Snapshot(
+                source.configurationId(),
+                new Brief(
+                        input.title().strip(),
+                        input.purpose().strip(),
+                        suggestion.questions(),
+                        suggestion.exclusions(),
+                        suggestion.gaps(),
+                        basis),
+                original));
+    }
+
+    /**
+     * 确认章节的主动依据并展开必要依赖，复用文档草稿的证据规则。
+     */
+    private List<Basis> bindBasis(Source source, List<Fact> chosen) {
         var section = new Section();
         section.setFacts(chosen);
         var scope = new KnowledgeDocumentDraftDTO();
@@ -359,27 +543,59 @@ public class KnowledgeDraftGenerations {
             }
             basis.add(new Basis(basis.size() + 1, ref.selected(), fact));
         }
-        Original original = null;
-        if (suggestion.existingDocumentId() != null) {
-            // 已有文档的更新以当前正文为对照，只有编辑者可同意外发。
-            permissions.require("knowledge.edit");
-            var current = documents.detail(source.id(), Ids.parse(suggestion.existingDocumentId()), null);
-            original = new Original(
-                    current.getDocument().getId(),
-                    current.getRevisionId(),
-                    current.getDocument().getVersion(),
-                    current.getContent().getSections());
+        return basis;
+    }
+
+    /**
+     * 从当前文档和已确认的反馈范围冻结单一章节，治理依据以有效确认读取。
+     */
+    private Snapshot captureFeedback(Source source, Scope flow, String reviewedFingerprint) {
+        feedbackAccess.require(
+                source.id(),
+                flow.issueId(),
+                flow.scopeVersion(),
+                flow.documentId(),
+                flow.chapterIndex(),
+                UserContext.getUser());
+        var current = documents.detail(source.id(), flow.documentId(), null);
+        var content = current.getContent();
+        if (flow.chapterIndex() >= content.getSections().size()) {
+            throw BizIllegalException.state("所选章节已变化，请重新核对");
         }
-        var snapshot = new Snapshot(
+        var refreshed = references.refreshChapter(source, current, flow.chapterIndex());
+        // 确认对象也可能是指标的间接依据，仍需核对其实际冻结版本。
+        if (flow.factRevisionId() != null
+                && refreshed.stream()
+                        .noneMatch(ref -> Objects.equals(flow.objectId(), ref.objectId())
+                                && Objects.equals(flow.factKind(), ref.kind())
+                                && Objects.equals(flow.factTargetId(), ref.targetId())
+                                && Objects.equals(flow.factRevisionId(), ref.factRevisionId()))) {
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "反馈已确认的治理修订发生变化");
+        }
+        if (reviewedFingerprint != null && !reviewedFingerprint.equals(references.chapterFingerprint(refreshed))) {
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "章节治理依据已变化，请重新核对");
+        }
+        var basis = new ArrayList<Basis>();
+        for (var entry : references.readVerified(source, refreshed).entrySet()) {
+            // 模型与手工保存沿用同一组主动依据和必要依赖。
+            basis.add(new Basis(basis.size() + 1, entry.getKey().selected(), entry.getValue()));
+        }
+        return bounded(new Snapshot(
                 source.configurationId(),
                 new Brief(
-                        input.title().strip(),
-                        input.purpose().strip(),
-                        suggestion.questions(),
-                        suggestion.exclusions(),
-                        suggestion.gaps(),
-                        basis),
-                original);
+                        content.getTitle(), content.getPurpose(), content.getQuestions(), List.of(), List.of(), basis),
+                new Original(
+                        current.getDocument().getId(),
+                        current.getRevisionId(),
+                        current.getDocument().getVersion(),
+                        content.getSections()),
+                new FeedbackChapter(flow.issueId(), flow.scopeVersion(), flow.chapterIndex())));
+    }
+
+    /**
+     * 完整快照控制在现有正文任务容量内。
+     */
+    private Snapshot bounded(Snapshot snapshot) {
         if (json.write(snapshot).length() > MAX_INPUT_LENGTH) {
             // 拒绝不完整外发，用户可收窄本次主动治理范围。
             throw new BizIllegalException(ErrorCode.CAPACITY_EXCEEDED, "资料超过单次正文生成容量，请收窄所选依据");
@@ -391,6 +607,7 @@ public class KnowledgeDraftGenerations {
      * 重新核对本次实际输入，并拒绝对其他正文版本采纳更新。
      */
     private void verify(Source source, Snapshot snapshot) {
+        verifyFeedback(source.id(), snapshot);
         if (!Objects.equals(source.configurationId(), snapshot.configuration())) {
             // 底层连接变更后原输入不再代表当前来源。
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "来源配置已变化");
@@ -402,6 +619,58 @@ public class KnowledgeDraftGenerations {
         if (snapshot.original() != null) {
             // 就算正文内容一样，原文档的聚合并发版本依然必须相同。
             current(source.id(), snapshot.original());
+        }
+    }
+
+    /**
+     * 始终在发起者上下文复验反馈范围及办理归属。
+     */
+    private void verifyFeedback(long source, Snapshot snapshot) {
+        if (snapshot.feedback() != null) {
+            var chapter = snapshot.feedback();
+            feedbackAccess.require(
+                    source,
+                    chapter.issueId(),
+                    chapter.scopeVersion(),
+                    Ids.parse(snapshot.original().id()),
+                    chapter.chapterIndex(),
+                    UserContext.getUser());
+        }
+    }
+
+    /**
+     * 只保存选定章节的人工正文，其他章节仍沿用正式文档写入时的治理校验。
+     */
+    private MutationVO saveFeedbackChapter(
+            Source source, String command, Snapshot snapshot, FeedbackChapterDraftDTO input, List<Integer> basis) {
+        int index = snapshot.feedback().chapterIndex();
+        var old = snapshot.original().sections().get(index);
+        if (input.basisFingerprint() != null) {
+            if (input.body() != null) {
+                throw BizIllegalException.invalid("仅更新依据时请保留原正文");
+            }
+            // 依据更新沿用冻结原文，同文同据由文档写入拒绝产生新版本。
+            return save(source, command, snapshot, List.of(new Change(index, old.getTitle(), old.getBody(), basis)));
+        }
+        if (input.body() == null
+                || input.body().isBlank()
+                || old.getBody().strip().equals(input.body().strip())) {
+            throw BizIllegalException.invalid("请修改正文后再确认章节修订");
+        }
+        return save(
+                source,
+                command,
+                snapshot,
+                List.of(new Change(index, old.getTitle(), input.body().strip(), basis)));
+    }
+
+    /**
+     * 浏览器提交的正文来自其确实看到的范围和原文，不能覆盖后来产生的修改。
+     */
+    private void requireDraftBaseline(Snapshot snapshot, FeedbackChapterDraftDTO input) {
+        if (snapshot.feedback().scopeVersion() != input.scopeVersion()
+                || !snapshot.original().revisionId().equals(input.documentRevisionId())) {
+            throw BizIllegalException.conflict();
         }
     }
 
@@ -680,6 +949,18 @@ public class KnowledgeDraftGenerations {
         var result = owned(row, source, "WRITE");
         if (result.parentPlanId() != plan) {
             // 不能从无关规划地址读取或采纳结果。
+            throw BizIllegalException.missing();
+        }
+        return result;
+    }
+
+    /**
+     * 独立反馈正文任务不可从其他反馈或规划入口获取。
+     */
+    private Row feedbackDraft(Row row, long source, long issue) {
+        var result = owned(row, source, "FEEDBACK_WRITE");
+        var chapter = snapshot(result).feedback();
+        if (chapter == null || chapter.issueId() != issue) {
             throw BizIllegalException.missing();
         }
         return result;

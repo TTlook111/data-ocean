@@ -32,7 +32,7 @@ function statusInScope(scope: string, status: string) {
 function detailActionLabel(status: Issue['status']) {
   if (status === 'MERGED') return '查看合并';
   if (closedStatuses.has(status)) return '查看结果';
-  return status === 'PENDING_SUPPLEMENT' ? '查看进度' : '查看详情';
+  return status === 'PENDING_SUPPLEMENT' ? '查看进度' : '办理';
 }
 
 /** 常用条件与收起的条件统一保存在队列地址中。 */
@@ -83,7 +83,7 @@ export function FeedbackQueue() {
   };
   const pageNum = params.get('pageNum');
   const pageSize = params.get('pageSize');
-  const scope = params.get('scope') ?? 'ALL';
+  const scope = params.get('scope') ?? 'MINE';
   const query = queryString({ issueId, ...filters, scope, pageNum, pageSize });
   const sources = useQuery({
     queryKey: ['feedback-sources'],
@@ -148,7 +148,12 @@ export function FeedbackQueue() {
 
   /** 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。 */
   function openIssue(row: Issue) {
-    navigate('/feedback/' + row.id + location.search);
+    navigate('/feedback/' + row.id + location.search, {
+      state: {
+        feedbackFromTodo: scope === 'MINE',
+        feedbackTodoTask: scope === 'MINE' ? row.todoTask : undefined,
+      },
+    });
   }
 
   /** 重置实际筛选条件，保留当前分组和分页大小。 */
@@ -296,7 +301,7 @@ export function FeedbackQueue() {
           {
             title: '问题 / 编号',
             key: 'issue',
-            width: 204,
+            width: 224,
             render: (_, row) => (
               <div className="feedback-table-value">
                 <span className="feedback-table-primary" title={row.summary}>
@@ -320,14 +325,14 @@ export function FeedbackQueue() {
           {
             title: '来源',
             dataIndex: 'origin',
-            width: 120,
+            width: 134,
             render: (value: string) => originLabels[value] ?? value,
           },
-          { title: '数据源', dataIndex: 'sourceName', width: 176, ellipsis: true },
+          { title: '数据源', dataIndex: 'sourceName', width: 195, ellipsis: true },
           {
             title: '状态',
             dataIndex: 'status',
-            width: 88,
+            width: 98,
             render: (state: string, row) => (
               <span
                 className={
@@ -343,14 +348,14 @@ export function FeedbackQueue() {
           {
             title: '负责人',
             dataIndex: 'assigneeName',
-            width: 116,
+            width: 130,
             ellipsis: true,
             render: (value: string | null) => value ?? '待分派',
           },
           {
             title: '时间',
             key: 'time',
-            width: 192,
+            width: 214,
             render: (_, row) => (
               <div className="feedback-table-value feedback-date-cell">
                 {/* 最近更新用于快速定位近期事项，提出时间仍按上海业务时区展示。 */}
@@ -362,7 +367,7 @@ export function FeedbackQueue() {
           {
             title: '下一步',
             key: 'next',
-            width: 160,
+            width: 154,
             ellipsis: true,
             render: (_, row) => {
               // 无下一步或下一步已由入口表达时用空值占位。
@@ -374,7 +379,7 @@ export function FeedbackQueue() {
           {
             title: '操作',
             key: 'action',
-            width: 104,
+            width: 111,
             fixed: 'right',
             className: 'record-actions-cell',
             render: (_, row) => {
