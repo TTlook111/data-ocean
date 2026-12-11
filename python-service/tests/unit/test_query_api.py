@@ -212,6 +212,151 @@ def test_intent_preserves_scope_in_different_domains(value):
         ]
 
 
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize(
+    ("field", "ending"),
+    [(None, ""), ("channel_code", ""), ("channel_code", "？"), ("channel_code", "？用图展示。")],
+)
+def test_intent_ignores_old_parameter_echo_without_clearing_other_ambiguity(
+    ambiguous, field, ending
+):
+    """
+    历史参数复述不参与新原话校验，独立歧义和明确的新筛选仍保留。
+    """
+    clause = "同一个渠道，查逐日总量，排除退款"
+    echo = contracts.RequestedTerm(phrase=clause + ending, value="WEB", mode="INCLUDE", field=field)
+    requested = contracts.RequestedTerm(phrase=clause, value="退款", mode="EXCLUDE")
+    memory = {
+        "recent": [{"plan": {"filters": [{"value": "WEB", "field": {"column": "channel_code"}}]}}]
+    }
+    intent = contracts.Intent(
+        retrievalQuery=clause,
+        conditions=[echo, requested],
+        scopeReference="渠道",
+        ambiguous=ambiguous,
+        ambiguity="SCOPE" if ambiguous else None,
+    )
+    clauses = [clause, "用图展示"] if "用图展示" in ending else [clause]
+    restored = understanding.restore_question_clauses(intent, clauses, memory)
+    assert restored.conditions == [requested]
+    assert restored.ambiguous is ambiguous
+    assert restored.ambiguity == intent.ambiguity
+    assert understanding.restore_question_clauses(intent, [clause]).ambiguous is True
+
+
+@pytest.mark.parametrize("other_ambiguity", [False, True])
+@pytest.mark.parametrize("field", [None, "渠道"])
+def test_reference_placeholder_is_reviewed_separately_from_other_scope(
+    monkeypatch, http, other_ambiguity, field
+):
+    """
+    模型误把维度名填成值时，复核仍区分回指缺值和原问的其他歧义。
+    """
+    question = "同一个渠道，查这几天总量"
+    if other_ambiguity:
+        question += "，只看白班或夜班"
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[
+            contracts.RequestedTerm(phrase=question, value="渠道", mode="INCLUDE", field=field)
+        ],
+        scopeReference="渠道",
+        ambiguous=True,
+        ambiguity="SCOPE",
+    )
+    review = contracts.ReferenceScopeReview(ambiguous=other_ambiguity)
+    generate = AsyncMock(side_effect=[(first, None), (review, None)])
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    assert response.json()["scopeReference"] == "渠道"
+    assert response.json()["conditions"] == []
+    assert response.json()["ambiguous"] is other_ambiguity
+    assert generate.await_count == 2
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["question"] == question.split("，", 1)[1]
+
+
+def test_reference_name_as_explicit_value_in_another_clause_is_preserved():
+    """
+    回指维度与另一句的字面取值同名时，仍保留用户明确提出的筛选。
+    """
+    clause = "只查名为“渠道”的活动"
+    term = contracts.RequestedTerm(phrase=clause, value="渠道", mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery="沿用同一个渠道。" + clause,
+        conditions=[term],
+        scopeReference="渠道",
+        ambiguous=False,
+    )
+    assert understanding.restore_question_clauses(
+        intent, ["沿用同一个渠道", clause]
+    ).conditions == [term]
+
+
+@pytest.mark.parametrize("ambiguity", [None, "METRIC"])
+def test_ungrounded_condition_blocks_reference_review(monkeypatch, http, ambiguity):
+    """
+    新筛选无法唯一定位时暂停，并保留本来就存在的指标缺失原因。
+    """
+    question = "同一个渠道，总量呢？排除退款。排除退款。"
+    term = contracts.RequestedTerm(phrase="排除退款", value="退款", mode="EXCLUDE")
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[term],
+        scopeReference="渠道",
+        ambiguous=ambiguity is not None,
+        ambiguity=ambiguity,
+    )
+    generate = AsyncMock(
+        side_effect=[(first, None), (contracts.ReferenceScopeReview(ambiguous=False), None)]
+    )
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    assert response.json()["ambiguous"] is True
+    assert response.json()["ambiguity"] == (ambiguity or "SCOPE")
+    assert generate.await_count == 1
+
+
+def test_reference_review_checks_new_conditions_after_an_old_echo_is_removed(monkeypatch, http):
+    """
+    历史编码复述被移除后，额外筛选仍须覆盖原问，不能仅靠回指证据继续。
+    """
+    question = "同一个渠道，查总量，只统计白班"
+    memory = {"recent": [{"plan": {"filters": [{"value": "WEB"}]}}]}
+    echo = contracts.RequestedTerm(phrase=question, value="WEB", mode="INCLUDE")
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[echo],
+        scopeReference="渠道",
+        ambiguous=False,
+    )
+    generate = AsyncMock(
+        side_effect=[(first, None), (contracts.ReferenceScopeReview(ambiguous=True), None)]
+    )
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={
+            "model": model_config("OPENAI_CHAT_COMPLETIONS"),
+            "question": question,
+            "memory": memory,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["conditions"] == []
+    assert response.json()["ambiguous"] is True
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["conditions"] == []
+
+
 @pytest.mark.parametrize("metric", ["净销量", "设备利用率"])
 def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
     """恢复原话后，预计算档位是否存在交给当前发布依据验证。"""
@@ -276,6 +421,46 @@ def test_supplement_preserves_edit_and_full_list_context(monkeypatch, http):
     _, prompt, data, _ = generate.await_args.args
     assert [item["segment"] for item in json.loads(data)["segments"]] == [1, 2]
     assert all(action in prompt for action in ("APPEND", "REPLACE", "REMOVE"))
+
+
+@pytest.mark.parametrize(("dimension", "value"), [("产品", "原味燕麦奶"), ("班次", "夜班")])
+def test_clarification_is_context_for_a_value_without_a_field(monkeypatch, http, dimension, value):
+    """
+    不同业务维度的短答共用澄清协议，实际条件仍来自答复原文。
+    """
+    clarification = f"请补充要查询的{dimension}。"
+    model = model_config("OPENAI_CHAT_COMPLETIONS")
+    result = contracts.SupplementIntent.model_validate(
+        {
+            "retrievalQuery": value,
+            "edits": [{"segment": 1, "value": value, "mode": "INCLUDE", "action": "APPEND"}],
+            "ambiguous": False,
+            "resolvesClarification": True,
+        }
+    )
+    generate = AsyncMock(return_value=(result, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={
+            "model": model,
+            "question": value,
+            "clarification": clarification,
+            "originalQuestion": f"沿用同一个{dimension}，查这周总量。",
+        },
+        headers={"x-query-step": "supplement-scope-clarified"},
+    )
+    assert response.status_code == 200
+    assert response.json()["resolvesClarification"] is True
+    term = response.json()["conditions"][0]
+    assert term["field"] is None and term["value"] == term["through"] == value
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["clarification"] == clarification
+    assert dimension in json.loads(payload)["originalQuestion"]
+    assert (
+        "clarification"
+        not in contracts.ContextJob.model_validate({"model": model, "question": value}).model_dump()
+    )
 
 
 def test_supplement_retries_bad_format_and_binds_repeated_edits(monkeypatch, http):

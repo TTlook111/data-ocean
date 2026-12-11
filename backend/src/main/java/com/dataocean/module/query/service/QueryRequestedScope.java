@@ -50,6 +50,110 @@ record QueryRequestedScope(
             Pattern.compile("^\\s*(?:那(?:么)?|换成)\\s*([\\p{L}\\p{N}_ -]{1,40}?)\\s*呢[？?。\\s]*$");
 
     /**
+     * 上一轮已核验的筛选及其原始请求，用于编译和派发前核对。
+     *
+     * @param verified 当前候选确认的物理列和值
+     * @param previous 提供实际筛选的历史轮次
+     */
+    record ReferencedFilter(VerifiedCondition verified, QueryProtocol.MemoryTurn previous) {
+        /**
+         * 只向模型说明由当前证据确认的参数。
+         */
+        String value() {
+            return verified.condition().value();
+        }
+
+        /**
+         * 沿用实际筛选时仍复用普通条件的物理列和发布冲突核对。
+         */
+        QueryRequestedScope merge(QueryRequestedScope scope) {
+            var field = verified.condition().field();
+            if (scope == null) {
+                // 旧模型回执允许省略条件清单。
+                return new QueryRequestedScope(List.of(), List.of(verified), Set.of(field), Set.of(field));
+            }
+            if (scope.edited().contains(field)) {
+                // 当前明确编辑与回指冲突时暂停，避免按错误的范围执行。
+                return scope.verified().stream()
+                                .filter(item -> field.equals(item.condition().field()))
+                                .toList()
+                                .equals(List.of(verified))
+                        ? scope
+                        : null;
+            }
+            var conditions = new ArrayList<>(scope.verified());
+            conditions.add(verified);
+            var governed = new LinkedHashSet<>(scope.governed());
+            governed.add(field);
+            var edited = new LinkedHashSet<>(scope.edited());
+            edited.add(field);
+            return new QueryRequestedScope(
+                    scope.terms(), List.copyOf(conditions), Set.copyOf(governed), Set.copyOf(edited));
+        }
+    }
+
+    /**
+     * 从本轮可用发布中定位上一轮实际执行且用户明确回指的等值筛选。
+     */
+    static ReferencedFilter resolveReference(
+            List<Basis> bases, QueryProtocol.MemoryTurn previous, QueryUsage usage, String dimension) {
+        if (previous == null || usage == null || previous.plan().filters() == null) {
+            // 历史缺失时不得从模型草案反推原筛选。
+            return null;
+        }
+        var matches = new LinkedHashSet<VerifiedCondition>();
+        for (var basis : bases) {
+            if (!Ids.text(basis.binding().id()).equals(previous.plan().binding())) {
+                // 名称相同的其他发布不能代替原执行依据。
+                continue;
+            }
+            previous.plan().filters().stream()
+                    .filter(filter -> identifiesDimension(basis, filter.field(), dimension)
+                            && usage.usedFilter(basis, filter.field()))
+                    .forEach(filter -> matches.add(new VerifiedCondition(physical(basis, filter.field()), filter)));
+        }
+        if (matches.size() != 1) {
+            // 没有唯一实际值时由用户确认。
+            return null;
+        }
+        var verified = matches.iterator().next();
+        return verified.condition().excluded() ? null : new ReferencedFilter(verified, previous);
+    }
+
+    /**
+     * 用正式字段、列说明和已发布别名识别维度，适用于不同来源的业务字段。
+     */
+    private static boolean identifiesDimension(Basis basis, Field field, String dimension) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        if (column == null || QueryCorpus.isDateField(basis, field)) {
+            // 日期仍使用独立时间解析和绑定。
+            return false;
+        }
+        var fact = basis.fact("COLUMN", column.columnId());
+        return dimension.equalsIgnoreCase(field.column())
+                || dimension.equalsIgnoreCase(basis.labels().get(field))
+                || fact != null
+                        && (dimension.equalsIgnoreCase(fact.getLabel())
+                                || QueryAliases.names(fact.getContent()).anyMatch(dimension::equalsIgnoreCase));
+    }
+
+    /**
+     * 唯一名称短答可从原问的回指确认维度，带明示维度的补充继续使用原有规则。
+     */
+    static boolean answersReference(RequestedTerm term, String supplement, String dimension, boolean isReferenceReply) {
+        return term != null
+                && "SUPPLEMENT".equals(term.source())
+                && "INCLUDE".equals(term.mode())
+                && ("APPEND".equals(term.action()) || "REPLACE".equals(term.action()))
+                && (dimension.equalsIgnoreCase(term.field())
+                        || isReferenceReply
+                                && term.field() == null
+                                && term.value() != null
+                                && term.value().equals(term.phrase())
+                                && clauses(supplement).equals(List.of(term.value())));
+    }
+
+    /**
      * 一个肯定的查找动作可为同句中的完整业务状态提供方向依据。
      */
     private static final Pattern POSITIVE_SELECTION = Pattern.compile("哪些|哪几个|哪几项|列出|找出|选出|(?i:\\bwhich\\b)");
@@ -188,6 +292,20 @@ record QueryRequestedScope(
             String question,
             String supplement,
             ValueComparison comparison) {
+        return resolve(bases, plan, terms, question, supplement, comparison, null);
+    }
+
+    /**
+     * 原话确认后，允许单值澄清沿用原问已明确的维度。
+     */
+    static QueryRequestedScope resolve(
+            List<Basis> bases,
+            Plan plan,
+            List<RequestedTerm> terms,
+            String question,
+            String supplement,
+            ValueComparison comparison,
+            String answeredDimension) {
         if (terms.size() > 16 || terms.stream().anyMatch(term -> !grounded(term, question, supplement))) {
             // 没有明确原话的模型草案不能成为用户要求。
             return null;
@@ -212,38 +330,50 @@ record QueryRequestedScope(
         var active = new ArrayList<LocatedEdit>();
         for (var term : ordered) {
             // 优先采用原话和已确认字段，源列等值匹配先于模型的字段建议。
+            var locatedTerm = answeredDimension != null
+                            && term.field() == null
+                            && answersReference(term, supplement, answeredDimension, true)
+                    ? new RequestedTerm(
+                            term.phrase(),
+                            term.value(),
+                            answeredDimension,
+                            term.mode(),
+                            term.source(),
+                            term.action(),
+                            term.through())
+                    : term;
             var matches = new LinkedHashMap<PhysicalField, MatchedField>();
             for (var basis : bases) {
                 // 字面相同的治理值不需要请求源库比较。
-                locate(compiler, basis, plan, term, matches, null, FieldMatch.CONFIRMED);
+                locate(compiler, basis, plan, locatedTerm, matches, null, FieldMatch.CONFIRMED);
             }
             if (matches.isEmpty()) {
                 // 立足相同的 JDBC 类型和源库规则识别已发布编码的字面别名。
                 for (var basis : bases) {
                     // 由源库等值规则确认编码变体。
-                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.CONFIRMED);
+                    locate(compiler, basis, plan, locatedTerm, matches, comparison, FieldMatch.CONFIRMED);
                 }
             }
             if (matches.isEmpty()) {
                 // 字段别名只有在确切字段名找不到时生效，取值也须经当前治理确认。
                 for (var basis : bases) {
-                    locate(compiler, basis, plan, term, matches, comparison, FieldMatch.ALIAS);
+                    locate(compiler, basis, plan, locatedTerm, matches, comparison, FieldMatch.ALIAS);
                 }
             }
-            if (matches.isEmpty()) {
+            if (matches.isEmpty() && locatedTerm == term) {
                 // 无治理值对应时，仍允许规划为原话字面值建议已获准的列。
                 for (var basis : bases) {
                     // 规划仍须遵守原话指定的维度和原值。
                     locate(compiler, basis, plan, term, matches, comparison, FieldMatch.LITERAL_PLAN);
                 }
             }
-            if (matches.isEmpty() && shorthandIdentifier(term)) {
+            if (matches.isEmpty() && locatedTerm == term && shorthandIdentifier(term)) {
                 // 对象简称只用指标已确认的必填编号和原话字面值补足字段身份。
                 for (var basis : bases) {
                     locateShorthandIdentifier(compiler, basis, plan, term, matches);
                 }
             }
-            if (matches.isEmpty() && describesSelectedSource(bases, plan, term)) {
+            if (matches.isEmpty() && locatedTerm == term && describesSelectedSource(bases, plan, term)) {
                 // 真实字段和映射优先。指标前的来源简称不再冒充额外筛选。
                 continue;
             }

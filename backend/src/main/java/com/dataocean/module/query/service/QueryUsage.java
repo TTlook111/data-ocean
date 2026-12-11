@@ -116,9 +116,9 @@ record QueryUsage(
     /**
      * 同时核对候选目录、原物理对象和上轮实际使用的筛选列。
      */
-    private boolean usedFilter(Basis basis, Field field) {
+    boolean usedFilter(Basis basis, Field field) {
         if (field == null || !basis.labels().containsKey(field)) {
-            // 日期判断需要候选确认完整的历史筛选字段。
+            // 候选须确认实际用过的筛选字段。
             return false;
         }
         var table = basis.tables().get(field.table());

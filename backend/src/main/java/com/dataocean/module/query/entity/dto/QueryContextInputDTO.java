@@ -1,6 +1,7 @@
 package com.dataocean.module.query.entity.dto;
 
 import com.dataocean.module.query.service.QueryProtocol.Memory;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -30,4 +31,16 @@ public class QueryContextInputDTO<T> {
      * 已重新核验使用资格的同源对话和查询接受时间。
      */
     private Memory memory;
+
+    /**
+     * 识别澄清短答时提供用户实际看到的问题。历史摘要和既有节点省略此值。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clarification;
+
+    /**
+     * 只有补充理解需要原问，以核对本次答复是否消解其歧义。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String originalQuestion;
 }

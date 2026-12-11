@@ -37,6 +37,12 @@ final class QueryDates {
                     + "(?![A-Za-z0-9_/-]|\\.[0-9])");
 
     /**
+     * 完整起始日期后的同月结束日，例如 11 月 17 日到 20 日。
+     */
+    private static final Pattern ABBREVIATED_RANGE_END =
+            Pattern.compile("\\s*(?:至|到|—|–|~|～)\\s*([0-9]{1,2})\\s*(?:日|号" + DAY_END + ")");
+
+    /**
      * 日号的左侧需要明确的语句边界或时间引导，避免把“对象 12 号”当成日期。
      */
     private static final String DAY_START =
@@ -293,11 +299,18 @@ final class QueryDates {
      * 从请求原话解析能独立确定的单日，补充中的时间选择优先。
      */
     static LocalDate requestedDay(String question, String supplement, LocalDate anchor) {
+        return requestedDay(question, supplement, anchor, true);
+    }
+
+    /**
+     * 恢复旧冻结轮次时保留原单日识别结果和模型输入。
+     */
+    static LocalDate requestedDay(String question, String supplement, LocalDate anchor, boolean recognizeAbbreviated) {
         if (supplement == null) {
             // 首次请求仅使用用户原话。
-            return requestedDay(question, anchor);
+            return requestedDay(question, anchor, recognizeAbbreviated);
         }
-        var supplied = requestedDay(supplement, anchor);
+        var supplied = requestedDay(supplement, anchor, recognizeAbbreviated);
         if (supplied != null
                 || !THIS_MONTH.matcher(supplement).find()
                         && (mentionsSpecificDate(supplement)
@@ -305,13 +318,20 @@ final class QueryDates {
             // 已补充独立的日期表达，不能再回退到原来的日期。
             return supplied;
         }
-        return requestedDay(question + "\n补充：" + supplement, anchor);
+        return requestedDay(question + "\n补充：" + supplement, anchor, recognizeAbbreviated);
     }
 
     /**
      * 只确认完整、唯一的日历日或既有可计算的相对日期。
      */
     static LocalDate requestedDay(String question, LocalDate anchor) {
+        return requestedDay(question, anchor, true);
+    }
+
+    /**
+     * 同一日期解析过程按冻结规则决定是否识别省略结束年月的区间。
+     */
+    private static LocalDate requestedDay(String question, LocalDate anchor, boolean recognizeAbbreviated) {
         var exact = FULL_DATE.matcher(question);
         if (!exact.find()) {
             // 保留相对日及补充月份的既有处理。
@@ -321,7 +341,12 @@ final class QueryDates {
         int year = Integer.parseInt(exact.group(numeric ? 1 : 5));
         int month = Integer.parseInt(exact.group(numeric ? 3 : 6));
         int day = Integer.parseInt(exact.group(numeric ? 4 : 7));
-        if (exact.find()
+        if (recognizeAbbreviated
+                        && ABBREVIATED_RANGE_END
+                                .matcher(question)
+                                .region(exact.end(), question.length())
+                                .lookingAt()
+                || exact.find()
                 || PERIOD.matcher(question).find()
                 || NON_POINT_DATE.matcher(question).find()
                 || RELATIVE_DAY.matcher(question).find()) {
@@ -335,6 +360,65 @@ final class QueryDates {
             throw QueryFailure.knowledge();
         }
     }
+
+    /**
+     * 只在原话给出完整起始日和同月结束日时绑定区间，两端均校验日历有效性。
+     */
+    static DayRange abbreviatedDayRange(String question) {
+        var exact = FULL_DATE.matcher(question);
+        if (!exact.find()
+                || NON_POINT_DATE.matcher(question).find()
+                || RELATIVE_DAY.matcher(question).find()
+                || MONTH_COMPARISON.matcher(question).results().anyMatch(match -> !"分别".equals(match.group()))) {
+            // 比较、示例、排除及相对日期混用仍交给常规语义核对。
+            return null;
+        }
+        var endDay = ABBREVIATED_RANGE_END.matcher(question).region(exact.end(), question.length());
+        if (!endDay.lookingAt()) {
+            // 两侧都有完整日期时沿用常规区间处理。
+            return null;
+        }
+        boolean numeric = exact.group(1) != null;
+        int year = Integer.parseInt(exact.group(numeric ? 1 : 5));
+        int month = Integer.parseInt(exact.group(numeric ? 3 : 6));
+        int day = Integer.parseInt(exact.group(numeric ? 4 : 7));
+        if (DAY_ONLY.matcher(question).region(0, exact.start()).find()
+                || DAY_ONLY.matcher(question)
+                        .region(endDay.end(), question.length())
+                        .find()
+                || exact.find()) {
+            // 比较的其他日期或补充的新日期都不能被截掉。
+            return null;
+        }
+        try {
+            var start = LocalDate.of(year, month, day);
+            var end = start.withDayOfMonth(Integer.parseInt(endDay.group(1)));
+            if (end.isBefore(start)) {
+                // 倒序日期不能自行跨月或调换起止时间。
+                throw QueryFailure.invalidParameter();
+            }
+            return new DayRange(start, end);
+        } catch (DateTimeException invalid) {
+            // 无效的日历日期沿用现有参数错误处理。
+            throw QueryFailure.invalidParameter();
+        }
+    }
+
+    /**
+     * 原话确认的闭区间，起始日和结束日都计入统计。
+     *
+     * @param start 区间起始业务日
+     * @param end 区间结束业务日
+     */
+    record DayRange(LocalDate start, LocalDate end) {}
+
+    /**
+     * 本轮独立核验的日期输入，主候选和其他候选共用同一结果。
+     *
+     * @param day 原话指定的单日
+     * @param range 原话指定且可唯一绑定的区间
+     */
+    record DateSelection(LocalDate day, DayRange range) {}
 
     /**
      * 对同时提及多个时间的比较、范围或混写日期交给完整的意图核对。

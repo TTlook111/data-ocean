@@ -45,6 +45,7 @@ public final class QueryProtocol {
      * @param rerankRevision 候选重排的固定修订，零或空值表示沿用召回顺序
      * @param rerank 首次理解后的候选排序或回退
      * @param clarifiedRerank 同轮补充后生成的独立顺序
+     * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
      */
     public record RunInput(
             String signature,
@@ -59,7 +60,42 @@ public final class QueryProtocol {
             SummaryDecision historySummary,
             Long rerankRevision,
             RerankDecision rerank,
-            RerankDecision clarifiedRerank) {}
+            RerankDecision clarifiedRerank,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups) {
+        /**
+         * 旧版冻结输入缺少流程选择，恢复时沿用原规则和回执。
+         */
+        RunInput(
+                String signature,
+                Memory memory,
+                List<Long> bindings,
+                long generationRevision,
+                long semanticRevision,
+                Long outputRevision,
+                Long repairRevision,
+                Long intentRevision,
+                Long historySummaryRevision,
+                SummaryDecision historySummary,
+                Long rerankRevision,
+                RerankDecision rerank,
+                RerankDecision clarifiedRerank) {
+            this(
+                    signature,
+                    memory,
+                    bindings,
+                    generationRevision,
+                    semanticRevision,
+                    outputRevision,
+                    repairRevision,
+                    intentRevision,
+                    historySummaryRevision,
+                    historySummary,
+                    rerankRevision,
+                    rerank,
+                    clarifiedRerank,
+                    null);
+        }
+    }
 
     /**
      * 摘要模型只引用 Java 提供的已核验轮次，内容由源计划组装。
@@ -83,12 +119,33 @@ public final class QueryProtocol {
      * @param conditions 原话中的明确业务条件，旧回执可能缺失
      * @param ambiguous 本轮业务条件不能确定时由调用方澄清
      * @param ambiguity 区分指标缺失和业务范围歧义，允许旧回执省略
+     * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
+     * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
      */
     public record Intent(
             String retrievalQuery,
             List<RequestedTerm> conditions,
             Boolean ambiguous,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification) {
+        /**
+         * 原问的回执没有澄清答复。
+         */
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, null);
+        }
+        /**
+         * 已冻结的回执可能已经区分歧义原因，但没有单维度回指。
+         */
+        public Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous, String ambiguity) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, null);
+        }
         /**
          * 已冻结但未区分指标和范围的回执继续可读。
          */

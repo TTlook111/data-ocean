@@ -81,7 +81,13 @@ class QueryEvidenceRetrieval {
             verifyHistory(row, signature, memory);
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
-                intent = readIntent(row, frozen.intentRevision(), run, memory, signature);
+                intent = readIntent(
+                        row,
+                        frozen.intentRevision(),
+                        run,
+                        memory,
+                        signature,
+                        Boolean.TRUE.equals(frozen.scopedFollowups()));
                 var understood = intent.retrievalQuery();
                 if (!question.equals(understood)) {
                     // 原样返回时已有本轮原话，避免重复加入同一句。
@@ -123,15 +129,21 @@ class QueryEvidenceRetrieval {
      * 原问复用自己的回执，补充单独识别并按真实来源标记。
      */
     private QueryProtocol.Intent readIntent(
-            Request row, long revision, QueryModels.Run run, QueryProtocol.Memory memory, String signature) {
+            Request row,
+            long revision,
+            QueryModels.Run run,
+            QueryProtocol.Memory memory,
+            String signature,
+            boolean scopedFollowups) {
         var original = models.understand(
                 new QueryModels.Run(run.id(), run.version(), false),
                 revision,
                 QueryModels.MODEL_TIMEOUT_SECONDS,
                 row.question(),
                 memory);
+        var scopeReference = scopedFollowups ? original.scopeReference() : null;
         if (row.supplement() == null) {
-            // 单轮问题继续使用原始回执。
+            // 原问的条件和回指都保留原始来源。
             return original.conditions() == null
                     ? original
                     : new QueryProtocol.Intent(
@@ -140,12 +152,22 @@ class QueryEvidenceRetrieval {
                                     .map(term -> term.from("QUESTION"))
                                     .toList(),
                             original.ambiguous(),
-                            original.ambiguity());
+                            original.ambiguity(),
+                            scopeReference);
         }
         runAccess.requireRules(row, signature);
-        var amendment =
-                models.understandSupplement(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
-        if (original.conditions() == null && amendment.conditions() == null) {
+        var amendment = scopeReference == null
+                ? models.understandSupplement(
+                        run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory)
+                : models.understandSupplement(
+                        run,
+                        revision,
+                        QueryModels.MODEL_TIMEOUT_SECONDS,
+                        row.supplement(),
+                        memory,
+                        row.clarification(),
+                        row.question());
+        if (original.conditions() == null && amendment.conditions() == null && scopeReference == null) {
             // 同轮次的旧回执可以只有检索表述，保留其原始计划输入形状。
             return amendment;
         }
@@ -158,8 +180,19 @@ class QueryEvidenceRetrieval {
             // 补充的条件仅以用户实际补充为依据。
             amendment.conditions().forEach(term -> terms.add(term.from("SUPPLEMENT")));
         }
+        // 只有当前补充实际消解了原歧义，才用新判断取代原状态。
+        boolean resolved = Boolean.FALSE.equals(amendment.ambiguous())
+                && Boolean.TRUE.equals(amendment.resolvesClarification())
+                && ("METRIC".equals(original.ambiguity())
+                        || amendment.conditions() != null
+                                && !amendment.conditions().isEmpty());
+        boolean originalAmbiguous = scopeReference != null && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
         return new QueryProtocol.Intent(
-                amendment.retrievalQuery(), terms, amendment.ambiguous(), amendment.ambiguity());
+                amendment.retrievalQuery(),
+                terms,
+                originalAmbiguous ? Boolean.TRUE : amendment.ambiguous(),
+                originalAmbiguous ? original.ambiguity() : amendment.ambiguity(),
+                scopeReference);
     }
 
     /**

@@ -277,12 +277,33 @@ final class QuerySql {
      */
     Plan resolveTime(
             Basis basis, Plan plan, LocalDate today, String question, boolean hasHistory, LocalDate requestedDay) {
+        return resolveTimeWithDates(
+                basis,
+                plan,
+                today,
+                question,
+                hasHistory,
+                new QueryDates.DateSelection(
+                        requestedDay, requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null));
+    }
+
+    /**
+     * 使用原轮冻结规则得出的日期输入，恢复不会重解已经派发的日期。
+     */
+    Plan resolveTimeWithDates(
+            Basis basis,
+            Plan plan,
+            LocalDate today,
+            String question,
+            boolean hasHistory,
+            QueryDates.DateSelection dates) {
         if (plan.operation() == null
                 || plan.filters() == null
                 || plan.filters().stream()
                         .anyMatch(filter -> filter == null || filter.field() == null || filter.value() == null)) {
             throw QueryFailure.knowledge();
         }
+        var requestedDay = dates.day();
         var businessDay = businessDate(basis, plan);
         plan = dateInputs(basis, plan, question, hasHistory, requestedDay);
         var comparison = requestedDay == null ? QueryDates.monthComparison(question, today) : null;
@@ -317,6 +338,26 @@ final class QuerySql {
                             false));
         }
         var time = plan.time();
+        var range = ARITY.containsKey(plan.operation()) ? dates.range() : null;
+        if (range != null) {
+            // 保留用户明确指定的日期列，能否用于指标由后续编译核对。
+            var date = time != null && (businessDay == null || mentionsField(basis, question, time.field()))
+                    ? time.field()
+                    : businessDay;
+            if (date == null || !QueryCorpus.isDateField(basis, date)) {
+                throw QueryFailure.knowledge();
+            }
+            var filters = plan.filters().stream()
+                    .filter(filter -> !date.equals(filter.field()))
+                    .toList();
+            var mode = DAILY_BREAKDOWN.matcher(question).find() || time != null && "TREND".equals(time.mode())
+                    ? "TREND"
+                    : "RANGE";
+            var selection = new TimeSelection(
+                    date, mode, range.start().toString(), range.end().toString(), false);
+            var resolved = withTime(plan, filters, selection);
+            return withTime(resolved, filters, resolvePeriod(basis, resolved, selection, today));
+        }
         if (requestedDay != null) {
             // 绑定用户原话中唯一的日历日期，模型只提供候选结构。
             var date = time == null ? businessDay : time.field();

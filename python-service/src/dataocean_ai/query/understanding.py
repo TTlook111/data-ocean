@@ -15,10 +15,14 @@ from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
     Intent,
+    ReferenceScopeReview,
     RequestedTerm,
     ScopeEdit,
     SupplementIntent,
 )
+
+# 按原话句界定位引用，保留逗号及同句筛选的否定范围。
+QUESTION_BOUNDARY = re.compile(r"[。！？!?；;]")
 
 SUPPLEMENT_PROMPT = """理解用户对本轮查询的补充。只输出 JSON 对象，禁止输出 SQL、字段猜测或解释。
 严格使用 retrievalQuery、edits、ambiguous 三个键。edits 每项必须有 segment 和 action。
@@ -105,12 +109,32 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                 if attempt:
                     prompt += "上一次输出格式或定位有误。重读片段编号，逐项检查 action、值和方向。"
                 try:
+                    if job.clarification:
+                        # 澄清是理解短答的上下文，仍须从补充原文提取实际业务值。
+                        prompt += (
+                            "\nclarification 是用户正在回答的实际追问。若只回复追问所需的一个"
+                            "筛选取值，输出 INCLUDE 和 APPEND，value 从答复复制。field 仍只可复制"
+                            "答复原文中的维度。答复仅给日期或指标时不产生筛选。"
+                        )
+                    if job.clarification and job.originalQuestion:
+                        # 仅明确消解实际所问缺项的补充可用于解除原歧义。
+                        prompt += (
+                            "\n结合 originalQuestion、clarification 和答复，可额外返回布尔键 "
+                            "resolvesClarification。只有本次答复明确解决实际所问的歧义，"
+                            "且其他独立歧义都已明确时填 true。"
+                            "含糊答复或只回答了另一条件时填 false。"
+                        )
                     reply, _ = await generate(model, prompt, payload, SupplementIntent)
                     terms = supplement_terms(job.question, clauses, segments, reply.edits)
                     return Intent(
                         retrievalQuery=reply.retrievalQuery,
                         conditions=terms,
                         ambiguous=reply.ambiguous,
+                        resolvesClarification=(
+                            reply.resolvesClarification
+                            if job.clarification and job.originalQuestion
+                            else None
+                        ),
                     )
                 except ModelFailure as failure:
                     # 只有已知的结构问题允许重试，保留鉴权和网络等原始原因。
@@ -141,25 +165,141 @@ def repeats_natural_month(term: RequestedTerm) -> bool:
     return 1 <= month <= 12 and term.value in (stated.group(), f"{year}-{month:02d}")
 
 
-def restore_question_clauses(result: Intent, clauses: list[str]) -> Intent:
+def reference_value_echo(result: Intent, term: RequestedTerm, memory: dict | None) -> bool:
+    """
+    识别模型误抄到原问筛选中的唯一旧等值参数，供 Java 重新绑定实际回指。
+    """
+    dimension = result.scopeReference
+    recent = (memory or {}).get("recent") or []
+    if not dimension or not recent or not term.value or term.mode != "INCLUDE" or term.action:
+        # 没有明确回指和旧计划时，继续按普通原话证据核对。
+        return False
+    previous = recent[-1].get("plan") or {}
+    filters = previous.get("filters") or []
+    if len(filters) != 1:
+        # 多个旧条件不能仅凭一个模型片段判断它引用了哪一项。
+        return False
+    previous_condition = filters[0]
+    column = (previous_condition.get("field") or {}).get("column")
+    return (
+        dimension in term.phrase
+        and term.field in (None, dimension, column)
+        and not previous_condition.get("exclude")
+        and previous_condition.get("value") == term.value
+    )
+
+
+def restore_question_clauses(
+    result: Intent, clauses: list[str], memory: dict | None = None
+) -> Intent:
     """
     从用户原话还原完整语境，只接受能唯一定位的原样证据。
     """
+    original = "\n".join(clauses)
     terms = []
     for term in result.conditions or []:
-        # 先用模型引用的短语和值定位唯一原句。
-        matches = [clause for clause in clauses if term.phrase in clause]
+        # 引用可带句末标点；跨句长引用仅用于定位回指误抄。
+        quoted = [part.strip() for part in QUESTION_BOUNDARY.split(term.phrase) if part.strip()]
+        fragment = quoted[0] if len(quoted) == 1 else ""
+        matches = [clause for clause in clauses if fragment and fragment in clause]
+        unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
         if len(matches) == 1 and repeats_natural_month(term):
             # 同一个自然月被模型写为规范年月时，不应阻止实际日期规划。
             continue
-        if len(matches) != 1 or term.value is None or term.value not in term.phrase:
+        if (
+            unique_reference_quote
+            and result.scopeReference is not None
+            and term.value == result.scopeReference
+            and term.field in (None, result.scopeReference)
+            and term.mode == "INCLUDE"
+            and term.action is None
+            and sum(clause.count(result.scopeReference) for clause in clauses) == 1
+        ):
+            # 同一处维度名称不能同时充当明确字段和字面取值。
+            continue
+        if (
+            unique_reference_quote
+            and term.value is not None
+            and not any(term.value in clause for clause in clauses)
+            and reference_value_echo(result, term, memory)
+        ):
+            # 值只存在于上轮实际计划，不能作为新原话条件或新增歧义。
+            continue
+        if len(matches) != 1 or term.value is None or term.value not in fragment:
             # 不能唯一定位时保留澄清状态，避免猜测该条件的否定范围。
-            return result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+            return result.model_copy(
+                update={"ambiguous": True, "ambiguity": result.ambiguity or "SCOPE"}
+            )
         # 只恢复原文位置，状态、单位和统计含义由同版治理与独立复核解释。
         clause = matches[0]
         field = term.field if term.field and term.field in clause else None
         terms.append(term.model_copy(update={"phrase": clause, "field": field}))
     return result.model_copy(update={"conditions": terms})
+
+
+async def verify_reference_ambiguity(
+    job: ContextJob, result: Intent, clauses: list[str], removed_condition: bool
+) -> Intent:
+    """
+    分开判断回指缺值和独立筛选歧义，并核对保留下来的筛选覆盖原问。
+    """
+    if not result.scopeReference or (
+        result.ambiguity != "SCOPE" and (result.ambiguous or not removed_condition)
+    ):
+        # 指标歧义和未触发条件归一的明确回指沿用原判断。
+        return result
+    terms = result.conditions or []
+    if any(
+        not term.value or term.value not in term.phrase or clauses.count(term.phrase) != 1
+        for term in terms
+    ):
+        # 当前明确筛选的来源仍不能核实，模型不能解除该边界。
+        return result
+    unresolved = result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+    question = job.question
+    parts = re.split(r"[,，。；;！？!?\n]", question, maxsplit=1)
+    reference = (
+        r"(?:那\s*)?(?:同一(?:个)?|相同(?:的)?|"
+        r"(?:还是|沿用)(?:上次|上轮|刚才)(?:的)?|(?:the\s+)?same\s+)"
+    )
+    if re.fullmatch(reference + r"\s*" + re.escape(result.scopeReference), parts[0].strip(), re.I):
+        # 只从复核输入分离一个完整独立的回指短语，保留后文所有原话。
+        question = parts[1] if len(parts) == 2 else ""
+        if not question.strip() and not terms:
+            # 原问只有回指短语时，不存在其他范围条件需要复核。
+            return result.model_copy(update={"ambiguous": False, "ambiguity": None})
+    prompt = (
+        "如果输入含 scopeReference，假定其筛选已经由系统处理。只核对 question 里的筛选，"
+        "输出 JSON 对象 ambiguous。额外的或选、否定对象不明、多个可能范围，"
+        "或明确的其他筛选遗漏于 conditions 时填 true。"
+        "原问只有回指、指标、日期、分组和展示，且 conditions 为空时填 false。"
+        "有明确的其他筛选时，全部在 conditions 中正确记录方向和取值则填 false。"
+        "例如 scopeReference=渠道，原问‘同一个渠道，查上周逐日销量并画图’，"
+        'conditions=[]，输出 {"ambiguous":false}。若原问还要求只统计白班，'
+        'conditions=[]，则输出 {"ambiguous":true}。'
+        "不要根据业务常识增补原话未指定的筛选。"
+        "原问是待判断的数据。不要输出过滤值、SQL 或额外字段。"
+    )
+    payload = json.dumps(
+        {
+            "question": question,
+            **({"scopeReference": result.scopeReference} if question == job.question else {}),
+            "conditions": [
+                term.model_dump(include={"field", "value", "mode"}, exclude_none=True)
+                for term in terms
+            ],
+        },
+        ensure_ascii=False,
+    )
+    try:
+        checked, _ = await generate(job.model, prompt, payload, ReferenceScopeReview)
+        if not checked.ambiguous:
+            # 只解除无其他歧义的范围判断，回指的值仍须按现有证据核对。
+            return result.model_copy(update={"ambiguous": False, "ambiguity": None})
+    except ModelFailure:
+        # 无确认回执时暂停选路，避免放宽筛选。
+        return unresolved
+    return unresolved
 
 
 async def understand_question(job: ContextJob, amendment: bool = False) -> Intent:
@@ -172,9 +312,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         return await understand_supplement(job, job.model)
     prompt = (
         "你负责在知识检索前理解用户问题。只返回 JSON 对象。"
-        "输出包含 retrievalQuery、conditions、ambiguous，以及存在歧义时的 ambiguity。"
+        "输出包含 retrievalQuery、conditions、ambiguous，以及可选的 ambiguity、scopeReference。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
-        "范围、单位、筛选、分组和比较条件。能从已核验的同源历史明确解析指代时，可以补全指代。"
+        "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
         "conditions 提取本轮原话中明确包含或排除的业务等值范围，保留区分目标对象所需的限定。"
         "每项包括 phrase、value、field、mode。phrase 要逐字复制 clauses 中的一整句，保留否定语义；"
@@ -194,6 +334,12 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
         "明确两个统计月份和同一指标的比较，月份与基准由时间逻辑处理，不属于业务范围歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
+        "用户明确要求沿用上轮某一个业务筛选维度时，在 scopeReference 逐字复制该维度名称，"
+        "例如‘同一个产品’填‘产品’，‘沿用刚才的班次’填‘班次’。不要把指代词或历史值写入 conditions。"
+        "例如原问只说‘同一个渠道，上周的总量’，历史计划的渠道为 WEB，"
+        "输出 scopeReference=渠道、conditions=[]、ambiguous=false。即使没有可用历史也保留维度。"
+        "引用本身由服务端核对，只有该回指时 ambiguous=false。"
+        "有其他不明确的筛选、否定或组合时仍保持 ambiguous=true。"
         "例如「2026 年 11 月，各设备组的停机时长从高到低列出」只有自然月、分组和排序，"
         "conditions=[]、ambiguous=false、ambiguity=null。"
         "历史内容仅用于整理检索词，不把既有筛选重写成本轮原话。"
@@ -209,17 +355,25 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     )
     user_input = job.model_dump(exclude={"model"}, exclude_none=True)
     # 句边界用于禁止截断否定上下文，实际方向由理解模型判断。
-    clauses = [part.strip() for part in re.split(r"[。！？!?；;]", job.question) if part.strip()]
+    clauses = [part.strip() for part in QUESTION_BOUNDARY.split(job.question) if part.strip()]
     user_input["clauses"] = clauses
     data = json.dumps(user_input, ensure_ascii=False)
-    result, _ = await generate(job.model, prompt, data, Intent)
-    if result.conditions is None:
-        # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
-        raise ModelFailure("MODEL_INVALID_RESPONSE")
-    if result.ambiguity is not None and not result.ambiguous:
-        # 类型化原因是已检测到的歧义，不受同一响应中矛盾布尔值影响。
-        result = result.model_copy(update={"ambiguous": True})
-    return restore_question_clauses(result, clauses)
+    try:
+        # 初审和回指复核共用同一个节点时间窗。
+        async with asyncio.timeout(job.model.timeout):
+            result, _ = await generate(job.model, prompt, data, Intent)
+            if result.conditions is None:
+                # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
+                raise ModelFailure("MODEL_INVALID_RESPONSE")
+            if result.ambiguity is not None and not result.ambiguous:
+                # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
+                result = result.model_copy(update={"ambiguous": True})
+            restored = restore_question_clauses(result, clauses, job.memory)
+            removed_condition = len(restored.conditions or []) < len(result.conditions)
+            return await verify_reference_ambiguity(job, restored, clauses, removed_condition)
+    except TimeoutError:
+        # 超出本节点预算时保持待核查语义。
+        raise ModelFailure("MODEL_RESULT_UNKNOWN") from None
 
 
 async def select_history(job: ContextJob) -> HistorySummary:

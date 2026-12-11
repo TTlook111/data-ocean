@@ -48,12 +48,12 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
-import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
@@ -2629,6 +2629,226 @@ class QueryServiceTest {
                 new QuerySql().compile(original, previous, false, "logistics").usage();
         when(context.capture(eq(row), anyString())).thenReturn(memory);
         when(context.executionUsage(eq(row), anyString(), eq(turn))).thenReturn(usage);
+    }
+
+    /**
+     * 不同业务维度共用历史继承和原轮澄清，完整重问与追问使用相同逐日口径。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "history",
+                "answer",
+                "product-history",
+                "product-answer",
+                "product-unaliased-answer",
+                "full",
+                "full-iso",
+                "missing",
+                "no-lineage",
+                "expired-before-dispatch",
+                "unknown-answer",
+                "other-ambiguity",
+                "resolved-ambiguity-answer",
+                "unresolved-ambiguity-answer"
+            })
+    void preservesReferencedDimensionAndDayRange(String scenario) throws Exception {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        boolean product = scenario.startsWith("product-");
+        var dimension = product ? "产品" : "区域";
+        var answer = product ? "原味燕麦奶" : "装配区";
+        var alias = "product-unaliased-answer".equals(scenario) ? "" : dimension;
+        var clarification = "请补充要查询的" + dimension + "。";
+        var amount = new Field("deliveries", "amount");
+        var day = new Field("deliveries", "business_date");
+        var region = new Field("deliveries", product ? "product_code" : "region_code");
+        var shift = new Field("deliveries", "shift");
+        var filter = new Condition(region, "ASSEMBLY");
+        var tables = deliveryTable(
+                "biz_a",
+                11,
+                new Column(13, 13, amount.column(), "decimal(12,2)", false, "", 2),
+                new Column(14, 14, day.column(), "date", false, "", 3),
+                new Column(15, 15, region.column(), "varchar(20)", false, "", 4),
+                new Column(16, 16, shift.column(), "varchar(20)", false, "", 5));
+        var mapper = JsonMapper.builder().build();
+        var metric = new GovernanceFactVO(
+                new GovernanceTargetVO("11", "METRIC", "20"),
+                "30",
+                1,
+                "11",
+                "净能耗",
+                mapper.readTree(
+                        """
+                        {"rule":"SUM(deliveries.amount)","metricRules":{"dateMode":"BUSINESS_DAY", "dateFieldId":"14",
+                        "fixedFilters":[],"unitMode":"FIXED","unit":"kWh"}}
+                        """),
+                List.of(new GovernanceTargetVO("11", "COLUMN", "13"), new GovernanceTargetVO("11", "COLUMN", "14")));
+        var regionFact = new GovernanceFactVO(
+                new GovernanceTargetVO("11", "COLUMN", "15"),
+                "40",
+                1,
+                "11",
+                dimension + "编码",
+                mapper.readTree(
+                        """
+                        {"queryAliases":"%s","valueMappings":[{"code":"ASSEMBLY","meaning":"%s"}]}
+                        """
+                                .formatted(alias, answer)),
+                List.of());
+        when(basis.tables()).thenReturn(tables);
+        when(basis.fields()).thenReturn(Map.of("13", amount, "14", day, "15", region, "16", shift));
+        when(basis.labels()).thenReturn(Map.of(amount, "净能耗", day, "业务日期", region, dimension + "编码", shift, "班次"));
+        when(basis.facts()).thenReturn(Map.of("METRIC:20", metric, "COLUMN:15", regionFact));
+        when(basis.fact("COLUMN", 15)).thenReturn(regionFact);
+
+        var start = LocalDate.of(2026, 11, 17);
+        var end = LocalDate.of(2026, 11, 20);
+        var trend = new TimeSelection(day, "TREND", start.toString(), end.toString(), false);
+        boolean resolvedAmbiguity = "resolved-ambiguity-answer".equals(scenario);
+        boolean unresolvedAmbiguity = "unresolved-ambiguity-answer".equals(scenario);
+        var expectedFilters = resolvedAmbiguity ? List.of(new Condition(shift, "白班"), filter) : List.of(filter);
+        var expected = new Plan("READY", null, "6", "SUM", "净能耗", "kWh", List.of(amount), expectedFilters, trend);
+        var compiler = new QuerySql();
+        var expectedSql = compiler.compile(basis, expected, false, "logistics");
+        boolean full = scenario.startsWith("full");
+        var dates = "full-iso".equals(scenario) ? "2026-11-17 至 2026-11-20" : "2026 年 11 月 17 日到 20 日";
+        boolean otherAmbiguity = "other-ambiguity".equals(scenario) || resolvedAmbiguity || unresolvedAmbiguity;
+        boolean expiredBeforeDispatch = "expired-before-dispatch".equals(scenario);
+        var question = (full ? answer : "同一个" + dimension) + "，" + dates + "的逐日净能耗呢？用折线图展示。"
+                + (otherAmbiguity ? "白班或夜班。" : "");
+        when(row.question()).thenReturn(question);
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any()))
+                .thenReturn(
+                        full
+                                ? new Intent(question)
+                                : new Intent(
+                                        question,
+                                        List.of(),
+                                        otherAmbiguity,
+                                        otherAmbiguity ? "SCOPE" : null,
+                                        dimension));
+        if (scenario.endsWith("history") || "no-lineage".equals(scenario) || otherAmbiguity || expiredBeforeDispatch) {
+            // 旧日期和旧班次不属于本轮回指的维度。
+            var previous = compiler.withTime(
+                    expected,
+                    List.of(filter, new Condition(shift, "DAY")),
+                    new TimeSelection(day, "DAY", end.toString(), end.toString(), false));
+            historicalExecution(basis, previous);
+            if ("no-lineage".equals(scenario)) {
+                // 原记录缺少可核验的血缘时，不凭模型回执猜业务维度。
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(null);
+            }
+            if (expiredBeforeDispatch) {
+                // 理解阶段仍可读取，派发时历史已失效。
+                var usage =
+                        compiler.compile(basis, previous, false, "logistics").usage();
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, (QueryUsage) null);
+            }
+        }
+        if (scenario.endsWith("answer")) {
+            // 只给取值的答复由实际澄清问题帮助识别。
+            var supplied = otherAmbiguity ? "班次为白班" : "unknown-answer".equals(scenario) ? "未知值" : answer;
+            var livePrompt = otherAmbiguity ? "你想包含或排除哪些业务范围？" : clarification;
+            var term = otherAmbiguity
+                    ? new RequestedTerm(supplied, "白班", "班次", "INCLUDE", null, "APPEND")
+                    : new RequestedTerm(supplied, supplied, null, "INCLUDE", null, "APPEND");
+            when(row.clarificationCommand()).thenReturn("clarified-command");
+            when(row.clarification()).thenReturn(livePrompt);
+            when(row.supplement()).thenReturn(supplied);
+            when(models.understandSupplement(
+                            any(), eq(31L), anyInt(), eq(supplied), any(), eq(livePrompt), eq(question)))
+                    .thenReturn(new Intent(supplied, List.of(term), false, null, null, resolvedAmbiguity));
+        }
+        boolean mustAsk =
+                "missing".equals(scenario) || "no-lineage".equals(scenario) || otherAmbiguity && !resolvedAmbiguity;
+        var waitingPrompt = otherAmbiguity ? "你想包含或排除哪些业务范围？" : clarification;
+        when(requests.waitForAnswer(id, 2, waitingPrompt)).thenReturn(1);
+        var proposed = compiler.withTime(
+                expected,
+                full ? List.of(filter) : List.of(new Condition(region, "WRONG")),
+                "full-iso".equals(scenario)
+                        ? trend
+                        : new TimeSelection(day, "DAY", start.toString(), start.toString(), false));
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(proposed);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), anyList()))
+                .thenReturn(proposed);
+        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+                .thenReturn("ALLOW");
+        when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
+            // 使用真实编译器核对边界和 SQL，模型给错的区域及单日都不得进入派发。
+            var compiled = compiler.compile(basis, call.getArgument(1), false, "logistics");
+            assertThat(compiled.sql()).isEqualTo(expectedSql.sql()).contains("BETWEEN ? AND ?", "GROUP BY");
+            assertThat(compiled.parameters()).containsExactlyElementsOf(expectedSql.parameters());
+            assertThat(compiled.parameters()).contains(start, end, "ASSEMBLY").doesNotContain("DAY", "WRONG");
+            assertThat(compiled.series().getStart()).isEqualTo(start.toString());
+            assertThat(compiled.series().getEnd()).isEqualTo(end.toString());
+            return compiled;
+        });
+        var captured = record("FINALIZING");
+        delivered(captured);
+        when(captured.state()).thenReturn("FINALIZING");
+        doAnswer(call -> {
+                    // 使用真实派发许可及原轮次的捕获回调，源端返回合成结果。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+        when(requests.permit(any())).thenReturn(1);
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
+            // 捕获和交付继续使用原请求编号。
+            when(requests.get(id)).thenReturn(captured);
+            return 1;
+        });
+        when(requests.deliver(id, 2)).thenReturn(1);
+
+        worker.work();
+
+        if (expiredBeforeDispatch) {
+            // 原计划可以编译，派发锁内的核验必须阻止实际执行许可。
+            verify(jdbc).compile(eq(basis), any());
+            verify(requests, never()).permit(any());
+            verify(requests, never()).deliver(anyString(), anyInt());
+            return;
+        }
+        if (mustAsk || "unknown-answer".equals(scenario) || "product-unaliased-answer".equals(scenario)) {
+            // 维度缺失、取值未知或还有独立歧义时不得派发扩大范围的 SQL。
+            if (mustAsk) {
+                verify(requests).waitForAnswer(id, 2, waitingPrompt);
+            }
+            verify(requests, never()).permit(any());
+            verify(jdbc, never()).compile(any(), any());
+            return;
+        }
+        verify(requests)
+                .permit(argThat(permit -> permit.id().equals(id)
+                        && (!scenario.endsWith("history") || permit.usageRefs().contains("old-with-typed-date"))));
+        verify(requests).deliver(id, 2);
+        verify(jdbc)
+                .compile(
+                        eq(basis),
+                        argThat(candidate -> candidate.time().equals(trend)
+                                && candidate.filters().equals(expectedFilters)));
+        if (!full) {
+            // 模型拿到明确的业务维度，同时保留原问的指标、日期和图表要求。
+            verify(models)
+                    .plan(
+                            any(),
+                            anyLong(),
+                            anyInt(),
+                            argThat(input -> input.contains("本轮筛选维度和取值：" + dimension + "为")
+                                    && input.contains("2026-11-17 至 2026-11-20")
+                                    && input.contains("净能耗")
+                                    && input.contains("折线图")),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            anyList());
+        }
     }
 
     /**

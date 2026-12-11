@@ -243,6 +243,8 @@ class QueryModels {
                 Math.min(9, seconds),
                 question,
                 memory,
+                null,
+                null,
                 HistorySummary.class);
     }
 
@@ -250,27 +252,78 @@ class QueryModels {
      * 使用问题理解自己的配置整理检索表述，恢复时回读同一阶段的已登记结果。
      */
     Intent understand(Run run, long revision, int seconds, String question, Memory memory) {
-        return understood(run, run.key("intent"), revision, seconds, question, memory);
+        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null);
     }
 
     /**
      * 单独核对澄清原文，使用独立回执避免与拼接式旧请求混用。
      */
     Intent understandSupplement(Run run, long revision, int seconds, String supplement, Memory memory) {
-        return understood(run, run.key("supplement-scope"), revision, seconds, supplement, memory);
+        return understandSupplement(run, revision, seconds, supplement, memory, null, null);
+    }
+
+    /**
+     * 允许补充理解读取实际澄清问题，已登记的旧版节点仍用原输入。
+     */
+    Intent understandSupplement(
+            Run run,
+            long revision,
+            int seconds,
+            String supplement,
+            Memory memory,
+            String clarification,
+            String originalQuestion) {
+        return understood(
+                run,
+                run.key("supplement-scope"),
+                revision,
+                seconds,
+                supplement,
+                memory,
+                clarification,
+                originalQuestion);
     }
 
     /**
      * 原问和补充使用同一配置及范围协议。
      */
-    private Intent understood(Run run, String step, long revision, int seconds, String text, Memory memory) {
-        var intent = contextStep(run, step, "/intent", revision, Math.min(28, seconds), text, memory, Intent.class);
+    private Intent understood(
+            Run run,
+            String step,
+            long revision,
+            int seconds,
+            String text,
+            Memory memory,
+            String clarification,
+            String originalQuestion) {
+        var intent = contextStep(
+                run,
+                step,
+                "/intent",
+                revision,
+                Math.min(28, seconds),
+                text,
+                memory,
+                clarification,
+                originalQuestion,
+                Intent.class);
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
             // 旧版或异常响应不能作为下一步检索输入。
             throw QueryFailure.technical();
         }
-        return new Intent(query.strip(), intent.conditions(), intent.ambiguous(), intent.ambiguity());
+        var dimension = intent.scopeReference();
+        if (dimension != null && (dimension.isBlank() || dimension.length() > 80 || !text.contains(dimension))) {
+            // 模型只能回指用户实际提到的维度。
+            throw QueryFailure.technical();
+        }
+        return new Intent(
+                query.strip(),
+                intent.conditions(),
+                intent.ambiguous(),
+                intent.ambiguity(),
+                dimension,
+                clarification == null || originalQuestion == null ? null : intent.resolvesClarification());
     }
 
     /** 上下文节点恢复只读取冻结修订及原输入的回执，无需传递模型凭据。 */
@@ -282,14 +335,18 @@ class QueryModels {
             int seconds,
             String question,
             Memory memory,
+            String clarification,
+            String originalQuestion,
             Class<T> type) {
         boolean lookup = lookupIssuedStep(run, step);
-        var reference = new QueryContextInputDTO<>(models.revisionReference(revision), question, memory);
+        var reference = new QueryContextInputDTO<>(
+                models.revisionReference(revision), question, memory, clarification, originalQuestion);
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
-        var input = new QueryContextInputDTO<>(invocation(revision, seconds, path), question, memory);
+        var input = new QueryContextInputDTO<>(
+                invocation(revision, seconds, path), question, memory, clarification, originalQuestion);
         return callFirst(run, step, path, input, reference, type);
     }
 
