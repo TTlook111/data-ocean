@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { activeState, explaining } from './QueryAnswer';
 import type { Snapshot } from './types';
-import { turnKey } from './workbenchRefresh';
+import { turnKey, turnSnapshot, type TurnRead } from './workbenchRefresh';
 
 /**
  * 服务端进度不包含结构化结果，只有通过当前核权的说明正文可直接交付。
@@ -85,8 +85,8 @@ export function subscribeQueryProgress(
         read();
         return;
       }
-      const cached = cache.getQueryState<Snapshot | null>(key);
-      const snapshot = cached?.data;
+      const cached = cache.getQueryState<TurnRead>(key);
+      const snapshot = turnSnapshot(cached?.data);
       if (
         next.id !== id ||
         (snapshot && next.runVersion < snapshot.runVersion) ||

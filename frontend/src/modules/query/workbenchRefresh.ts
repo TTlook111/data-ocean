@@ -4,6 +4,23 @@ import { api, queryString } from '../../shared/api';
 import type { Snapshot, Source } from './types';
 
 /**
+ * 联合核对暂未完成，缓存已收起正文，发送仍需等待原轮次状态。
+ */
+export const TURN_UNVERIFIED = 'unverified';
+
+/**
+ * 轮次缓存可保存正式快照、确认不可读的空值，或暂未核实标记。
+ */
+export type TurnRead = Snapshot | null | typeof TURN_UNVERIFIED;
+
+/**
+ * 正文、进度和操作入口只消费正式轮次快照。
+ */
+export function turnSnapshot(read?: TurnRead) {
+  return read && read !== TURN_UNVERIFIED ? read : undefined;
+}
+
+/**
  * 可见窗口只保存来源、会话及轮次身份。首次读取和主动导出仍取正式详情。
  */
 export type ReadWindow = {
@@ -48,8 +65,9 @@ export async function refreshWorkbench(
   try {
     // 只回送成功读到的快照版本。核对失败、被撤下或首次读取的轮次由服务端重新检查内容。
     const known = scope.ids.flatMap((id) => {
-      const state = cache.getQueryState<Snapshot | null>(turnKey(scope.source, id));
-      return state?.status === 'success' && state.data?.readVersion ? [state.data.readVersion] : [];
+      const state = cache.getQueryState<TurnRead>(turnKey(scope.source, id));
+      const version = turnSnapshot(state?.data)?.readVersion;
+      return state?.status === 'success' && version ? [version] : [];
     });
     check = await api<ReadCheck>('/query/workbench/refresh?' + query, {
       signal,
@@ -79,7 +97,7 @@ export async function refreshWorkbench(
     ) {
       // 联合校验失败时也撤下受保护缓存，恢复来源资格后必须重新取得合法快照。
       for (const id of scope.ids) {
-        if (windowRef.current.ids.includes(id)) clearTurn(cache, scope.source, id);
+        if (windowRef.current.ids.includes(id)) clearTurn(cache, scope.source, id, TURN_UNVERIFIED);
       }
     }
     throw failure;
@@ -97,15 +115,15 @@ export async function refreshWorkbench(
       // 切换会话或收起窗口后的迟到回包不更新已经离开的轮次。
       if (!visible.ids.includes(id)) continue;
       const queryKey = turnKey(scope.source, id);
-      const current = cache.getQueryState<Snapshot | null>(queryKey);
+      const current = cache.getQueryState<TurnRead>(queryKey);
       if (!current) continue;
       const verified = allowed.get(id);
       if (!verified) {
         // 先取消旧详情以阻止迟到回包，随后清除答案、SQL、说明及操作入口。
-        clearTurn(cache, scope.source, id);
+        clearTurn(cache, scope.source, id, null);
         continue;
       }
-      const row = current.data;
+      const row = turnSnapshot(current.data);
       if (row?.readVersion === verified.readVersion && current.status === 'success') continue;
       if (row && ((!verified.liveResult && row.result) || (!verified.sqlVisible && row.sql))) {
         // 先收回过期结果或 SQL，再读改变后的快照，回读不扩大当前可见性。
@@ -137,14 +155,22 @@ export async function refreshWorkbench(
 /**
  * 作废该轮正在返回的读取，同时从缓存移除先前获准的受限内容。
  */
-function clearTurn(cache: QueryClient, source: string, id: string) {
+function clearTurn(
+  cache: QueryClient,
+  source: string,
+  id: string,
+  replacement: null | typeof TURN_UNVERIFIED,
+) {
   const queryKey = turnKey(source, id);
   const state = cache.getQueryState(queryKey);
   if (!state) return;
   if (state.fetchStatus !== 'idle') {
     void cache.cancelQueries({ queryKey, exact: true }, { revert: false });
   }
-  if (state.data !== null || state.status !== 'success') cache.setQueryData(queryKey, null);
+  if (state.data !== replacement || state.status !== 'success') {
+    // 只保留核对结论，避免把未核实当成确认不可回看。
+    cache.setQueryData(queryKey, replacement);
+  }
 }
 
 /**

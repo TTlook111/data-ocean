@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { QueryAnswer, activeState, statusText } from './QueryAnswer';
-import { turnKey } from './workbenchRefresh';
+import { TURN_UNVERIFIED, turnKey, turnSnapshot, type TurnRead } from './workbenchRefresh';
 import { QueryFeedbackSupplement } from './QueryFeedbackSupplement';
 import type { Snapshot } from './types';
 import styles from './query.module.css';
@@ -13,13 +13,19 @@ import styles from './query.module.css';
 export function queryTurnOptions(source: string, id: string) {
   return queryOptions({
     queryKey: turnKey(source, id),
-    queryFn: ({ signal }): Promise<Snapshot | null> =>
-      api<Snapshot>('/query/requests/' + id, { signal }),
+    queryFn: ({ signal }): Promise<TurnRead> => api<Snapshot>('/query/requests/' + id, { signal }),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+}
+
+/**
+ * 单轮读取报告依据失效，或联合核对已撤下该轮快照。
+ */
+export function queryTurnHidden(error: unknown, read?: TurnRead) {
+  return read === null || (error instanceof ApiError && error.code === 409301);
 }
 
 /** 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。 */
@@ -129,8 +135,9 @@ export function HistoricalQueryTurn({
   onDownloadChart: () => void;
 }) {
   const detail = useQuery(queryTurnOptions(source, id));
-  const row = detail.data;
-  if (detail.isPending) {
+  const unverified = detail.data === TURN_UNVERIFIED;
+  const row = turnSnapshot(detail.data);
+  if (detail.isPending || (unverified && detail.isFetching)) {
     // 在时间线原来的位置等待，后续轮次不会替换此轮。
     return (
       <div className={styles.historyLoading}>
@@ -145,16 +152,23 @@ export function HistoricalQueryTurn({
     row.conversationId !== conversationId
   ) {
     // 当前校验失败时，缓存里的旧问题和答案都不继续显示。
+    const hidden = queryTurnHidden(detail.error, detail.data);
     const restricted =
-      !detail.isError ||
+      (!detail.isError && !unverified) ||
       (detail.error instanceof ApiError && [403003, 404001, 409005].includes(detail.error.code));
     return (
       <Alert
         showIcon
-        type={restricted ? 'warning' : 'error'}
-        title={restricted ? '当前权限不足，无法读取该轮问数。' : '暂时无法读取该轮问数。'}
+        type={hidden || restricted ? 'warning' : 'error'}
+        title={
+          hidden
+            ? '该轮问答已不可回看。'
+            : restricted
+              ? '当前权限不足，无法读取该轮问数。'
+              : '暂时无法读取该轮问数。'
+        }
         action={
-          restricted ? undefined : (
+          hidden || restricted ? undefined : (
             <Button size="small" onClick={() => void detail.refetch()}>
               重试
             </Button>

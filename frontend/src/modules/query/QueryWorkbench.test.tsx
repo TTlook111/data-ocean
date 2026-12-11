@@ -493,7 +493,9 @@ it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async ()
   });
   expect(screen.queryByRole('button', { name: '其他历史' })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '下一轮' }));
-  expect(router.state.location.search).toContain('request=next');
+  expect(router.state.location.search).toBe(
+    '?source=1&request=next&conversation=answer-conversation',
+  );
   fireEvent.click(screen.getByRole('button', { name: '新建问数' }));
   expect(router.state.location.search).toBe('?source=1');
 });
@@ -1005,6 +1007,209 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   fireEvent.click(option!);
   expect(router.state.location.search).toBe('?source=2');
   expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
+});
+
+/** 同一会话的轮次失效后，按独立确认的来源资格决定是否允许无上下文的新问题。 */
+it.each([
+  '首次回看',
+  '定时核对',
+  '随后撤权',
+  '刷新较早轮次',
+  '刷新时轮次不属该会话',
+  '刷新时会话不属该来源',
+  '刷新时已撤权',
+])('%s时分开处理旧答案和新提问权限', async (scenario) => {
+  const conversationId = 'energy';
+  const oldQuestion = '原来的能耗问答';
+  const newQuestion = '按当前口径查询昨日净用电量';
+  const sources = [{ id: '1', name: '能耗', askBlockedCode: 0 }];
+  const otherSources = [{ id: '2', name: '其他来源', askBlockedCode: 0 }];
+  const restoring = scenario.startsWith('刷新');
+  const wrongTurn = scenario === '刷新时轮次不属该会话';
+  const wrongSource = scenario === '刷新时会话不属该来源';
+  const linkedConversation = wrongSource ? 'other-source-conversation' : conversationId;
+  const newAnswer = {
+    ...ended('current'),
+    conversationId,
+    question: newQuestion,
+    state: 'RESULT_DELIVERED',
+    result: {
+      ...series,
+      columns: [{ name: 'value', label: '净用电量' }],
+      rows: [['13.500']],
+      series: null,
+    },
+  };
+  let stale = scenario === '首次回看' || restoring;
+  let revoked = scenario === '刷新时已撤权';
+  let accepted = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    // 对话导航通过独立接口确认，不依赖旧答案是否还可读。
+    if (path === '/query/sources') return revoked ? otherSources : sources;
+    if (path === '/query/conversations?sourceId=1') {
+      return [
+        {
+          id: conversationId,
+          title: '能耗对话',
+          latestRequestId: accepted ? 'current' : scenario === '首次回看' ? 'answer' : 'later',
+          updatedAt: newAnswer.updatedAt,
+        },
+      ];
+    }
+    if (path === `/query/conversations/${conversationId}/requests`) {
+      return [
+        ...(accepted ? [newAnswer] : []),
+        { id: 'later' },
+        ...(wrongTurn ? [] : [{ id: 'answer' }]),
+      ];
+    }
+    if (path.startsWith('/query/workbench/refresh?')) {
+      return {
+        sources: revoked ? otherSources : sources,
+        turns: [],
+      };
+    }
+    if (path === '/query/requests' && options?.method === 'POST') {
+      accepted = true;
+      return { id: 'current' };
+    }
+    if (path === '/query/requests/current') return newAnswer;
+    if (path === '/query/requests/answer' || path === '/query/requests/later') {
+      if (stale) throw new ApiError(409301, '查询使用的知识依据已失效');
+      return {
+        ...newAnswer,
+        id: path.endsWith('/answer') ? 'answer' : 'later',
+        question: oldQuestion,
+        result: { ...newAnswer.result, rows: [['9.250']] },
+      };
+    }
+    return [];
+  });
+  // 刷新从既有的历史轮次地址进入，组件没有已读快照或旧会话状态。
+  const { client, router } = mount(
+    restoring ? `/query?source=1&request=answer&conversation=${linkedConversation}` : undefined,
+  );
+  if (wrongTurn || wrongSource || revoked) {
+    // 只有当前来源下的会话轮次匹配时，地址里的编号才能用于继续提问。
+    await screen.findByText(
+      revoked ? '当前数据源已不可访问，请选择其他数据源。' : '该轮问答已不可回看。',
+    );
+    if (wrongTurn) {
+      await waitFor(() =>
+        expect(client.getQueryData(['workbench-turns', conversationId])).toEqual([{ id: 'later' }]),
+      );
+    }
+    if (wrongSource) {
+      await screen.findByRole('button', { name: '能耗对话' });
+      expect(vi.mocked(api).mock.calls.some(([path]) => path.includes(linkedConversation))).toBe(
+        false,
+      );
+    }
+    expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+    expect(screen.queryByText(/新问题不会继承旧条件/)).not.toBeInTheDocument();
+    return;
+  }
+  if (!stale) {
+    // 在非最新轮次先读到旧答案，再由联合核对收起它。
+    expect(await screen.findByRole('heading', { name: /9\.250/ })).toBeVisible();
+    stale = true;
+    await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+    expect(client.getQueryData(turnKey('1', 'answer'))).toBeNull();
+  }
+  const input = screen.getByRole('textbox', { name: '输入问题' });
+  expect(await screen.findByText(/新问题不会继承旧条件/)).toBeVisible();
+  expect(screen.queryByText(oldQuestion)).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /9\.250/ })).not.toBeInTheDocument();
+  expect(screen.queryByText('当前权限不足，无法读取该轮问数。')).not.toBeInTheDocument();
+  expect(input).toBeEnabled();
+  fireEvent.change(input, { target: { value: newQuestion } });
+
+  if (scenario === '随后撤权') {
+    // 来源实际撤销后立即禁用，草稿和任何发送事件都无法发起新请求。
+    revoked = true;
+    await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+    expect(await screen.findByText('当前数据源已不可访问，请选择其他数据源。')).toBeVisible();
+    expect(input).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+    return;
+  }
+
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(await screen.findByRole('heading', { name: /13\.500/ })).toBeVisible();
+  expect(router.state.location.search).toContain('request=current');
+  const submissions = vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'POST');
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0][0]).toBe('/query/requests');
+  expect(submissions[0][1]?.body).toEqual({
+    sourceId: '1',
+    question: newQuestion,
+    conversationId,
+    inheritContext: false,
+  });
+  expect(screen.queryByText(oldQuestion)).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /9\.250/ })).not.toBeInTheDocument();
+});
+
+/** 来源先恢复时保留原补充草稿，核实轮次状态后才向原轮次提交。 */
+it('联合核对故障恢复期间不把补充条件当作新问题提交', async () => {
+  const snapshot = {
+    ...ended('answer'),
+    state: 'WAITING',
+    clarification: '请补充要查询的仓库。',
+  };
+  const draft = '华东仓';
+  let phase = 'waiting';
+  let resume!: (row: Snapshot) => void;
+  const pendingDetail = new Promise<Snapshot>((resolve) => {
+    // 让来源先恢复，原轮次详情由测试稍后释放。
+    resume = resolve;
+  });
+  const apiMock = vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存', askBlockedCode: 0 }];
+    if (path.startsWith('/query/workbench/refresh?')) {
+      // 这次是连接故障，原轮次在服务端仍等待补充。
+      throw new ApiError(503001, '暂时无法核对');
+    }
+    if (path === '/query/requests/answer') return phase === 'recovering' ? pendingDetail : snapshot;
+    if (path === '/query/requests/answer/clarifications') return { id: 'answer' };
+    return [];
+  });
+  const { client } = mount();
+  const detailReads = () =>
+    apiMock.mock.calls.filter(([path]) => path === '/query/requests/answer');
+  fireEvent.change(await screen.findByRole('textbox', { name: '补充条件' }), {
+    target: { value: draft },
+  });
+  await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+  expect(await screen.findByText('暂时无法核对数据源')).toBeVisible();
+
+  const countBeforeRecovery = detailReads().length;
+  phase = 'recovering';
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await waitFor(() => expect(detailReads().length).toBeGreaterThan(countBeforeRecovery));
+  const verifyingInput = screen.getByRole('textbox', { name: '输入问题' });
+  expect(verifyingInput).toHaveValue(draft);
+  expect(verifyingInput).toBeDisabled();
+  expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+  expect(screen.queryByText(/新问题不会继承旧条件/)).not.toBeInTheDocument();
+  fireEvent.submit(verifyingInput.closest('form')!);
+  expect(apiMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+
+  await act(async () => resume(snapshot));
+  const restoredInput = await screen.findByRole('textbox', { name: '补充条件' });
+  expect(restoredInput).toHaveValue(draft);
+  expect(restoredInput).toBeEnabled();
+  fireEvent.keyDown(restoredInput, { key: 'Enter' });
+  await waitFor(() => {
+    // 仅允许向原轮次补充，不能创建独立问数请求。
+    const posts = apiMock.mock.calls.filter(([, options]) => options?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe('/query/requests/answer/clarifications');
+    expect(posts[0][1]?.body).toEqual({ answer: draft });
+  });
 });
 
 /** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */

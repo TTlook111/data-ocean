@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
-import { refreshWorkbench, turnKey, type ReadWindow } from './workbenchRefresh';
+import { refreshWorkbench, TURN_UNVERIFIED, turnKey, type ReadWindow } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (original) => ({
   ...(await original<typeof import('../../shared/api')>()),
@@ -106,7 +106,7 @@ it('隔离迟到的旧窗口回包，当前校验失败后重新取数', async (
   expect(cache.getQueryData(turnKey('1', 'b'))).not.toBeNull();
   vi.mocked(api).mockResolvedValueOnce({ sources: [] });
   await expect(run()).rejects.toThrow('无法核对');
-  expect(cache.getQueryData(turnKey('1', 'b'))).toBeNull();
+  expect(cache.getQueryData(turnKey('1', 'b'))).toBe(TURN_UNVERIFIED);
   vi.mocked(api).mockResolvedValueOnce({
     sources: [{ id: '1', name: '库存' }],
     turns: [check('b')],
