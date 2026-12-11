@@ -595,6 +595,7 @@ export function AccessSelect({
 export function AccessEditor<T extends object, P extends Preview = Preview>({
   title,
   reviewTitle,
+  confirmText,
   successMessage,
   context,
   form,
@@ -612,8 +613,10 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
 }: {
   title: string;
   reviewTitle?: string;
-  /** 操作落地后确认的交付结果。 */
-  successMessage: string;
+  /** 多种操作共用表单时，按核对快照显示对应的最终动作。 */
+  confirmText?: (values: T) => string;
+  /** 写入成功后按同一份快照反馈结果。 */
+  successMessage: string | ((values: T) => string);
   context?: ReactNode;
   form: FormInstance<T>;
   initialValues?: Partial<T>;
@@ -648,7 +651,9 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
       // 写入成功后回读当前列表及来源。
       await save(review.values, review.command, review.preview?.reviewToken);
       await cache.invalidateQueries();
-      message.success(successMessage);
+      message.success(
+        typeof successMessage === 'string' ? successMessage : successMessage(review.values),
+      );
       done?.();
       close();
     } catch (failure) {
@@ -716,7 +721,7 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
               }
             }}
           >
-            {review ? '确认提交' : '核对'}
+            {review ? (confirmText?.(review.values) ?? '确认提交') : '核对'}
           </Button>
         </Space>
       }

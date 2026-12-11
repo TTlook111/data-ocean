@@ -626,7 +626,10 @@ function ApplicationEditor({
   return (
     <AccessEditor
       title={supplementing ? '补充重提' : '申请数据访问'}
-      successMessage={supplementing ? '补充资料已提交' : '访问申请已提交'}
+      confirmText={({ draft }) => (draft ? '保存草稿' : '确认提交')}
+      successMessage={({ draft }) =>
+        draft ? '草稿已保存' : supplementing ? '补充资料已提交' : '访问申请已提交'
+      }
       context={supplementing && item?.reason ? <span>补充要求 · {item.reason}</span> : undefined}
       form={form}
       initialValues={{
