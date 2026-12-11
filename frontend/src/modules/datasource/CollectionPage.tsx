@@ -1,5 +1,6 @@
 import { DetailDialog } from '../../shared/DetailDialog';
 import {
+  Alert,
   App,
   Button,
   Descriptions,
@@ -23,7 +24,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
-import { displayTime, ReadState } from '../../shared/Records';
+import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { QueryDateRange } from '../../shared/QueryDateRange';
@@ -162,6 +163,9 @@ export function CollectionPage() {
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const [cancelling, setCancelling] = useState<CollectionTask | null>(null);
   const [reason, setReason] = useState('');
+  // 版本与影响须按同一个原因串行核对，失败不清空输入。
+  const [checkingCancel, setCheckingCancel] = useState(false);
+  const [cancelError, setCancelError] = useState<string>();
   const page = Number(params.get('pageNum') ?? 1);
   const size = Number(params.get('pageSize') ?? 10);
   const list = useQuery({
@@ -269,11 +273,13 @@ export function CollectionPage() {
    * 取消使用实际任务版本，读进度后再说明后果。
    */
   async function cancel() {
-    if (!cancelling) return;
-    const task = await api<CollectionTask>('/collection-tasks/' + cancelling.taskId);
-    const path = '/collection-tasks/' + task.taskId;
-    const expectedVersion = task.version;
+    if (!cancelling || checkingCancel) return;
+    setCheckingCancel(true);
+    setCancelError(undefined);
     try {
+      // 重试也从原任务读取当前版本，不沿用上一次的预览。
+      const path = '/collection-tasks/' + cancelling.taskId;
+      const { version: expectedVersion } = await api<CollectionTask>(path);
       const preview = await api<Preview>(path + '/impact-preview', {
         method: 'POST',
         body: { action: 'CANCEL_COLLECTION', expectedVersion, proposal: { reason } },
@@ -289,13 +295,18 @@ export function CollectionPage() {
         danger: true,
         confirmText: '确认取消采集',
         done: () => {
+          // 服务端接收取消后再回读任务，不能在预览时改写运行状态。
           setReview(null);
           void list.refetch();
           void detail.refetch();
         },
       });
     } catch (error) {
-      message.error((error as Error).message);
+      // 读任务与读影响共用弹窗内的恢复入口。
+      setCancelError(error instanceof Error ? readErrorMessage(error) : '无法核对取消影响，请重试');
+    } finally {
+      // 失败时允许修改原因和重新核对。
+      setCheckingCancel(false);
     }
   }
 
@@ -561,6 +572,7 @@ export function CollectionPage() {
                       onClick={() => {
                         // 取消核对基于当前详情任务，更新时拉取最新版本。
                         setCancelling(task);
+                        setCancelError(undefined);
                         setReason('');
                       }}
                     >
@@ -580,17 +592,25 @@ export function CollectionPage() {
           </ReadState>
         </DetailDialog>
       )}
+      {/* 两次读取都成功后才能进入危险操作确认。 */}
       {cancelling && (
         <Modal
           centered
           open
           title="取消采集"
-          onCancel={() => setCancelling(null)}
+          onCancel={checkingCancel ? undefined : () => setCancelling(null)}
+          closable={!checkingCancel}
+          cancelButtonProps={{ disabled: checkingCancel }}
+          confirmLoading={checkingCancel}
           okText="核对"
           okButtonProps={{ disabled: !reason.trim() }}
           onOk={() => void cancel()}
         >
+          {cancelError && (
+            <Alert type="error" showIcon title={cancelError} className="form-alert" />
+          )}
           <Input.TextArea
+            disabled={checkingCancel}
             aria-label="取消原因"
             placeholder="填写取消原因"
             value={reason}
