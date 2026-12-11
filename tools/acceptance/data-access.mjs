@@ -243,12 +243,27 @@ const user = await fixture.activate(applicant);
 const reviewer = await fixture.activate(approver);
 const unrelated = await fixture.activate(outsider);
 const auditOnly = await fixture.activate(auditor);
-for (const id of [source, second]) {
-  // 申请人本人是主审批人，必须按责任分给替代人。
-  await configure(admin, `/access/responsibilities/${id}`, {
-    expectedVersion: 0, primaryUserId: applicant.id, alternateUserId: approver.id,
-  });
+// 先只为第一个来源指定替代审批人，再观察第二个来源补齐责任前后的同一份审计。
+const responsibility = { expectedVersion: 0, primaryUserId: applicant.id, alternateUserId: approver.id };
+await configure(admin, `/access/responsibilities/${source}`, responsibility);
+const receive = (id) => user.ok(`/access/requests/${id}`);
+const submit = (suffix, sourceIds, draft = false) => write(user, '/access/my-requests', {
+  purpose: `${fixture.prefix} ${suffix}`, dataNeeded: '汇总合成商品数据', sourceIds, draft,
+});
+const mixed = await submit('多来源分派审计', [source, second]);
+const submitted = await receive(mixed.targetId);
+assert.deepEqual(submitted.items.map(item => item.state).sort(), ['PENDING', 'ROUTING']);
+await configure(admin, `/access/responsibilities/${second}`, responsibility);
+const reassigned = await receive(mixed.targetId);
+assert.deepEqual(reassigned.items.map(item => item.state), ['PENDING', 'PENDING']);
+const submissionAudit = await fixture.auditFor(mixed.targetId, mixed.commandId);
+for (const item of submitted.items) {
+  // 当前责任改变后，各子项仍须回看提交时的分派。
+  const change = submissionAudit.changes.find(entry => entry.field === `items[${item.id}].state`);
+  assert.equal(change.after, item.state);
+  assert.ok(change.label.includes(item.source.name));
 }
+await action(user, reassigned, { action: 'WITHDRAW' });
 // 新规则只对拟保存正文判定问数支持情况，核对尚无任何授权引用。
 const proposedRule = {
   name: `${fixture.prefix} 成本限制`, content: '不得返回合成商品成本',
@@ -260,11 +275,7 @@ const rule = await write(admin, '/access/rules', { ...proposedRule, reviewToken:
 const extra = await write(admin, '/access/rules', {
   name: `${fixture.prefix} 电话限制`, content: '不得返回合成员工电话',
 });
-const receive = (id) => user.ok(`/access/requests/${id}`);
 const current = () => user.ok('/access/my-sources');
-const submit = (suffix, sourceIds, draft = false) => write(user, '/access/my-requests', {
-  purpose: `${fixture.prefix} ${suffix}`, dataNeeded: '汇总合成商品数据', sourceIds, draft,
-});
 const created = await submit('独立审批', [source]);
 let row = await receive(created.targetId);
 assert.equal(row.items[0].assignee.id, approver.id);
@@ -337,6 +348,7 @@ checked.push('部门与个人双来源、规则正文实时合并、历史修订
 const unknown = await submit('未知源补充', []);
 row = await receive(unknown.targetId);
 assert.equal(row.items[0].state, 'ROUTING');
+assert.equal((await fixture.auditFor(unknown.targetId, unknown.commandId)).changes[0].after, 'ROUTING');
 assert.equal((await admin.ok(`/access/requests?queue=ROUTING&requestId=${row.id}`)).total, 1);
 // 正式核对先告诉操作者真实接手人和调整范围。
 const routingPreview = await admin.ok(`/access/requests/${row.id}/action-preview`, {
@@ -375,10 +387,12 @@ checked.push('未知源分流、按实际责任核定、补充重提、本人撤
 const draft = await submit('草稿首次提交复验', [source], true);
 const draftRow = await receive(draft.targetId);
 assert.equal(draftRow.items[0].state, 'DRAFT');
-await write(user, `/access/my-requests/${draftRow.id}`, {
+assert.equal((await fixture.auditFor(draft.targetId, draft.commandId)).changes[0].after, 'DRAFT');
+const firstSubmission = await write(user, `/access/my-requests/${draftRow.id}`, {
   expectedVersion: draftRow.version, purpose: draftRow.purpose, dataNeeded: draftRow.dataNeeded,
-  draft: false, sourceIds: [source],
+  draft: false, sourceIds: [],
 }, 'PUT');
+assert.equal((await fixture.auditFor(draftRow.id, firstSubmission.commandId)).changes[0].after, 'ROUTING');
 assert.deepEqual((await user.ok(`/access/my-requests/${draftRow.id}/history`)).map(({ action }) => action), ['SUBMIT', 'DRAFT']);
 
 const multi = await submit('独立子项部分补充复验', [source, second]);

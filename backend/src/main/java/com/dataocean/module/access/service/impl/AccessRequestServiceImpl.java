@@ -45,6 +45,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -226,7 +227,7 @@ public class AccessRequestServiceImpl implements AccessRequestService {
                                 command,
                                 input.getDraft() ? "DRAFT" : "SUBMIT",
                                 null,
-                                List.of(new ChangeVO("state", "申请状态", null, input.getDraft() ? "DRAFT" : "PENDING")));
+                                this::submissionChanges);
                     }
                     var request = requireRequest(id);
                     checkOwner(request, actor);
@@ -279,7 +280,7 @@ public class AccessRequestServiceImpl implements AccessRequestService {
                             command,
                             input.getDraft() ? "DRAFT" : firstSubmission ? "SUBMIT" : "RESUBMIT",
                             null,
-                            List.of(new ChangeVO("state", "申请状态", null, input.getDraft() ? "DRAFT" : "PENDING")));
+                            this::submissionChanges);
                 });
     }
 
@@ -413,7 +414,9 @@ public class AccessRequestServiceImpl implements AccessRequestService {
                                         : facts.source(item.getSourceId()).getName(),
                                 item.getState()));
                     });
-                    return saveRevision(request, operation, command, input.getAction(), input.getReason(), changes);
+                    // 办理动作保留本次决定的差异，不能被整单状态覆盖。
+                    return saveRevision(
+                            request, operation, command, input.getAction(), input.getReason(), ignored -> changes);
                 });
     }
 
@@ -958,7 +961,24 @@ public class AccessRequestServiceImpl implements AccessRequestService {
     }
 
     /**
-     * 保存整单版本历史及命令成功审计。
+     * 从提交时的修订快照冻结实际分派结果，避免后续责任变更影响历史审计。
+     */
+    private List<ChangeVO> submissionChanges(AccessRequestVO snapshot) {
+        var details = snapshot.getItems();
+        var changes = new ArrayList<ChangeVO>();
+        for (var item : details) {
+            // 单项沿用原字段，多来源按稳定子项编号区分并显示当时的源名称。
+            String field = details.size() == 1 ? "state" : "items[" + item.getId() + "].state";
+            String label = details.size() == 1 || item.getSource() == null
+                    ? "申请状态"
+                    : "申请状态 · " + item.getSource().getName();
+            changes.add(new ChangeVO(field, label, null, item.getState()));
+        }
+        return changes;
+    }
+
+    /**
+     * 修订和命令审计共享一次读取，确保记录的是同一份子项状态。
      */
     private MutationVO saveRevision(
             AccessRequestPO row,
@@ -966,13 +986,9 @@ public class AccessRequestServiceImpl implements AccessRequestService {
             String command,
             String action,
             String reason,
-            List<ChangeVO> changes) {
-        reads.revision(
-                row.getId(),
-                row.getVersion(),
-                action,
-                UserContext.getUser(),
-                json.write(view(row, facts.items(row.getId()))));
+            Function<AccessRequestVO, List<ChangeVO>> changes) {
+        var snapshot = view(row, facts.items(row.getId()));
+        reads.revision(row.getId(), row.getVersion(), action, UserContext.getUser(), json.write(snapshot));
         var bounded = reason == null || reason.codePointCount(0, reason.length()) <= 500
                 ? reason
                 : reason.substring(0, reason.offsetByCodePoints(0, 500));
@@ -984,7 +1000,7 @@ public class AccessRequestServiceImpl implements AccessRequestService {
                 row.getVersion(),
                 command,
                 bounded,
-                changes);
+                changes.apply(snapshot));
     }
 
     /**
