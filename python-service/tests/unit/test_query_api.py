@@ -592,6 +592,7 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
     generate = AsyncMock(return_value=(schema.model_validate(expected), None))
     monkeypatch.setattr(planning, "generate", generate)
     field = {"table": "meter_daily", "column": "measured_on"}
+    reading = {"table": "meter_daily", "column": "reading"}
     fixed = {"field": {"table": "meter_daily", "column": "state"}, "value": "CONFIRMED"}
     workshop = {"field": {"table": "meter_daily", "column": "workshop_code"}, "value": "A"}
     job = {
@@ -601,7 +602,9 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
         "plan": {
             "decision": "READY",
             "binding": "88",
+            "operation": "SUM",
             "metric": "能耗合计",
+            "fields": [reading],
             "filters": [workshop, fixed],
             "time": {
                 "field": field,
@@ -615,6 +618,15 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
             {
                 "binding": "88",
                 "text": "旧说明使用默认计量方式",
+                "tables": {
+                    "meter_daily": {
+                        "reading": "能耗读数",
+                        "measured_on": "业务日期",
+                        "unit": "计量单位",
+                        "state": "筛选状态",
+                        "workshop_code": "车间编码",
+                    },
+                },
                 "metrics": [
                     {
                         "name": "能耗合计",
@@ -639,11 +651,24 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
         }
     )
     if step in {"semantic", "semantic-retry"}:
-        # 选路证据带同一份已编译计划，送审时仅保留一次并保留实际范围证明。
+        # 等价候选必须和选中候选使用同一套实际编译的固定筛选。
         job["selection"] = {
             "terms": [],
             "conditions": [workshop],
-            "excluded": [],
+            "excluded": [
+                {
+                    "binding": "88",
+                    "ordinal": 1,
+                    "reason": "EQUIVALENT_PLAN",
+                    "evidence": {
+                        "snippet": job["evidence"][0],
+                        "columns": [],
+                        "observedPlan": job["plan"],
+                        "actualObjects": ["7"],
+                        "boundDates": ["2026-11-16", "2026-11-22"],
+                    },
+                },
+            ],
             "selected": {
                 "snippet": job["evidence"][0],
                 "columns": [],
@@ -662,27 +687,52 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
     if step in {"semantic", "semantic-retry"}:
         # 业务口径审核不将披露规则当作额外的查询条件或知识缺口。
         assert "rules" not in model_input
-        assert model_input["fixedMetricScopeVerified"] is True
-        assert model_input["plan"]["filters"] == [workshop]
-        selected = model_input["selection"]["selected"]
-        assert selected["observedPlan"]["filters"] == [workshop]
+        assert model_input["verifiedMetricFilters"] == [fixed]
+        assert model_input["plan"]["filters"] == [workshop, fixed]
+        selection = model_input["selection"]
+        selected = selection["selected"]
+        assert selected["observedPlan"]["filters"] == [workshop, fixed]
+        assert selection["excluded"][0]["evidence"]["observedPlan"] == selected["observedPlan"]
         assert selected["actualObjects"] == ["7"]
-        assert "fixedFilters" not in selected["snippet"]["metrics"][0]["metricRules"]
-        assert "fixedFilters" not in model_input["evidence"][0]["metrics"][0]["metricRules"]
-        assert model_input["evidence"][1] == job["evidence"][1]
+        assert selected["snippet"] == job["evidence"][0]
+        assert model_input["evidence"] == job["evidence"]
+    elif step == "output":
+        # 输出复核仍看到所有实际披露的列、指标派生和原规则，省去正文及查询绑定值。
+        assert model_input == {
+            "question": job["question"],
+            "rules": job["rules"],
+            "plan": {
+                "operation": "SUM",
+                "metric": "能耗合计",
+                "fields": [reading],
+                "time": {"field": field, "mode": "TREND"},
+            },
+            "evidence": [
+                {
+                    "tables": {
+                        "meter_daily": {
+                            "reading": "能耗读数",
+                            "measured_on": "业务日期",
+                            "unit": "计量单位",
+                        },
+                    },
+                    "metrics": [{"name": "能耗合计", "rule": "SUM(meter_daily.reading)"}],
+                },
+            ],
+        }
     else:
-        # 规划和输出审核仍收到完整的当前披露限制与原计划。
+        # 规划仍收到完整的证据、披露限制和预备计划。
         assert model_input["rules"] == job["rules"]
         assert model_input["evidence"] == job["evidence"]
         assert model_input["plan"]["filters"] == [workshop, fixed]
-        assert "fixedMetricScopeVerified" not in model_input
+        assert "verifiedMetricFilters" not in model_input
     if step in {"plan", "semantic", "semantic-retry"}:
         # 规划和语义复核以确认规则核对口径，也能看到需要核验的实际列。
         assert "以确认规则为准" in system or "以 metricRules 确认" in system
-    if step in {"semantic", "semantic-retry", "output"}:
-        # 独立审核按服务端确定的完整时间范围处理。
+    if step in {"semantic", "semantic-retry"}:
+        # 语义审核按服务端确定的完整时间范围处理。
         assert "包含起止日" in model_input["question"]
-    else:
+    elif step != "output":
         # 规划与普通审核使用不同结构，参数修复保留原含义。
         assert "READY 的形状" in system
     assert ("输入 plan 的值与字段实际类型不兼容" in system) == (step == "repair-parameter")
@@ -696,13 +746,17 @@ def test_semantic_scope_retains_explicit_or_unverified_fixed_filters(requested, 
     """
     condition = {"field": {"table": "orders", "column": "state"}, "value": "COMPLETED"}
     metric = {"name": "订单金额", "metricRules": {"fixedFilters": [condition]}}
+    plan = {"binding": "1", "metric": "订单金额", "filters": [condition] if applied else []}
     job = {
-        "plan": {"binding": "1", "metric": "订单金额", "filters": [condition] if applied else []},
-        "selection": {"conditions": [condition] if requested else []},
+        "plan": plan,
+        "selection": {
+            "conditions": [condition] if requested else [],
+            "selected": {"observedPlan": plan},
+        },
         "evidence": [{"binding": "1", "metrics": [metric]}],
     }
     planning._prepare_semantic_scope(job)
-    assert "fixedMetricScopeVerified" not in job
+    assert "verifiedMetricFilters" not in job
     assert metric["metricRules"]["fixedFilters"] == [condition]
     assert job["plan"]["filters"] == ([condition] if applied else [])
 
