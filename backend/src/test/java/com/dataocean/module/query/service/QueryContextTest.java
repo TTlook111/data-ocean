@@ -3,6 +3,8 @@ package com.dataocean.module.query.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
@@ -19,6 +21,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -109,8 +113,9 @@ class QueryContextTest {
     /**
      * 换题后仍保留这一轮的对话位置，追问看不到旧主题的已交付口径。
      */
-    @Test
-    void stopsReadingHistoryAtExplicitTopicChanges() {
+    @ParameterizedTest
+    @ValueSource(strings = {"？", "? ", "。", "："})
+    void stopsReadingHistoryAtExplicitTopicChanges(String separator) {
         var rows = mock(QueryRequestMapper.class);
         var versions = mock(KnowledgeVersionService.class);
         var json = new JsonCodec(JsonMapper.builder().build());
@@ -123,8 +128,11 @@ class QueryContextTest {
                 List.of(),
                 new Plan("READY", null, "1", "SUM", "合计", null, List.of(), List.of()),
                 null));
+        // 旧轮次满足继承条件，避免历史缺失掩盖换题识别失败。
+        var old = request("old", null, "scope", 1, anchor, reasoning);
+        when(rows.get("old")).thenReturn(old);
         var newTopic = request("new", "old", "scope", 1, anchor, reasoning);
-        when(newTopic.question()).thenReturn("换个问题。常温饮料有多少种？");
+        when(newTopic.question()).thenReturn("换个问题" + separator + "常温饮料有多少种？");
         when(rows.get("new")).thenReturn(newTopic);
         var followup = request("followup", "new", "scope", 1, anchor, "{}");
 
@@ -132,6 +140,24 @@ class QueryContextTest {
         assertThat(context.capture(followup, "scope").recent())
                 .extracting(MemoryTurn::requestId)
                 .containsExactly("new");
+        verify(rows, never()).get("old");
+
+        // 普通追问仍能回看同一条旧记录。
+        var continuation = request("continued", "old", "scope", 1, anchor, "{}");
+        assertThat(context.capture(continuation, "scope").recent())
+                .extracting(MemoryTurn::requestId)
+                .containsExactly("old");
+    }
+
+    /**
+     * 相邻日追问只处理单独的日期偏移。
+     */
+    @Test
+    void recognizesStandaloneAdjacentDayQuestions() {
+        var context = new QueryContext(
+                mock(QueryRequestMapper.class),
+                mock(KnowledgeVersionService.class),
+                new JsonCodec(JsonMapper.builder().build()));
         assertThat(context.adjacentDay("那前一天呢？")).isEqualTo(-1);
         assertThat(context.adjacentDay("再后1天呢")).isEqualTo(1);
         assertThat(context.adjacentDay("昨天呢？")).isNull();
