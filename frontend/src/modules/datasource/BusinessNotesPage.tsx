@@ -16,6 +16,7 @@ import {
 import type { UploadFile } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import { useBlocker, useNavigate } from 'react-router';
 import { AccessGrid, AccessPerson } from '../access/AccessControls';
 import type { PersonOption } from '../access/types';
@@ -510,15 +511,28 @@ function NoteEditor({
     }
   }
 
+  /**
+   * 保存期间拒绝文件拖入附件区，避免浏览器默认打开文件。
+   */
+  function preventFileDropWhileSaving(event: DragEvent<HTMLDivElement>) {
+    if (busy && event.dataTransfer.types.includes('Files')) {
+      // 上传组件禁用时由附件区阻止浏览器接管拖放。
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'none';
+    }
+  }
+
   return (
     <section
       className="panel note-editor"
       aria-label={`业务说明 · ${detail?.note.sourceName ?? sourceName ?? ''}`}
     >
+      {/* 保存结果确认前锁定表单，避免输入偏离本次提交。 */}
       <Form
         form={form}
         className="note-editor-form"
         layout="vertical"
+        disabled={busy}
         initialValues={{
           title: detail?.content.title,
           body: detail?.content.body,
@@ -542,7 +556,11 @@ function NoteEditor({
               label="附件"
               extra="PDF、DOCX、XLSX、CSV、TXT、Markdown；单个文件不超过 20 MB"
             >
-              <div className="access-stack">
+              <div
+                className="access-stack"
+                onDragOver={preventFileDropWhileSaving}
+                onDrop={preventFileDropWhileSaving}
+              >
                 {retained.map((file) => (
                   <Space key={file.id}>
                     <span>{file.name}</span>
@@ -585,7 +603,7 @@ function NoteEditor({
                     command.current = null;
                   }}
                 >
-                  <Button disabled={retained.length + files.length >= 5}>选择附件</Button>
+                  <Button disabled={busy || retained.length + files.length >= 5}>选择附件</Button>
                 </Upload>
               </div>
             </Form.Item>
@@ -601,7 +619,7 @@ function NoteEditor({
                 type="primary"
                 htmlType="submit"
                 loading={busy}
-                disabled={Boolean(detail) && !changed}
+                disabled={busy || (Boolean(detail) && !changed)}
               >
                 保存
               </Button>
