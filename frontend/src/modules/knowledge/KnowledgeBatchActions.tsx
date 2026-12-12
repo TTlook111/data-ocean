@@ -3,9 +3,9 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
 import type { ReleaseTask } from './types';
 import { useReleaseCommand } from './useReleaseCommand';
 
@@ -455,20 +455,22 @@ export function BatchPublishDialog({
   const session = useSession();
   const cache = useQueryClient();
   const [open, setOpen] = useState(true);
-  const [selected, setSelected] = useState<string[]>([]);
+  // 选中的任务保留当时版本，重新搜索或后台刷新不能无声替换发布成员。
+  const [selected, setSelected] = useState<ReleaseTask[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reviewed, setReviewed] = useState<{ members: Selection[]; preview: BatchPreview }>();
   const [result, setResult] = useState<string>();
   const path = batches(source);
   const eligible = useQuery({
     queryKey: ['release-tasks', source, 'ready-for-batch'],
-    queryFn: () =>
-      api<Page<ReleaseTask>>(
-        '/knowledge/sources/' + source + '/releases?status=READY_TO_PUBLISH&pageSize=100',
+    queryFn: ({ signal }) =>
+      optionPages<ReleaseTask>(
+        '/knowledge/sources/' + source + '/releases?status=READY_TO_PUBLISH',
+        signal,
       ),
     enabled: !result,
   });
-  const others = eligible.data?.items.filter((row) => row.documentId !== task.documentId) ?? [];
+  const others = eligible.data?.filter((row) => row.documentId !== task.documentId) ?? [];
   const preview = useMutation({
     mutationFn: (members: Selection[]) =>
       api<BatchPreview>(path + '/impact-preview', { method: 'POST', body: { members } }),
@@ -488,7 +490,7 @@ export function BatchPublishDialog({
 
   /** 明确所读到的任务版本，预检和提交共用本次确切选择。 */
   function check() {
-    const members = [task, ...others.filter((row) => selected.includes(row.id))].map((row) => ({
+    const members = [task, ...selected].map((row) => ({
       taskId: row.id,
       expectedVersion: row.version,
     }));
@@ -526,7 +528,9 @@ export function BatchPublishDialog({
             loading={command.busy || preview.isPending}
             disabled={
               !command.pending &&
-              (selected.length === 0 || Boolean(reviewed && !reviewed.preview.reviewToken))
+              (selected.length === 0 ||
+                eligible.isError ||
+                Boolean(reviewed && !reviewed.preview.reviewToken))
             }
             onClick={() => (command.pending || reviewed ? submit() : check())}
           >
@@ -556,16 +560,38 @@ export function BatchPublishDialog({
             placeholder="选择其他已通过验证的任务"
             loading={eligible.isPending}
             disabled={Boolean(command.pending) || preview.isPending}
-            value={selected}
-            options={others.map((row) => ({ value: row.id, label: row.title + ' · ' + row.id }))}
+            value={selected.map((row) => row.id)}
+            options={others.map((row) => ({
+              value: row.id,
+              label: row.title + ' · ' + row.id,
+              // 每份文档只能选择一个任务，仍可移除已选项。
+              disabled: selected.some(
+                (item) => item.documentId === row.documentId && item.id !== row.id,
+              ),
+            }))}
             onChange={(ids) => {
               // 选中后收起浮层，确认区始终可以继续键盘或鼠标操作。
               if (ids.length > selected.length) setPickerOpen(false);
-              setSelected(ids);
+              setSelected(
+                ids.flatMap((id) => {
+                  // 先沿用已选快照，新选项再从同源待发布范围取值。
+                  const row =
+                    selected.find((item) => item.id === id) ??
+                    others.find((item) => item.id === id);
+                  return row ? [row] : [];
+                }),
+              );
               setReviewed(undefined);
             }}
           />
-          {eligible.error && <Alert type="error" showIcon title={eligible.error.message} />}
+          {eligible.error && (
+            <Alert
+              type="error"
+              showIcon
+              title={eligible.error.message}
+              action={<Button onClick={() => void eligible.refetch()}>重新加载</Button>}
+            />
+          )}
           {preview.error && <Alert type="error" showIcon title={preview.error.message} />}
           {reviewed && <BatchRange rows={reviewed.preview.rows} />}
           {reviewed && !reviewed.preview.reviewToken && (
