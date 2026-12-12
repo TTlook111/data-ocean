@@ -8,6 +8,52 @@ import { CollectionPage } from './CollectionPage';
 import { StructureChanges } from './StructureChangePage';
 
 /**
+ * 访问丢失只回看原成功结构，查看异常依据仍取决于变化阅读权限。
+ */
+it.each([true, false])('访问丢失目录项按权限定位原结构和变化，变化可见 %s', async (canRead) => {
+  const item = {
+    objectId: '29',
+    observationId: '86',
+    snapshotId: '18',
+    qualifiedName: '旧仓',
+    objectType: 'TABLE',
+    catalogStates: ['ACCESS_LOST'],
+    changeId: '5',
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 已有治理资格也不能把丢失对象当作当前可读对象。
+    if (path.startsWith('/datasources/options'))
+      return [{ id: '1', name: '测试源', type: 'MYSQL', version: 1, lifecycle: 'ENABLED' }];
+    return {
+      page: { items: [item], total: 1, pageNum: 1, pageSize: 10 },
+      currentSnapshotId: '19',
+      readableObjectCount: 0,
+    };
+  });
+  renderPage(
+    <>
+      <HistoryControls />
+      <CatalogPage />
+    </>,
+    '/catalog?source=1',
+    ['catalog.view', 'governance.view', ...(canRead ? ['collections.view'] : [])],
+  );
+  const original = await screen.findByText('查看原结构');
+  expect(screen.getByText('访问丢失')).toBeVisible();
+  expect(screen.queryByText('治理')).toBeNull();
+  if (canRead) {
+    // 变化号定位原核实详情，不按名称猜测。
+    fireEvent.click(screen.getByText('查看变化'));
+    expect(screen.getByLabelText('当前查询')).toHaveTextContent('tab=changes&change=5');
+  } else {
+    // 仅有目录权限仍可读取当次成功快照。
+    expect(screen.queryByText('查看变化')).toBeNull();
+    fireEvent.click(original);
+    expect(screen.getByLabelText('当前查询')).toHaveTextContent('snapshotId=18');
+  }
+});
+
+/**
  * 保留正式 URL 编码和导航，只替换数据请求。
  */
 vi.mock('../../shared/api', async (original) => ({

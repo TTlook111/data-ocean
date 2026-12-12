@@ -439,6 +439,10 @@ export interface CatalogRecord {
    */
   catalogStates: string[];
   /**
+   * 具备变化阅读权限时，定位访问丢失或身份待核实对应的变化。
+   */
+  changeId?: string | null;
+  /**
    * 本次快照。
    */
   snapshotId: string;

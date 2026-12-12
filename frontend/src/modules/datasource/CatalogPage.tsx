@@ -99,7 +99,11 @@ export function CatalogPage() {
     detailParams.set('snapshotId', item.snapshotId);
     if (!item.objectId) detailParams.set('observation', '1');
     navigate('/catalog/' + (item.objectId ?? item.observationId) + '?' + detailParams.toString(), {
-      state: { catalogRow: item.observationId },
+      // 原快照保留当次采集事实，在结构页另行说明当前读取状态。
+      state: {
+        catalogRow: item.observationId,
+        accessLost: item.catalogStates.includes('ACCESS_LOST'),
+      },
     });
   }
 
@@ -214,7 +218,7 @@ export function CatalogPage() {
                     aria-label="目录状态"
                     placeholder="目录状态"
                     allowClear
-                    options={datasourceOptions(['COLLECTED', 'IDENTITY_UNCERTAIN'])}
+                    options={datasourceOptions(['COLLECTED', 'ACCESS_LOST', 'IDENTITY_UNCERTAIN'])}
                   />
                 </Form.Item>
                 <div className="query-tail-actions">
@@ -302,40 +306,63 @@ export function CatalogPage() {
                   },
                   {
                     title: '操作',
-                    width: allowed(session, 'governance.view') ? 158 : 115,
+                    width: allowed(session, 'collections.view')
+                      ? 182
+                      : allowed(session, 'governance.view')
+                        ? 158
+                        : 115,
                     fixed: 'right',
                     className: 'record-actions-cell',
                     render: (_, item) => (
                       <Space size={8}>
                         <Button type="link" onClick={() => openObject(item)}>
-                          查看结构
+                          {item.catalogStates.includes('ACCESS_LOST') ? '查看原结构' : '查看结构'}
                         </Button>
-                        {item.objectId && allowed(session, 'governance.view') && (
+                        {/* 读取异常与身份疑点回到对应事实，核实权仍由变化详情单独检查。 */}
+                        {item.changeId && allowed(session, 'collections.view') && (
                           <Button
                             type="link"
                             onClick={() =>
-                              navigate(
-                                '/governance/' +
-                                  item.objectId +
-                                  '?' +
-                                  queryString({ source: selected.id }),
-                                {
-                                  state: {
-                                    catalogSearch:
-                                      '?' +
-                                      queryString({
-                                        ...Object.fromEntries(params),
-                                        source: selected.id,
-                                      }),
-                                    catalogRow: item.observationId,
-                                  },
-                                },
+                              setParams(
+                                queryString({
+                                  source: selected.id,
+                                  tab: 'changes',
+                                  change: item.changeId,
+                                }),
                               )
                             }
                           >
-                            治理
+                            查看变化
                           </Button>
                         )}
+                        {item.catalogStates.includes('COLLECTED') &&
+                          item.objectId &&
+                          allowed(session, 'governance.view') && (
+                            <Button
+                              type="link"
+                              onClick={() =>
+                                navigate(
+                                  '/governance/' +
+                                    item.objectId +
+                                    '?' +
+                                    queryString({ source: selected.id }),
+                                  {
+                                    state: {
+                                      catalogSearch:
+                                        '?' +
+                                        queryString({
+                                          ...Object.fromEntries(params),
+                                          source: selected.id,
+                                        }),
+                                      catalogRow: item.observationId,
+                                    },
+                                  },
+                                )
+                              }
+                            >
+                              治理
+                            </Button>
+                          )}
                       </Space>
                     ),
                   },
@@ -360,6 +387,8 @@ export function CatalogObjectPage() {
   const [params] = useSearchParams();
   const source = params.get('source');
   const snapshot = params.get('snapshotId');
+  const { state } = useLocation();
+  const accessLost = (state as { accessLost?: boolean } | null)?.accessLost;
   const observation = params.get('observation') === '1';
   const detail = useQuery({
     queryKey: ['catalog-object', source, id, snapshot, observation],
@@ -413,9 +442,17 @@ export function CatalogObjectPage() {
                   <h1>{detail.data.object.qualifiedName}</h1>
                   <Space className="ds-object-meta" size={8} wrap>
                     <span>{datasourceLabel(detail.data.object.objectType)}</span>
-                    {detail.data.object.catalogStates.map((value) => (
-                      <DatasourceStatus key={value} value={value} />
-                    ))}
+                    {/* 从访问丢失项回看时标明原快照，不将历史结构误作当前可读。 */}
+                    {accessLost ? (
+                      <>
+                        <DatasourceStatus value="ACCESS_LOST" />
+                        <span>原成功快照 {detail.data.object.snapshotId}</span>
+                      </>
+                    ) : (
+                      detail.data.object.catalogStates.map((value) => (
+                        <DatasourceStatus key={value} value={value} />
+                      ))
+                    )}
                   </Space>
                 </div>
               </div>

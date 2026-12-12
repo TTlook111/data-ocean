@@ -85,7 +85,7 @@ public interface DatasourcePageMapper {
     /**
      * 读取同一可比较范围仍未证实删除的原访问丢失记录。
      */
-    List<LostAccess> unresolvedAccess(@Param("source") long source, @Param("candidate") long candidate);
+    List<LostAccess> unresolvedAccess(@Param("source") long source, @Param("snapshot") long candidate);
 
     /**
      * 读取结构变化记录，最新发现优先。
@@ -162,6 +162,7 @@ public interface DatasourcePageMapper {
      * @param definitionDigest 实际结构摘要
      * @param candidateStructure 原始结构的 JSON 正文
      * @param committedAt 成功快照提交时间
+     * @param accessChangeId 仅当前目录补入的原观察携带访问丢失编号
      */
     record CatalogRow(
             long id,
@@ -172,7 +173,8 @@ public interface DatasourcePageMapper {
             byte[] objectPathKey,
             byte[] definitionDigest,
             String candidateStructure,
-            LocalDateTime committedAt) {}
+            LocalDateTime committedAt,
+            Long accessChangeId) {}
 
     /**
      * 变化、原始观察及人工核实快照的联合投影。

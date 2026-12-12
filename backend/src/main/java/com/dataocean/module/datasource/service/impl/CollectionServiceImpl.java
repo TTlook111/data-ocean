@@ -376,12 +376,13 @@ public class CollectionServiceImpl {
         long historicalRevision = tasks.snapshotConfiguration(source.getCurrentSnapshotId());
         var page =
                 catalog.page(source.getId(), source.getCurrentSnapshotId(), revision.id(), keyword, type, state, query);
-        // 无筛选时分页总数已经等于同一来源和快照下的可读总数。
-        long readable = keyword.isEmpty() && type.isEmpty() && state.isEmpty()
+        // 目录还保留访问丢失和待核实对象。可读总数独立于当前筛选和页码。
+        long readable = keyword.isEmpty() && type.isEmpty() && "COLLECTED".equals(state)
                 ? page.getTotal()
-                : catalog.count(source.getId(), source.getCurrentSnapshotId(), revision.id(), "", "", "");
+                : catalog.count(source.getId(), source.getCurrentSnapshotId(), revision.id(), "", "", "COLLECTED");
+        boolean showChanges = permission.has("collections.view");
         return new CatalogPageVO(
-                PageVO.from(page, row -> row(sourceId, row)),
+                PageVO.from(page, entry -> row(sourceId, entry.observation(), entry.accessChangeId(), showChanges)),
                 Long.toString(source.getCurrentSnapshotId()),
                 version,
                 effective,
@@ -413,7 +414,7 @@ public class CollectionServiceImpl {
         }
         var structure = found.structure();
         return new CatalogObjectDetailVO(
-                row(sourceId, found),
+                row(sourceId, found, null, false),
                 string(found.revisionId()),
                 structure.fields(),
                 structure.primaryKeys(),
@@ -544,9 +545,13 @@ public class CollectionServiceImpl {
     /**
      * 目录对象摘要从观察中的真实路径生成。
      */
-    private ObjectRow row(long source, Observation row) {
+    private ObjectRow row(long source, Observation row, Long accessChangeId, boolean showChanges) {
         var ref = row.structure().object();
         String path = ref.schema().isEmpty() ? ref.name() : ref.schema() + "." + ref.name();
+        // 保留访问丢失对象的原始编号和快照，不能据此认定它当前可读。
+        String state =
+                accessChangeId != null ? "ACCESS_LOST" : row.objectId() == null ? "IDENTITY_UNCERTAIN" : "COLLECTED";
+        Long changeId = accessChangeId != null ? accessChangeId : row.identityChangeId();
         return new ObjectRow(
                 string(row.objectId()),
                 Long.toString(row.id()),
@@ -556,7 +561,8 @@ public class CollectionServiceImpl {
                 path,
                 ref.type(),
                 ref.comment(),
-                List.of(row.identityChangeId() == null ? "COLLECTED" : "IDENTITY_UNCERTAIN"),
+                List.of(state),
+                showChanges ? string(changeId) : null,
                 Long.toString(row.snapshotId()),
                 instant(row.collectedAt()));
     }
