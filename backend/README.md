@@ -1,6 +1,6 @@
 # DataOcean Java 后端
 
-本工程提供身份与权限、审计、数据源接入与采集、数据访问授权的 Java 服务。业务规则见[产品模块](../docs/product/README.md#按模块读取)，接口和数据设计见[后端设计入口](../docs/backend/详细设计与验收.md)，版本、启动和复验命令见[运行与验收](../docs/backend/运行与验收.md)。
+本工程提供身份权限、审计、接入与采集、数据访问授权、治理、模型配置、知识发布、问数、反馈及看板的 Java 服务。业务规则见[产品模块](../docs/product/README.md#按模块读取)，接口和数据设计见[后端设计入口](../docs/backend/详细设计与验收.md)，版本、启动和复验命令见[运行与验收](../docs/backend/运行与验收.md)。
 
 ## 应用入口与公共基础
 
@@ -85,6 +85,19 @@
 
 [module/knowledge](src/main/java/com/dataocean/module/knowledge) 维护确认的知识文档、标准题、发布任务和生效版本。V24 至 V30 建立文档、题目、候选、构建和逐题验证。V31 至 V34 持久化生效绑定、暂停、撤下及整批发布与回退记录。构建、验证和发布读回复用内部 AI 服务身份，`collection-prefix` 区分 Milvus 部署，`validation-allowed-rule-revisions` 指定可兼容验证结果的规则修订。治理交接走 [GovernanceKnowledgeService](src/main/java/com/dataocean/module/governance/service/GovernanceKnowledgeService.java)。接口和当前覆盖见[首个事项](../docs/backend/knowledge/接口.md)。
 
+[KnowledgeTests](src/main/java/com/dataocean/module/knowledge/service/KnowledgeTests.java) 提供题单和同源确认文档选项。[KnowledgeRollbacks](src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeRollbacks.java) 核对整批直接上一版，[KnowledgeValidations](src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeValidations.java) 和 [KnowledgeReleasePreflight](src/main/java/com/dataocean/module/knowledge/service/KnowledgeReleasePreflight.java) 比对目标修订审核题、候选冻结题和实际通过的题。
+
+## 问数与反馈
+
+| 入口 | 职责 |
+| --- | --- |
+| [QueryController](src/main/java/com/dataocean/module/query/controller/QueryController.java)、[QueryService](src/main/java/com/dataocean/module/query/service/QueryService.java) | 来源资格、本人同源对话与标题搜索、原提交回执、轮次读写和反馈复验入口 |
+| [QueryWorker](src/main/java/com/dataocean/module/query/service/QueryWorker.java)、[QueryContext](src/main/java/com/dataocean/module/query/service/QueryContext.java)、[QueryRunAccess](src/main/java/com/dataocean/module/query/service/QueryRunAccess.java) | 领取和恢复请求，核对本轮历史、来源、规则与实际派发资格 |
+| [FeedbackIssueQueryServiceImpl](src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueQueryServiceImpl.java)、[FeedbackWorkServiceImpl](src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java)、[FeedbackVerificationPolicy](src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java) | 办理入口、处理结果、原问复验和结案资格，见[复验与回告](../docs/backend/feedback/处理结果复验与回告.md) |
+| [ModelController](src/main/java/com/dataocean/module/model/controller/ModelController.java)、[ModelCallWorkerController](src/main/java/com/dataocean/module/model/controller/ModelCallWorkerController.java) | 管理模型及节点分配，区分合成连接测试和实际业务调用的回执 |
+
+总览和各业务模块的统计实现见[看板源码定位](../docs/source-map/README.md#模块定位专题)。
+
 ## 配置、迁移与测试
 
 | 文件或目录 | 职责 |
@@ -95,4 +108,5 @@
 | [V1](src/main/resources/db/migration/V1__identity_baseline.sql)、[V2](src/main/resources/db/migration/V2__permission_page_names.sql)、[V4](src/main/resources/db/migration/V4__audit_record_time_default.sql) | 建立身份权限基线，调整页面名称及审计时间默认值 |
 | [V3](src/main/resources/db/migration/V3__datasource_collection.sql)、[V6](src/main/resources/db/migration/V6__business_notes.sql)、[V8](src/main/resources/db/migration/V8__business_note_file_limits.sql) | 建立数据源、采集目录和企业业务说明相关表，调整原件容量 |
 | [V5](src/main/resources/db/migration/V5__data_access.sql)、[V7](src/main/resources/db/migration/V7__access_rule_references.sql)、[V9](src/main/resources/db/migration/V9__access_item_application_and_history.sql) | 建立访问授权、规则引用、申请子项和经办历史的表结构 |
-| [Java 测试](src/test/java/com/dataocean/) | 按源码职责覆盖公共能力、基础设施、身份权限、审计入口和源库适配 |
+| [后续迁移](src/main/resources/db/migration/) | 治理、模型、知识、问数、反馈及看板的表结构和变更，按 Flyway 版本顺序执行 |
+| [Java 测试](src/test/java/com/dataocean/) | 按模块组织单元测试和独立集成测试，执行范围见[检查与真实验收](../docs/backend/运行与验收.md#检查与真实验收) |

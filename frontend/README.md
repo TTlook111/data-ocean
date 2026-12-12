@@ -66,11 +66,24 @@
 
 [modules/knowledge](src/modules/knowledge) 提供知识文档、标准题、发布准备和任务详情。任务详情沿用原型的阶段轨道、本批文档与修订、处理记录和底部操作，支持开始构建、回读、重试和取消。当前验收见[D 批首个事项](../docs/backend/knowledge/验收.md)。
 
+[KnowledgeTestPage](src/modules/knowledge/KnowledgeTestPage.tsx) 处理题单筛选、依据重绑与连续审核。[KnowledgeBatchActions](src/modules/knowledge/KnowledgeBatchActions.tsx) 处理同源待发布任务选择、整批预检和回退。
+
+### 问数与反馈
+
+| 入口 | 职责 |
+| --- | --- |
+| [QueryWorkbench](src/modules/query/QueryWorkbench.tsx)、[submissionReceipt](src/modules/query/submissionReceipt.ts) | 同源对话搜索、提交与澄清、刷新后核实原命令 |
+| [QueryTurn](src/modules/query/QueryTurn.tsx)、[QueryAnswer](src/modules/query/QueryAnswer.tsx)、[TrendChart](src/modules/query/TrendChart.tsx)、[BarPanel](src/modules/query/BarPanel.tsx) | 当前与历史轮次、明细、趋势和分类柱状图。[bar.ts](src/modules/query/bar.ts) 提供分类图与图片导出的共同数据，[download.ts](src/modules/query/download.ts) 在导出前回读授权结果 |
+| [FeedbackQueue](src/modules/feedback/FeedbackQueue.tsx)、[FeedbackIssuePage](src/modules/feedback/FeedbackIssuePage.tsx)、[FeedbackResolutionDialog](src/modules/feedback/FeedbackResolutionDialog.tsx) | 问题队列、事项办理、复验与结案。需要前文时可从本人重建的同源前轮接续原追问 |
+
+模型分配与并发核对见 [ModelPage](src/modules/models/ModelPage.tsx)，总览与分模块看板见[看板页面](../docs/frontend/pages/dashboard.md#正式看板共用状态)。
+
 ### 共用组件与请求
 
 | 文件 | 职责 |
 | --- | --- |
 | [api.ts](src/shared/api.ts)、[session.tsx](src/shared/session.tsx) | 封装 JSON 请求、CSRF 和错误处理，提供前端会话及操作权限判断 |
+| [optionPages.ts](src/shared/optionPages.ts) | 按服务端页码、条数和总数读取本地多选所需的完整候选，供受保护角色、整批发布和标准题文档使用 |
 | [RecordTable.tsx](src/shared/RecordTable.tsx)、[Records.tsx](src/shared/Records.tsx) | 共用表格、分页、结果状态、详情底栏及状态与时间显示 |
 | [ActionMenuButton.tsx](src/shared/ActionMenuButton.tsx) | 共用「更多」菜单及其键盘操作 |
 | [ReviewDialog.tsx](src/shared/ReviewDialog.tsx)、[OperationContext.tsx](src/shared/OperationContext.tsx) | 共用操作核对弹窗和操作对象摘要 |

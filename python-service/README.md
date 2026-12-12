@@ -19,6 +19,11 @@
 | [governance/table_description.py](src/dataocean_ai/governance/table_description.py) | 组织固定来源和输入预算，执行结构化生成并验证建议引用 |
 | [governance/suggestion_agent.py](src/dataocean_ai/governance/suggestion_agent.py) | 按需取用目录、资料和 Java 提供的少量字段样本，每轮调用前向 Java 核对权限 |
 | [adapters/chat.py](src/dataocean_ai/adapters/chat.py)、[probe.py](src/dataocean_ai/adapters/probe.py) | 双协议模型调用及受认证的合成连接测试 |
+| [adapters/model_receipts.py](src/dataocean_ai/adapters/model_receipts.py) | 为生成、向量和重排请求登记和结算调用。响应不完整时按原编号回写未知结果 |
+| [query/api.py](src/dataocean_ai/query/api.py)、[contracts.py](src/dataocean_ai/query/contracts.py)、[journal.py](src/dataocean_ai/query/journal.py) | 问数内部路由、传输模型及 Redis 检查点，按请求和步骤恢复已有回执 |
+| [query/understanding.py](src/dataocean_ai/query/understanding.py)、[retrieval.py](src/dataocean_ai/query/retrieval.py)、[planning.py](src/dataocean_ai/query/planning.py)、[explanation.py](src/dataocean_ai/query/explanation.py) | 提取原问、回指和补充条件，检索与重排，生成和复核计划，整理已交付结果的说明 |
+| [knowledge/index.py](src/dataocean_ai/knowledge/index.py)、[validation.py](src/dataocean_ai/knowledge/validation.py)、[readback.py](src/dataocean_ai/knowledge/readback.py) | 候选索引构建、逐题验证和发布索引回读 |
+| [feedback/similarity.py](src/dataocean_ai/feedback/similarity.py) | 对 Java 按权限选出的反馈候选计算相似度 |
 | 向量存储连接 | [adapters/milvus.py](src/dataocean_ai/adapters/milvus.py) 统一读取部署配置并归还客户端，各业务入口自行确定操作超时与证据校验。 |
 | [test_foundation.py](tests/unit/test_foundation.py) | 验证健康接口、追踪标识、错误响应和配置校验 |
 | [pyproject.toml](pyproject.toml)、[uv.lock](uv.lock) | 声明正式包的构建、启动入口及工具配置，锁定实际依赖 |
