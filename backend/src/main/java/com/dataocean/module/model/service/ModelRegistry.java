@@ -21,12 +21,10 @@ import com.dataocean.module.model.mapper.ModelMapper;
 import com.dataocean.module.model.mapper.ModelMapper.Config;
 
 import java.net.URI;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -139,12 +137,6 @@ public class ModelRegistry {
     private final PermissionService permissions;
 
     /**
-     * 企业部署允许发送模型请求的 HTTPS 主机，逗号分隔。
-     */
-    @Value("${dataocean.models.allowed-hosts:}")
-    private String allowedHosts;
-
-    /**
      * 读取当前后台配置列表。
      */
     public PageVO<ModelConfigVO> list(PageQuery page, String keyword) {
@@ -178,7 +170,7 @@ public class ModelRegistry {
      */
     @Transactional
     public ModelConfigVO save(Long modelId, ModelSaveDTO input) {
-        String endpoint = checkedEndpoint(input.getEndpoint());
+        URI endpoint = checkedEndpoint(input.getEndpoint());
         boolean needsCredential =
                 input.getCredential() != null && !input.getCredential().isBlank();
         long revisionId = IdWorker.getId();
@@ -202,10 +194,17 @@ public class ModelRegistry {
                 throw BizIllegalException.state("请先解除节点分配，再修改模型类型");
             }
             if (needsCredential
-                    || !endpoint.equals(current.endpoint())
+                    || !endpoint.toString().equals(current.endpoint())
                     || !input.getProtocol().equals(current.protocol())) {
                 // 改变认证资料的目标或协议同样需要凭据维护权。
                 permissions.require("models.credential");
+            }
+            if (!needsCredential
+                    && !endpoint.getHost()
+                            .equalsIgnoreCase(URI.create(current.endpoint()).getHost())) {
+                // 新主机必须明确填写凭据，防止把旧服务的密钥发送给另一家服务商。
+                throw new FieldValidationException(
+                        List.of(new FieldErrorVO("credential", "VALIDATION_FAILED", "更换服务域名时请填写该服务的访问凭据")));
             }
         }
         long credentialId;
@@ -227,7 +226,7 @@ public class ModelRegistry {
                 current == null ? 1 : current.revision() + 1,
                 input.getName().strip(),
                 input.getProtocol(),
-                endpoint,
+                endpoint.toString(),
                 input.getModelName().strip(),
                 input.getTimeoutSeconds(),
                 current == null || current.enabled(),
@@ -401,18 +400,18 @@ public class ModelRegistry {
     }
 
     /**
-     * 在调用边界复核当前启停、目标主机和秘密归属。
+     * 在调用边界复核当前启停、固定修订的服务地址和凭据归属。
      */
     private ModelInvocation invocation(Config config, int remainingSeconds) {
         requireEnabled(config);
-        String endpoint = checkedEndpoint(config.endpoint());
+        URI endpoint = checkedEndpoint(config.endpoint());
         var secret = models.credential(config.credentialId(), config.id());
         String key = credentials.decrypt(
                 secret.ciphertext(), context(config.id(), config.credentialId()), secret.keyVersion());
         return new ModelInvocation(
                 Long.toString(config.revisionId()),
                 config.protocol(),
-                endpoint,
+                endpoint.toString(),
                 config.modelName(),
                 Math.min(config.timeoutSeconds(), remainingSeconds),
                 key);
@@ -442,9 +441,9 @@ public class ModelRegistry {
     }
 
     /**
-     * 模型基址及完整接口地址均须使用部署准入的 HTTPS 主机。
+     * 模型服务由有权限的管理员配置，保存和调用共用 HTTPS 地址校验。
      */
-    private String checkedEndpoint(String address) {
+    private static URI checkedEndpoint(String address) {
         URI uri;
         try {
             uri = URI.create(address.strip());
@@ -461,11 +460,7 @@ public class ModelRegistry {
             // URL 只定位服务，访问凭据通过独立认证头发送。
             throw endpointError("填写 HTTPS 服务地址，使用默认端口，去掉查询参数和片段");
         }
-        if (Arrays.stream(allowedHosts.split(",")).map(String::strip).noneMatch(uri.getHost()::equalsIgnoreCase)) {
-            // 合法 URL 但主机不在部署准入清单时，提示实际处理方式。
-            throw endpointError("此服务主机未获准访问，请使用已准入的主机或联系部署管理员");
-        }
-        return uri.toString();
+        return uri;
     }
 
     /**

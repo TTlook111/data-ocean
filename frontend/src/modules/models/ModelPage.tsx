@@ -826,7 +826,7 @@ function ModelEditor({
             autoComplete="new-password"
             maxLength={2048}
             disabled={Boolean(row) && !mayReplace}
-            placeholder={row ? '留空保留原凭据' : undefined}
+            placeholder={row ? '同域名留空保留原凭据，换域名需重新填写' : undefined}
           />
         </Form.Item>
         <Form.Item

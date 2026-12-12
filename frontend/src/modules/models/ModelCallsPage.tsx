@@ -40,7 +40,7 @@ interface ModelCall {
    */
   modelName: string | null;
   /**
-   * 当次的已准入服务基址。
+   * 当次模型修订记录的服务地址。
    */
   endpoint: string | null;
   /**
