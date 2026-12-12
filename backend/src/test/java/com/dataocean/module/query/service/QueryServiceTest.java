@@ -702,6 +702,99 @@ class QueryServiceTest {
     }
 
     /**
+     * 单轮复验不允许借重建入口注入额外的会话，且须保留原问的补充和关联编号。
+     */
+    @Test
+    void standaloneFeedbackReplayRejectsInjectedHistoryAndKeepsEvidence() {
+        delivered(row);
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        when(row.supplement()).thenReturn("只看签收");
+        assertThatThrownBy(() -> service.replayFeedback(
+                        id, grant, command, UUID.randomUUID().toString()))
+                .isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+
+        // 正常提交仍在新的独立会话中生成可追溯的复验请求。
+        var accepted = service.replayFeedback(id, grant, command, null);
+        verify(requests)
+                .insert(argThat(input -> input.previous() == null
+                        && accepted.getId().equals(input.conversation())
+                        && !input.inherit()
+                        && id.equals(input.recheckOriginId())
+                        && "只看签收".equals(input.supplement())));
+    }
+
+    /**
+     * 复验从受理到工作者派发之间再次核对历史和权限。失效时禁止退化为独立问题。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"rebuilt", "standalone", "revoked", "unavailable", "different-conversation", "expired"})
+    void validatesRebuiltHistoryAtDispatch(String scenario) throws SQLException {
+        ready();
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        String signature = service.feedbackRuleSignature(grant);
+        String originId = UUID.randomUUID().toString();
+        String previousId = UUID.randomUUID().toString();
+        var original = record("KNOWLEDGE_INSUFFICIENT");
+        var previous = record("RESULT_DELIVERED");
+        var anchor = time.minusDays(3);
+        when(original.id()).thenReturn(originId);
+        when(original.userId()).thenReturn(USER + 1);
+        when(original.createdAt()).thenReturn(anchor);
+        when(original.failureRuleSignature()).thenReturn(signature);
+        when(requests.get(originId)).thenReturn(original);
+        when(row.recheckOriginId()).thenReturn(originId);
+        when(previous.id()).thenReturn(previousId);
+        when(requests.get(previousId)).thenReturn(previous);
+
+        // 单轮原问只冻结原日期，追问则必须带复验人自己的有效前轮。
+        boolean standalone = "standalone".equals(scenario);
+        var memory = new Memory(
+                anchor.toInstant(ZoneOffset.UTC).toString(),
+                standalone ? List.of() : List.of(new MemoryTurn(previousId, "本人重建的前轮", null, plan)),
+                List.of());
+        if (!standalone) {
+            // 在工作者侧模拟实际重新取得的当前授权和同一会话的历史。
+            when(row.previousId()).thenReturn(previousId);
+            when(row.inheritContext()).thenReturn(true);
+            String conversation = row.conversationId();
+            if (!"different-conversation".equals(scenario)) {
+                // 错配场景保留夹具默认的其他会话。
+                when(previous.conversationId()).thenReturn(conversation);
+            }
+            when(access.findSource(USER + 1, SOURCE)).thenReturn(Optional.of(grant));
+            if ("revoked".equals(scenario)) {
+                // 原账号在队列等待期间失权。
+                when(actors.require(USER + 1, 1L, "query.view")).thenThrow(BizIllegalException.denied());
+            } else if ("unavailable".equals(scenario)) {
+                // 已删除的原请求不能提供复验依据。
+                when(requests.get(originId)).thenReturn(null);
+            } else if (!"expired".equals(scenario)) {
+                // 过期前轮不能给出可用的复验记忆。
+                when(context.rebuild(original, previous, signature)).thenReturn(memory);
+            }
+        }
+        worker.work();
+        if (standalone || "rebuilt".equals(scenario)) {
+            // 问题理解只能收到原日期锚点和已按当前权限验证的本人前文。
+            verify(models).understand(any(), eq(31L), anyInt(), anyString(), eq(memory));
+        } else {
+            // 失权或历史不完整时模型和业务 SQL 都不能外发。
+            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
+            verify(requests, never()).permit(any());
+            verify(requests)
+                    .stop(
+                            eq(id),
+                            eq(2),
+                            eq("expired".equals(scenario) ? "KNOWLEDGE_INSUFFICIENT" : "PERMISSION_DENIED"),
+                            eq("NOT_SUBMITTED"),
+                            any(),
+                            any(),
+                            any());
+        }
+    }
+
+    /**
      * 后一轮可沿用当前会话或明确父轮次，错配来源即使同一用户也拒绝。
      */
     @Test
