@@ -278,6 +278,11 @@ public class FeedbackIssueDetailVO {
         private boolean canReplayQuestion;
 
         /**
+         * 原问依赖历史，复验人可提供本人同源会话中重建的前轮。
+         */
+        private boolean canRebuildQuestion;
+
+        /**
          * 当前人员有权定位的实际复验问数。
          */
         private String recheckRequestId;

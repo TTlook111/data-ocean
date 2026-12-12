@@ -1815,7 +1815,7 @@ class QueryWorker {
     private record PreparedHistory(QueryProtocol.Memory memory, Long modelRevision) {}
 
     /**
-     * 复验只沿用原问题接受日，继续使用当前发布的知识与当前权限。
+     * 复验沿用原问题接受日，追问另核复验人自己的同源前文，使用当前发布与当前权限。
      */
     private QueryProtocol.Memory memory(Request row, String signature) {
         if (row.recheckOriginId() == null) {
@@ -1823,6 +1823,23 @@ class QueryWorker {
             return context.capture(row, signature);
         }
         var original = requests.get(row.recheckOriginId());
+        if (row.inheritContext()) {
+            // 受理至实际派发之间可能撤权或过期，重新取得复验人自己的同会话输入。
+            var previous = row.previousId() == null ? null : requests.get(row.previousId());
+            if (previous == null
+                    || previous.userId() != row.userId()
+                    || previous.sourceId() != row.sourceId()
+                    || !Objects.equals(previous.conversationId(), row.conversationId())) {
+                // 拒绝串用其他账号或会话。
+                throw QueryFailure.denied();
+            }
+            var rebuilt = context.rebuild(original, previous, signature);
+            if (rebuilt == null) {
+                // 不能安全重建时绝不以裸追问降级执行。
+                throw QueryFailure.knowledge();
+            }
+            return rebuilt;
+        }
         return new QueryProtocol.Memory(
                 original.createdAt().toInstant(ZoneOffset.UTC).toString(), List.of(), List.of());
     }

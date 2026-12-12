@@ -90,6 +90,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -198,6 +199,7 @@ class QueryServiceTest {
                 guard,
                 requests,
                 conversations,
+                context,
                 users,
                 runAccess,
                 models,
@@ -419,7 +421,8 @@ class QueryServiceTest {
         when(row.previousId()).thenReturn(UUID.randomUUID().toString());
         when(row.inheritContext()).thenReturn(true);
         assertThat(service.canReplayFeedback(id, grant)).isFalse();
-        assertThatThrownBy(() -> service.replayFeedback(id, grant, command)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, null))
+                .isInstanceOf(BizIllegalException.class);
 
         when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
         var unavailable = service.feedbackQuestion(id, grant);
@@ -631,6 +634,68 @@ class QueryServiceTest {
         when(requests.byCommand(USER, command)).thenReturn(row);
         when(row.commandFingerprint()).thenReturn(new byte[] {1});
         assertThat(service.ask(input, command).getId()).isEqualTo(id);
+    }
+
+    /**
+     * 追问复验必须绑定本人的实际前轮和原反馈，撤权、错配前文都不能开新轮次。
+     */
+    @Test
+    void replaysFollowupOnlyInVerifiersOwnCheckedConversation() {
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        String signature = service.feedbackRuleSignature(grant);
+        String previous = UUID.randomUUID().toString();
+        String originalParent = UUID.randomUUID().toString();
+        var parent = record("RESULT_DELIVERED");
+        when(parent.id()).thenReturn(previous);
+        delivered(parent);
+        when(requests.get(previous)).thenReturn(parent);
+        var memory = new Memory(
+                "2026-11-01T00:00:00Z", List.of(new MemoryTurn(originalParent, "原问前文", null, plan)), List.of());
+        when(row.runInput())
+                .thenReturn(json.write(new RunInput(
+                        signature,
+                        memory,
+                        List.of(BINDING),
+                        30L,
+                        31L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null)));
+        when(row.userId()).thenReturn(USER + 1);
+        when(row.ruleSignature()).thenReturn(signature);
+        when(row.previousId()).thenReturn(originalParent);
+        when(row.inheritContext()).thenReturn(true);
+        when(row.supplement()).thenReturn("只看签收");
+        assertThat(service.canRebuildFeedback(id, grant)).isFalse();
+        when(access.findSource(USER + 1, SOURCE)).thenReturn(Optional.of(grant));
+        assertThat(service.canRebuildFeedback(id, grant)).isTrue();
+        assertThat(service.canReplayFeedback(id, grant)).isFalse();
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, null))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, id))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, previous))
+                .isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+        // 只有同一会话且已核验范围一致的输入能实际入队。
+        String conversation = parent.conversationId();
+        when(context.rebuild(row, parent, signature)).thenReturn(memory);
+        when(conversations.lock(conversation))
+                .thenReturn(new QueryConversationPO(conversation, USER, SOURCE, "重建", previous, time, time));
+        var accepted = service.replayFeedback(id, grant, command, previous);
+        verify(conversations).use(conversation, accepted.getId());
+        verify(requests)
+                .insert(argThat(input -> previous.equals(input.previous())
+                        && conversation.equals(input.conversation())
+                        && input.user() == USER
+                        && id.equals(input.recheckOriginId())
+                        && input.inherit()
+                        && "只看签收".equals(input.supplement())));
     }
 
     /**

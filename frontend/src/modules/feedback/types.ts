@@ -329,6 +329,8 @@ export type Resolution = {
   /** 当前有权保存源数据跟进或实际修正结果。 */
   canSaveSourceData?: boolean;
   canReplayQuestion?: boolean;
+  /** 原问依赖前文，须用复验人本人同源会话中已重建的前轮。 */
+  canRebuildQuestion?: boolean;
   recheckRequestId?: string | null;
   result: {
     version: number;

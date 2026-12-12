@@ -89,6 +89,12 @@ public class QueryService {
      * 会话与本人同源轮次的真实归属。
      */
     private final QueryConversationMapper conversations;
+
+    /**
+     * 反馈追问只接受复验人自行重建且与原范围相同的前文。
+     */
+    private final QueryContext context;
+
     /**
      * 串行同一用户的防重命令，避免并行新建孤立会话。
      */
@@ -370,12 +376,34 @@ public class QueryService {
     }
 
     /**
-     * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。
+     * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。追问要求本人重建前轮。
      */
-    public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command) {
+    public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command, String previousId) {
         var original = requests.get(uuid(id));
-        if (original == null || !canReplayFeedback(id, scope)) {
+        if (!visibleFeedbackInput(original, scope)) {
+            // 不能披露的正文不能作为重跑输入。
             throw BizIllegalException.state("原问题的条件无法完整、安全地用于复验");
+        }
+        if (original.previousId() != null && original.inheritContext()) {
+            // 先核对原主体当前来源和规则，再以办理人本人的前轮作为新请求的会话位置。
+            if (previousId == null || !canRebuildFeedback(id, scope)) {
+                // 没有完整、可比的前轮时不派发独立问题。
+                throw BizIllegalException.state("原问依赖会话前文，请先在本人同源会话中重建原范围");
+            }
+            var parent = owned(previousId, UserContext.getUser());
+            return submit(
+                    new AskQueryDTO(
+                            Ids.text(original.sourceId()),
+                            original.question(),
+                            parent.id(),
+                            parent.conversationId(),
+                            true),
+                    command,
+                    original);
+        }
+        if (previousId != null) {
+            // 单轮原问不接纳额外条件。
+            throw BizIllegalException.invalid("该原问无需重建前文");
         }
         return submit(
                 new AskQueryDTO(Ids.text(original.sourceId()), original.question(), null, null, false),
@@ -388,12 +416,37 @@ public class QueryService {
      */
     public boolean canReplayFeedback(String id, AccessScopeVO scope) {
         var row = requests.get(uuid(id));
+        return visibleFeedbackInput(row, scope) && (row.previousId() == null || !row.inheritContext());
+    }
+
+    /**
+     * 允许按本人会话重建追问，原提问人及复验人均须仍可用同一来源与规则。
+     */
+    public boolean canRebuildFeedback(String id, AccessScopeVO scope) {
+        var row = requests.get(uuid(id));
+        if (!visibleFeedbackInput(row, scope)
+                || row.previousId() == null
+                || !row.inheritContext()
+                || row.runInput() == null
+                || !runAccess.mayRebuild(row, scope)) {
+            // 没有权威前文或原账号已失权时，不提供重建入口。
+            return false;
+        }
+        var frozen = json.read(row.runInput(), RunInput.class);
+        return frozen.memory() != null
+                && !frozen.memory().recent().isEmpty()
+                && Objects.equals(frozen.signature(), feedbackRuleSignature(scope));
+    }
+
+    /**
+     * 原问与补充都需要通过同一来源下的当前披露检查。
+     */
+    private boolean visibleFeedbackInput(Request row, AccessScopeVO scope) {
         return row != null
                 && Ids.text(row.sourceId()).equals(scope.getSource().getId())
                 && Objects.equals(evidenceRuleSignature(row), feedbackRuleSignature(scope))
                 && feedbackText(scope, row.question()) != null
-                && (row.supplement() == null || feedbackText(scope, row.supplement()) != null)
-                && (row.previousId() == null || !row.inheritContext());
+                && (row.supplement() == null || feedbackText(scope, row.supplement()) != null);
     }
 
     /**
@@ -542,6 +595,12 @@ public class QueryService {
             String parentId = requestedParent;
             if (parent != null && (parent.sourceId() != source || !conversationId.equals(parent.conversationId()))) {
                 throw BizIllegalException.missing();
+            }
+            if (original != null
+                    && inherit
+                    && context.rebuild(original, parent, feedbackRuleSignature(scope)) == null) {
+                // 防重回执优先，首次受理必须具备完整且仍然可用的同范围前文。
+                throw BizIllegalException.state("前轮已失效或与原范围不一致，请核对同一会话中的指标、筛选和日期");
             }
             if (!id.equals(conversationId)) {
                 // 先完成会话归属核验，再向合法请求反馈配置状态。

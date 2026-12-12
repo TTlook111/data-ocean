@@ -22,7 +22,6 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.owns
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.common.Ids;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
@@ -32,6 +31,7 @@ import com.dataocean.common.security.UserContext;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.feedback.entity.FeedbackProtocol.IssueRow;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO.Report;
@@ -226,7 +226,9 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 canClose);
         var workflowByIssue = page.getRecords().isEmpty()
                 ? Map.<Long, FeedbackWorkflowPO>of()
-                : workflows.selectByIds(page.getRecords().stream().map(Issue::id).toList()).stream()
+                : workflows
+                        .selectByIds(page.getRecords().stream().map(Issue::id).toList())
+                        .stream()
                         .collect(Collectors.toMap(FeedbackWorkflowPO::getIssueId, value -> value));
         var handoffIssues = workflowByIssue.values().stream()
                 .filter(flow -> "HANDOFF".equals(flow.getStepCode()))
@@ -511,8 +513,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     /**
      * 基础信息在列表和详情保持一致。
      */
-    private IssueRow summary(
-            Issue row, FeedbackWorkflowPO flow, Todo todo, boolean handoffPending) {
+    private IssueRow summary(Issue row, FeedbackWorkflowPO flow, Todo todo, boolean handoffPending) {
         String status = displayStatus(row);
         return new IssueRow(
                 Ids.text(row.id()),
@@ -601,12 +602,14 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                                 ? flow == null && feedback.hasCurrentReview(row.id(), actor)
                                 : task.reviewed());
         boolean canVerify = verification.canVerifyResult(row, task, result, valid, actor);
-        boolean canReplay = canVerify
+        boolean canCheck = canVerify
                 && scope != null
                 && result != null
                 && verification.supportsReplay(result)
-                && verification.replayScope(actor, row.sourceId()) != null
-                && queries.canReplayFeedback(row.requestId(), scope);
+                && verification.replayScope(actor, row.sourceId()) != null;
+        // 直接重跑和重建后追问分别授权，不向办理人下发原用户的前轮。
+        boolean canReplay = canCheck && queries.canReplayFeedback(row.requestId(), scope);
+        boolean canRebuild = canCheck && !canReplay && queries.canRebuildFeedback(row.requestId(), scope);
         var summary = result == null
                 ? null
                 : new FeedbackIssueDetailVO.ProcessingResult(
@@ -657,7 +660,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 delivery,
                 !separate && scope != null && verification.canSubmitKnowledge(row, task, actor),
                 canReplay,
-                canReplay
+                canRebuild,
+                canReplay || canRebuild
                         ? queries.latestFeedbackReplay(row.requestId(), verification.replayAfter(task, result))
                         : null,
                 external && SOURCE_DATA.equals(direction)

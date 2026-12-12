@@ -66,7 +66,7 @@ public interface FeedbackWorkService {
     /**
      * 针对当前治理结果用原问题发起实际问数，复验人可在工作台查看结果。
      */
-    QueryAcceptedVO replayQuestion(String id, Integer taskId, String command);
+    QueryAcceptedVO replayQuestion(String id, Integer taskId, String command, String previousId);
 
     /**
      * 人工复验绑定当期处理结果和操作者的源权限，失败退回对应任务。

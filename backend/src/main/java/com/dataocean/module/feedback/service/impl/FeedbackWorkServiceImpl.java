@@ -19,7 +19,6 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requ
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requiredText;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
@@ -32,6 +31,7 @@ import com.dataocean.module.feedback.entity.dto.SourceDataResultDTO;
 import com.dataocean.module.feedback.entity.dto.SubmitIssueResultDTO;
 import com.dataocean.module.feedback.entity.dto.SubmitKnowledgeResultDTO;
 import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
@@ -652,7 +652,10 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                             && "GOVERNANCE".equals(flow.getRoute())
                             && knowledgeDocuments.stalePublishedFact(
                                     new GovernanceTarget(
-                                            row.sourceId(), flow.getObjectId(), flow.getFactKind(), flow.getFactTargetId()),
+                                            row.sourceId(),
+                                            flow.getObjectId(),
+                                            flow.getFactKind(),
+                                            flow.getFactTargetId()),
                                     flow.getFactRevisionId())) {
                         // 其他仍在生效的旧章节需要更新依据，不能只验证当前一篇。
                         throw BizIllegalException.state("仍有生效文档引用旧治理依据，请核对受影响文档");
@@ -989,7 +992,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
      */
     @Override
     @Transactional
-    public QueryAcceptedVO replayQuestion(String id, Integer taskId, String command) {
+    public QueryAcceptedVO replayQuestion(String id, Integer taskId, String command, String previousId) {
         guard.lockShared();
         permissions.require(VIEW);
         permissions.require(VERIFY);
@@ -1016,7 +1019,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
             // 治理结果还需要确认指定发布仍可用。
             verification.knowledgeBindings(row, result, false);
         }
-        return queries.replayFeedback(row.requestId(), scope, command);
+        return queries.replayFeedback(row.requestId(), scope, command, previousId);
     }
 
     /**

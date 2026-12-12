@@ -12,9 +12,13 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryProtocol.Condition;
+import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
+import com.dataocean.module.query.service.QueryProtocol.RunInput;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -30,6 +34,48 @@ import tools.jackson.databind.json.JsonMapper;
  * 验证多轮上下文的轮数、摘要和当前权限过滤。
  */
 class QueryContextTest {
+
+    /**
+     * 复验只向模型传递办理人重建的前文，不能带出原用户问题或丢掉原业务范围。
+     */
+    @Test
+    void rebuildsOnlyEquivalentAuthorizedHistoryWithOriginalAnchor() {
+        var rows = mock(QueryRequestMapper.class);
+        var versions = mock(KnowledgeVersionService.class);
+        var json = new JsonCodec(JsonMapper.builder().build());
+        var now = LocalDateTime.now(ZoneOffset.UTC);
+        var context = new QueryContext(rows, versions, json);
+        var target = new Condition(new Field("门店", "名称"), "湖滨店");
+        var old = new Plan("READY", null, "1", "SUM", "销售额", "元", List.of(), List.of(target));
+        var original = request("origin", "private", "scope", 1, now.minusDays(2), "{}");
+        var basis =
+                new Memory("2026-11-01T03:00:00Z", List.of(new MemoryTurn("private", "原用户私有前文", null, old)), List.of());
+        when(original.runInput())
+                .thenReturn(json.write(new RunInput(
+                        "scope", basis, List.of(1L), 1L, 1L, null, null, null, null, null, null, null, null)));
+        when(original.userId()).thenReturn(8L);
+        var refreshed = new Plan("READY", null, "2", "SUM", "销售额", "元", List.of(), List.of(target));
+        var rebuilt = request(
+                "rebuilt",
+                null,
+                "scope",
+                1,
+                now,
+                json.write(new Reasoning(null, "", List.of(), List.of(), refreshed, null)));
+        when(rows.get("rebuilt")).thenReturn(rebuilt);
+        var memory = context.rebuild(original, rebuilt, "scope");
+        assertThat(memory.timeAnchor()).isEqualTo(basis.timeAnchor());
+        assertThat(memory.recent()).containsExactly(new MemoryTurn("rebuilt", "求合计", null, refreshed));
+        verify(rows, never()).get("private");
+        assertThat(context.rebuild(original, rebuilt, "changed")).isNull();
+        when(rebuilt.executedAt()).thenReturn(now.minusDays(2));
+        assertThat(context.rebuild(original, rebuilt, "scope")).isNull();
+        when(rebuilt.executedAt()).thenReturn(now);
+        var other = new Plan(
+                "READY", null, "2", "SUM", "销售额", "元", List.of(), List.of(new Condition(target.field(), "另一店")));
+        when(rebuilt.reasoning()).thenReturn(json.write(new Reasoning(null, "", List.of(), List.of(), other, null)));
+        assertThat(context.rebuild(original, rebuilt, "scope")).isNull();
+    }
 
     /** 旧轮次移到有来源的结构化摘要，不传原数据表或失效口径。 */
     @Test

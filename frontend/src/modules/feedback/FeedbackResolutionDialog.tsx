@@ -121,6 +121,28 @@ type Preview = {
   confirmation?: string | null;
 };
 
+/**
+ * 只解析本站同源工作台的轮次，不访问粘贴的地址。归属和实际业务范围由服务端复核。
+ */
+function previousRequest(link: string, source: string) {
+  try {
+    // 同时接受浏览器地址栏和站内相对地址。
+    const url = new URL(link.trim(), window.location.origin);
+    const id = url.searchParams.get('request');
+    if (
+      url.origin === window.location.origin &&
+      url.pathname === '/query' &&
+      url.searchParams.get('source') === source &&
+      id &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+    )
+      return id;
+  } catch {
+    // 不完整地址不能形成复验命令。
+    return undefined;
+  }
+}
+
 /** 澄清、取消和失败都停止等待，可以重新发起问数。 */
 function isRunning(state: string | undefined) {
   return (
@@ -201,6 +223,9 @@ export function FeedbackResolutionDialog({
   const isFollowingUp = tracksProgress && progressStage !== 'EFFECTIVE';
   const sourceRecheckMode = Form.useWatch('sourceRecheckMode', form);
   const needsReplay = knowledgeReplay || (sourceVerification && sourceRecheckMode === 'QUESTION');
+  const [previousLink, setPreviousLink] = useState('');
+  const rebuilding = Boolean(needsReplay && resolution?.canRebuildQuestion);
+  const previousId = rebuilding ? previousRequest(previousLink, source) : undefined;
   const recheck = needsReplay ? (launched ?? resolution?.recheckRequestId ?? undefined) : undefined;
   const closing = kind === 'resolve' || kind === 'explain';
   const outcome = kind === 'resolve' ? 'RESOLVED' : 'CLOSED_OTHER';
@@ -397,16 +422,21 @@ export function FeedbackResolutionDialog({
 
   /** 请求无回包时沿用原命令，避免同一个按钮发起两轮真查询。 */
   async function runRecheck() {
-    if (inFlight.current) return;
+    if (inFlight.current || (rebuilding ? !previousId : !resolution?.canReplayQuestion)) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     replayCommand.current ??= crypto.randomUUID();
     try {
-      const accepted = await api<{ id: string }>(path + '/rechecks' + taskQuery, {
-        method: 'POST',
-        command: replayCommand.current,
-      });
+      // 复验人只提供已完成的前轮，原追问及补充由服务端读取。
+      const params = queryString({ task: task?.id, previousId });
+      const accepted = await api<{ id: string }>(
+        path + '/rechecks' + (params ? '?' + params : ''),
+        {
+          method: 'POST',
+          command: replayCommand.current,
+        },
+      );
       setLaunched(accepted.id);
       replayCommand.current = undefined;
     } catch (failure) {
@@ -530,15 +560,51 @@ export function FeedbackResolutionDialog({
             </dl>
           )}
           <div className="feedback-recheck-controls">
+            {rebuilding && (
+              <>
+                {/* 不展示其他账号的对话，只定位复验人已核对的同源前轮。 */}
+                <span>原问依赖前文，请在同一会话重建原范围。</span>
+                <Link target="_blank" rel="noreferrer" to={'/query?' + queryString({ source })}>
+                  重建前文
+                </Link>
+                <Input
+                  aria-label="本人前轮问数链接"
+                  placeholder="粘贴本人重建的最后一轮问数链接"
+                  value={previousLink}
+                  disabled={
+                    busy ||
+                    uncertain ||
+                    Boolean(recheck && !completed.isError && isRunning(replayState))
+                  }
+                  status={previousLink && !previousId ? 'error' : undefined}
+                  onChange={(event) => {
+                    // 改选前轮后不能以旧复验的状态登记通过，已填证据仍保留。
+                    setPreviousLink(event.target.value);
+                    setLaunched('');
+                    replayCommand.current = undefined;
+                    setError(null);
+                  }}
+                />
+                {previousLink && !previousId && (
+                  <span role="alert">请输入本站同一数据源的问数链接</span>
+                )}
+              </>
+            )}
             <Button
               loading={busy}
               disabled={
-                !resolution?.canReplayQuestion ||
+                (rebuilding ? !previousId : !resolution?.canReplayQuestion) ||
                 Boolean(recheck && !completed.isError && isRunning(replayState))
               }
               onClick={() => void runRecheck()}
             >
-              {recheck ? '重新问数' : sourceVerification ? '发起只读问数' : '发起问数'}
+              {rebuilding
+                ? '接续原追问'
+                : recheck
+                  ? '重新问数'
+                  : sourceVerification
+                    ? '发起只读问数'
+                    : '发起问数'}
             </Button>
             {recheck && (
               <Link
@@ -567,7 +633,7 @@ export function FeedbackResolutionDialog({
                 )}
               </span>
             )}
-            {!resolution?.canReplayQuestion && (
+            {!resolution?.canReplayQuestion && !rebuilding && (
               <Alert type="warning" showIcon title="原问题条件或复验权限不可用" />
             )}
           </div>
@@ -834,7 +900,7 @@ export function FeedbackResolutionDialog({
                     {
                       value: 'QUESTION',
                       label: '用原问题只读复验',
-                      disabled: !resolution?.canReplayQuestion,
+                      disabled: !resolution?.canReplayQuestion && !resolution?.canRebuildQuestion,
                     },
                   ]}
                 />

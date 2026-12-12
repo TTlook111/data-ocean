@@ -364,14 +364,17 @@ public class FeedbackController {
         return Result.success(issueQuery.knowledgeRetry(id, binding));
     }
 
-    /** 同一原问题按当前复验人的权限实际派发。 */
+    /**
+     * 同一原问题按当前复验人的权限实际派发，追问可指定其本人重建的前轮。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/rechecks")
     @RequirePermission("feedback.verify")
     public Result<QueryAcceptedVO> replayQuestion(
             @PathVariable String id,
             @RequestParam(required = false) @Positive Integer task,
+            @RequestParam(required = false) String previousId,
             @RequestHeader("Idempotency-Key") String command) {
-        return Result.success(work.replayQuestion(id, task, command));
+        return Result.success(work.replayQuestion(id, task, command, previousId));
     }
 
     /** 人工复验固定实际操作人、来源权限和当前结果版本。 */

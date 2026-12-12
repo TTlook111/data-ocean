@@ -546,6 +546,62 @@ it('治理复验关联原问题的实际查询并核对结果', async () => {
   );
 });
 
+/**
+ * 多轮反馈只传自己的同源前轮编号，不能裸跑追问或用未交付的请求登记通过。
+ */
+it('重建同源会话后关联真实复验请求', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ id: 'recheck-2' })
+    .mockResolvedValue({ state: 'RESULT_DELIVERED' });
+  const previous = 'eba61bd3-d0fd-4bbb-9507-51482b404307';
+  const { dialog, close } = await mount('verify', {
+    ...detail,
+    resolution: {
+      ...detail.resolution!,
+      canReplayQuestion: false,
+      canRebuildQuestion: true,
+      result: {
+        version: 3,
+        impact: 'KNOWLEDGE',
+        knowledgeBindingId: '61',
+        summary: '新确认口径',
+        checkMethod: null,
+        reference: null,
+        regression: null,
+        submittedAt: '2026-11-22T10:00:00Z',
+      },
+    },
+  });
+  const start = dialog.getByRole('button', { name: '接续原追问' });
+  expect(start).toBeDisabled();
+  expect(dialog.getByRole('link', { name: '重建前文' })).toHaveAttribute('href', '/query?source=1');
+  fill('本人前轮问数链接', '/query?source=2&request=' + previous);
+  expect(start).toBeDisabled();
+  expect(api).not.toHaveBeenCalled();
+  fill('本人前轮问数链接', '/query?source=1&request=' + previous);
+  fireEvent.click(start);
+  await dialog.findByText('已返回结果');
+  expect(api).toHaveBeenCalledWith('/feedback/issues/8/rechecks?previousId=' + previous, {
+    method: 'POST',
+    command: expect.any(String),
+  });
+  fireEvent.click(screen.getByRole('radio', { name: '通过' }));
+  await dialog.findByLabelText('复验场景');
+  fill('复验场景', '在同一会话重建门店范围');
+  fill('期望结果', '上月销售额');
+  fill('实际结果', '与门店汇总一致');
+  fill('数据与复验依据', '同源授权下的实际问数与门店报表');
+  fireEvent.click(dialog.getByRole('button', { name: '登记复验结论' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/8/verifications',
+    'POST',
+    expect.objectContaining({ decision: 'PASSED', recheckRequestId: 'recheck-2' }),
+    'feedback.verify',
+    expect.any(String),
+  );
+});
+
 /** 结果只有确认生效后才会开始待验证流程。 */
 it('提交展示修复前要求生效确认', async () => {
   const { dialog, close } = await mount('result');
