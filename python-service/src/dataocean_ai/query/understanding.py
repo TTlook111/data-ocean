@@ -24,6 +24,12 @@ from dataocean_ai.query.contracts import (
 # 按原话句界定位引用，保留逗号及同句筛选的否定范围。
 QUESTION_BOUNDARY = re.compile(r"[。！？!?；;]")
 
+# 只有独立回指才可消除空占位；其他含指代的表达不能按完整重述处理。
+REFERENCE_PREFIX = (
+    r"(?:那\s*)?(?:同一(?:个)?|相同(?:的)?|"
+    r"(?:还是|沿用)(?:上次|上轮|刚才)(?:的)?|(?:the\s+)?same\s+)"
+)
+
 SUPPLEMENT_PROMPT = """理解用户对本轮查询的补充。只输出 JSON 对象，禁止输出 SQL、字段猜测或解释。
 严格使用 retrievalQuery、edits、ambiguous 三个键。edits 每项必须有 segment 和 action。
 segments 是从 question 本身按标点切出的编号。仍要结合完整 question 判断否定和省略。
@@ -189,6 +195,14 @@ def reference_value_echo(result: Intent, term: RequestedTerm, memory: dict | Non
     )
 
 
+def reference_only(phrase: str, dimension: str) -> bool:
+    """
+    仅匹配完整的单维度回指，保留否定、范围组合和新增业务取值的原始语境。
+    """
+    pattern = REFERENCE_PREFIX + r"\s*" + re.escape(dimension)
+    return re.fullmatch(pattern, phrase.strip(), re.I) is not None
+
+
 def restore_question_clauses(
     result: Intent, clauses: list[str], memory: dict | None = None
 ) -> Intent:
@@ -196,6 +210,8 @@ def restore_question_clauses(
     从用户原话还原完整语境，只接受能唯一定位的原样证据。
     """
     original = "\n".join(clauses)
+    # 只允许首个独立分句表达回指，不能从“排除同一个渠道”截取一段消除歧义。
+    first = re.split(r"[,，\n]", original, maxsplit=1)[0].strip()
     terms = []
     for term in result.conditions or []:
         # 引用可带句末标点；跨句长引用仅用于定位回指误抄。
@@ -209,13 +225,20 @@ def restore_question_clauses(
         if (
             unique_reference_quote
             and result.scopeReference is not None
-            and term.value == result.scopeReference
+            and (
+                term.value == result.scopeReference
+                or (
+                    fragment == first
+                    and term.value in (None, fragment)
+                    and reference_only(fragment, result.scopeReference)
+                )
+            )
             and term.field in (None, result.scopeReference)
             and term.mode == "INCLUDE"
             and term.action is None
             and sum(clause.count(result.scopeReference) for clause in clauses) == 1
         ):
-            # 同一处维度名称不能同时充当明确字段和字面取值。
+            # 空值和指代词均不能充当等值筛选。其余范围继续走独立复核。
             continue
         if (
             unique_reference_quote
@@ -234,6 +257,12 @@ def restore_question_clauses(
         clause = matches[0]
         field = term.field if term.field and term.field in clause else None
         terms.append(term.model_copy(update={"phrase": clause, "field": field}))
+    if result.scopeReference and result.scopeReference not in original and terms:
+        # 完整重述可能被模型额外标注一个历史维度。没有指代且原句已明确给值时只保留原话条件。
+        if not re.search(
+            REFERENCE_PREFIX + r"|沿用|上次|上轮|刚才|之前|照旧|不变|原来", original, re.I
+        ):
+            return result.model_copy(update={"conditions": terms, "scopeReference": None})
     return result.model_copy(update={"conditions": terms})
 
 
@@ -258,11 +287,7 @@ async def verify_reference_ambiguity(
     unresolved = result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
     question = job.question
     parts = re.split(r"[,，。；;！？!?\n]", question, maxsplit=1)
-    reference = (
-        r"(?:那\s*)?(?:同一(?:个)?|相同(?:的)?|"
-        r"(?:还是|沿用)(?:上次|上轮|刚才)(?:的)?|(?:the\s+)?same\s+)"
-    )
-    if re.fullmatch(reference + r"\s*" + re.escape(result.scopeReference), parts[0].strip(), re.I):
+    if reference_only(parts[0], result.scopeReference):
         # 只从复核输入分离一个完整独立的回指短语，保留后文所有原话。
         question = parts[1] if len(parts) == 2 else ""
         if not question.strip() and not terms:
@@ -339,6 +364,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "例如原问只说‘同一个渠道，上周的总量’，历史计划的渠道为 WEB，"
         "输出 scopeReference=渠道、conditions=[]、ambiguous=false。即使没有可用历史也保留维度。"
         "引用本身由服务端核对，只有该回指时 ambiguous=false。"
+        "完整重述已给定取值且没有指代时，scopeReference 必须为 null，不能从历史补写维度。"
         "有其他不明确的筛选、否定或组合时仍保持 ambiguous=true。"
         "例如「2026 年 11 月，各设备组的停机时长从高到低列出」只有自然月、分组和排序，"
         "conditions=[]、ambiguous=false、ambiguity=null。"

@@ -246,11 +246,12 @@ def test_intent_ignores_old_parameter_echo_without_clearing_other_ambiguity(
 
 @pytest.mark.parametrize("other_ambiguity", [False, True])
 @pytest.mark.parametrize("field", [None, "渠道"])
+@pytest.mark.parametrize("value", [None, "渠道", "同一个渠道"])
 def test_reference_placeholder_is_reviewed_separately_from_other_scope(
-    monkeypatch, http, other_ambiguity, field
+    monkeypatch, http, other_ambiguity, field, value
 ):
     """
-    模型误把维度名填成值时，复核仍区分回指缺值和原问的其他歧义。
+    模型回显维度、独立指代短语或空值时，复核仍区分回指缺值和其他歧义。
     """
     question = "同一个渠道，查这几天总量"
     if other_ambiguity:
@@ -258,7 +259,12 @@ def test_reference_placeholder_is_reviewed_separately_from_other_scope(
     first = contracts.Intent(
         retrievalQuery=question,
         conditions=[
-            contracts.RequestedTerm(phrase=question, value="渠道", mode="INCLUDE", field=field)
+            contracts.RequestedTerm(
+                phrase=question if value == "渠道" else "同一个渠道",
+                value=value,
+                mode="INCLUDE",
+                field=field,
+            )
         ],
         scopeReference="渠道",
         ambiguous=True,
@@ -278,6 +284,36 @@ def test_reference_placeholder_is_reviewed_separately_from_other_scope(
     assert generate.await_count == 2
     _, _, payload, _ = generate.await_args.args
     assert json.loads(payload)["question"] == question.split("，", 1)[1]
+
+
+@pytest.mark.parametrize("phrase", ["排除同一个渠道", "同一个渠道或其他范围", "非同一个渠道"])
+def test_incomplete_filter_is_not_a_standalone_reference(phrase):
+    """
+    否定、组合或只截取其中一段时，缺值条件仍需用户澄清。
+    """
+    term = contracts.RequestedTerm(phrase="同一个渠道", value=None, mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery=phrase, conditions=[term], scopeReference="渠道", ambiguous=False
+    )
+    restored = understanding.restore_question_clauses(intent, [phrase])
+    assert restored.ambiguous
+    assert restored.conditions == [term]
+
+
+def test_restatement_keeps_explicit_value_without_inventing_a_history_reference():
+    """
+    完整重述含明确业务值，不能再添加原话没有提到的历史维度。
+    """
+    clause = "2026-11-17 至 2026-11-20，装配区每天的净能耗是多少"
+    term = contracts.RequestedTerm(phrase=clause, value="装配区", mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery=clause, conditions=[term], scopeReference="区域", ambiguous=False
+    )
+    restored = understanding.restore_question_clauses(intent, [clause])
+    assert restored.scopeReference is None
+    assert restored.conditions == [term]
+    # 额外提到沿用条件时不能消除需要核实的指代。
+    assert understanding.restore_question_clauses(intent, ["其他条件不变", clause]) == intent
 
 
 def test_reference_name_as_explicit_value_in_another_clause_is_preserved():
