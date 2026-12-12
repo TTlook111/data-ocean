@@ -11,7 +11,7 @@ import lombok.Data;
 import lombok.ToString;
 
 /**
- * 模型内容保存，编辑时留空凭据沿用当次凭据修订。
+ * 保存模型内容。同一服务主机可留空凭据以沿用当前凭据修订。
  */
 @Data
 @ToString(onlyExplicitlyIncluded = true, doNotUseGetters = true)
@@ -33,7 +33,7 @@ public class ModelSaveDTO {
     private String protocol;
 
     /**
-     * 已准入的服务地址，通用 JSON 重排填写完整的 POST 接口地址。
+     * 模型的 HTTPS 服务地址，通用 JSON 重排填写完整的 POST 接口地址。
      */
     @NotBlank
     @Size(max = 500)
@@ -55,7 +55,7 @@ public class ModelSaveDTO {
     private Integer timeoutSeconds;
 
     /**
-     * 新增或明确替换时提供的秘密。
+     * 新增、更换服务主机或轮换凭据时提供的秘密。
      */
     @Size(max = 2048)
     private String credential;

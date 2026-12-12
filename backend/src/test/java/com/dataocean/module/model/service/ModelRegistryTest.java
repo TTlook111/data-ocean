@@ -1,19 +1,27 @@
 package com.dataocean.module.model.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.FieldValidationException;
 import com.dataocean.infrastructure.CredentialProtection;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.model.entity.dto.ModelAssignmentDTO;
+import com.dataocean.module.model.entity.dto.ModelSaveDTO;
 import com.dataocean.module.model.entity.po.ModelAssignmentPO;
 import com.dataocean.module.model.mapper.ModelAssignmentMapper;
 import com.dataocean.module.model.mapper.ModelMapper;
 import com.dataocean.module.model.mapper.ModelMapper.Config;
+import com.dataocean.module.model.mapper.ModelMapper.Credential;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,10 +43,114 @@ class ModelRegistryTest {
     private final ModelAssignmentMapper assignments = mock(ModelAssignmentMapper.class);
 
     /**
-     * 仅经正式分配入口验证，凭据不参与测试。
+     * 用合成密文验证凭据归属，不连接真实模型服务。
      */
-    private final ModelRegistry registry =
-            new ModelRegistry(models, assignments, mock(CredentialProtection.class), mock(PermissionService.class));
+    private final CredentialProtection credentials = mock(CredentialProtection.class);
+
+    /**
+     * 核对地址与密钥变更仍需凭据维护权。
+     */
+    private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 模型管理不需要注入部署域名配置。
+     */
+    private final ModelRegistry registry = new ModelRegistry(models, assignments, credentials, permissions);
+
+    /**
+     * 新增、测试和任务调用均接受管理员选择的独立 HTTPS 地址。
+     */
+    @Test
+    void usesConfiguredEndpointWithoutServerConfiguration() {
+        var input = modelInput("https://workspace.example.org/compatible-mode/v1");
+        input.setCredential("test-only");
+        var saved = registry.save(null, input);
+        assertThat(saved.getEndpoint()).isEqualTo(input.getEndpoint());
+
+        var config = storedModel(input.getEndpoint());
+        when(models.current(7L)).thenReturn(config);
+        when(models.revision(8L)).thenReturn(config);
+        when(models.credential(9L, 7L)).thenReturn(new Credential("v1", new byte[] {1}));
+        registry.verifyActive(8L);
+        assertThat(registry.connectionTestInvocation(7L, 8L).endpoint()).isEqualTo(input.getEndpoint());
+        assertThat(registry.invocation(8L, 20).endpoint()).isEqualTo(input.getEndpoint());
+    }
+
+    /**
+     * 只改同一服务的路径可以沿用凭据，换到不同主机必须明确提供凭据。
+     */
+    @Test
+    void neverForwardsAnExistingCredentialToAnotherHost() {
+        when(models.lockModel(7L)).thenReturn(storedModel("https://old.example.org/v1"));
+        var input = modelInput("https://new.example.org/v1");
+        assertThatThrownBy(() -> registry.save(7L, input))
+                .isInstanceOfSatisfying(FieldValidationException.class, failure -> {
+                    // 后台直接在访问凭据输入框定位错误。
+                    assertThat(failure.getFields().get(0).getField()).isEqualTo("credential");
+                });
+        verify(models, never()).insertRevision(any());
+
+        input.setEndpoint("https://OLD.example.org:443/v2");
+        registry.save(7L, input);
+        verify(models, never()).insertCredential(anyLong(), anyLong(), any(), any());
+    }
+
+    /**
+     * 有凭据权限的人员可在一次提交中一起更新模型地址和访问凭据。
+     */
+    @Test
+    void editsHostAndCredentialTogether() {
+        when(models.lockModel(7L)).thenReturn(storedModel("https://old.example.org/v1"));
+        var input = modelInput("https://next.example.org/v1");
+        input.setCredential("new-test-only");
+        when(credentials.version()).thenReturn("v2");
+        var saved = registry.save(7L, input);
+        verify(permissions).require("models.credential");
+        verify(credentials).encrypt(eq("new-test-only"), anyString(), eq("v2"));
+        assertThat(saved.getEndpoint()).isEqualTo(input.getEndpoint());
+        assertThat(saved.getRevision()).isEqualTo(2);
+    }
+
+    /**
+     * 地址格式和凭据分离规则在取消域名清单后继续生效。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "http://models.example.org",
+                "https:///bad",
+                "https://user@models.example.org",
+                "https://models.example.org:8080",
+                "https://models.example.org/v1?key=x",
+                "https://models.example.org/#x"
+            })
+    void rejectsInvalidModelEndpoints(String address) {
+        var input = modelInput(address);
+        input.setCredential("test-only");
+        assertThatThrownBy(() -> registry.save(null, input)).isInstanceOf(FieldValidationException.class);
+        verify(models, never()).insertRevision(any());
+    }
+
+    /**
+     * 构造保存和变更测试使用的合成模型参数。
+     */
+    private static ModelSaveDTO modelInput(String endpoint) {
+        var input = new ModelSaveDTO();
+        input.setVersion(1);
+        input.setProtocol("OPENAI_CHAT_COMPLETIONS");
+        input.setName("生成测试");
+        input.setModelName("sample");
+        input.setEndpoint(endpoint);
+        input.setTimeoutSeconds(20);
+        return input;
+    }
+
+    /**
+     * 构造带有独立凭据版本的初始配置。
+     */
+    private static Config storedModel(String endpoint) {
+        return new Config(7, 8, 1, "生成测试", "OPENAI_CHAT_COMPLETIONS", endpoint, "sample", 20, true, 1, 9);
+    }
 
     /**
      * 共用 SQL 生成的追问仍不能保存独立模型分配。

@@ -53,7 +53,6 @@ dataocean:
 # 启动脚本自动注入 HMAC 文件。IDE 手动启动时可设置 secret-key-file。
 # 运行 tools/dev/init-ai-service-identity.ps1 后按需启用 governance-ai。
 # 内部地址需与 Python 的监听地址一致，文件路径以 backend 为工作目录。
-# models.allowed-hosts 按部署允许的模型服务主机填写，协议、URL 和凭据由系统页面管理。
 #   secret-key-file: 'C:/your-project/data-ocean/.dataocean/hmac-key.txt'
 #   governance-ai:
 #     enabled: true
@@ -65,5 +64,3 @@ dataocean:
 #     collection-prefix: dataocean_kn
 #     validation-allowed-rule-revisions:
 #       已获准的源编号: ['已核对的输出规则编号/版本']
-#   models:
-#     allowed-hosts: 'maas.qianwenaiapi.com,dashscope.aliyuncs.com,api.openai.com,api.anthropic.com'

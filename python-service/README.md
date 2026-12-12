@@ -34,7 +34,7 @@
 
 `dataocean_ai.knowledge` 复用上述队列、租约及内部身份，按 Java 固定的确认片段构建独立索引。Worker 从 `AI_MILVUS_URI` 与 `AI_MILVUS_TOKEN` 读取获准存储连接，按 Strong 回读正文和治理修订后交付结果。模型由候选固定，真实向量配置从 Java 当次领取。
 
-在系统「模型配置」中新增模型，填写协议、服务 URL、型号和 API 凭据。保存后可在模型详情测试连接，或在「节点列表」给「表说明生成」分配模型。测试使用固定合成请求，结果绑定保存的配置修订。Java 接收任务时固定当次配置修订，并用 `dataocean.models.allowed-hosts` 核对部署允许的 HTTPS 服务。工作者外发前以当前任务和执行代次取得凭据，LangChain 适配器按当次协议调用。服务身份文件和模型凭据按[私有配置约定](../docs/architecture/认证与身份上下文.md#凭据注入与保存)维护。
+在系统「模型配置」中新增模型，填写协议、服务 URL、型号和 API 凭据。保存后可在模型详情测试连接，或在「节点列表」给「表说明生成」分配模型。测试使用固定合成请求，结果绑定保存的配置修订。Java 在保存和调用时校验 HTTPS 地址，任务使用固定的配置修订。更换主机时须在后台重新填写对应凭据。工作者外发前以当前任务和执行代次取得凭据，LangChain 适配器按当次协议调用。服务身份文件和模型凭据按[私有配置约定](../docs/architecture/认证与身份上下文.md#凭据注入与保存)维护。
 
 ## 本地开发
 
@@ -65,7 +65,7 @@ uv --directory python-service run --locked pytest
 uv --directory python-service run --locked --python 3.13 --env-file .env dataocean-ai-worker
 ```
 
-`--directory` 以 Python 工程作为工作目录，密钥相对路径也从这里计算。[Python 配置示例](.env.example)列出 API 与 Worker 的全部启动参数，并示例独立检查点 Redis 和 RAG 的 Milvus 连接。治理建议共用治理队列，检查点和 RAG 示例随相应工作流启用。Java 侧参照 [application-local.example.yml](../backend/src/main/resources/application-local.example.yml) 配置内部地址、签名与验签文件，以及部署准入的模型主机。根目录模板供 Docker Compose 使用。
+`--directory` 以 Python 工程作为工作目录，密钥相对路径也从这里计算。[Python 配置示例](.env.example)列出 API 与 Worker 的全部启动参数，并示例独立检查点 Redis 和 RAG 的 Milvus 连接。治理建议共用治理队列，检查点和 RAG 示例随相应工作流启用。Java 侧参照 [application-local.example.yml](../backend/src/main/resources/application-local.example.yml) 配置内部地址、签名与验签文件。根目录模板供 Docker Compose 使用。
 
 进程日志默认写标准输出，可用 `AI_LOG_OUTPUT=stderr` 改写。需要本地文件时将进程输出重定向至 `output/dev`。
 
