@@ -169,9 +169,12 @@ it.each(['可继续', '已分配', '已停用', '回读失败'])('分配冲突�
   fireEvent.click(dialog.getByRole('button', { name: '确认分配' }));
   if (state === '可继续') {
     // 新版本只在用户再次明确确认后发出。
-    expect(await dialog.findByText('他人新分配')).toBeVisible();
-    expect(dialog.getByText('目标模型')).toBeVisible();
-    expect(dialog.getByText(/请重新核对/)).toBeVisible();
+    await waitFor(() => {
+      // 弹窗入场期间内容可能已挂载，等到新旧分配和核对提示都实际可见。
+      expect(dialog.getByText('他人新分配')).toBeVisible();
+      expect(dialog.getByText('目标模型')).toBeVisible();
+      expect(dialog.getByText(/请重新核对/)).toBeVisible();
+    });
     expect(writes).toEqual([{ modelId: '2', version: 3 }]);
     const confirm = dialog.getByRole('button', { name: '确认分配' });
     await waitFor(() => expect(confirm).toBeEnabled());
