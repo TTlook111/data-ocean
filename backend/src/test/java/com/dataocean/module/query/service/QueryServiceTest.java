@@ -369,12 +369,15 @@ class QueryServiceTest {
     void displaysSafeModelFailureDetails() {
         when(row.state()).thenReturn("TECHNICAL_FAILURE");
         when(row.failurePhase()).thenReturn("GENERATING");
-        when(row.failureCode()).thenReturn("MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED");
+        when(row.failureCode())
+                .thenReturn(
+                        "MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED", "MODEL_RESULT_UNKNOWN");
 
         assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "调用限额");
         assertThat(service.read(id).getFailureDetail()).contains("检查模型配置");
         assertThat(service.read(id).getFailureDetail()).contains("格式不符合要求");
         assertThat(service.read(id).getFailureDetail()).contains("未返回可用结果");
+        assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "核对模型连接和调用记录");
     }
 
     /**

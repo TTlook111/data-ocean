@@ -142,13 +142,14 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
     try:
         # 私有业务原文只送达当次准入服务，禁止外部追踪和 HTTP 重定向。
         async with (
+            model_call_hooks(config) as hooks,
             asyncio.timeout(config.timeout),
             client_type(
                 follow_redirects=False,
                 trust_env=False,
                 # 同一 API 生命周期的底层连接可以复用，鉴权和回执仍属于本次调用。
                 transport=model_transport() if openai else None,
-                event_hooks=model_call_hooks(config),
+                event_hooks=hooks,
             ) as transport,
             AsyncExitStack() as clients,
         ):

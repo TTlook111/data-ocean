@@ -756,7 +756,7 @@ public class QueryService {
                     case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
                     case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
                     case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
-                    case "MODEL_RESULT_UNKNOWN" -> "模型服务的返回结果未能确认。";
+                    case "MODEL_RESULT_UNKNOWN" -> "未能确认模型服务的返回结果，请联系管理员核对模型连接和调用记录。";
                     case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";
                     case "QUERY_STEP_FAILED" -> "此步骤的服务未返回可用结果。";
                     case "QUERY_LEASE_EXPIRED" -> "执行中断，无法恢复。";

@@ -152,6 +152,8 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
     """
     connections = []
     ledger = []
+    # 模型未返回时也必须按同一编号结算为可核查的未知结果。
+    outcomes = []
     sent = []
     response = {
         "id": "fixture",
@@ -216,11 +218,14 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
         connections.append(len(connections) + 1)
         return ProviderStream()
 
-    async def capture(identity, action, _payload):
+    async def capture(identity, action, payload):
         """
         观察平台调用台账，同一模型请求和连接恢复共用同一个编号。
         """
         ledger.append((identity, action))
+        if action == "finish":
+            # 不记录合成请求内容或认证信息。
+            outcomes.append(payload.get("failureCode"))
         return True
 
     async def invoke():
@@ -268,14 +273,18 @@ def test_reconnect_only_before_model_request(monkeypatch, capability, failed_sta
         with pytest.raises(ModelFailure, match="^MODEL_RESULT_UNKNOWN$"):
             asyncio.run(invoke())
         assert len(connections) == 3
-        assert [action for _, action in ledger] == ["start"]
+        assert [action for _, action in ledger] == ["start", "finish"]
+        assert ledger[0][0] == ledger[1][0]
+        assert outcomes == ["MODEL_RESULT_UNKNOWN"]
         assert not sent
     else:
         # 已发出后发生读超时，原结果未知且不产生第二次连接和发送。
         with pytest.raises(ModelFailure, match="^MODEL_RESULT_UNKNOWN$"):
             asyncio.run(invoke())
         assert len(connections) == 1
-        assert [action for _, action in ledger] == ["start"]
+        assert [action for _, action in ledger] == ["start", "finish"]
+        assert ledger[0][0] == ledger[1][0]
+        assert outcomes == ["MODEL_RESULT_UNKNOWN"]
         assert len(sent) == 1
 
 

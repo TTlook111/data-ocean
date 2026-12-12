@@ -25,6 +25,7 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
     try:
         # 由调用者控制批量。SDK 的默认重复调用、截断和代理回退不参与构建。
         async with (
+            model_call_hooks(config) as hooks,
             asyncio.timeout(config.timeout),
             httpx.AsyncClient(
                 follow_redirects=False,
@@ -32,7 +33,7 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 timeout=config.timeout,
                 # 和生成适配器共用连接恢复与复用策略。
                 transport=model_transport(),
-                event_hooks=model_call_hooks(config),
+                event_hooks=hooks,
             ) as client,
             AsyncExitStack() as clients,
         ):

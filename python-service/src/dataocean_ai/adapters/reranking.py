@@ -62,14 +62,15 @@ async def rerank(config: ModelConfiguration, query: str, documents: list[str]) -
     endpoint = config.endpoint.rstrip("/") + "/rerank" if cohere else config.endpoint
     try:
         async with (
+            model_call_hooks(
+                config, lambda body: _order(body, len(documents), cohere) is not None
+            ) as hooks,
             asyncio.timeout(config.timeout),
             httpx.AsyncClient(
                 follow_redirects=False,
                 trust_env=False,
                 timeout=config.timeout,
-                event_hooks=model_call_hooks(
-                    config, lambda body: _order(body, len(documents), cohere) is not None
-                ),
+                event_hooks=hooks,
             ) as transport,
         ):
             # 保留全部正式依据，仅请求排名。凭据不随重定向或本机代理转发。
