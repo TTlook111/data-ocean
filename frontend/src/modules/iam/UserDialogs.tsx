@@ -263,7 +263,15 @@ export function PersonEditor({
 /**
  * 普通角色直接勾选保存，受保护分配保留只读，已有停用普通角色可以移出。
  */
-export function RoleAssignmentDialog({ person, close }: { person: Person; close: () => void }) {
+export function RoleAssignmentDialog({
+  person,
+  close,
+}: {
+  /** 当前分配角色的人员。 */
+  person: Person;
+  /** 关闭分配窗口并回到原人员。 */
+  close: () => void;
+}) {
   useReturnFocus();
 
   const [search, setSearch] = useState('');
@@ -415,8 +423,11 @@ export function UserActionDialog({
   action,
   close,
 }: {
+  /** 操作所针对的账号。 */
   person: Person;
+  /** 当前身份管理动作。 */
   action: string;
+  /** 退出操作核对。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -505,12 +516,19 @@ export function UserActionDialog({
    * 为每个动作构造明确提案，密码仅加入正式写入请求。
    */
   async function prepare(values: {
+    /** 本次账号操作的业务依据。 */
     reason: string;
+    /** 创建或重置时使用的临时密码，不进入影响摘要。 */
     initialPassword?: string;
+    /** 该人员的主部门编号。 */
     primaryDepartmentId: string;
+    /** 需要保留的兼任部门编号。 */
     secondaryDepartmentIds: string[];
+    /** 操作完成后分配的角色集合。 */
     roleIds: string[];
+    /** 是否已确认恢复后的组织和访问配置。 */
     reviewedAccess: boolean;
+    /** 恢复管理分配时对应的原审计记录。 */
     sourceAuditId: string;
   }) {
     // 查询失败或仍在读取时，Enter 也不能绕过禁用的预览按钮。

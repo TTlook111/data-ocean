@@ -13,7 +13,10 @@ vi.mock('../../shared/api', async (original) => ({
  */
 function setup() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const windowRef: { current: ReadWindow | null } = {
+  const windowRef: {
+    /** 测试当前可见的轮次窗口。 */
+    current: ReadWindow | null;
+  } = {
     current: { source: '1', conversation: 'conv', ids: ['a', 'b'], explaining: false },
   };
   const body = {
@@ -25,12 +28,18 @@ function setup() {
     readVersion: 'v1',
   };
   for (const id of ['a', 'b']) cache.setQueryData(turnKey('1', id), { ...body, id });
+  /**
+   * 按轮次指定回读版本、结果有效性和 SQL 可见性。
+   */
   const check = (id: string, readVersion = 'v1', liveResult = true, sqlVisible = true) => ({
     id,
     readVersion,
     liveResult,
     sqlVisible,
   });
+  /**
+   * 以当前可见轮次执行一次刷新，保留上一次请求写入的缓存。
+   */
   const run = () => refreshWorkbench(cache, windowRef, new AbortController().signal);
   return { cache, windowRef, body, check, run };
 }

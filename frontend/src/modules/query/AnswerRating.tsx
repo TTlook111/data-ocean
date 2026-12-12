@@ -35,15 +35,26 @@ interface Attempt {
   /** 可由服务端去重的原提交编号。 */
   command: string;
   /** 提交时看到的版本和已经规范化的原因。 */
-  body: { action: 'LIKE' | 'DISLIKE' | 'REVOKE'; reason?: string; expectedVersion: number | null };
+  body: {
+    /** 点赞、点踩或撤回动作。 */
+    action: 'LIKE' | 'DISLIKE' | 'REVOKE';
+    /** 点踩时提供的业务原因。 */
+    reason?: string;
+    /** 首次评价时为空，后续操作沿用上一次版本。 */
+    expectedVersion: number | null;
+  };
 }
 
-/** 评价读取资格随原回答失权、失效或过期变化。 */
+/**
+ * 评价读取资格随原回答失权、失效或过期变化。
+ */
 function unavailable(error: unknown) {
   return error instanceof ApiError && [401001, 401002, 403003, 404001, 409005].includes(error.code);
 }
 
-/** 在同一个回答操作区显示评价、编辑及实际入队状态。 */
+/**
+ * 在同一个回答操作区显示评价、编辑及实际入队状态。
+ */
 export function AnswerRating({
   answerId,
   answerRevision,
@@ -77,8 +88,18 @@ export function AnswerRating({
   const restricted = unavailable(rating.error);
   const data = restricted ? undefined : rating.data;
   const readFailed = rating.isError && !restricted;
-  const [editor, setEditor] = useState<{ reason: string; version: number | null } | null>(null);
-  const [error, setError] = useState<{ message: string; field?: 'reason' } | null>(null);
+  const [editor, setEditor] = useState<{
+    /** 正在编辑的点踩说明。 */
+    reason: string;
+    /** 打开编辑器时的评价版本。 */
+    version: number | null;
+  } | null>(null);
+  const [error, setError] = useState<{
+    /** 可向提问人反馈的故障提示。 */
+    message: string;
+    /** 是否需要在原因输入区定位问题。 */
+    field?: 'reason';
+  } | null>(null);
   const [uncertain, setUncertain] = useState<Attempt>();
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
@@ -104,21 +125,27 @@ export function AnswerRating({
     if (linkedIssue) void cache.invalidateQueries({ queryKey: ['feedback-supplement', answerId] });
   }, [answerId, cache, linkedIssue]);
 
-  /** 退出编辑，焦点回到原回答的点踩入口。 */
+  /**
+   * 退出编辑，焦点回到原回答的点踩入口。
+   */
   function close() {
     setEditor(null);
     setError(null);
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
   }
 
-  /** 已知冲突回读，回包未知时保留并核对原提交。 */
+  /**
+   * 已知冲突回读，回包未知时保留并核对原提交。
+   */
   async function send(attempt: Attempt, retry = false) {
     if (active.current) return;
     active.current = true;
     setBusy(true);
     setError(null);
 
-    /** 回执只按本回答的原命令读取。 */
+    /**
+     * 回执只按本回答的原命令读取。
+     */
     const lookup = () => api(path + '/commands/' + attempt.command);
     try {
       if (retry) {
@@ -176,7 +203,9 @@ export function AnswerRating({
     }
   }
 
-  /** 刷新实际状态，关闭编辑后恢复触发按钮焦点。 */
+  /**
+   * 刷新实际状态，关闭编辑后恢复触发按钮焦点。
+   */
   async function finish() {
     setUncertain(undefined);
     await rating.refetch();
@@ -187,7 +216,9 @@ export function AnswerRating({
     }
   }
 
-  /** 提交使用打开表单时的版本，轮询不能覆盖旧草稿的基准。 */
+  /**
+   * 提交使用打开表单时的版本，轮询不能覆盖旧草稿的基准。
+   */
   function submit(action: Attempt['body']['action'], fromEditor = false) {
     if (!data || blocked || (fromEditor && changedVersion)) return;
     const text = editor?.reason.trim();

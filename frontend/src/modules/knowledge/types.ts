@@ -17,7 +17,12 @@ export type ReleaseRevisionReturn = {
   /** 从任务详情打开时返回该任务。 */
   taskId?: string;
   /** 从正式版本打开时返回该绑定及其上游入口。 */
-  version?: { bindingId: string; origin: EffectiveVersionOrigin | null };
+  version?: {
+    /** 原生效版本的绑定编号。 */
+    bindingId: string;
+    /** 打开该版本之前的业务入口。 */
+    origin: EffectiveVersionOrigin | null;
+  };
 };
 
 /**
@@ -141,7 +146,10 @@ export const releaseStates: Record<ReleaseTask['status'], string> = {
 };
 
 /** 知识引用还包括具备正式审核修订的关联与指标。 */
-type KnowledgeTarget = Omit<Target, 'kind'> & { kind: Target['kind'] | 'RELATION' | 'METRIC' };
+type KnowledgeTarget = Omit<Target, 'kind'> & {
+  /** 可绑定到章节的表、字段、关联或指标类别。 */
+  kind: Target['kind'] | 'RELATION' | 'METRIC';
+};
 
 /** 已确认的稳定事实，可用于当前文档的新修订。 */
 export type KnowledgeFact = {
@@ -174,7 +182,12 @@ export type KnowledgeContent = {
   /** 代表性问题。 */
   questions: string[];
   /** 人工可编辑的各节内容。 */
-  sections: { title: string; body: string }[];
+  sections: {
+    /** 章节显示标题。 */
+    title: string;
+    /** 该节可编辑的正文。 */
+    body: string;
+  }[];
 };
 
 /** 知识文档的稳定身份和实际指针。 */
@@ -204,17 +217,34 @@ export type KnowledgeDocument = {
   /** 固定正文。 */
   content: KnowledgeContent;
   /** 文档级显式引用，与章节事实依赖分开回看。 */
-  requiredDocuments: { id: string; title: string }[];
+  requiredDocuments: {
+    /** 本修订依赖的文档编号。 */
+    id: string;
+    /** 被引用的文档标题。 */
+    title: string;
+  }[];
   /** 当前修订的对应依据。 */
   references: {
+    /** 引用所在的章节位置。 */
     sectionIndex: number;
+    /** 被引用的治理对象。 */
     target: KnowledgeTarget;
+    /** 文档固定使用的治理修订编号。 */
     factRevisionId: string;
+    /** 是否已选为本节依据。 */
     selected: boolean;
+    /** 供办理人核对的依据名称。 */
     label: string;
   }[];
   /** 不可变修订。 */
-  history: { id: string; number: number; createdAt: string }[];
+  history: {
+    /** 可独立回看的历史修订编号。 */
+    id: string;
+    /** 文档内的修订序号。 */
+    number: number;
+    /** 该修订创建时间。 */
+    createdAt: string;
+  }[];
 };
 
 /** 与后台通用审核词汇一致。 */

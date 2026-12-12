@@ -35,11 +35,26 @@ type KnowledgePlan = {
     existingDocumentId: string | null;
   }>;
   /** 快照内可回指的确切确认名称。 */
-  facts: Array<{ number: number; label: string }>;
+  facts: Array<{
+    /** 规划中可引用的治理依据序号。 */
+    number: number;
+    /** 办理人核对的治理依据名称。 */
+    label: string;
+  }>;
   /** 同源现有文档的匹配身份。 */
-  existingDocuments: Array<{ id: string; title: string }>;
+  existingDocuments: Array<{
+    /** 当前来源已存在的文档编号。 */
+    id: string;
+    /** 用于识别新建与更新目标的标题。 */
+    title: string;
+  }>;
   /** 各建议当前可回看的实际正文任务。 */
-  draftTasks: Array<{ suggestionIndex: number; id: string }>;
+  draftTasks: Array<{
+    /** 规划建议在结果中的位置。 */
+    suggestionIndex: number;
+    /** 该建议关联的正文生成任务。 */
+    id: string;
+  }>;
 };
 
 /** 规划失败按可复核的实际结果提示。 */
@@ -63,7 +78,14 @@ export function KnowledgePlanPage() {
   const navigate = useNavigate();
   const cache = useQueryClient();
   const location = useLocation();
-  const command = useRef<{ source: string; goal: string; key: string } | null>(null);
+  const command = useRef<{
+    /** 本次规划所使用的数据源。 */
+    source: string;
+    /** 提交规划时的业务目标。 */
+    goal: string;
+    /** 相同来源与目标重试使用的命令。 */
+    key: string;
+  } | null>(null);
   const mayPlan = allowed(session, 'knowledge.generate');
   const starting = id === 'new';
   const endpoint = '/knowledge/sources/' + source + '/plans';
@@ -159,7 +181,10 @@ export function KnowledgePlanPage() {
         ) : starting ? (
           <section className="panel knowledge-plan-surface" aria-label="发起知识文档规划">
             {/* 目标可选，输入留空时从当前源的确认范围提出建议。 */}
-            <Form<{ goal?: string }>
+            <Form<{
+              /** 本轮知识文档希望覆盖的业务需求。 */
+              goal?: string;
+            }>
               layout="vertical"
               onFinish={({ goal }) => begin.mutate(goal?.trim() ?? '')}
             >

@@ -9,16 +9,22 @@ import type { Item } from '../governance/types';
 import type { KnowledgeFact } from '../knowledge/types';
 import type { IssueDetail } from './types';
 
-/** 在反馈原位确认绑定的治理条目，只修改当前定义并保留确切依据。 */
+/**
+ * 在反馈原位确认绑定的治理条目，只修改当前定义并保留确切依据。
+ */
 export function FeedbackGovernanceDialog({
   detail,
   target,
   close,
   confirmed,
 }: {
+  /** 本轮知识返工关联的事项。 */
   detail: IssueDetail;
+  /** 需要修订的治理目标。 */
   target: KnowledgeFact['target'];
+  /** 取消修改并返回原环节。 */
   close: () => void;
+  /** 治理确认成功后更新章节依据。 */
   confirmed: () => Promise<unknown>;
 }) {
   const source = detail.issue.sourceId;
@@ -34,9 +40,17 @@ export function FeedbackGovernanceDialog({
   const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const attempt = useRef<{ version: number | null; text: string; id: string } | undefined>(
-    undefined,
-  );
+  const attempt = useRef<
+    | {
+        /** 本次尝试绑定的业务版本。 */
+        version: number | null;
+        /** 本次修改的治理说明。 */
+        text: string;
+        /** 同一版本和内容重试使用的命令编号。 */
+        id: string;
+      }
+    | undefined
+  >(undefined);
   const record = current.data;
   const candidate = record && 'definition' in record ? record : undefined;
   const item = record && 'currentRevision' in record ? record : undefined;
@@ -52,7 +66,9 @@ export function FeedbackGovernanceDialog({
         session.permissionCodes.includes('governance.confirm'),
       );
 
-  /** 正式治理接口继续校验来源、结构、权限和并发版本。 */
+  /**
+   * 正式治理接口继续校验来源、结构、权限和并发版本。
+   */
   async function submit() {
     const text = value.trim();
     if (!allowed || !record || busy || !text || text === original.trim()) return;

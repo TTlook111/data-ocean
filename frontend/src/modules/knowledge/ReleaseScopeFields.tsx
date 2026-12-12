@@ -6,6 +6,16 @@ import type { Page } from '../../shared/contracts';
 import type { ReleaseCheck } from './useReleaseScopeCheck';
 
 /**
+ * 发布范围选择器读取和回显的已确认文档摘要。
+ */
+type ScopeDocument = {
+  /** 当前来源已确认的文档编号。 */
+  id: string;
+  /** 范围选择器展示的文档标题。 */
+  title: string;
+};
+
+/**
  * 只从当前来源查找已确认文档，按标题搜索并逐页加载。
  */
 export function ReleaseDocumentPicker({
@@ -33,12 +43,12 @@ export function ReleaseDocumentPicker({
   choose: (value: string | null) => void;
 }) {
   const [search, setSearch] = useState('');
-  const [picked, setPicked] = useState<{ id: string; title: string }>();
+  const [picked, setPicked] = useState<ScopeDocument>();
   const documents = useInfiniteQuery({
     queryKey: ['knowledge-release-options', source, search],
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
-      api<Page<{ id: string; title: string }>>(
+      api<Page<ScopeDocument>>(
         '/knowledge/sources/' +
           source +
           '/release-preflight/document-options?' +
@@ -94,7 +104,12 @@ export function ReleaseDocumentPicker({
 /**
  * 范围确认共用目标修订、题单与向量配置摘要。
  */
-export function ReleaseScopeSummary({ result }: { result: ReleaseCheck }) {
+export function ReleaseScopeSummary({
+  result,
+}: {
+  /** 服务端核对过的发布范围和缺项。 */
+  result: ReleaseCheck;
+}) {
   return (
     <dl className="knowledge-preflight-summary">
       {/* 正式基线与本次确认修订从实际预检回读。 */}

@@ -11,24 +11,41 @@ import { useReleaseCommand } from './useReleaseCommand';
  * 正式绑定中的确切发布、文档、索引和当前可用性。
  */
 export type PublishedVersion = {
+  /** 本次发布的确切绑定编号。 */
   id: string;
+  /** 版本所属的知识使用范围。 */
   scopeId: string;
   /** 本次实际发布的原批次。 */
   batchId: string;
+  /** 产生该版本的发布准备任务。 */
   taskId: string;
+  /** 发布所依据的稳定文档编号。 */
   documentId: string;
+  /** 发布时固定的文档修订编号。 */
   documentRevisionId: string;
+  /** 供人工对账的文档修订序号。 */
   revision: number;
+  /** 发布时的文档标题。 */
   title: string;
+  /** 形成当前版本的候选编号。 */
   candidateId: string;
+  /** 已完成的确切索引构建。 */
   buildId: string;
+  /** 通过发布门槛的验证运行。 */
   validationId: string;
+  /** 构建所使用的向量模型修订。 */
   embeddingRevisionId: string;
+  /** 当前绑定所指向的向量集合。 */
   collection: string;
+  /** 实际执行发布的人员。 */
   publishedBy: string;
+  /** 版本切换完成的时间。 */
   switchedAt: string;
+  /** 最近一次核实发布结果的时间。 */
   verifiedAt: string | null;
+  /** 该版本涉及的业务对象。 */
   objects: string[];
+  /** 按当前使用限制判定的可用状态。 */
   availability: keyof typeof versionAvailabilityLabels;
 };
 
@@ -36,10 +53,15 @@ export type PublishedVersion = {
  * 历史发布版本与实际当前版本分别回读。
  */
 export type PublicationOutcome = {
+  /** 发布切换与核实进度。 */
   state: string;
+  /** 该任务原来发布的确切版本。 */
   published: PublishedVersion | null;
+  /** 当前实际生效的版本。 */
   active: PublishedVersion | null;
+  /** 可对照的直接上一版。 */
   previous: PublishedVersion | null;
+  /** 当前需要处理的发布异常。 */
   issue: string | null;
   /** 本人仍可核实该来源的完整索引和正文。 */
   canReconcile: boolean;
@@ -49,20 +71,33 @@ export type PublicationOutcome = {
  * 提交确认绑定的预检事实，不从页面状态推测已经生效。
  */
 type PublicationPreview = {
+  /** 本次预检的文档标题。 */
   title: string;
+  /** 切换前的生效修订，首次发布时为空。 */
   beforeRevision: number | null;
+  /** 本次将切换到的文档修订。 */
   targetRevision: number;
+  /** 通过预检的候选版本。 */
   candidateId: string;
+  /** 已核实可用的索引构建。 */
   buildId: string;
+  /** 预检采用的验证运行。 */
   runId: string;
+  /** 预检实际核实的索引片段数。 */
   verifiedChunks: number;
+  /** 与本次目标及依据绑定的确认凭据。 */
   reviewToken: string;
 };
 
 /**
  * 列表、结果与版本详情沿用同一实际状态。
  */
-export function VersionAvailability({ version }: { version: PublishedVersion }) {
+export function VersionAvailability({
+  version,
+}: {
+  /** 需要展示当前可用状态的版本。 */
+  version: PublishedVersion;
+}) {
   return (
     <Tag
       color={
@@ -83,7 +118,12 @@ export function VersionAvailability({ version }: { version: PublishedVersion }) 
 /**
  * 从任务首屏核对本次发布和当前入口。
  */
-export function PublicationResult({ outcome }: { outcome: PublicationOutcome }) {
+export function PublicationResult({
+  outcome,
+}: {
+  /** 发布服务返回的切换与核实结果。 */
+  outcome: PublicationOutcome;
+}) {
   const { published, active, issue } = outcome;
   if (!published) {
     return issue ? <Alert showIcon type="warning" title={issue} /> : null;
@@ -143,12 +183,19 @@ export function PublishReleaseDialog({
   close,
   refresh,
 }: {
+  /** 当前发布任务的来源。 */
   source: string;
+  /** 待发布的任务编号。 */
   id: string;
+  /** 该任务的预检与发布接口。 */
   path: string;
+  /** 预检要求的任务并发版本。 */
   version: number;
+  /** 该任务是否已经具备发起发布预检的条件。 */
   ready: boolean;
+  /** 退出发布确认。 */
   close: () => void;
+  /** 操作完成后重新读取任务及生效版本。 */
   refresh: () => Promise<unknown>;
 }) {
   const session = useSession();

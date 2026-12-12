@@ -74,7 +74,9 @@ export function ReviewDialog({
   submission,
   close,
 }: {
+  /** 包含预览凭据和确认动作的提交快照。 */
   submission: ReviewSubmission;
+  /** 取消本次核对并返回原表单。 */
   close: () => void;
 }) {
   useReturnFocus();

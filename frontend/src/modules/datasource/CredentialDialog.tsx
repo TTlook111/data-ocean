@@ -26,7 +26,15 @@ interface ReplacementValues {
 /**
  * 更换凭据使用独立操作回执，避免把接收请求显示为已经切换。
  */
-export function CredentialDialog({ source, close }: { source: SourceDetail; close: () => void }) {
+export function CredentialDialog({
+  source,
+  close,
+}: {
+  /** 当前需要替换凭据的数据源。 */
+  source: SourceDetail;
+  /** 退出本次替换。 */
+  close: () => void;
+}) {
   const [form] = Form.useForm<ReplacementValues>();
   const [check, setCheck] = useState<ConnectionCheck | null>(null);
   const [review, setReview] = useState<ReviewSubmission | null>(null);

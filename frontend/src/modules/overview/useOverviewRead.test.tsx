@@ -29,14 +29,23 @@ function response(data: unknown, token: string, status = 200) {
 function open() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-  /** 加载当前挂载测试独立的会话与统计缓存。 */
+  /**
+   * 加载当前挂载测试独立的会话与统计缓存。
+   */
   function Wrapper({ children }: PropsWithChildren) {
     return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   }
 
-  return renderHook(() => useOverviewRead<{ count: number }>('/dashboard/overview', 'period=30'), {
-    wrapper: Wrapper,
-  });
+  return renderHook(
+    () =>
+      useOverviewRead<{
+        /** 验证上一次查询结果是否仍被错误展示的计数。 */
+        count: number;
+      }>('/dashboard/overview', 'period=30'),
+    {
+      wrapper: Wrapper,
+    },
+  );
 }
 
 /**

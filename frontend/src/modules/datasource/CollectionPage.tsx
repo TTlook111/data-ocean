@@ -73,8 +73,11 @@ export function SourcePicker({
   choose,
   withLabel = false,
 }: {
+  /** 有权查看采集记录的数据源。 */
   sources?: SourceOption[];
+  /** 当前列表对应的来源。 */
   selected?: SourceOption;
+  /** 切换来源并更新采集查询。 */
   choose: (id: string) => void;
   /** 有独立来源栏的页面沿用原型的明示来源标签。 */
   withLabel?: boolean;
@@ -211,7 +214,9 @@ export function CollectionPage() {
     });
   }, [form, sourceId, taskNoKeyword, triggerKind, taskState, from, to]);
 
-  /** 关闭由采集回执打开的详情时，刷新后也停留在原列表。 */
+  /**
+   * 关闭由采集回执打开的详情时，刷新后也停留在原列表。
+   */
   function closeTask() {
     setOpened(null);
     if (params.has('task')) {
@@ -240,6 +245,9 @@ export function CollectionPage() {
     // 订阅真实任务版本，事件只触发读取，同步失败时仍由查询回读原任务。
     if (!opened || !active) return;
     const stream = new EventSource('/api/v1/collection-tasks/' + opened + '/events');
+    /**
+     * 任务事件到达后同时刷新详情与列表，统一以服务端的最新状态为准。
+     */
     const updated = () => {
       void cache.invalidateQueries({ queryKey: ['collection', opened] });
       void cache.invalidateQueries({ queryKey: ['collection-list'] });
@@ -631,7 +639,12 @@ export function CollectionPage() {
 /**
  * 保留成功、失败、排队、读取和等待停止之间的事实差异。
  */
-function TaskInformation({ task }: { task: CollectionTask }) {
+function TaskInformation({
+  task,
+}: {
+  /** 要展示执行阶段和结果的采集任务。 */
+  task: CollectionTask;
+}) {
   const content = task.content;
   const counts = content?.counts;
   return (

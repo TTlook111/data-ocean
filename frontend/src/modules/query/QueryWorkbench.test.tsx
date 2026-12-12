@@ -14,7 +14,9 @@ vi.mock('../../shared/api', async (importOriginal) => ({
   api: vi.fn(),
 }));
 
-/** 已结束、允许发起追问的测试轮次。 */
+/**
+ * 已结束、允许发起追问的测试轮次。
+ */
 function ended(id: string): Snapshot {
   return {
     id,
@@ -38,7 +40,9 @@ function ended(id: string): Snapshot {
   };
 }
 
-/** 会话、路由及缓存是页面正常入口，每个测试拥有自己的缓存和身份。 */
+/**
+ * 会话、路由及缓存是页面正常入口，每个测试拥有自己的缓存和身份。
+ */
 function mount(
   url = '/query?source=1&request=answer',
   permissionCodes = ['query.view', 'query.ask'],
@@ -99,7 +103,9 @@ const series: QueryResult = {
   truncated: false,
 };
 
-/** 抽掉 JSDOM 缺少的画布和浏览器下载，保留图表、文件内容和页面行为。 */
+/**
+ * 抽掉 JSDOM 缺少的画布和浏览器下载，保留图表、文件内容和页面行为。
+ */
 function downloadBrowser() {
   const context = {
     fillRect: vi.fn(),
@@ -131,7 +137,9 @@ function downloadBrowser() {
   return { context, objectUrl, click, toBlob };
 }
 
-/** 将浏览器 Blob 按输出编码读取，校验真实下载载荷。 */
+/**
+ * 将浏览器 Blob 按输出编码读取，校验真实下载载荷。
+ */
 function readBlob(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -146,7 +154,10 @@ function readBlob(blob: Blob) {
  */
 beforeEach(async () => {
   // 在测试运行时加载实现，应用编译仍按浏览器类型检查。
-  const { webcrypto } = await vi.importActual<{ webcrypto: Crypto }>('node:crypto');
+  const { webcrypto } = await vi.importActual<{
+    /** 为测试提供浏览器兼容的摘要计算能力。 */
+    webcrypto: Crypto;
+  }>('node:crypto');
   vi.stubGlobal('crypto', webcrypto);
 });
 
@@ -860,6 +871,9 @@ it('核实原执行时可以停止问数并关闭事件订阅', async () => {
     'EventSource',
     vi.fn(
       class {
+        /**
+         * 将本轮流连接绑定到用例可控的事件目标。
+         */
         constructor() {
           return event;
         }
@@ -906,6 +920,9 @@ it('先交付单值和明细，再原位接收当前修订的 SSE 说明', async
     'EventSource',
     vi.fn(
       class extends EventTarget {
+        /**
+         * 记录每次重连的独立通道，供用例核对切换前后的事件。
+         */
         constructor() {
           super();
           connections.push(this);
@@ -1031,7 +1048,12 @@ it.each([true, false])('恢复丢失的说明重试回执，旧命令已受理 %
  * 切换往返多个轮次时，只使用该轮仍未核实的重试编号。
  */
 it('切到其他轮次重试后仍能核实原轮次的重试回执', async () => {
-  const submitted: { id: string; key?: string }[] = [];
+  const submitted: {
+    /** 实际发起说明重试的问数轮次。 */
+    id: string;
+    /** 该次说明重试的幂等编号。 */
+    key?: string;
+  }[] = [];
   const replies = new Map<string, Explanation>();
   const failed: Explanation = { revision: 1, status: 'FAILED', text: null };
   vi.mocked(api).mockImplementation(async (path, options) => {
@@ -1375,6 +1397,9 @@ it('联合核对故障恢复期间不把补充条件当作新问题提交', asyn
     return [];
   });
   const { client } = mount();
+  /**
+   * 单独统计原轮次详情回读，排除来源核验与补充条件的请求。
+   */
   const detailReads = () =>
     apiMock.mock.calls.filter(([path]) => path === '/query/requests/answer');
   fireEvent.change(await screen.findByRole('textbox', { name: '补充条件' }), {

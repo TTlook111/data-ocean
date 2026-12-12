@@ -56,6 +56,7 @@ export function StructureChanges({
   source,
   navigation,
 }: {
+  /** 限定结构变化列表的来源。 */
   source: string;
   /** 嵌入目录时将原型页签放入结果面板。 */
   navigation?: ReactNode;
@@ -436,14 +437,24 @@ function ChangeDecision({
   ready,
   done,
 }: {
+  /** 当前处理的结构变化。 */
   change: StructureChange;
+  /** 结构变化接口的来源路径。 */
   path: string;
+  /** 退出本次核实。 */
   close: () => void;
+  /** 将本次核实内容送入确认弹窗。 */
   ready: (review: ReviewSubmission) => void;
+  /** 提交后刷新变化与关联目录。 */
   done: () => void;
 }) {
   const { message } = App.useApp();
-  const [form] = Form.useForm<{ decision: string; evidence: string }>();
+  const [form] = Form.useForm<{
+    /** 对象身份或结构变化的核实决定。 */
+    decision: string;
+    /** 支持该决定的事实依据。 */
+    evidence: string;
+  }>();
   const options =
     change.changeType === 'ACCESS_LOST'
       ? [
@@ -543,7 +554,15 @@ const snapshotLabels: Record<string, string> = {
 /**
  * 普通结构事实按属性展示，其他类型保留原始证据。
  */
-function ChangeSnapshot({ value: snapshot, absent }: { value: unknown; absent: string }) {
+function ChangeSnapshot({
+  value: snapshot,
+  absent,
+}: {
+  /** 本次展示的前后结构证据。 */
+  value: unknown;
+  /** 未提供该侧快照时的提示。 */
+  absent: string;
+}) {
   // 单项变化只呈现对应属性值，字段名由抽屉页头说明。
   const value =
     snapshot && typeof snapshot === 'object' && 'name' in snapshot && 'value' in snapshot
@@ -575,7 +594,9 @@ function ChangeSnapshot({ value: snapshot, absent }: { value: unknown; absent: s
   );
 }
 
-/** 布尔值使用可读用语，长内容允许换行并保留实际值。 */
+/**
+ * 布尔值使用可读用语，长内容允许换行并保留实际值。
+ */
 function displayValue(value: unknown, absent: string) {
   if (value == null || value === '') return absent;
   if (typeof value === 'boolean') return value ? '是' : '否';

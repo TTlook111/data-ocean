@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
 
-/** 文档与题单的编辑入口共用离开保护，提交期间保留实际办理位置。 */
+/**
+ * 文档与题单的编辑入口共用离开保护，提交期间保留实际办理位置。
+ */
 export function useKnowledgeDraft() {
   const { modal } = App.useApp();
   const [changed, setChanged] = useState(false);
@@ -42,24 +44,32 @@ export function useKnowledgeDraft() {
     return () => dialog.destroy();
   }, [blocker, modal]);
 
-  /** 从同一处同步按钮状态和即时导航保护。 */
+  /**
+   * 从同一处同步按钮状态和即时导航保护。
+   */
   function change(next: boolean) {
     dirty.current = next;
     setChanged(next);
   }
 
-  /** 请求发出后阻止离开，已知失败后仍保留原输入。 */
+  /**
+   * 请求发出后阻止离开，已知失败后仍保留原输入。
+   */
   function startWrite() {
     writing.current = true;
   }
 
-  /** 只在收到实际成功回执后消除未保存状态。 */
+  /**
+   * 只在收到实际成功回执后消除未保存状态。
+   */
   function finishWrite(committed: boolean) {
     writing.current = false;
     if (committed) change(false);
   }
 
-  /** 处理留在同一地址的取消编辑。 */
+  /**
+   * 处理留在同一地址的取消编辑。
+   */
   async function cancel(reset: () => void) {
     if (writing.current || confirming.current) return;
     if (dirty.current) {

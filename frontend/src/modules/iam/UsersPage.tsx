@@ -44,7 +44,12 @@ export function UsersPage() {
   // 详情分配角色后回到原按钮，抽屉保持挂载以保留阅读位置。
   const assignmentTrigger = useRef<HTMLElement | null>(null);
 
-  const [action, setAction] = useState<{ person: Person; name: string } | null>(null);
+  const [action, setAction] = useState<{
+    /** 当前操作所选人员。 */
+    person: Person;
+    /** 要办理的人员管理动作。 */
+    name: string;
+  } | null>(null);
 
   const query = params.toString();
 

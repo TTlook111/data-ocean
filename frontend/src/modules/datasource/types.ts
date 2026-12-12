@@ -303,7 +303,10 @@ export interface CollectionTask {
   /**
    * 已冻结的发起人。
    */
-  actor: { name: string };
+  actor: {
+    /** 采集发起人的快照名称。 */
+    name: string;
+  };
   /**
    * 核对采集范围。
    */
@@ -347,7 +350,10 @@ export interface CollectionTask {
   /**
    * 取消及核实进度。
    */
-  stopProgress?: { message: string };
+  stopProgress?: {
+    /** 源端停止的核实进度或结果。 */
+    message: string;
+  };
   /**
    * 状态对应的结果。
    */
@@ -615,7 +621,12 @@ export interface StructureChange {
   /**
    * 已有核实结果。
    */
-  latestReview?: { decision: string; evidenceText: string };
+  latestReview?: {
+    /** 结构变化的核实结论。 */
+    decision: string;
+    /** 支持该结论的可回看证据。 */
+    evidenceText: string;
+  };
 }
 
 /**

@@ -4,7 +4,12 @@ import { api } from './api';
 /**
  * 本地多选需要完整的名称和版本。按服务端分页读取，同一批读取遇到目录变动时不交付残缺选项。
  */
-export async function optionPages<T extends { id: string }>(path: string, signal: AbortSignal) {
+export async function optionPages<
+  T extends {
+    /** 候选项的稳定编号，跨页按此检查重复和缺失。 */
+    id: string;
+  },
+>(path: string, signal: AbortSignal) {
   const byId = new Map<string, T>();
   const separator = path.includes('?') ? '&' : '?';
   let total: number | undefined;

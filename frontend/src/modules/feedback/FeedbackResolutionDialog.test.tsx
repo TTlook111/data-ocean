@@ -167,7 +167,9 @@ it('改选更早失败的版本时核对它自己的历史并拦截重复依据'
   );
 });
 
-/** 为每次实际表单打开独立缓存和可观察父级回调。 */
+/**
+ * 为每次实际表单打开独立缓存和可观察父级回调。
+ */
 async function mount(
   kind: ResolutionAction,
   issue = detail,
@@ -317,7 +319,9 @@ it('等待澄清到期时无需关闭弹窗即可读到新状态', async () => {
   expect(dialog.getByRole('radio', { name: '未通过' })).toBeEnabled();
 }, 8000);
 
-/** 通过实际下拉操作选择当前字段的选项。 */
+/**
+ * 通过实际下拉操作选择当前字段的选项。
+ */
 async function select(label: string, value: string) {
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: label }));
   const dropdown = await screen.findByText(value, { selector: '.ant-select-item-option-content' });
@@ -325,7 +329,9 @@ async function select(label: string, value: string) {
   fireEvent.click(dropdown);
 }
 
-/** 使用标签填写实名表单，避免依赖私有 DOM 结构。 */
+/**
+ * 使用标签填写实名表单，避免依赖私有 DOM 结构。
+ */
 function fill(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }

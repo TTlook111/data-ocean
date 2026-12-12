@@ -55,7 +55,9 @@ export function KnowledgeEffectiveVersions({
       ),
   });
   const returnState = location.state as {
+    /** 返回后恢复焦点的版本条目。 */
     effectiveVersionFocus?: string;
+    /** 离开版本列表前保留的阅读位置。 */
     effectiveVersionPosition?: EffectiveVersionListPosition;
   } | null;
   const focus = returnState?.effectiveVersionFocus;

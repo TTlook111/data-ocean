@@ -9,7 +9,9 @@ import { QueryFeedbackSupplement } from './QueryFeedbackSupplement';
 import type { Snapshot } from './types';
 import styles from './query.module.css';
 
-/** 当前与历史轮次共享缓存及实时核权，读取不会再次执行查询。 */
+/**
+ * 当前与历史轮次共享缓存及实时核权，读取不会再次执行查询。
+ */
 export function queryTurnOptions(source: string, id: string) {
   return queryOptions({
     queryKey: turnKey(source, id),
@@ -28,7 +30,9 @@ export function queryTurnHidden(error: unknown, read?: TurnRead) {
   return read === null || (error instanceof ApiError && error.code === 409301);
 }
 
-/** 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。 */
+/**
+ * 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。
+ */
 export function QueryProgress({
   children,
   announce = true,
@@ -52,7 +56,9 @@ export function QueryProgress({
   );
 }
 
-/** 一个轮次按原序展示问题、澄清、补充和当前可查看的答复。 */
+/**
+ * 一个轮次按原序展示问题、澄清、补充和当前可查看的答复。
+ */
 export function QueryTurn({
   row,
   onSelect,
@@ -123,7 +129,9 @@ export function QueryTurn({
   );
 }
 
-/** 历史快照读取必须按原请求核验来源和会话。 */
+/**
+ * 历史快照读取必须按原请求核验来源和会话。
+ */
 export function HistoricalQueryTurn({
   id,
   source,

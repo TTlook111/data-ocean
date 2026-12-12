@@ -12,12 +12,28 @@ import type { IssueDetail } from './types';
 import { useFeedbackCommand } from './useFeedbackCommand';
 
 /** 文档对应这一轮待发布的精确修订及准备任务。 */
-type PublishRow = { documentId: string; title: string; revisionId: string; task?: ReleaseTask };
+type PublishRow = {
+  /** 受影响的知识文档编号。 */
+  documentId: string;
+  /** 核对发布范围时显示的文档名。 */
+  title: string;
+  /** 本轮办理确认的确切修订。 */
+  revisionId: string;
+  /** 该修订已关联的发布准备任务。 */
+  task?: ReleaseTask;
+};
 
 /** 单份发布仍沿用知识发布服务的实际生效回执。 */
 type Publication = {
+  /** 知识服务返回的切换状态。 */
   state: string;
-  active: { id: string; batchId: string | null } | null;
+  /** 切换后当前生效的版本绑定。 */
+  active: {
+    /** 生效版本的绑定编号。 */
+    id: string;
+    /** 该版本所属的发布批次。 */
+    batchId: string | null;
+  } | null;
 };
 
 /**
@@ -29,9 +45,13 @@ export function FeedbackPublication({
   close,
   refresh,
 }: {
+  /** 本次发布所服务的反馈事项。 */
   detail: IssueDetail;
+  /** 应一并发布的受影响章节。 */
   chapters: FeedbackChapter[];
+  /** 退出发布核对。 */
   close: () => void;
+  /** 切换后重新取得办理状态。 */
   refresh: () => Promise<unknown>;
 }) {
   const source = detail.issue.sourceId;
@@ -77,9 +97,17 @@ export function FeedbackPublication({
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const publishAttempt = useRef<{ path: string; body: object; command: string } | undefined>(
-    undefined,
-  );
+  const publishAttempt = useRef<
+    | {
+        /** 该次发布对应的来源与任务路径。 */
+        path: string;
+        /** 上次提交内容的序列化快照。 */
+        body: object;
+        /** 输入未变时沿用的发布命令编号。 */
+        command: string;
+      }
+    | undefined
+  >(undefined);
   const attach = useFeedbackCommand(refresh);
   const rows = preparation.data ?? [];
   const tasks = rows.flatMap((item) => (item.task ? [item.task] : []));
@@ -102,7 +130,10 @@ export function FeedbackPublication({
         const members = tasks.map((task) => ({ taskId: task.id, expectedVersion: task.version }));
         const base = tasks.length === 1 ? root + '/releases/' + first.id : batchPath;
         if (!publishAttempt.current) {
-          const preview = await api<{ reviewToken: string | null }>(base + '/impact-preview', {
+          const preview = await api<{
+            /** 当前候选及核对范围对应的确认凭据。 */
+            reviewToken: string | null;
+          }>(base + '/impact-preview', {
             method: 'POST',
             body:
               tasks.length === 1

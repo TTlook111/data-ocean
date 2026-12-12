@@ -10,7 +10,9 @@ vi.mock('../../shared/api', async (importOriginal) => ({
   api: vi.fn(),
 }));
 
-/** 每个用例从正常结果卡片进入并独立使用查询缓存。 */
+/**
+ * 每个用例从正常结果卡片进入并独立使用查询缓存。
+ */
 function mount(answerId = 'answer-one') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -23,7 +25,9 @@ function mount(answerId = 'answer-one') {
   return { client, ...view };
 }
 
-/** 一条已交付的可评价库存结果。 */
+/**
+ * 一条已交付的可评价库存结果。
+ */
 function answer(id: string): Snapshot {
   return {
     id,
@@ -70,7 +74,9 @@ const queued = { ...unrated, queueState: 'QUEUED', issueId: '12' };
 const ratingPath = '/query/requests/answer-one/answers/1/rating';
 const ratingKey = ['answer-rating', 'answer-one', 1];
 
-/** 通过真实表单入口打开并返回原因字段。 */
+/**
+ * 通过真实表单入口打开并返回原因字段。
+ */
 async function openReason(label = '点踩') {
   fireEvent.click(await screen.findByRole('button', { name: label }));
   return screen.getByRole('textbox', { name: '点踩原因' });
@@ -151,8 +157,11 @@ it('点踩后依次显示已收到和已入队，改赞及撤销保留事项编�
     if (options?.method === 'POST') {
       // 评价变化只更新当前摘要，已有入队进度继续保留。
       const body = options.body as {
+        /** 本次评价操作。 */
         action: string;
+        /** 提交的点踩原因。 */
         reason?: string;
+        /** 防止并发覆盖的评价版本。 */
         expectedVersion: number | null;
       };
       writes.push(body);
@@ -246,7 +255,12 @@ it('版本冲突保留草稿，确认最新版本后才保存修改', async () =
   vi.mocked(api).mockImplementation(async (_path, options) => {
     if (options?.method === 'POST') {
       // 第一次提交遇到已经推进的评价版本。
-      const body = options.body as { expectedVersion: number; reason: string };
+      const body = options.body as {
+        /** 预期沿用的评价版本。 */
+        expectedVersion: number;
+        /** 提交前修正的评价原因。 */
+        reason: string;
+      };
       versions.push(body.expectedVersion);
       if (versions.length === 1) {
         state = { ...state, version: 2, reason: '其他页面的原因' };

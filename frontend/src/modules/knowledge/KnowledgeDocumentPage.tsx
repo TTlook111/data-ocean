@@ -34,10 +34,19 @@ type Draft = {
   /** 本修订明确引用的其他正式文档身份。 */
   requiredDocuments: string[];
   /** 正文内各节与实际证据。 */
-  sections: { title: string; body: string; referenceKeys: string[] }[];
+  sections: {
+    /** 编辑中的章节标题。 */
+    title: string;
+    /** 章节正文草稿。 */
+    body: string;
+    /** 与本节关联的已选治理依据。 */
+    referenceKeys: string[];
+  }[];
 };
 
-/** 加载当前可读文档或准备独立的新草稿。 */
+/**
+ * 加载当前可读文档或准备独立的新草稿。
+ */
 export function KnowledgeDocumentPage() {
   const { id } = useParams();
   const { params, setParams, sources } = useSourceSelection('KNOWLEDGE');
@@ -59,6 +68,7 @@ export function KnowledgeDocumentPage() {
     queryFn: () => api<KnowledgeDocument>(path + '/' + id + '?' + queryString({ revisionId })),
   });
   const navigation = location.state as {
+    /** 返回文档列表时还原的筛选和页码。 */
     listSearch?: string;
     /** 仅对用户从列表或生成结果打开的原版本进入编辑。 */
     editVersion?: number;
@@ -109,7 +119,9 @@ export function KnowledgeDocumentPage() {
   );
 }
 
-/** 草稿编辑和历史查看沿用同一文档上下文。 */
+/**
+ * 草稿编辑和历史查看沿用同一文档上下文。
+ */
 function DocumentEditor({
   source,
   sourceName,
@@ -120,14 +132,21 @@ function DocumentEditor({
   switchTab,
   showRevision,
 }: {
+  /** 当前文档归属的来源。 */
   source: string;
+  /** 正文编辑区显示的来源名称。 */
   sourceName?: string;
+  /** 正在编辑的实际修订，创建时为空。 */
   current?: KnowledgeDocument;
+  /** 原文档列表的查询条件。 */
   listSearch: string;
   /** 允许列表的有权编辑入口直达当前文档草稿。 */
   startEditing?: boolean;
+  /** 当前展示的文档工作区。 */
   tab?: string;
+  /** 切换正文、依据或历史视图。 */
   switchTab?: (tab: string) => void;
+  /** 回看指定的不可变修订。 */
   showRevision?: (revision?: string) => void;
 }) {
   const session = useSession();
@@ -146,7 +165,12 @@ function DocumentEditor({
   const [basisSection, setBasisSection] = useState<number>();
   const draft = useKnowledgeDraft();
   const heading = useRef<HTMLHeadingElement>(null);
-  const commandRef = useRef<{ payload: string; command: string }>(undefined);
+  const commandRef = useRef<{
+    /** 判断编辑内容是否仍与上次提交一致的快照。 */
+    payload: string;
+    /** 相同内容重试时沿用的命令编号。 */
+    command: string;
+  }>(undefined);
   const [error, setError] = useState<Error>();
   const [dependencyKeyword, setDependencyKeyword] = useState('');
   const historic = Boolean(current && current.document.headRevisionId !== current.revisionId);
@@ -228,7 +252,15 @@ function DocumentEditor({
     '/knowledge/sources/' + source + '/documents' + (current ? '/' + current.document.id : '');
   const save = useMutation({
     onMutate: draft.startWrite,
-    mutationFn: async ({ action, values }: { action: 'save' | 'confirm'; values?: Draft }) => {
+    mutationFn: async ({
+      action,
+      values,
+    }: {
+      /** 选定的文档办理动作。 */
+      action: 'save' | 'confirm';
+      /** 当前表单待保存的修订内容。 */
+      values?: Draft;
+    }) => {
       const body =
         action === 'confirm'
           ? {
@@ -295,7 +327,9 @@ function DocumentEditor({
     heading.current?.focus();
   }, []);
 
-  /** 返回原列表时让查询与入口按钮一并恢复。 */
+  /**
+   * 返回原列表时让查询与入口按钮一并恢复。
+   */
   function back() {
     const parent = workspaceParent('/knowledge/:id', location, session.permissionCodes);
     if (parent?.label === '知识概览') {
@@ -308,7 +342,9 @@ function DocumentEditor({
     });
   }
 
-  /** 取消当前草稿，保留原正文和页签。 */
+  /**
+   * 取消当前草稿，保留原正文和页签。
+   */
   function cancel() {
     if (!current) {
       back();
@@ -325,14 +361,18 @@ function DocumentEditor({
     });
   }
 
-  /** 焦点定位到新添加的章节名称。 */
+  /**
+   * 焦点定位到新添加的章节名称。
+   */
   function addSection(add: (value: Draft['sections'][number]) => void, index: number) {
     add({ title: '', body: '', referenceKeys: [] });
     setDraftPane(index);
     requestAnimationFrame(() => form.scrollToField(['sections', index, 'title'], { focus: true }));
   }
 
-  /** 依据链接回到 C 批同源、同类型的治理条目。 */
+  /**
+   * 依据链接回到 C 批同源、同类型的治理条目。
+   */
   function openFact(ref: KnowledgeDocument['references'][number]) {
     const { objectId, kind, targetId } = ref.target;
     const discovery = kind === 'RELATION' || kind === 'METRIC';
@@ -935,12 +975,16 @@ function DocumentEditor({
   );
 }
 
-/** 用准确修订区分重新选择前后的同一治理目标。 */
+/**
+ * 用准确修订区分重新选择前后的同一治理目标。
+ */
 function factKey(fact: KnowledgeFact) {
   return [fact.target.kind, fact.target.targetId, fact.revisionId].join(':');
 }
 
-/** 根据已保存内容反馈确认前缺项，服务端仍核对真实依据和版本。 */
+/**
+ * 根据已保存内容反馈确认前缺项，服务端仍核对真实依据和版本。
+ */
 function confirmationNeeds(current: KnowledgeDocument) {
   const needs: string[] = [];
   if (!current.content.purpose.trim()) needs.push('用途');
@@ -955,7 +999,9 @@ function confirmationNeeds(current: KnowledgeDocument) {
   return needs;
 }
 
-/** 使用显式字段顺序比较草稿，切换时不会把表单注册次序当成修改。 */
+/**
+ * 使用显式字段顺序比较草稿，切换时不会把表单注册次序当成修改。
+ */
 function draftKey(values: Draft) {
   return JSON.stringify([
     values.title,

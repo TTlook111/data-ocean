@@ -19,11 +19,27 @@ import { useGenerationTask } from './useGenerationTask';
  */
 export type GenerationPreview = {
   /** 已由服务端核对的条目及其内容范围。 */
-  targets: { target: Target; discoveryKind: string | null; contentPaths: string[] }[];
+  targets: {
+    /** 本次生成对应的治理对象。 */
+    target: Target;
+    /** 关联或指标发现任务的类别。 */
+    discoveryKind: string | null;
+    /** 需要生成或更新的定义字段。 */
+    contentPaths: string[];
+  }[];
   /**
    * 只在有原文查看权时带可识别的资料元数据。
    */
-  notes?: { title: string; revision: number; noteId: string }[] | null;
+  notes?:
+    | {
+        /** 作为依据的业务资料标题。 */
+        title: string;
+        /** 生成时实际读取的资料修订。 */
+        revision: number;
+        /** 用于回看原资料的编号。 */
+        noteId: string;
+      }[]
+    | null;
   /**
    * 固定当次实际输入、结构和目标的核对凭据。
    */
@@ -48,7 +64,12 @@ export function generationTarget(item: Item) {
 /**
  * 生成核对区共用固定资料清单，保留真实标题和修订。
  */
-export function GenerationNotes({ notes }: { notes: GenerationPreview['notes'] }) {
+export function GenerationNotes({
+  notes,
+}: {
+  /** 该次生成引用的业务资料及修订。 */
+  notes: GenerationPreview['notes'];
+}) {
   if (!notes) return null;
   return (
     <section aria-label="本次取用的业务说明">
@@ -84,13 +105,26 @@ export function GovernanceGeneration({
   close,
   initialRequest,
 }: {
+  /** 当前生成任务的数据源。 */
   source: string;
+  /** 读取目标及提交建议的接口路径。 */
   path: string;
+  /** 生成前的治理对象。 */
   item: Item;
-  fields: { key: keyof Definition; label: string }[];
+  /** 允许逐项选择的定义字段。 */
+  fields: {
+    /** 对应治理定义中的内容字段。 */
+    key: keyof Definition;
+    /** 核对和采纳时显示的字段名。 */
+    label: string;
+  }[];
+  /** 对照建议时保留的当前编辑值。 */
   current: Definition;
+  /** 仅将选中的建议内容写回草稿。 */
   apply: (suggestion: Suggestion, paths: (keyof Definition)[]) => void;
+  /** 退出建议对照并保留原表单。 */
   close: () => void;
+  /** 回看已有生成任务时沿用的请求。 */
   initialRequest?: string;
 }) {
   useReturnFocus();

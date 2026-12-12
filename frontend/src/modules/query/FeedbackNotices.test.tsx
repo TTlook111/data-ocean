@@ -26,7 +26,9 @@ beforeEach(() => {
   vi.mocked(api).mockReset();
 });
 
-/** 将收件箱和原回答共用的通知行挂进真实查询缓存。 */
+/**
+ * 将收件箱和原回答共用的通知行挂进真实查询缓存。
+ */
 function show(open = vi.fn(), inline = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },

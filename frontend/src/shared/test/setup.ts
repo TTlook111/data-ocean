@@ -40,9 +40,21 @@ Object.defineProperty(window, 'matchMedia', {
     matches: false,
     media: query,
     onchange: null,
+    /**
+     * 旧版媒体查询订阅在固定视口下不接收变化通知。
+     */
     addListener() {},
+    /**
+     * 兼容旧版监听器的卸载调用。
+     */
     removeListener() {},
+    /**
+     * 固定媒体查询结果，无需保存事件回调。
+     */
     addEventListener() {},
+    /**
+     * 组件卸载时允许对称地移除媒体查询监听。
+     */
     removeEventListener() {},
     dispatchEvent: () => false,
   }),

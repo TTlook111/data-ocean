@@ -10,11 +10,15 @@ import { useReleaseCommand } from './useReleaseCommand';
  * 逐题结果来自当前或指定的历史运行。
  */
 export type ValidationDetail = {
+  /** 当前选定的验证运行。 */
   run: ValidationRun | null;
+  /** 同一候选可回看的验证记录。 */
   history: ValidationRun[];
+  /** 是否有权展开逐题结果。 */
   canReadResults: boolean;
   /** 完整文档片段和可能引述原文的裁定依据需要正文查看权。 */
   canReadEvidence: boolean;
+  /** 本轮实际运行的标准题验证结果。 */
   questions: ValidationQuestion[];
 };
 
@@ -22,10 +26,15 @@ export type ValidationDetail = {
  * 一次执行绑定确切的候选和构建代次。
  */
 export type ValidationRun = {
+  /** 本次验证运行的唯一编号。 */
   id: string;
+  /** 本轮验证使用的冻结候选。 */
   candidateId: string;
+  /** 实际检索的索引构建编号。 */
   buildId: string;
+  /** 当前验证的执行或裁定状态。 */
   state: ReleaseTask['status'] | 'QUEUED' | 'RUNNING' | 'RECOVERY_PASSED';
+  /** 本轮验证任务建立时间。 */
   createdAt: string;
 };
 
@@ -33,40 +42,76 @@ export type ValidationRun = {
  * 原始技术结果及该轮实际证据。
  */
 export type ValidationQuestion = {
+  /** 单题结果编号，供裁定和回看使用。 */
   id: string;
+  /** 标准题的稳定编号。 */
   testId: string;
+  /** 候选冻结的审核题修订。 */
   testRevisionId: string;
+  /** 该标准题修订的显示序号。 */
   revision: number;
+  /** 本题适用的独立判定方式。 */
   mode: 'NUMERIC' | 'METRIC' | 'EXPLANATION';
   /** 预计与实测分别来自不可变审核修订及本轮源查询。 */
   expectedMetric?: MetricValues | null;
+  /** 业务源实际执行得到的指标值。 */
   actualMetric?: MetricValues | null;
+  /** 本轮验证使用的原题干。 */
   question: string;
+  /** 审核时保存的独立期望。 */
   expected: string;
+  /** 支持期望值的判定依据。 */
   basis: string;
+  /** 只读源端实际去重计数。 */
   actualCount: string | null;
+  /** 本轮验证可回看的执行说明。 */
   statement: string | null;
+  /** 未完成验证时的受控故障代码。 */
   failureCode: string | null;
+  /** 逐题通过、失败或待裁定状态。 */
   state: keyof typeof results;
+  /** 本题实际执行主体编号。 */
   executorId: string;
+  /** 本轮检索命中的知识片段及引用。 */
   evidence: {
+    /** 片段在候选知识中的顺序。 */
     ordinal: number;
+    /** 受正文阅读权限制的命中内容。 */
     body: string;
+    /** 用于核对片段一致性的摘要。 */
     digest: string;
-    evidence: { objectId: string; kind: string; targetId: string; factRevisionId: string }[];
+    /** 支撑该片段的治理修订集合。 */
+    evidence: {
+      /** 被引用的业务对象。 */
+      objectId: string;
+      /** 治理依据类别。 */
+      kind: string;
+      /** 相应类别下的目标编号。 */
+      targetId: string;
+      /** 用于本次验证的确切确认修订。 */
+      factRevisionId: string;
+    }[];
   }[];
+  /** 对待裁定结果作出的人工决定。 */
   judgment: {
+    /** 本题人工裁定的通过或退回结论。 */
     decision: 'PASSED' | 'FAILED';
+    /** 作出该结论的依据。 */
     reason: string | null;
+    /** 实际裁定人员。 */
     decidedBy: string;
+    /** 完成裁定的时间。 */
     decidedAt: string;
   } | null;
 };
 
-/** 正文之外的确认引用按已有治理分类阅读。 */
+/**
+ * 正文之外的确认引用按已有治理分类阅读。
+ */
 function ValidationReferences({
   references,
 }: {
+  /** 当前知识片段关联的治理证据。 */
   references: ValidationQuestion['evidence'][number]['evidence'];
 }) {
   const kinds = [...new Set(references.map((reference) => reference.kind))];
@@ -138,7 +183,12 @@ const failureLabels: Record<string, string> = {
 /**
  * 在任务首屏显示本轮四类结果数量。
  */
-export function ValidationSummary({ data }: { data: ValidationDetail }) {
+export function ValidationSummary({
+  data,
+}: {
+  /** 当前验证运行的结果汇总。 */
+  data: ValidationDetail;
+}) {
   if (!data.run || !data.canReadResults || ['QUEUED', 'RUNNING'].includes(data.run.state)) {
     return null;
   }
@@ -182,13 +232,19 @@ export function ValidationReport({
   open,
   canJudge,
 }: {
+  /** 允许回看的验证报告。 */
   data: ValidationDetail;
   /** 恢复验证沿用报告布局和逐题证据。 */
   title?: string;
+  /** 当前仍可办理的验证运行。 */
   activeRun?: string;
+  /** 正在回看的历史运行。 */
   selected?: string;
+  /** 切换到指定运行的报告。 */
   select: (run?: string) => void;
+  /** 打开某道标准题的真实结果。 */
   open: (item: ValidationQuestion, judge: boolean) => void;
+  /** 是否可对待裁定项作出决定。 */
   canJudge: boolean;
 }) {
   const order = {
@@ -315,19 +371,31 @@ export function ValidationQuestionDialog({
   close,
   refresh,
 }: {
+  /** 需要核对的单题结果。 */
   row: ValidationQuestion;
   /** 恢复证据来自正式版本而不是待发布候选。 */
   recovery?: boolean;
+  /** 该结果对应的验证运行。 */
   run: ValidationRun;
+  /** 提交该次裁定的业务路径。 */
   path: string;
+  /** 本次核对的业务版本。 */
   version: number;
+  /** 是否进入人工裁定状态。 */
   judge: boolean;
   /** 本人当前可以披露候选原文及依据。 */
   canReadEvidence: boolean;
+  /** 退出单题工作区。 */
   close: () => void;
+  /** 作出裁定后回读验证报告。 */
   refresh: () => Promise<unknown>;
 }) {
-  const [form] = Form.useForm<{ decision: 'PASSED' | 'FAILED'; reason: string }>();
+  const [form] = Form.useForm<{
+    /** 本题的通过或失败判断。 */
+    decision: 'PASSED' | 'FAILED';
+    /** 支持裁定的实际证据。 */
+    reason: string;
+  }>();
   const { modal } = App.useApp();
   const session = useSession();
   const [baseline] = useState(version);
@@ -513,7 +581,12 @@ export function ValidationQuestionDialog({
 /**
  * 预期与实测以相同日期顺序展示，单位和缺测状态可以逐项核对。
  */
-function MetricValuesTable({ data }: { data: MetricValues }) {
+function MetricValuesTable({
+  data,
+}: {
+  /** 要对照的逐日或单值指标结果。 */
+  data: MetricValues;
+}) {
   return (
     <Table
       size="small"

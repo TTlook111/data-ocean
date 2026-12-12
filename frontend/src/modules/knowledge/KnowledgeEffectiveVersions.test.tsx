@@ -11,7 +11,9 @@ vi.mock('../../shared/api', async (importOriginal) => ({
   api: vi.fn(),
 }));
 
-/** 同一生效列表随浏览器历史提供不同的已应用筛选。 */
+/**
+ * 同一生效列表随浏览器历史提供不同的已应用筛选。
+ */
 function ActiveList() {
   const [params] = useSearchParams();
   return <KnowledgeEffectiveVersions source="1" params={params} update={vi.fn()} />;

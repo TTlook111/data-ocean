@@ -207,9 +207,29 @@ export function QueryWorkbench({
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [historyWindow, setHistoryWindow] = useState({ context: '', before: 0, after: 0 });
   // 记住当前轮次已经核实的会话编号，轮次正文撤下后也能定位原会话。
-  const [lastReadable, setLastReadable] = useState<{ context: string; conversationId: string }>();
-  const pending = useRef<{ signature: string; key: string } | null>(null);
-  const explainCommands = useRef(new Map<string, { key: string; sending: boolean }>());
+  const [lastReadable, setLastReadable] = useState<{
+    /** 核验时选中的来源和轮次。 */
+    context: string;
+    /** 该轮所属的已核实对话。 */
+    conversationId: string;
+  }>();
+  const pending = useRef<{
+    /** 待提交内容的签名。 */
+    signature: string;
+    /** 相同输入重试时沿用的原始命令。 */
+    key: string;
+  } | null>(null);
+  const explainCommands = useRef(
+    new Map<
+      string,
+      {
+        /** 每轮说明独立保留的命令编号。 */
+        key: string;
+        /** 当前命令是否正在发送。 */
+        sending: boolean;
+      }
+    >(),
+  );
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const sourcePickerRef = useRef<RefSelectProps>(null);
   const messageId = useId();
@@ -800,7 +820,9 @@ export function QueryWorkbench({
     };
   }, [source, sourceAvailable, id, conversationId, visibleIds, pendingExplanation]);
 
-  /** 历史问答使用自己的原轮次编号查看、跳转和导出。 */
+  /**
+   * 历史问答使用自己的原轮次编号查看、跳转和导出。
+   */
   function renderHistory(items: Turn[]) {
     if (!conversationId) return null;
     return items.map(({ id: request }) => (
@@ -816,7 +838,9 @@ export function QueryWorkbench({
     ));
   }
 
-  /** 同一选中轮次内追加历史，切换会话后从附近轮次开始。 */
+  /**
+   * 同一选中轮次内追加历史，切换会话后从附近轮次开始。
+   */
   function moreHistory(side: 'before' | 'after') {
     setHistoryWindow({ ...loadedWindow, [side]: loadedWindow[side] + HISTORY_BATCH });
   }

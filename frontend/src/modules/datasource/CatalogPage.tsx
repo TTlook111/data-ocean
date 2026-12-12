@@ -33,7 +33,12 @@ export function CatalogPage() {
   const session = useSession();
   const navigate = useNavigate();
   const { state } = useLocation();
-  const returnTo = (state as { catalogReturnTo?: string } | null)?.catalogReturnTo;
+  const returnTo = (
+    state as {
+      /** 从结构详情返回后需要恢复焦点的目录观察编号。 */
+      catalogReturnTo?: string;
+    } | null
+  )?.catalogReturnTo;
   const restoredFocus = useRef(false);
   const { message } = App.useApp();
   const { params, setParams, sources, selected } = useSourceSelection('CATALOG');
@@ -388,7 +393,12 @@ export function CatalogObjectPage() {
   const source = params.get('source');
   const snapshot = params.get('snapshotId');
   const { state } = useLocation();
-  const accessLost = (state as { accessLost?: boolean } | null)?.accessLost;
+  const accessLost = (
+    state as {
+      /** 仅控制原结构的访问丢失提示，详情由接口核权。 */
+      accessLost?: boolean;
+    } | null
+  )?.accessLost;
   const observation = params.get('observation') === '1';
   const detail = useQuery({
     queryKey: ['catalog-object', source, id, snapshot, observation],

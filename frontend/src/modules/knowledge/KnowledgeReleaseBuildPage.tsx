@@ -77,12 +77,19 @@ type BuildDetail = {
  * 已归档候选必须以原文档、修订及构建快照回看。
  */
 type HistoricalCandidate = {
+  /** 当时冻结的候选编号。 */
   id: string;
+  /** 原候选的文档名称。 */
   title: string;
+  /** 来源文档编号。 */
   documentId: string;
+  /** 候选固定使用的确切文档修订。 */
   documentRevisionId: string;
+  /** 便于人工对照的修订序号。 */
   documentRevisionNumber: number;
+  /** 该候选最后记录的办理状态。 */
   status: ReleaseTask['status'];
+  /** 该候选历次索引构建记录。 */
   builds: Build[];
 };
 
@@ -108,7 +115,9 @@ const failureReasons: Record<string, string> = {
   BUILD_TIMEOUT: '本次构建超过等待时限。',
 };
 
-/** 发布任务独立详情承接原型的阶段、范围、记录和底部操作。 */
+/**
+ * 发布任务独立详情承接原型的阶段、范围、记录和底部操作。
+ */
 export function KnowledgeReleaseBuildPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
@@ -147,7 +156,12 @@ export function KnowledgeReleaseBuildPage() {
     };
     return () => stream.close();
   }, [active, path, refetch]);
-  const focus = (location.state as { releaseFocus?: string } | null)?.releaseFocus;
+  const focus = (
+    location.state as {
+      /** 从关联页面返回时恢复焦点的发布入口。 */
+      releaseFocus?: string;
+    } | null
+  )?.releaseFocus;
   const restoredFocus = useRef<string>(undefined);
   useEffect(() => {
     // 等待回到任务后的新状态，再恢复到原链接或下一步。
@@ -163,7 +177,9 @@ export function KnowledgeReleaseBuildPage() {
     }
   }, [detail.isSuccess, detail.isFetching, focus, location.key]);
 
-  /** 返回后恢复原列表范围、页码和触发位置。 */
+  /**
+   * 返回后恢复原列表范围、页码和触发位置。
+   */
   function back() {
     const parent = workspaceParent('/releases/:id', location, session.permissionCodes);
     if (parent?.label === '知识概览') {
@@ -185,7 +201,9 @@ export function KnowledgeReleaseBuildPage() {
     );
   }
 
-  /** 阅读原确认修订，返回目标仍然是当前任务。 */
+  /**
+   * 阅读原确认修订，返回目标仍然是当前任务。
+   */
   function revision(documentId: string, documentRevisionId: string, focus: string) {
     const releaseReturn: ReleaseRevisionReturn = {
       search: location.search,
@@ -252,7 +270,9 @@ export function KnowledgeReleaseBuildPage() {
   );
 }
 
-/** 范围、固定修订和构建记录共用同一任务快照。 */
+/**
+ * 范围、固定修订和构建记录共用同一任务快照。
+ */
 function BuildWorkspace({
   source,
   path,
@@ -303,9 +323,13 @@ function BuildWorkspace({
   const [batchOpen, setBatchOpen] = useState(false);
   const [selectedRun, selectRun] = useState(initialRun);
   const [questionDialog, openQuestion] = useState<{
+    /** 当前选择的逐题验证结果。 */
     row: ValidationQuestion;
+    /** 本题所属的独立验证运行。 */
     run: ValidationRun;
+    /** 是否进入人工裁定。 */
     judge: boolean;
+    /** 关闭题目后需要恢复焦点的位置。 */
     trigger?: string;
   }>();
   const canBuild = allowed(session, 'releases.build');
@@ -1117,8 +1141,11 @@ function ReleaseProcess({
   initiallyOpen,
   children,
 }: {
+  /** 流程内容是否折叠。 */
   folded: boolean;
+  /** 初次进入时是否展开。 */
   initiallyOpen: boolean;
+  /** 该环节实际的构建或验证内容。 */
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(initiallyOpen);
@@ -1144,7 +1171,12 @@ function ReleaseProcess({
 /**
  * 当前候选与旧候选按相同列位展示实际构建代次。
  */
-function BuildTable({ builds }: { builds: Build[] }) {
+function BuildTable({
+  builds,
+}: {
+  /** 当前候选下已登记的各次构建。 */
+  builds: Build[];
+}) {
   return (
     <Table<Build>
       size="middle"
@@ -1162,7 +1194,9 @@ function BuildTable({ builds }: { builds: Build[] }) {
   );
 }
 
-/** 取消未生效任务需要填写原因，回包不明仍可核实原取消命令。 */
+/**
+ * 取消未生效任务需要填写原因，回包不明仍可核实原取消命令。
+ */
 function CancelTask({
   source,
   path,
@@ -1182,7 +1216,10 @@ function CancelTask({
   refresh: () => void;
 }) {
   const [baseline] = useState(row);
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 停止当前发布准备动作的业务依据。 */
+    reason: string;
+  }>();
   const cache = useQueryClient();
   const session = useSession();
   const command = useReleaseCommand({

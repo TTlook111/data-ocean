@@ -10,7 +10,12 @@ import type { Person } from './types';
 /**
  * 本人资料使用一块连续面板，身份由管理员维护，联系方式由本人更新。
  */
-export function AccountPage({ expired }: { expired: () => Promise<unknown> }) {
+export function AccountPage({
+  expired,
+}: {
+  /** 改密或会话失效后重新核实登录状态。 */
+  expired: () => Promise<unknown>;
+}) {
   const record = useQuery({ queryKey: ['account'], queryFn: () => api<Person>('/account') });
 
   const [mode, setMode] = useState<'contact' | 'password' | null>(null);

@@ -11,7 +11,7 @@ import { OperationContext } from '../../shared/OperationContext';
 import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import type { Page, Preview } from '../../shared/contracts';
-import type { Department, DepartmentForm, Membership, Person } from './types';
+import type { Department, DepartmentForm, DepartmentMember, Person } from './types';
 
 /**
  * 为父节点和迁移目标展开现有组织树，保留稳定 ID 和实际版本。
@@ -30,9 +30,13 @@ export function DepartmentEditor({
   close,
   created,
 }: {
+  /** 待编辑部门，新建时为空。 */
   department: Department | null;
+  /** 创建时预选的上级部门。 */
   parentId?: string;
+  /** 用于核对层级和选择上级的部门树。 */
   tree: Department[];
+  /** 退出部门编辑。 */
   close: () => void;
   /** 新增成功后定位到该部门，编辑与取消不切换当前组织。 */
   created?: (id: string) => void;
@@ -230,10 +234,15 @@ export function DepartmentAction({
   member,
   close,
 }: {
+  /** 本次变更所属的部门。 */
   department: Department;
+  /** 要核对影响的组织操作。 */
   action: string;
+  /** 用于选择调整目标的部门树。 */
   tree: Department[];
-  member?: { person: Person; relation: Membership };
+  /** 本次涉及的人员及所属关系。 */
+  member?: DepartmentMember;
+  /** 取消操作并回到当前部门。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -330,9 +339,13 @@ export function DepartmentAction({
    * 构造完整集合及目标版本，预览与提交保持同一份提案。
    */
   async function prepare(values: {
+    /** 本次组织调整的业务原因。 */
     reason: string;
+    /** 变更后接收成员或层级的部门。 */
     destinationId?: string;
+    /** 需要一起调整的成员编号。 */
     memberIds?: string[];
+    /** 是否已核对实际受影响的人员。 */
     reviewedMembers?: boolean;
   }) {
     setBusy(true);

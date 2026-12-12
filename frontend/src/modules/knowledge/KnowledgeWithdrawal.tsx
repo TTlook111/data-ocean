@@ -36,8 +36,15 @@ type Withdrawal = {
   members: Member[];
 };
 
-/** 同一张范围表可用于预检及已办理记录。 */
-function WithdrawalRange({ members }: { members: Member[] }) {
+/**
+ * 同一张范围表可用于预检及已办理记录。
+ */
+function WithdrawalRange({
+  members,
+}: {
+  /** 本次撤下涉及的全部版本及依赖。 */
+  members: Member[];
+}) {
   return (
     <Table<Member>
       aria-label="完整撤下范围"
@@ -64,12 +71,25 @@ function WithdrawalRange({ members }: { members: Member[] }) {
   );
 }
 
-/** 居中确认保留原型操作，提交只采用操作者确认过的完整清单。 */
-export function KnowledgeWithdrawalDialog({ path, close }: { path: string; close: () => void }) {
+/**
+ * 居中确认保留原型操作，提交只采用操作者确认过的完整清单。
+ */
+export function KnowledgeWithdrawalDialog({
+  path,
+  close,
+}: {
+  /** 当前知识版本的撤下操作入口。 */
+  path: string;
+  /** 关闭影响核对窗口。 */
+  close: () => void;
+}) {
   const session = useSession();
   const cache = useQueryClient();
   const { modal } = App.useApp();
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 撤下当前版本及受影响依赖的理由。 */
+    reason: string;
+  }>();
   const [open, setOpen] = useState(true);
   const [needsReview, setNeedsReview] = useState(false);
   const [acknowledged, setAcknowledged] = useState<string>();
@@ -86,7 +106,12 @@ export function KnowledgeWithdrawalDialog({ path, close }: { path: string; close
     operationCode: 'releases.withdraw',
     parse: (body) => {
       // 重试采用原核对凭据与原因，不能静默套用新范围。
-      const value = body as { reviewToken?: unknown; reason?: unknown };
+      const value = body as {
+        /** 核对完整影响范围后获得的确认凭据。 */
+        reviewToken?: unknown;
+        /** 本次核对过的撤下原因。 */
+        reason?: unknown;
+      };
       return typeof value.reviewToken === 'string' && typeof value.reason === 'string'
         ? { reviewToken: value.reviewToken, reason: value.reason }
         : undefined;
@@ -105,7 +130,9 @@ export function KnowledgeWithdrawalDialog({ path, close }: { path: string; close
     conflict: () => setNeedsReview(true),
   });
 
-  /** 阅读实际新范围后才重新开放提交，原原因仍在。 */
+  /**
+   * 阅读实际新范围后才重新开放提交，原原因仍在。
+   */
   async function reviewAgain() {
     const result = await preview.refetch();
     if (result.isSuccess) {
@@ -116,7 +143,9 @@ export function KnowledgeWithdrawalDialog({ path, close }: { path: string; close
     }
   }
 
-  /** 保留填好的原因和未知提交的原编号。 */
+  /**
+   * 保留填好的原因和未知提交的原编号。
+   */
   function discard() {
     if (command.busy) return;
     if (!command.pending && form.getFieldValue('reason')?.trim()) {
@@ -216,8 +245,15 @@ export function KnowledgeWithdrawalDialog({ path, close }: { path: string; close
   );
 }
 
-/** 已退出的版本仍可在详情查看实际批次、原因和原范围。 */
-export function KnowledgeWithdrawalHistory({ path }: { path: string }) {
+/**
+ * 已退出的版本仍可在详情查看实际批次、原因和原范围。
+ */
+export function KnowledgeWithdrawalHistory({
+  path,
+}: {
+  /** 当前版本对应的撤下记录入口。 */
+  path: string;
+}) {
   const history = useQuery({
     queryKey: ['knowledge-withdrawal', path],
     queryFn: () => api<Withdrawal>(path + '/withdrawals'),

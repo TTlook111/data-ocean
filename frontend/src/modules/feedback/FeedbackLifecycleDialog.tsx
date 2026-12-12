@@ -89,10 +89,13 @@ export function FeedbackLifecycleDialog({
   close,
   refresh,
 }: {
+  /** 主事项与关联事项的当前关系。 */
   detail: IssueDetail;
+  /** 本次补充、合并或重开动作。 */
   kind: LifecycleAction;
   /** 待处置的确切补充请求。 */
   supplementId?: string;
+  /** 退出本次操作。 */
   close: () => void;
   /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
   refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
@@ -108,8 +111,11 @@ export function FeedbackLifecycleDialog({
   const [keyword, setKeyword] = useState('');
   const search = useDeferredValue(keyword.trim());
   const [proposal, setProposal] = useState<{
+    /** 核对时保留的表单内容。 */
     fields: Fields;
+    /** 用于检测合并目标是否变化的版本。 */
     targetVersion: number;
+    /** 核对页中展示的目标事项标题。 */
     targetTitle: string;
   }>();
   const inFlight = useRef(false);

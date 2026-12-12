@@ -8,7 +8,9 @@ export type FeedbackQueueChange = {
   status: string;
 };
 
-/** 通过详情的历史位置关联回执，离开页面重新打开时不复用旧回执。 */
+/**
+ * 通过详情的历史位置关联回执，离开页面重新打开时不复用旧回执。
+ */
 export function feedbackQueueReturnKey(detailKey: string) {
   return ['feedback-queue-return', detailKey] as const;
 }

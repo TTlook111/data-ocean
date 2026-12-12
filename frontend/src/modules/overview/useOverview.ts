@@ -35,7 +35,12 @@ export function useOverview<
   const range = { sourceId, fromDate, toDate };
   const scope = queryString(range);
   const visibleScope = useRef(scope);
-  const [refreshed, setRefreshed] = useState<{ scope: string; sequence: number }>();
+  const [refreshed, setRefreshed] = useState<{
+    /** 本次刷新对应的来源与时间范围。 */
+    scope: string;
+    /** 区分同一范围下连续的主动刷新。 */
+    sequence: number;
+  }>();
   const motion = useOverviewMotion(scope, refreshed?.scope === scope ? refreshed.sequence : 0);
   useLayoutEffect(() => {
     // 切换统计范围后，只允许当前范围的手动刷新回包触发重播。
@@ -49,7 +54,9 @@ export function useOverview<
   const sourceUnavailable =
     report.error instanceof ApiError && report.error.code === 404001 && Boolean(sourceId);
 
-  /** 真实统计回包后重播当前范围，即使数据和上次相同。 */
+  /**
+   * 真实统计回包后重播当前范围，即使数据和上次相同。
+   */
   async function refresh() {
     const result = await reload();
     if (result.isSuccess && visibleScope.current === scope) {

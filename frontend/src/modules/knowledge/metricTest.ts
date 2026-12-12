@@ -19,7 +19,12 @@ export type MetricRule = {
   /**
    * 字段稳定身份和源端等值条件。
    */
-  filters?: { fieldId?: string; value?: string }[];
+  filters?: {
+    /** 固定统计条件对应的字段。 */
+    fieldId?: string;
+    /** 该字段应匹配的业务取值。 */
+    value?: string;
+  }[];
 };
 
 /**

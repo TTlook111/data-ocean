@@ -22,7 +22,9 @@ registerCharts([
   SVGRenderer,
 ]);
 
-/** 通过起止日期联动，避免周、月桶或缺失区间按数组位置错配。 */
+/**
+ * 通过起止日期联动，避免周、月桶或缺失区间按数组位置错配。
+ */
 function showDate(instance: EChartsType, points: DashboardRange[], range?: DashboardRange) {
   const index = range
     ? points.findIndex(
@@ -335,7 +337,9 @@ export function OverviewChart<M extends string>({
     let sweep: Animation | undefined;
     let timer: number | undefined;
 
-    /** 结束当前图的短时动效，坐标轴及键盘入口仍在原处。 */
+    /**
+     * 结束当前图的短时动效，坐标轴及键盘入口仍在原处。
+     */
     function clearDrawing() {
       sweep?.cancel();
       window.clearTimeout(timer);
@@ -343,7 +347,9 @@ export function OverviewChart<M extends string>({
       if (element) delete element.dataset.overviewDrawing;
     }
 
-    /** 偏好或工作区尺寸改变时，直接交付当前统计结果。 */
+    /**
+     * 偏好或工作区尺寸改变时，直接交付当前统计结果。
+     */
     function finishImmediately() {
       clearDrawing();
       instance?.clear();
@@ -384,7 +390,9 @@ export function OverviewChart<M extends string>({
       }, delay + playback.duration);
     });
 
-    /** 系统中途开启减少动态效果，立即完成当前绘制。 */
+    /**
+     * 系统中途开启减少动态效果，立即完成当前绘制。
+     */
     function changeMotion() {
       if (reduce.matches) stopDrawing.current?.();
     }
@@ -422,7 +430,18 @@ export function OverviewChart<M extends string>({
     // 明细只针对有记录的图点。取消订阅时保留其他图表事件。
     const instance = chart.current;
     if (!onDrill || !instance) return;
-    const read = ({ dataIndex, seriesIndex }: { dataIndex: number; seriesIndex?: number }) => {
+    /**
+     * 将点击的序列和时间点还原为业务指标，只下钻有记录的分组。
+     */
+    const read = ({
+      dataIndex,
+      seriesIndex,
+    }: {
+      /** 点击的统计点在当前时间轴中的位置。 */
+      dataIndex: number;
+      /** 对应指标系列的位置，未命中时不下钻。 */
+      seriesIndex?: number;
+    }) => {
       const point = points[dataIndex],
         item = series[seriesIndex ?? -1];
       if (point && item && (point[item.measure] ?? 0) > 0) onDrill(item.measure, point);
@@ -487,7 +506,9 @@ export function OverviewChart<M extends string>({
     }
   }
 
-  /** 从实际绘图区读取日期，移到轴外时收起其他图的同日提示。 */
+  /**
+   * 从实际绘图区读取日期，移到轴外时收起其他图的同日提示。
+   */
   function followPointer(event: PointerEvent<HTMLDivElement>) {
     const instance = chart.current;
     const element = host.current;

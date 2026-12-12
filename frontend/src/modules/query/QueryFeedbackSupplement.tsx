@@ -38,14 +38,21 @@ export function QueryFeedbackSupplement({
   requestId,
   awaitIntake,
 }: {
+  /** 允许补充说明的原问编号。 */
   requestId: string;
+  /** 是否仍需等待原线索形成反馈事项。 */
   awaitIntake: boolean;
 }) {
   const path = `/query/requests/${requestId}/feedback-supplements`;
   const key = ['feedback-supplement', requestId];
   const cache = useQueryClient();
   const { message } = App.useApp();
-  const [draft, setDraft] = useState<{ version: number; pending?: FeedbackSupplementEntry }>();
+  const [draft, setDraft] = useState<{
+    /** 开始填写补充时的并发版本。 */
+    version: number;
+    /** 准备回复的待补充请求。 */
+    pending?: FeedbackSupplementEntry;
+  }>();
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);

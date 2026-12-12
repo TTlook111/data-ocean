@@ -675,9 +675,13 @@ function ModelConnectionStatus({
   error,
   result,
 }: {
+  /** 是否正在发起连接测试。 */
   testing: boolean;
+  /** 是否正在读取最近的连接结果。 */
   pending: boolean;
+  /** 是否未能取得上次连接结果。 */
   error: boolean;
+  /** 本次合成输入的连接测试回执。 */
   result?: ModelConnectionTest | null;
 }) {
   if (testing || pending) {
@@ -714,8 +718,11 @@ function ModelEditor({
   close,
   mayReplace,
 }: {
+  /** 待修改的模型配置，新建时为空。 */
   row?: ModelConfig;
+  /** 关闭编辑器并保留目录定位。 */
   close: () => void;
+  /** 当前账号是否获准替换凭据。 */
   mayReplace: boolean;
 }) {
   useReturnFocus();

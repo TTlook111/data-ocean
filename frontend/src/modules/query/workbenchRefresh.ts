@@ -26,6 +26,7 @@ export function turnSnapshot(read?: TurnRead) {
 export type ReadWindow = {
   /** 选中轮次所属来源与会话。 */
   source: string;
+  /** 当前会话编号，首轮尚未受理时可缺省。 */
   conversation?: string;
   /** 当前轮次始终在首位，随后是已展开的历史轮次。 */
   ids: string[];
@@ -37,8 +38,19 @@ export type ReadWindow = {
  * 服务端只返回仍可读轮次的元数据。
  */
 type ReadCheck = {
+  /** 当前仍可回看的来源列表。 */
   sources: Source[];
-  turns: { id: string; readVersion: string; liveResult: boolean; sqlVisible: boolean }[];
+  /** 通过本轮授权核对的可见轮次。 */
+  turns: {
+    /** 被核验的轮次编号。 */
+    id: string;
+    /** 可用于决定是否回读详情的版本。 */
+    readVersion: string;
+    /** 原结果是否仍可读取。 */
+    liveResult: boolean;
+    /** 当前是否允许查看该轮 SQL。 */
+    sqlVisible: boolean;
+  }[];
 };
 
 /**

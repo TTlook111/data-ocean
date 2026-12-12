@@ -23,19 +23,32 @@ import './knowledge.css';
  * 绑定解出的只读正文，使用历史保存的用途、边界与章节。
  */
 type PublishedContent = {
+  /** 发布时冻结的文档标题。 */
   title: string;
+  /** 该版知识的业务用途。 */
   purpose: string;
+  /** 不应引用该版知识的条件。 */
   exclusions: string;
-  sections: { title: string; body: string }[];
+  /** 按发布时顺序保留的正文。 */
+  sections: {
+    /** 发布时的章节标题。 */
+    title: string;
+    /** 该版本冻结的章节正文。 */
+    body: string;
+  }[];
 };
 
 /**
  * 当前版本与同范围直接上一版的实际发布快照。
  */
 type EffectiveDetail = {
+  /** 正在查看的版本绑定。 */
   current: PublishedVersion;
+  /** 可用于对照的直接上一版。 */
   previous: PublishedVersion | null;
+  /** 所查看版本的发布正文。 */
   content: PublishedContent | null;
+  /** 直接上一版可回看的正文。 */
   previousContent: PublishedContent | null;
 };
 
@@ -121,7 +134,9 @@ export function KnowledgeEffectiveVersionPage() {
     setParams(search, { state: location.state });
   }
 
-  /** 恢复验证可以独立打开和刷新，返回仍沿用原版本上下文。 */
+  /**
+   * 恢复验证可以独立打开和刷新，返回仍沿用原版本上下文。
+   */
   function readRecovery(id?: string) {
     const search = new URLSearchParams(params);
     if (id) {
@@ -140,7 +155,9 @@ export function KnowledgeEffectiveVersionPage() {
     requestAnimationFrame(() => document.getElementById('read-previous-version')?.focus());
   }
 
-  /** 查看该绑定冻结的文档修订，返回时保留当前版本页的来源上下文。 */
+  /**
+   * 查看该绑定冻结的文档修订，返回时保留当前版本页的来源上下文。
+   */
   function openRevision(version: PublishedVersion) {
     const releaseReturn: ReleaseRevisionReturn = {
       search: location.search,
@@ -353,7 +370,12 @@ export function KnowledgeEffectiveVersionPage() {
 /**
  * 正式和上一版共用同一只读正文排版。
  */
-function VersionCopy({ body }: { body: PublishedContent }) {
+function VersionCopy({
+  body,
+}: {
+  /** 选中版本对应的冻结正文。 */
+  body: PublishedContent;
+}) {
   return (
     <article className="knowledge-published-copy" aria-label="正式知识正文">
       <h2>{body.title}</h2>

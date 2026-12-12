@@ -101,7 +101,12 @@ const activityNoteLabels: Record<Activity['action'], string> = {
 /**
  * 页面以主事项或确切的任务编号打开处理弹窗。
  */
-type WorkAction = { kind: FeedbackAction | ResolutionAction; taskId?: number };
+type WorkAction = {
+  /** 当前待办理的操作类型。 */
+  kind: FeedbackAction | ResolutionAction;
+  /** 指定任务的编号，主线操作时可省略。 */
+  taskId?: number;
+};
 
 /**
  * 任务独立呈现进度，主事项状态仍用于整体复验和结案。
@@ -123,7 +128,12 @@ const noticeLabels: Record<string, string> = {
 /**
  * 操作、时间和办理字段按各自层级呈现，受限正文由服务端省略。
  */
-function IssueHistory({ detail }: { detail: IssueDetail }) {
+function IssueHistory({
+  detail,
+}: {
+  /** 提供核查、分派和办理记录的事项详情。 */
+  detail: IssueDetail;
+}) {
   const notice = detail.resolution?.notice;
   const rounds = detail.lifecycle?.noticeRounds ?? [];
   const showRounds =
@@ -324,8 +334,11 @@ function LifecyclePanel({
   search,
   onAction,
 }: {
+  /** 当前反馈的主从关系和补充记录。 */
   detail: IssueDetail;
+  /** 进入关联事项后保留的查询参数。 */
   search: string;
+  /** 发起当前账号可执行的生命周期操作。 */
   onAction: (action: LifecycleAction, supplementId?: string) => void;
 }) {
   const lifecycle = detail.lifecycle;
@@ -396,8 +409,18 @@ function LifecyclePanel({
   );
 }
 
-/** 对外显示人工复验实际状态，正文为空时保留分步操作事实。 */
-function ResolutionDetails({ detail, task }: { detail: IssueDetail; task?: FeedbackTask }) {
+/**
+ * 对外显示人工复验实际状态，正文为空时保留分步操作事实。
+ */
+function ResolutionDetails({
+  detail,
+  task,
+}: {
+  /** 主事项的处理与复验依据。 */
+  detail: IssueDetail;
+  /** 单独回看的任务及其结论。 */
+  task?: FeedbackTask;
+}) {
   const resolution = task?.resolution ?? detail.resolution;
   const record = resolution?.result;
   const checked = resolution?.verification;
@@ -528,7 +551,9 @@ function ResolutionDetails({ detail, task }: { detail: IssueDetail; task?: Feedb
   );
 }
 
-/** 关联修复直接进入原型的统一任务表，处理内容随任务选择切换。 */
+/**
+ * 关联修复直接进入原型的统一任务表，处理内容随任务选择切换。
+ */
 function repairEntries(
   detail: IssueDetail,
   onAction: (action: WorkAction) => void,
@@ -544,7 +569,12 @@ function repairEntries(
       : progress
         ? '更新进展'
         : '记录处理进展';
-    const actions: { kind: WorkAction['kind']; label: string }[] = [
+    const actions: {
+      /** 对应的反馈办理动作。 */
+      kind: WorkAction['kind'];
+      /** 操作菜单显示的名称。 */
+      label: string;
+    }[] = [
       ...(resolution.canSaveSourceData ? [{ kind: 'source' as const, label: processLabel }] : []),
       ...(resolution.canSubmitResult ? [{ kind: 'result' as const, label: processLabel }] : []),
       ...(task.canReview ? [{ kind: 'review' as const, label: '记录核查' }] : []),
@@ -695,8 +725,15 @@ const executionLabels: Record<string, string> = {
   UNKNOWN: '待核实',
 };
 
-/** 自动来源提供实际失败节点、证据身份和执行状态，便于直接分派。 */
-function QueryIncidents({ incidents = [] }: { incidents?: QueryIncident[] }) {
+/**
+ * 自动来源提供实际失败节点、证据身份和执行状态，便于直接分派。
+ */
+function QueryIncidents({
+  incidents = [],
+}: {
+  /** 允许回看的未交付问数诊断。 */
+  incidents?: QueryIncident[];
+}) {
   if (incidents.length === 0) {
     // 无可显示的诊断时直接收起该段，问答和引用仍可单独回看。
     return null;
@@ -776,8 +813,15 @@ function originalAnswer(detail: IssueDetail) {
   );
 }
 
-/** 原问证据区保留历史真实引用，受限、缺失和已知内容分别显示。 */
-function IssueEvidence({ detail }: { detail: IssueDetail }) {
+/**
+ * 原问证据区保留历史真实引用，受限、缺失和已知内容分别显示。
+ */
+function IssueEvidence({
+  detail,
+}: {
+  /** 当前仍获准展示的原问和反馈证据。 */
+  detail: IssueDetail;
+}) {
   const question = detail.question;
   const automatic = detail.issue.origin.startsWith('QUERY_');
   if (detail.evidenceRestricted || !question) {
@@ -878,7 +922,9 @@ function IssueEvidence({ detail }: { detail: IssueDetail }) {
   );
 }
 
-/** 正式队列详情展示当前责任、办理入口和按权限返回的同一历史证据。 */
+/**
+ * 正式队列详情展示当前责任、办理入口和按权限返回的同一历史证据。
+ */
 export function FeedbackIssuePage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -890,8 +936,18 @@ export function FeedbackIssuePage() {
   const [action, setAction] = useState<WorkAction>();
   const workspaceRoot = useRef<HTMLElement>(null);
   const [tab, setTab] = useState('work');
-  const [taskSelection, setTaskSelection] = useState<{ issueId: string; taskId?: string }>();
-  const entry = location.state as { feedbackFromTodo?: boolean; feedbackTodoTask?: string } | null;
+  const [taskSelection, setTaskSelection] = useState<{
+    /** 限定选择状态所属的事项。 */
+    issueId: string;
+    /** 当前选中的关联任务编号。 */
+    taskId?: string;
+  }>();
+  const entry = location.state as {
+    /** 是否从个人待办入口进入。 */
+    feedbackFromTodo?: boolean;
+    /** 待办要求优先展现的办理任务。 */
+    feedbackTodoTask?: string;
+  } | null;
   const taskId =
     taskSelection?.issueId === id
       ? (taskSelection?.taskId ?? 'main')
@@ -900,7 +956,9 @@ export function FeedbackIssuePage() {
         : undefined;
   const [primarySlot, setPrimarySlot] = useState<HTMLDivElement | null>(null);
   const [lifecycleAction, setLifecycleAction] = useState<{
+    /** 本次登记、归并或重开动作。 */
     kind: LifecycleAction;
+    /** 办理补充记录时对应的编号。 */
     supplementId?: string;
   }>();
   const focused = useRef<string | undefined>(undefined);
@@ -923,12 +981,16 @@ export function FeedbackIssuePage() {
     document.getElementById('feedback-detail-title')?.focus({ preventScroll: true });
   }, [row]);
 
-  /** 返回列表延续筛选与页码，定位原事项。 */
+  /**
+   * 返回列表延续筛选与页码，定位原事项。
+   */
   function back() {
     navigate(parent?.url ?? '/feedback', { state: parent?.state });
   }
 
-  /** 保存或因权限变化重读时同步后台列表的实际状态。 */
+  /**
+   * 保存或因权限变化重读时同步后台列表的实际状态。
+   */
   async function refresh(reason?: 'saved') {
     await cache.invalidateQueries({ queryKey: ['feedback-issues'] });
     const current = await detail.refetch();

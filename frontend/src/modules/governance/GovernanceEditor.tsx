@@ -193,14 +193,23 @@ export function GovernanceEditor({
   suggestionRequest,
   onSuggestionClose,
 }: {
+  /** 当前编辑的表或字段定义。 */
   item: Item;
+  /** 治理对象所属的数据源。 */
   source: string;
+  /** 当前条目的接口地址。 */
   path: string;
+  /** 页面显示的表名或字段名。 */
   name: string;
+  /** 采集到的源端注释。 */
   sourceComment?: string | null;
+  /** 源库声明的字段类型。 */
   nativeType?: string;
+  /** 办理完成后切换的下一目标。 */
   next?: () => void;
+  /** 从原任务回看生成建议的请求编号。 */
   suggestionRequest?: string;
+  /** 退出建议后清除任务定位。 */
   onSuggestionClose?: () => void;
 }) {
   const cache = useQueryClient();
@@ -216,7 +225,9 @@ export function GovernanceEditor({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [generation, setGeneration] = useState(false);
   const [selected, setSelected] = useState<{
+    /** 准备采纳的建议编号。 */
     suggestionId: string;
+    /** 用户明确选择的定义字段。 */
     contentPaths: (keyof Definition)[];
   }>();
   const [reasonOpen, setReasonOpen] = useState(false);
@@ -227,7 +238,10 @@ export function GovernanceEditor({
   const [gapQuestion, setGapQuestion] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [confirmationCue, setConfirmationCue] = useState<{ origin: Element | null }>();
+  const [confirmationCue, setConfirmationCue] = useState<{
+    /** 确认流程的触发位置。 */
+    origin: Element | null;
+  }>();
   const playedConfirmation = useRef<typeof confirmationCue>(undefined);
   const confirmationStatus = useRef<HTMLSpanElement>(null);
   const nextAction = useRef<ComponentRef<typeof Button>>(null);

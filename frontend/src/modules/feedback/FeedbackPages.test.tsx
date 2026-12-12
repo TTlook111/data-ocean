@@ -125,6 +125,9 @@ function knowledgeDetail(step: 'GOVERNANCE' | 'DOCUMENT'): IssueDetail {
 
 /** 文档归因后从本轮已选章节办理，不走另行确认后手动推进的旧入口。 */
 const directChapter = { documentId: '24', chapterIndex: 0 };
+/**
+ * 创建已选定返工章节的知识事项，供页面验证可直接办理的入口。
+ */
 function directChapterDetail(): IssueDetail {
   const detail = knowledgeDetail('DOCUMENT');
   return {
@@ -151,8 +154,16 @@ const savedDocument = {
   document: { ...guidedDocument.document, version: 3 },
 };
 
-/** 每次页面用例拥有独立缓存和真实历史状态。 */
-function mount(path = '/feedback?scope=ALL', state?: { feedbackFocus?: string }) {
+/**
+ * 每次页面用例拥有独立缓存和真实历史状态。
+ */
+function mount(
+  path = '/feedback?scope=ALL',
+  state?: {
+    /** 从详情返回后要恢复焦点的反馈事项。 */
+    feedbackFocus?: string;
+  },
+) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -183,7 +194,9 @@ function mount(path = '/feedback?scope=ALL', state?: { feedbackFocus?: string })
   return { router, cache };
 }
 
-/** 测试列表响应沿用真实分页协议。 */
+/**
+ * 测试列表响应沿用真实分页协议。
+ */
 function page(items: Issue[], pageNum = 1, total = items.length) {
   return { items, total, pageNum, pageSize: 10 };
 }

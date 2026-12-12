@@ -35,7 +35,7 @@ import {
   saveAccess,
   statusOptions,
 } from './AccessControls';
-import type { AccessFilter } from './AccessControls';
+import type { AccessFilter, AccessOption } from './AccessControls';
 import { ResponsibilityEditor } from './ConfigurationPages';
 import type {
   AccessRequest,
@@ -46,9 +46,24 @@ import type {
 } from './types';
 
 /**
+ * 申请详情与审批队列共用的待办理动作。
+ */
+type PendingDecision = {
+  /** 选择的审批或分流动作。 */
+  action: string;
+  /** 本次实际处理的申请子项。 */
+  item?: RequestItem;
+};
+
+/**
  * 员工申请与审批人员收件箱分别沿用原型的承载方式。
  */
-export function RequestsPage({ mine = false }: { mine?: boolean }) {
+export function RequestsPage({
+  mine = false,
+}: {
+  /** 切换本人申请和后台处理队列。 */
+  mine?: boolean;
+}) {
   return mine ? <MyRequestsPage /> : <ApprovalInbox />;
 }
 
@@ -204,7 +219,14 @@ function requestState(request: AccessRequest) {
 function ApprovalInbox() {
   const session = useSession();
   const [params, setParams] = useSearchParams();
-  const [lastDecision, setLastDecision] = useState<{ id: string; person: string; label: string }>();
+  const [lastDecision, setLastDecision] = useState<{
+    /** 刚办理的申请编号。 */
+    id: string;
+    /** 该申请对应的人员。 */
+    person: string;
+    /** 回看入口显示的办理结果。 */
+    label: string;
+  }>();
   const [showResult, setShowResult] = useState(false);
   const canReview = allowed(session, 'access-requests.review');
   const canRoute = allowed(session, 'access-requests.route');
@@ -393,13 +415,16 @@ function ApprovalDocument({
   queue,
   onDecided,
 }: {
+  /** 当前展开的申请及其子项。 */
   row: AccessRequest;
+  /** 本次可继续办理的审批队列。 */
   queue: string;
+  /** 完成决策后定位下一项或回看结果。 */
   onDecided: (label: string) => void;
 }) {
   const session = useSession();
   const [partId, setPartId] = useState<string>();
-  const [action, setAction] = useState<{ action: string; item?: RequestItem }>();
+  const [action, setAction] = useState<PendingDecision>();
   const [configure, setConfigure] = useState(false);
   const item = row.items.find((entry) => entry.id === partId) ?? row.items[0];
   const live = queue !== 'HANDLED';
@@ -576,7 +601,15 @@ function ApprovalDocument({
 /**
  * 待分流时在同一单据上下文配置当前数据源责任。
  */
-function AssignmentConfiguration({ source, close }: { source: SourceOption; close: () => void }) {
+function AssignmentConfiguration({
+  source,
+  close,
+}: {
+  /** 需要补齐审批责任的来源。 */
+  source: SourceOption;
+  /** 结束配置并回到原申请。 */
+  close: () => void;
+}) {
   const read = useQuery({
     queryKey: ['access', 'responsibility-by-source', source.id],
     queryFn: () =>
@@ -605,16 +638,25 @@ function ApplicationEditor({
   close,
   done,
 }: {
+  /** 待编辑的原申请，新建时为空。 */
   row?: AccessRequest;
+  /** 补充申请所针对的来源子项。 */
   item?: RequestItem;
+  /** 退出编辑并保留原列表位置。 */
   close: () => void;
+  /** 保存草稿或提交后刷新列表。 */
   done?: (id: string) => void;
 }) {
   const [form] = Form.useForm<{
+    /** 申请访问的具体业务用途。 */
     purpose: string;
+    /** 期望查询的数据范围。 */
     dataNeeded: string;
+    /** 申请人已知的目标来源。 */
     sourceIds?: string[];
+    /** 补充给审批人的业务信息。 */
     supplement?: string;
+    /** 本次是否仅保存草稿。 */
     draft?: boolean;
   }>();
   const [selected, setSelected] = useState(
@@ -738,15 +780,20 @@ export function RequestDrawer({
   historyOnly = false,
   readOnly = false,
 }: {
+  /** 要回看的申请编号。 */
   id: string;
+  /** 关闭详情并返回原入口。 */
   close: () => void;
+  /** 按当前申请补充所需信息。 */
   startSupplement?: boolean;
+  /** 仅回看办理历史。 */
   historyOnly?: boolean;
+  /** 禁止从此入口发起变更。 */
   readOnly?: boolean;
 }) {
   const session = useSession();
   const [editing, setEditing] = useState<boolean | string>(startSupplement);
-  const [action, setAction] = useState<{ action: string; item?: RequestItem }>();
+  const [action, setAction] = useState<PendingDecision>();
   const read = useQuery({
     queryKey: ['access', 'request', id, historyOnly],
     queryFn: () =>
@@ -971,7 +1018,12 @@ export function RequestDrawer({
 /**
  * 原办理动作进入历史区，办结人与新分派人分别回看。
  */
-function RequestHistory({ id }: { id: string }) {
+function RequestHistory({
+  id,
+}: {
+  /** 读取处理记录的申请编号。 */
+  id: string;
+}) {
   const history = useQuery({
     queryKey: ['access', 'request-history', id],
     queryFn: () => api<RequestActivity[]>(`${accessPath}/my-requests/${id}/history`),
@@ -1017,7 +1069,15 @@ function RequestHistory({ id }: { id: string }) {
 /**
  * 与各决定明确绑定的权限和交互名称。
  */
-const decisions: Record<string, { label: string; permission: string }> = {
+const decisions: Record<
+  string,
+  {
+    /** 决策操作的显示名称。 */
+    label: string;
+    /** 该决策要求的功能权限。 */
+    permission: string;
+  }
+> = {
   APPROVE: { label: '批准', permission: 'access-requests.review' },
   SUPPLEMENT: { label: '要求补充', permission: 'access-requests.supplement' },
   REJECT: { label: '驳回', permission: 'access-requests.reject' },
@@ -1033,22 +1093,30 @@ function DecisionEditor({
   close,
   done,
 }: {
+  /** 需要处理的原申请。 */
   row: AccessRequest;
+  /** 当前待决定的子项。 */
   item?: RequestItem;
+  /** 选择的审批或分流操作。 */
   action: string;
+  /** 退出决定核对。 */
   close: () => void;
+  /** 提交成功后更新原申请。 */
   done: () => void;
 }) {
   const [form] = Form.useForm<{
+    /** 为当前子项选定的目标来源。 */
     sourceId?: string;
+    /** 分流后涉及的全部来源。 */
     sourceIds?: string[];
+    /** 是否要求所有子项一起生效。 */
     joint?: boolean;
+    /** 批准时适用的结果输出规则。 */
     ruleIds?: string[];
+    /** 本次决定的业务依据。 */
     reason?: string;
   }>();
-  const [known, setKnown] = useState<
-    Record<string, { value: string; label: string; content?: string }>
-  >({});
+  const [known, setKnown] = useState<Record<string, AccessOption>>({});
   const decision = decisions[action];
   const title =
     decision?.label ??
@@ -1083,7 +1151,7 @@ function DecisionEditor({
   /**
    * 记住引用标题和规则正文，供核对步骤回看。
    */
-  function remember(option: { value: string; label: string; content?: string }) {
+  function remember(option: AccessOption) {
     setKnown((before) => ({ ...before, [option.value]: option }));
   }
 

@@ -63,10 +63,14 @@ export function drawTrend(
   ctx.textAlign = 'left';
   ctx.fillText(trend.title + (trend.unit ? '（' + trend.unit + '）' : ''), left, 17, right - left);
 
-  /** 将实际业务日位置映射到相同间距的横轴。 */
+  /**
+   * 将实际业务日位置映射到相同间距的横轴。
+   */
   const x = (index: number) =>
     trend.points.length === 1 ? (left + right) / 2 : left + (index / steps) * (right - left);
-  /** 同一计量单位使用同一条数值轴。 */
+  /**
+   * 同一计量单位使用同一条数值轴。
+   */
   const y = (value: number) => bottom - ((value / scale - low / scale) / span) * (bottom - top);
 
   // 网格仅用于读值，轴刻度由真实数据范围决定。
@@ -120,7 +124,15 @@ export function drawTrend(
 /**
  * 趋势图有可访问名称，精确值由同组数据表提供。
  */
-export function TrendChart({ trend, reveal }: { trend: Trend; reveal: boolean }) {
+export function TrendChart({
+  trend,
+  reveal,
+}: {
+  /** 当前已交付的趋势序列。 */
+  trend: Trend;
+  /** 是否播放本次交付的入场动画。 */
+  reveal: boolean;
+}) {
   const axes = useRef<HTMLCanvasElement>(null);
   const series = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
@@ -144,7 +156,12 @@ export function TrendChart({ trend, reveal }: { trend: Trend; reveal: boolean })
 /**
  * 图和明细读取同一份结果，支持键盘切换。
  */
-export function TrendPanel({ trend }: { trend: Trend }) {
+export function TrendPanel({
+  trend,
+}: {
+  /** 图表与表格共用的日序列结果。 */
+  trend: Trend;
+}) {
   // 初次交付和主动切回图表分开，避免用户回看时反复播放入场。
   const [view, setView] = useState<'initial-chart' | 'chart' | 'table'>('initial-chart');
   const display = view === 'table' ? 'table' : 'chart';

@@ -114,7 +114,12 @@ const sourceFilters = ['name', 'databaseType', 'technicalContactKeyword', 'lifec
 /**
  * 数据源概况保留正式列表、条件与详情入口。
  */
-export function DatasourcePage({ header }: { header?: React.ReactNode }) {
+export function DatasourcePage({
+  header,
+}: {
+  /** 数据源列表上方的业务入口。 */
+  header?: React.ReactNode;
+}) {
   const session = useSession();
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -445,11 +450,17 @@ function SourceLifecycleDialog({
   action,
   close,
 }: {
+  /** 本次变更前的数据源详情。 */
   detail: SourceDetail;
+  /** 拟执行的数据源状态变更。 */
   action: SourceLifecycleAction;
+  /** 取消操作并回到详情。 */
   close: () => void;
 }) {
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 本次来源状态变更的说明。 */
+    reason: string;
+  }>();
   const [test, setTest] = useState<ConnectionCheck>();
   const [review, setReview] = useState<ReviewSubmission>();
   const [error, setError] = useState<string>();
@@ -488,7 +499,12 @@ function SourceLifecycleDialog({
   /**
    * 获取系统记录的影响、停止状态和同一提案凭据。
    */
-  async function preview({ reason }: { reason: string }) {
+  async function preview({
+    reason,
+  }: {
+    /** 送入状态变更预览的业务原因。 */
+    reason: string;
+  }) {
     setBusy(true);
     setError(undefined);
     const body = {
@@ -570,7 +586,12 @@ function SourceLifecycleDialog({
 /**
  * 在详情正文中展示当前连接与定时采集。
  */
-function SourceInformation({ detail }: { detail: SourceDetail }) {
+function SourceInformation({
+  detail,
+}: {
+  /** 当前来源的连接配置和可用状态。 */
+  detail: SourceDetail;
+}) {
   const { configuration, schedule: plan, source } = detail;
   return (
     <div className="ds-source-detail">
@@ -648,9 +669,13 @@ function SourceActions({
   replace,
   schedule,
 }: {
+  /** 用于判断可用操作的数据源详情。 */
   detail: SourceDetail;
+  /** 编辑现有连接配置。 */
   edit: () => void;
+  /** 进入安全凭据替换。 */
   replace: () => void;
+  /** 维护当前来源的采集计划。 */
   schedule: (source: SourceDetail, reason: string) => Promise<void>;
 }) {
   const session = useSession();
@@ -772,9 +797,13 @@ function SourceEditor({
   enabled,
   saved,
 }: {
+  /** 当前要修改的来源，新增时为空。 */
   source?: SourceDetail;
+  /** 退出编辑并返回原工作区。 */
   close: () => void;
+  /** 来源启用后定位到新来源。 */
   enabled: (id: string) => void;
+  /** 保存后刷新来源信息。 */
   saved: () => void;
 }) {
   useReturnFocus();
@@ -834,7 +863,9 @@ function SourceEditor({
     setCheck(null);
     const input = values();
     const required: {
+      /** 待核对的必填字段名。 */
       name: ['configuration', keyof SourceConfiguration] | ['password'];
+      /** 缺少该字段时的定位名称。 */
       label: string;
     }[] = [
       { name: ['configuration', 'host'], label: '连接地址' },

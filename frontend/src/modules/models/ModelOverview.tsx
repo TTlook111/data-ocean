@@ -31,7 +31,14 @@ type ModelPoint = DashboardPoint<UsageMeasure | OutcomeMeasure>;
  */
 type ModelReport = OverviewReport<ModelPoint> & {
   /** 按已知用量降序的模型配置。 */
-  ranking: { id: string; name: string; tokens: number }[];
+  ranking: {
+    /** 用于定位调用详情的模型编号。 */
+    id: string;
+    /** 榜单中的模型显示名称。 */
+    name: string;
+    /** 当前统计范围的实际 Token 用量。 */
+    tokens: number;
+  }[];
 };
 
 // 堆叠柱的色阶与已确认的主题蓝原型一致。

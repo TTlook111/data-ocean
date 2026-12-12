@@ -125,6 +125,16 @@ export interface Membership {
 }
 
 /**
+ * 部门成员及其对应的任职关系，保留本次调整的确切归属。
+ */
+export type DepartmentMember = {
+  /** 本次调整所涉及的人员。 */
+  person: Person;
+  /** 该人员在所选部门的主兼职关系。 */
+  relation: Membership;
+};
+
+/**
  * 角色详情复用列表字段，功能配置另按真实接口读取。
  */
 export interface Role extends RoleRef {

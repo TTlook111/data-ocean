@@ -212,13 +212,19 @@ export function RecordPagination({
   error,
   onChange,
 }: {
+  /** 服务端已校正的当前页码。 */
   current: number;
+  /** 每页展示的最大行数。 */
   pageSize: number;
+  /** 当前查询范围的匹配记录数。 */
   total: number;
+  /** 是否正在读取新的分页数据。 */
   busy?: boolean;
   /** 表体已有等待提示时，页脚只保留分页控件。 */
   loadingInBody?: boolean;
+  /** 本页读取是否失败。 */
   error?: boolean;
+  /** 切换页码或每页条数时提交新查询。 */
   onChange?: (page: number, size: number) => void;
 }) {
   const footer = useRef<HTMLElement>(null);
@@ -231,7 +237,9 @@ export function RecordPagination({
     const element = footer.current;
     if (!element) return;
 
-    /** 更新窄容器的页码表达，宽容器继续展示常规页码。 */
+    /**
+     * 更新窄容器的页码表达，宽容器继续展示常规页码。
+     */
     const measure = () => {
       const width = element.clientWidth;
       setCompact(width > 0 && width <= 760);

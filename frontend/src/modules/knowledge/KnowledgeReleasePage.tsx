@@ -15,7 +15,9 @@ import { releaseStates, type ReleaseRevisionReturn, type ReleaseTask } from './t
 import { useReleaseScopeCheck } from './useReleaseScopeCheck';
 import './knowledge.css';
 
-/** 来源栏、页签、筛选和任务结果沿用发布原型，准备在独立确认区办理。 */
+/**
+ * 来源栏、页签、筛选和任务结果沿用发布原型，准备在独立确认区办理。
+ */
 export function KnowledgeReleasePage() {
   const { params, setParams, sources, selected } = useSourceSelection('KNOWLEDGE_RELEASES');
   const navigate = useNavigate();
@@ -47,7 +49,12 @@ export function KnowledgeReleasePage() {
         root + '/releases?' + queryString({ documentId: doc, keyword, status, pageNum, pageSize }),
       ),
   });
-  const focus = (location.state as { releaseFocus?: string } | null)?.releaseFocus;
+  const focus = (
+    location.state as {
+      /** 从任务详情返回时重新定位的发布入口。 */
+      releaseFocus?: string;
+    } | null
+  )?.releaseFocus;
   useEffect(() => {
     // 资料或任务返回后聚焦原入口，列表刷新保持键盘位置。
     if (focus && tasks.isSuccess && rememberedFocus.current !== location.key) {
@@ -56,12 +63,16 @@ export function KnowledgeReleasePage() {
     }
   }, [tasks.isSuccess, focus, location.key]);
 
-  /** 更新部分地址条件，保持同一来源和列表上下文。 */
+  /**
+   * 更新部分地址条件，保持同一来源和列表上下文。
+   */
   function update(values: Record<string, string | number | null>) {
     setParams(queryString({ ...Object.fromEntries(params), source, ...values }));
   }
 
-  /** 任务详情接收原筛选和页码，从原型规定的独立页办理构建。 */
+  /**
+   * 任务详情接收原筛选和页码，从原型规定的独立页办理构建。
+   */
   function openBuild(id: string) {
     navigate(
       '/releases/' +
@@ -71,7 +82,9 @@ export function KnowledgeReleasePage() {
     );
   }
 
-  /** 回看确切的确认修订，关闭详情时返回原入口。 */
+  /**
+   * 回看确切的确认修订，关闭详情时返回原入口。
+   */
   function revision(documentId: string, revisionId: string, focus: string) {
     const releaseReturn: ReleaseRevisionReturn = { search: location.search, focus };
     navigate('/knowledge/' + documentId + '?' + queryString({ source, revisionId }), {
@@ -79,7 +92,9 @@ export function KnowledgeReleasePage() {
     });
   }
 
-  /** 实际前置问题只链接到有权限的现有操作页。 */
+  /**
+   * 实际前置问题只链接到有权限的现有操作页。
+   */
   function follow(issue: string) {
     if (issue === '知识检索向量化节点未分配可用模型' && allowed(session, 'models.view'))
       return { label: '打开模型配置', path: '/models?tab=nodes&node=rag-embedding' };
@@ -95,7 +110,15 @@ export function KnowledgeReleasePage() {
   }
 
   // 同一办理入口对应的缺项归在一组，避免重复按钮。
-  const groups = new Map<string, { issues: string[]; action: ReturnType<typeof follow> }>();
+  const groups = new Map<
+    string,
+    {
+      /** 指向同一办理入口的全部缺项。 */
+      issues: string[];
+      /** 能够处理本组缺项的页面动作。 */
+      action: ReturnType<typeof follow>;
+    }
+  >();
   for (const issue of result?.issues ?? []) {
     const action = follow(issue);
     const key = issue.startsWith('缺少已审核') ? 'tests' : (action?.path ?? issue);
@@ -104,7 +127,9 @@ export function KnowledgeReleasePage() {
     groups.set(key, group);
   }
 
-  /** 列表清空时返回同源首面。 */
+  /**
+   * 列表清空时返回同源首面。
+   */
   function reset() {
     form.resetFields();
     form.setFieldsValue({ keyword: undefined, status: undefined });

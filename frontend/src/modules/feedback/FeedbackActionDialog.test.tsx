@@ -38,7 +38,9 @@ const issue: IssueDetail = {
   activities: [],
 };
 
-/** 弹窗作为正式详情的一部分渲染，保留真实关闭、刷新和命令参数。 */
+/**
+ * 弹窗作为正式详情的一部分渲染，保留真实关闭、刷新和命令参数。
+ */
 async function openDialog(kind: FeedbackAction, detail = issue, task?: FeedbackTask) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -89,7 +91,9 @@ const technicalTask: FeedbackTask = {
   },
 };
 
-/** 通过真实下拉搜索和候选选项填写分派人。 */
+/**
+ * 通过真实下拉搜索和候选选项填写分派人。
+ */
 async function chooseAssignee(label = '负责人') {
   const employee = await screen.findByRole('combobox', { name: label });
   fireEvent.mouseDown(employee);
@@ -98,7 +102,9 @@ async function chooseAssignee(label = '负责人') {
   return employee;
 }
 
-/** 核对前必须填写具体依据。 */
+/**
+ * 核对前必须填写具体依据。
+ */
 function fillReason(value = '  核对库存展示  ') {
   fireEvent.change(screen.getByLabelText('分派依据'), { target: { value } });
 }
@@ -224,8 +230,17 @@ it('首次分派只选择反馈负责人并确认一次', async () => {
   await chooseAssignee('反馈负责人');
   expect(api).toHaveBeenCalledWith('/feedback/assignees?keyword=%E6%9E%97&pageSize=30');
   await waitFor(() => expect(button).toBeEnabled());
-  let finish: (value: { targetId: string }) => void = () => undefined;
-  const submit = new Promise<{ targetId: string }>((resolve) => {
+  /**
+   * 在连续确认完成后放行模拟回执，验证同一分派只提交一次。
+   */
+  let finish: (value: {
+    /** 本次分派回执指向的事项编号。 */
+    targetId: string;
+  }) => void = () => undefined;
+  const submit = new Promise<{
+    /** 本次分派回执指向的事项编号。 */
+    targetId: string;
+  }>((resolve) => {
     // 用待定回执模拟同一时刻用户连续触发确认。
     finish = resolve;
   });

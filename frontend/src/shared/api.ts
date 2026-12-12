@@ -1,4 +1,24 @@
 /**
+ * 服务端可披露的校验错误，供异常和表单定位共用。
+ */
+type FieldError = {
+  /** 服务端校验失败的字段路径。 */
+  field: string;
+  /** 可向用户展示的纠正提示。 */
+  message: string;
+};
+
+/**
+ * 本次登录上下文使用的防伪请求头，退出或重新登录时清除。
+ */
+type CsrfToken = {
+  /** 服务端指定的防伪请求头名称。 */
+  headerName: string;
+  /** 仅用于当前登录上下文的防伪值。 */
+  token: string;
+};
+
+/**
  * 所有普通 JSON 接口使用同一返回结构。
  */
 interface Envelope<T> {
@@ -28,12 +48,12 @@ export class ApiError extends Error {
   /**
    * 服务端可定位的字段错误。
    */
-  readonly fields: { field: string; message: string }[];
+  readonly fields: FieldError[];
 
   /**
    * 创建统一错误，不保存请求正文或秘密字段。
    */
-  constructor(code: number, message: string, fields: { field: string; message: string }[] = []) {
+  constructor(code: number, message: string, fields: FieldError[] = []) {
     super(message);
     this.code = code;
     this.fields = fields;
@@ -43,7 +63,7 @@ export class ApiError extends Error {
 /**
  * 仅在当前进程内保留 CSRF，登录退出后主动清除。
  */
-let csrf: { headerName: string; token: string } | null = null;
+let csrf: CsrfToken | null = null;
 
 /**
  * 认证边界变化后重新获取服务端令牌。
@@ -58,11 +78,17 @@ export function resetCsrf() {
 export async function api<T>(
   path: string,
   options: {
+    /** 默认只读，写请求另行核对防伪值。 */
     method?: string;
+    /** 请求数据，表单附件沿用浏览器的分段编码。 */
     body?: unknown;
+    /** 同一业务操作重试使用的幂等编号。 */
     command?: string;
+    /** 页面切换或请求失效时的取消信号。 */
     signal?: AbortSignal;
+    /** 当前接口所需的附加请求头。 */
     headers?: Record<string, string>;
+    /** 在解析响应体前回读响应头信息。 */
     onHeaders?: (headers: Headers) => void;
   } = {},
 ): Promise<T> {
@@ -71,7 +97,7 @@ export async function api<T>(
   const headers: Record<string, string> = { Accept: 'application/json', ...options.headers };
   if (method !== 'GET') {
     // 登录写入也受 CSRF 保护，令牌不进入 URL 或本地持久存储。
-    csrf ??= await api<{ headerName: string; token: string }>('/auth/csrf');
+    csrf ??= await api<CsrfToken>('/auth/csrf');
     headers[csrf.headerName] = csrf.token;
   }
   const multipart = options.body instanceof FormData ? options.body : undefined;
@@ -117,8 +143,12 @@ export async function api<T>(
     if (result.code === 403001) {
       resetCsrf();
     }
-    const fields = (result.data as { fieldErrors?: { field: string; message: string }[] } | null)
-      ?.fieldErrors;
+    const fields = (
+      result.data as {
+        /** 允许回填至表单的校验失败项。 */
+        fieldErrors?: FieldError[];
+      } | null
+    )?.fieldErrors;
     throw new ApiError(result.code, result.message, fields);
   }
   options.onHeaders?.(response.headers);
@@ -172,9 +202,17 @@ export async function mutation(
     if (error instanceof ApiError && error.code < 500000 && error.code !== 409004) {
       throw error;
     }
-    const status = await api<{ state: string; target: { id: string; version: number } | null }>(
-      `/commands/${command}?${queryString({ operationCode: operation })}`,
-    ).catch(() => null);
+    const status = await api<{
+      /** 原命令在平台侧的实际提交状态。 */
+      state: string;
+      /** 已提交命令所变更的目标，尚未确定时为空。 */
+      target: {
+        /** 业务操作所影响的对象编号。 */
+        id: string;
+        /** 该次操作产生的目标版本。 */
+        version: number;
+      } | null;
+    }>(`/commands/${command}?${queryString({ operationCode: operation })}`).catch(() => null);
     if (status?.state === 'COMMITTED') {
       return {
         commandId: command,

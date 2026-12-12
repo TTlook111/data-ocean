@@ -295,7 +295,12 @@ export function Application() {
   const { message } = App.useApp();
 
   const [loggingOut, setLoggingOut] = useState(false);
-  const [menuExpansion, setMenuExpansion] = useState<{ path: string; keys: string[] }>({
+  const [menuExpansion, setMenuExpansion] = useState<{
+    /** 当前展开菜单所属路由。 */
+    path: string;
+    /** 当前路由下展开的菜单项。 */
+    keys: string[];
+  }>({
     path: '',
     keys: [],
   });
@@ -353,7 +358,12 @@ export function Application() {
   function openPage(path: string) {
     const returnSearch =
       path === '/iam/roles'
-        ? (location.state as { returnSearch?: string } | null)?.returnSearch
+        ? (
+            location.state as {
+              /** 返回原角色列表时恢复的查询参数。 */
+              returnSearch?: string;
+            } | null
+          )?.returnSearch
         : null;
     navigate(`${path}${pageContexts.current[path] ?? (returnSearch ? `?${returnSearch}` : '')}`);
   }
@@ -507,7 +517,10 @@ export function Application() {
   const feedbackView = activePath === '/feedback' || activePath === '/feedback/:id';
   const creatingRole = activePath === '/iam/roles/new';
   const editingRole = activePath === '/iam/roles/:id/edit';
-  const collectionOrigin = location.state as { collectionSearch?: string } | null;
+  const collectionOrigin = location.state as {
+    /** 进入采集详情前的列表筛选和页码。 */
+    collectionSearch?: string;
+  } | null;
   const readingCollectionChanges =
     activePath === '/collections/changes' ||
     (activePath === '/catalog' && Boolean(collectionOrigin?.collectionSearch));
@@ -522,7 +535,12 @@ export function Application() {
     (collectionOrigin?.collectionSearch ?? (collectionsSearch ? '?' + collectionsSearch : ''));
   const noteMode =
     activePath === '/business-notes' ? new URLSearchParams(location.search).get('edit') : null;
-  const noteSource = (location.state as { noteSource?: string } | null)?.noteSource;
+  const noteSource = (
+    location.state as {
+      /** 进入资料页时预选的数据源。 */
+      noteSource?: string;
+    } | null
+  )?.noteSource;
 
   const granted = !selected || session.permissionCodes.includes(selected.permission);
   const detailBreadcrumb = workspaceParent(activePath, location, session.permissionCodes);

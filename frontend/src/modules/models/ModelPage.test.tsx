@@ -49,12 +49,19 @@ it.each([
   const modelName = node === 'rag-rerank' ? '新重排模型' : '新生成模型';
   let selected: string | null = initial;
   let version = 3;
-  const save = vi.fn(({ modelId }: { modelId: string }) => {
-    // 模拟服务端写入后提供新的分配快照。
-    selected = modelId;
-    version += 1;
-    return true;
-  });
+  const save = vi.fn(
+    ({
+      modelId,
+    }: {
+      /** 预期提交的节点目标模型。 */
+      modelId: string;
+    }) => {
+      // 模拟服务端写入后提供新的分配快照。
+      selected = modelId;
+      version += 1;
+      return true;
+    },
+  );
   vi.mocked(api).mockImplementation(async (url, options) => {
     // 确认框的前后状态及写入记录由各自的正式接口提供。
     if (url === '/models/nodes') {
@@ -77,7 +84,12 @@ it.each([
       ];
     }
     if (url === `/models/nodes/${node}` && options?.method === 'PUT') {
-      return save(options.body as { modelId: string });
+      return save(
+        options.body as {
+          /** 保存请求携带的目标模型编号。 */
+          modelId: string;
+        },
+      );
     }
     throw new Error(`未预期的验收接口 ${url}`);
   });

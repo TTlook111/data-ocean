@@ -78,25 +78,41 @@ export const impactLabels: Record<string, string> = {
 
 /** 表单仅发送选中动作所需字段，隐藏的回归内容不参与写入。 */
 type Values = {
+  /** 用于修正原问题的生效版本绑定。 */
   bindingId?: string;
+  /** 本次处理对原问题的影响。 */
   impact?: string;
+  /** 已经完成的实际处理内容。 */
   summary?: string;
+  /** 复核处理结果所用的方法。 */
   checkMethod?: string;
+  /** 支持修复生效的记录或凭据。 */
   reference?: string;
+  /** 处理人是否已核实修正生效。 */
   effectiveConfirmed?: boolean;
+  /** 实际执行的回归范围与结果。 */
   regression?: string;
+  /** 是否已确认回归通过。 */
   regressionPassed?: boolean;
+  /** 通过或退回的复验判断。 */
   decision?: string;
+  /** 复验覆盖的业务范围。 */
   testScope?: string;
+  /** 独立对照得到的期望值。 */
   expected?: string;
+  /** 实际运行或人工核实的结果。 */
   actual?: string;
+  /** 得出判断的独立数据依据。 */
   dataBasis?: string;
   /** 指定知识主线的实际返工环节。 */
   returnStep?: 'GOVERNANCE' | 'DOCUMENT';
   /** 失败后明确选择的文档与章节。 */
   returnTarget?: string;
+  /** 当前处理动作的必要原因。 */
   reason?: string;
+  /** 说明结案给出的业务判断。 */
   conclusion?: string;
+  /** 支持结案结论的事实。 */
   basis?: string;
   /** 源系统目前所处的跟进、等待或已生效阶段。 */
   progressStage?: 'WORKING' | 'WAITING' | 'EFFECTIVE';
@@ -112,13 +128,27 @@ type Values = {
 
 /** 结案预览只含受控模板和确切接收人。 */
 type Preview = {
+  /** 本次结案预览所依据的版本。 */
   version: number;
+  /** 回告接收人的人员编号。 */
   recipientId: string;
+  /** 核对时显示的接收人姓名。 */
   recipientName: string;
+  /** 服务端选用的通知模板。 */
   template: string;
+  /** 当前授权下允许发送的回告。 */
   message: string;
   /** 合并事项按原提问人分别确认回告。 */
-  recipients?: { recipientId: string; recipientName: string; template: string; message: string }[];
+  recipients?: {
+    /** 回告接收人的人员编号。 */
+    recipientId: string;
+    /** 核对时显示的接收人姓名。 */
+    recipientName: string;
+    /** 服务端选用的通知模板。 */
+    template: string;
+    /** 当前授权下允许发送的回告。 */
+    message: string;
+  }[];
   /** 核对全组接收人及模板的确认值。 */
   confirmation?: string | null;
 };
@@ -146,7 +176,9 @@ function previousRequest(link: string, source: string) {
   }
 }
 
-/** 澄清、取消和失败都停止等待，可以重新发起问数。 */
+/**
+ * 澄清、取消和失败都停止等待，可以重新发起问数。
+ */
 function isRunning(state: string | undefined) {
   return (
     !state ||
@@ -154,16 +186,22 @@ function isRunning(state: string | undefined) {
   );
 }
 
-/** 通用多行文本保持字段校验、焦点和最大长度一致。 */
+/**
+ * 通用多行文本保持字段校验、焦点和最大长度一致。
+ */
 function TextField({
   name,
   label,
   max = 1000,
   optional = false,
 }: {
+  /** 对应提交字段。 */
   name: keyof Values;
+  /** 办理人看到的字段名称。 */
   label: string;
+  /** 限制该项输入的字符数。 */
   max?: number;
+  /** 本次动作是否允许省略。 */
   optional?: boolean;
 }) {
   return (
@@ -177,7 +215,9 @@ function TextField({
   );
 }
 
-/** 核对接收人和模板后才写结案，回包不明继续使用原命令。 */
+/**
+ * 核对接收人和模板后才写结案，回包不明继续使用原命令。
+ */
 export function FeedbackResolutionDialog({
   kind,
   detail,
@@ -186,13 +226,17 @@ export function FeedbackResolutionDialog({
   refresh,
   close,
 }: {
+  /** 当前待登记的结果、复验或结案动作。 */
   kind: ResolutionAction;
+  /** 主事项和已核实的处理依据。 */
   detail: IssueDetail;
+  /** 单独办理的任务，主线操作时为空。 */
   task?: FeedbackTask;
   /** 只有在事项知识主线复验失败时才显示定向退回。 */
   knowledgeRoute?: 'GOVERNANCE' | 'KNOWLEDGE';
   /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
   refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
+  /** 关闭本次办理。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -201,7 +245,12 @@ export function FeedbackResolutionDialog({
   const returnStep = Form.useWatch('returnStep', form);
   const { message } = App.useApp();
   const [version, setVersion] = useState(detail.version);
-  const [reviewedPreview, setPreview] = useState<{ notice: Preview; values: Values }>();
+  const [reviewedPreview, setPreview] = useState<{
+    /** 核对过的接收人和回告正文。 */
+    notice: Preview;
+    /** 与回告预览对应的表单快照。 */
+    values: Values;
+  }>();
   const [editClosure, setEditClosure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -287,15 +336,28 @@ export function FeedbackResolutionDialog({
   const bindings = useQuery({
     queryKey: ['feedback-published-bindings', source],
     queryFn: () =>
-      api<Page<{ id: string; title: string; revision: number; availability: string }>>(
-        `/knowledge/sources/${source}/bindings?pageSize=100`,
-      ),
+      api<
+        Page<{
+          /** 可被关联的发布绑定编号。 */
+          id: string;
+          /** 该版本的文档标题。 */
+          title: string;
+          /** 版本对应的文档修订序号。 */
+          revision: number;
+          /** 当前版本能否用于问数。 */
+          availability: string;
+        }>
+      >(`/knowledge/sources/${source}/bindings?pageSize=100`),
     enabled: kind === 'knowledge',
     retry: false,
   });
   const completed = useQuery({
     queryKey: ['feedback-recheck', recheck],
-    queryFn: () => api<{ state: string }>('/query/requests/' + recheck),
+    queryFn: () =>
+      api<{
+        /** 复验请求当前所处的执行阶段。 */
+        state: string;
+      }>('/query/requests/' + recheck),
     enabled: Boolean(recheck),
     retry: false,
     refetchInterval: ({ state }) => {
@@ -323,7 +385,9 @@ export function FeedbackResolutionDialog({
     if (showingPreview) confirm.current?.focus({ preventScroll: true });
   }, [showingPreview]);
 
-  /** 验证输入和状态，必要时先获取服务端纯预览。 */
+  /**
+   * 验证输入和状态，必要时先获取服务端纯预览。
+   */
   async function submit(values: Values) {
     if (inFlight.current || stale || !enabled || (!uncertain && (retryBlocked || replayBlocked)))
       return;
@@ -423,7 +487,9 @@ export function FeedbackResolutionDialog({
     }
   }
 
-  /** 请求无回包时沿用原命令，避免同一个按钮发起两轮真查询。 */
+  /**
+   * 请求无回包时沿用原命令，避免同一个按钮发起两轮真查询。
+   */
   async function runRecheck() {
     if (inFlight.current || (rebuilding ? !previousId : !resolution?.canReplayQuestion)) return;
     inFlight.current = true;
@@ -447,7 +513,9 @@ export function FeedbackResolutionDialog({
     }
   }
 
-  /** 另一个操作者已推进版本时，重读后由用户保留草稿继续办理。 */
+  /**
+   * 另一个操作者已推进版本时，重读后由用户保留草稿继续办理。
+   */
   async function reload() {
     setBusy(true);
     setError(null);
@@ -462,7 +530,9 @@ export function FeedbackResolutionDialog({
     }
   }
 
-  /** 退回确认前的输入或退出当前表单。 */
+  /**
+   * 退回确认前的输入或退出当前表单。
+   */
   function cancel() {
     if (busy) return;
     if (preview && !uncertain) {
