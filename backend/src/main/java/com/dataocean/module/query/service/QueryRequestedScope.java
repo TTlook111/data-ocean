@@ -134,6 +134,11 @@ record QueryRequestedScope(
                 || dimension.equalsIgnoreCase(basis.labels().get(field))
                 || fact != null
                         && (dimension.equalsIgnoreCase(fact.getLabel())
+                                // 治理展示名与物理列名、说明和查询别名独立，沿用筛选也要核对该正式名称。
+                                || dimension.equalsIgnoreCase(fact.getContent()
+                                        .path("businessName")
+                                        .asText("")
+                                        .strip())
                                 || QueryAliases.names(fact.getContent()).anyMatch(dimension::equalsIgnoreCase));
     }
 

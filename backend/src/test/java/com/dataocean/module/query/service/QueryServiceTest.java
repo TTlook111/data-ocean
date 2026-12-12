@@ -2732,6 +2732,8 @@ class QueryServiceTest {
     @ValueSource(
             strings = {
                 "history",
+                "business-name-history",
+                "business-name-supplement-history",
                 "answer",
                 "product-history",
                 "product-answer",
@@ -2752,7 +2754,9 @@ class QueryServiceTest {
         boolean product = scenario.startsWith("product-");
         var dimension = product ? "产品" : "区域";
         var answer = product ? "原味燕麦奶" : "装配区";
-        var alias = "product-unaliased-answer".equals(scenario) ? "" : dimension;
+        // 正式治理记录可以只有业务名称，物理列、说明和查询别名均不同。
+        boolean businessName = scenario.startsWith("business-name-");
+        var alias = businessName || "product-unaliased-answer".equals(scenario) ? "" : dimension;
         var clarification = "请补充要查询的" + dimension + "。";
         var amount = new Field("deliveries", "amount");
         var day = new Field("deliveries", "business_date");
@@ -2787,9 +2791,9 @@ class QueryServiceTest {
                 dimension + "编码",
                 mapper.readTree(
                         """
-                        {"queryAliases":"%s","valueMappings":[{"code":"ASSEMBLY","meaning":"%s"}]}
+                        {"queryAliases":"%s","businessName":"%s","valueMappings":[{"code":"ASSEMBLY","meaning":"%s"}]}
                         """
-                                .formatted(alias, answer)),
+                                .formatted(alias, businessName ? dimension : "", answer)),
                 List.of());
         when(basis.tables()).thenReturn(tables);
         when(basis.fields()).thenReturn(Map.of("13", amount, "14", day, "15", region, "16", shift));
@@ -2840,6 +2844,13 @@ class QueryServiceTest {
                         compiler.compile(basis, previous, false, "logistics").usage();
                 when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, (QueryUsage) null);
             }
+        }
+        if ("business-name-supplement-history".equals(scenario)) {
+            // 反馈复验已带入原补充，没有重新向复验人发出澄清。
+            when(row.supplement()).thenReturn(answer);
+            var term = new RequestedTerm(answer, answer, null, "INCLUDE", null, "REPLACE", answer);
+            when(models.understandSupplement(any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question)))
+                    .thenReturn(new Intent(answer, List.of(term), false, null, null, null));
         }
         if (scenario.endsWith("answer")) {
             // 只给取值的答复由实际澄清问题帮助识别。
