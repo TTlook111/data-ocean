@@ -1,60 +1,159 @@
+<!-- 仅在用户聚焦问数节点后展示步骤与必要依据。 -->
 <style>
-  /* 保留原阅读器及其工具，只扩展节点详情，不替换原有交互。 */
-  .node-outline { display: none !important; }
-  .diagram-container svg [data-node-id] text[data-node-label] { font-size: 14px; }
-  #focus-chip { width: min(420px, calc(100% - 32px)); max-width: calc(100% - 32px); max-height: min(76vh, 820px); overflow-y: auto; }
-  #focus-chip .relationship-lens-title { font-size: 18px; }
-  .query-node-contract { padding: 16px; border-top: 1px solid var(--toolbar-border); color: var(--text); font-size: 14px; line-height: 1.6; }
-  .query-node-contract section + section { margin-top: 20px; }
-  .query-node-contract h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
-  .query-node-contract p { margin: 0; }
-  .query-node-contract ul { margin: 0; padding-left: 20px; }
-  .query-node-contract li + li { margin-top: 6px; }
-  .query-node-contract section:last-child { color: var(--text-muted); }
-  .query-step-navigation { display: flex; gap: 8px; margin: 0 0 16px; }
-  .query-step-navigation button { flex: 1; min-width: 0; min-height: 36px; padding: 6px 8px; border: 1px solid var(--toolbar-border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
-  .query-step-navigation button:disabled { opacity: .4; cursor: default; }
-  .query-step-navigation button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  /* 矮窗口允许在浮层内阅读，不改变主图尺寸。 */
+  #focus-chip {
+    width: min(392px, calc(100% - 32px));
+  }
+
+  /* 让正文和相邻节点列表随浮层统一滚动。 */
+  #focus-chip .relationship-lens-list {
+    flex: none;
+    max-height: none;
+  }
+
+  /* 主线步骤与分支共用短详情。 */
+  .query-node-contract {
+    padding: 12px 16px;
+    font-size: 13px;
+    line-height: 1.6;
+    border-block: 1px solid var(--toolbar-border);
+  }
+
+  /* 仅在九步主线上提供前后跳转。 */
+  .query-step-navigation:not([hidden]) {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  /* 相邻两步共享宽度，不截断业务名称。 */
+  .query-step-navigation button {
+    flex: 1;
+    min-height: 36px;
+    border: 1px solid var(--toolbar-border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  /* 首尾步骤没有可跳转的相邻节点时保留位置。 */
+  .query-step-navigation button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  /* 鼠标和键盘均可辨认跳转目标。 */
+  .query-step-navigation button:is(:hover, :focus-visible):enabled {
+    outline: 2px solid var(--frontend-stroke);
+    outline-offset: 1px;
+  }
+
+  /* 输入输出按行对齐，规则单独占一行。 */
+  .query-node-contract dl {
+    margin: 0 0 8px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+  }
+
+  /* 压缩浏览器默认缩进。 */
+  .query-node-contract dd {
+    margin: 0;
+  }
+
+  /* 规则作为输入输出之外的次级信息。 */
+  .query-node-contract p {
+    margin: 0;
+    color: var(--text-muted);
+  }
 </style>
+<template id="query-node-panel">
+  <!-- 主线导航复用图中的真实节点，分支只展示相邻连线。 -->
+  <section class="query-node-contract" aria-label="问数节点详情">
+    <nav class="query-step-navigation" aria-label="主流程逐步阅读">
+      <button type="button">上一步</button>
+      <button type="button">下一步</button>
+    </nav>
+    <!-- 每个节点只呈现当前环节的输入、输出和限制。 -->
+    <dl>
+      <dt>输入</dt>
+      <dd></dd>
+      <dt>输出</dt>
+      <dd></dd>
+    </dl>
+    <p></p>
+  </section>
+</template>
+<!-- 本地结构源在生成时转义后内嵌，支持离线访问。 -->
 <script type="application/json" id="query-node-data">{{QUERY_DATA}}</script>
 <script>
-(() => {
-  const data = JSON.parse(document.getElementById('query-node-data').textContent);
-  const nodes = new Map(data.nodes.map(node => [node.id, node]));
-  const passport = document.getElementById('focus-chip');
-  const currentId = document.getElementById('focus-id');
-  const contract = document.createElement('div');
-  contract.className = 'query-node-contract'; contract.id = 'query-node-contract';
-  passport.insertBefore(contract, document.getElementById('relationship-lens-list'));
-  document.getElementById('btn-focus-clear').setAttribute('aria-label', '关闭节点详情');
-  function renderContract() {
-    const node = nodes.get(currentId.textContent.trim()); contract.replaceChildren(); if (!node) return;
-    const index = data.mainPath.indexOf(node.id);
-    // 直接沿主流程阅读，避免用户从密集回路中反复寻找下一个节点。
-    if (index >= 0) {
-      const navigation = document.createElement('nav'); navigation.className = 'query-step-navigation'; navigation.setAttribute('aria-label', '主流程逐步阅读');
-      for (const [delta, label] of [[-1, '上一步'], [1, '下一步']]) {
-        const next = nodes.get(data.mainPath[index + delta]), button = document.createElement('button'); button.type = 'button';
-        button.disabled = !next; button.textContent = next ? label + '：' + next.label : label;
-        button.addEventListener('click', () => {
-          document.getElementById('node-' + next.id)?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-          queueMicrotask(() => { passport.scrollTop = 0; const title = passport.querySelector('.relationship-lens-title'); title.tabIndex = -1; title.focus({ preventScroll: true }); });
-        });
-        navigation.append(button);
+  /**
+   * 随阅读器的选中节点更新详情，保留原生路径跟踪和键盘操作。
+   */
+  (function mountQueryPanel() {
+    const { mainPath, nodes } = JSON.parse(document.getElementById('query-node-data').textContent);
+    const details = new Map();
+    for (const node of nodes) {
+      // 分支与主线均按稳定标识查找，不依赖可见标题。
+      details.set(node.id, node);
+    }
+
+    const focus = document.getElementById('focus-chip');
+    const current = document.getElementById('focus-id');
+    const section = document.getElementById('query-node-panel').content.firstElementChild.cloneNode(true);
+    const navigation = section.querySelector('nav');
+    const [previous, next] = navigation.querySelectorAll('button');
+    const [input, output] = section.querySelectorAll('dd');
+    focus.insertBefore(section, document.getElementById('relationship-lens-list'));
+
+    /**
+     * 通过原生节点切换焦点，按原图更新所有入向和出向连线。
+     */
+    function goToStep(event) {
+      const id = event.currentTarget.dataset.target;
+      if (!id) return;
+      document.getElementById('node-' + id).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      focus.scrollTop = 0;
+      const title = focus.querySelector('.relationship-lens-title');
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+    }
+
+    /**
+     * 首尾按钮禁用时不携带旧目标。
+     */
+    function setTarget(button, direction, id) {
+      button.disabled = !id;
+      button.dataset.target = id ?? '';
+      button.textContent = id ? direction + ' · ' + details.get(id).label : direction;
+    }
+
+    /**
+     * 浮层展示被选中的真实节点，聚焦连线时不沿用上次详情。
+     */
+    function showDetails() {
+      const detail = details.get(current.textContent.trim());
+      section.hidden = !detail;
+      if (!detail) return;
+      const index = mainPath.indexOf(detail.id);
+      navigation.hidden = index < 0;
+      focus.querySelector('.relationship-lens-eyebrow').textContent =
+        index < 0 ? '关联节点' : '问数步骤 ' + (index + 1) + ' / ' + mainPath.length;
+      if (index >= 0) {
+        // 跳转顺序只来自构建时核对过的九步主线。
+        setTarget(previous, '上一步', mainPath[index - 1]);
+        setTarget(next, '下一步', mainPath[index + 1]);
       }
-      contract.append(navigation);
+      input.textContent = detail.input;
+      output.textContent = detail.output;
+      section.querySelector('p').textContent = detail.rule;
     }
-    document.getElementById('focus-kind').textContent = node.kind;
-    document.getElementById('focus-context').hidden = true;
-    passport.querySelector('.relationship-lens-eyebrow').textContent = index >= 0 ? `执行节点 ${index + 1} / 9` : node.kind;
-    for (const [title, values, list] of [['职责', [node.purpose], false], ['输入', node.input, true], ['输出', node.output, true], ['流转', node.routes, true], ['约束', node.rules, true]]) {
-      const section = document.createElement('section'); const heading = document.createElement('h3'); heading.textContent = title; section.append(heading);
-      const content = document.createElement(list ? 'ul' : 'p');
-      if (list) for (const value of values) { const item = document.createElement('li'); item.textContent = value; content.append(item); }
-      else content.textContent = values[0];
-      section.append(content); contract.append(section);
-    }
-  }
-  new MutationObserver(renderContract).observe(currentId, { childList: true, characterData: true, subtree: true }); renderContract();
-})();
+
+    previous.addEventListener('click', goToStep);
+    next.addEventListener('click', goToStep);
+    new MutationObserver(showDetails).observe(current, { childList: true, characterData: true, subtree: true });
+    showDetails();
+  })();
 </script>

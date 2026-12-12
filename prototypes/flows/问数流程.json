@@ -2,273 +2,648 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "员工问数 · LangGraph 执行节点",
-    "output": "output/diagrams/query/graph.html",
+    "title": "员工问数流程",
     "locale": "zh-CN",
+    "output": "output/diagrams/query/graph.html",
     "quality_profile": "showcase",
-    "legend": {
-      "mode": "auto",
-      "entries": {
-        "backend": {
-          "label": "执行节点"
-        },
-        "security": {
-          "label": "校验节点"
-        },
-        "frontend": {
-          "label": "人工追问"
-        },
-        "database": {
-          "label": "知识与数据"
-        },
-        "messagebus": {
-          "label": "修复与预算"
-        },
-        "external": {
-          "label": "结束状态"
-        }
-      }
+    "feedback_links": false,
+    "repository": {
+      "url": "git@github.com:TTlook111/data-ocean.git",
+      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "link_mode": "local-only"
+    },
+    "translations": {
+      "diagram.description.architecture": "按同源上下文理解问题，召回知识，编译并复核查询后只读执行。未确认的执行只核查原任务，交付后可单独重试说明。",
+      "node.context.architecture": "问数流程",
+      "legend.architecture.frontend": "用户交互",
+      "viewer.kind.frontend": "用户交互",
+      "legend.architecture.backend": "查询处理",
+      "viewer.kind.backend": "查询处理",
+      "legend.architecture.database": "知识与上下文",
+      "viewer.kind.database": "知识与上下文",
+      "legend.architecture.security": "复核",
+      "viewer.kind.security": "复核",
+      "legend.architecture.messagebus": "修正与恢复",
+      "viewer.kind.messagebus": "修正与恢复",
+      "legend.architecture.external": "结束与反馈",
+      "viewer.kind.external": "结束与反馈",
+      "viewer.passport.eyebrow": "流程节点",
+      "viewer.passport.close": "关闭节点详情",
+      "viewer.passport.reach": "关联范围",
+      "viewer.lens.title": "按节点类型查看",
+      "viewer.lens.instruction": "选一类查看关联环节，选两类比较直接连接。",
+      "viewer.lens.choose": "请选择节点类型",
+      "viewer.guide.lens.hint": "按节点类型查看各处理环节的连线。"
     }
+  },
+  "layout": {
+    "mode": "auto"
   },
   "components": [
     {
       "id": "prepare",
-      "label": "准备上下文",
       "type": "backend",
+      "label": "准备上下文",
+      "sublabel": "核对权限与来源",
+      "icon": "start",
       "pos": [
-        40,
-        460
+        36,
+        232
       ],
       "size": [
-        104,
-        76
+        128,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
+          "line": 593,
+          "end_line": 635
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
+          "line": 80,
+          "end_line": 92
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 339,
+          "end_line": 348
+        }
       ]
     },
     {
       "id": "understand",
-      "label": "理解问题",
       "type": "backend",
+      "label": "理解问题",
+      "sublabel": "识别追问与指代",
+      "icon": "active",
       "pos": [
-        208,
-        460
+        196,
+        232
       ],
       "size": [
-        104,
-        76
+        128,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 77,
+          "end_line": 104
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 129,
+          "end_line": 184
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 394,
+          "end_line": 411
+        }
       ]
     },
     {
       "id": "retrieve",
-      "label": "检索知识",
       "type": "backend",
+      "label": "检索知识",
+      "sublabel": "按需重排候选",
+      "icon": "database",
       "pos": [
-        376,
-        460
+        356,
+        232
       ],
       "size": [
-        104,
-        76
+        128,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 102,
+          "end_line": 125
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 259,
+          "end_line": 295
+        }
       ]
     },
     {
       "id": "enrich",
-      "label": "补齐同版治理知识",
       "type": "backend",
+      "label": "核对同版依据",
+      "sublabel": "指标、字段、关联",
+      "icon": "active",
       "pos": [
-        544,
-        460
+        516,
+        232
       ],
       "size": [
-        176,
-        144
+        136,
+        80
       ],
-      "sublabel": "字段标签 · 关系 · 指标口径"
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 214,
+          "end_line": 246
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1061,
+          "end_line": 1090
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1150,
+          "end_line": 1178
+        }
+      ]
     },
     {
       "id": "generate",
-      "label": "生成 SQL",
       "type": "backend",
+      "label": "编译只读 SQL",
+      "sublabel": "生成或复用计划",
+      "icon": "backend",
       "pos": [
-        784,
-        460
+        686,
+        232
       ],
       "size": [
-        104,
-        76
+        132,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 480,
+          "end_line": 511
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 545,
+          "end_line": 594
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1165,
+          "end_line": 1178
+        }
       ]
     },
     {
       "id": "semantic",
-      "label": "核对查询意图",
       "type": "security",
+      "label": "复核查询意图",
+      "sublabel": "核对实际计划",
+      "icon": "decision",
       "pos": [
-        952,
-        460
+        850,
+        232
       ],
       "size": [
-        120,
-        76
+        132,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 684,
+          "end_line": 738
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryReviews.java",
+          "line": 16,
+          "end_line": 48
+        }
       ]
     },
     {
       "id": "security",
-      "label": "权限与输出校验",
       "type": "security",
+      "label": "派发前复核",
+      "sublabel": "授权、版本与许可",
+      "icon": "security",
       "pos": [
-        1136,
-        460
+        1016,
+        232
       ],
       "size": [
-        152,
-        88
+        136,
+        80
       ],
-      "sublabel": "按规则检查输出"
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
+          "line": 151,
+          "end_line": 169
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 811,
+          "end_line": 854
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryReviews.java",
+          "line": 16,
+          "end_line": 44
+        }
+      ]
     },
     {
       "id": "execute",
-      "label": "执行查询",
       "type": "backend",
+      "label": "执行查询",
+      "sublabel": "只读业务库",
+      "icon": "database",
       "pos": [
-        1352,
-        460
+        1188,
+        232
       ],
       "size": [
-        104,
-        76
+        120,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 804,
+          "end_line": 875
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryJdbc.java",
+          "line": 123,
+          "end_line": 164
+        }
       ]
     },
     {
       "id": "answer",
-      "label": "核对并回答",
       "type": "backend",
+      "label": "核对并交付",
+      "sublabel": "复查权限与结果",
+      "icon": "success",
       "pos": [
-        1520,
-        460
+        1342,
+        232
       ],
       "size": [
-        120,
-        76
+        132,
+        80
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1848,
+          "end_line": 1877
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryOutput.java",
+          "line": 151,
+          "end_line": 188
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
+          "line": 85,
+          "end_line": 109
+        }
       ]
     },
     {
-      "id": "identity",
-      "label": "身份与访问规则",
+      "id": "memory",
       "type": "database",
+      "label": "同源会话历史",
+      "sublabel": "有效轮次与历史摘要",
+      "icon": "clock",
       "pos": [
-        34,
-        40
+        22,
+        412
       ],
       "size": [
-        116,
-        60
+        156,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryContext.java",
+          "line": 52,
+          "end_line": 91
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1753,
+          "end_line": 1803
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1818,
+          "end_line": 1839
+        }
       ]
     },
     {
       "id": "knowledge",
-      "label": "已发布知识库",
       "type": "database",
+      "label": "已发布知识",
+      "sublabel": "固定版本与同版治理",
+      "icon": "database",
       "pos": [
-        370,
-        40
+        338,
+        412
       ],
       "size": [
-        116,
-        60
+        164,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 97,
+          "end_line": 125
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 214,
+          "end_line": 246
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeVersionUse.java",
+          "line": 166,
+          "end_line": 199
+        }
       ]
     },
     {
-      "id": "governance",
-      "label": "同版治理成果",
-      "type": "database",
+      "id": "repair",
+      "type": "messagebus",
+      "label": "修正计划参数",
+      "sublabel": "重新编译与复核",
+      "icon": "active",
       "pos": [
-        544,
-        40
+        680,
+        412
       ],
       "size": [
-        176,
-        60
+        144,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 547,
+          "end_line": 594
+        }
       ]
     },
     {
-      "id": "businessDb",
-      "label": "业务数据库",
-      "type": "database",
+      "id": "output",
+      "type": "security",
+      "label": "输出含义复核",
+      "sublabel": "与意图复核可并行",
+      "icon": "decision",
       "pos": [
-        1346,
-        40
+        804,
+        48
       ],
       "size": [
-        116,
-        60
+        156,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 656,
+          "end_line": 685
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryReviews.java",
+          "line": 16,
+          "end_line": 44
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 338,
+          "end_line": 346
+        }
       ]
     },
     {
-      "id": "outputRules",
-      "label": "本次中文输出规则",
-      "type": "database",
+      "id": "defer",
+      "type": "messagebus",
+      "label": "等待等价查询",
+      "sublabel": "未核实前不重复派发",
+      "icon": "clock",
       "pos": [
-        1128,
-        40
+        1072,
+        48
       ],
       "size": [
         168,
-        64
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 824,
+          "end_line": 849
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 77,
+          "end_line": 88
+        }
+      ]
+    },
+    {
+      "id": "explain",
+      "type": "backend",
+      "label": "生成结果说明",
+      "sublabel": "重试说明不重查",
+      "icon": "messagebus",
+      "pos": [
+        1330,
+        48
+      ],
+      "size": [
+        156,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryExplanations.java",
+          "line": 242,
+          "end_line": 271
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1850,
+          "end_line": 1877
+        }
       ]
     },
     {
       "id": "clarify",
-      "label": "人工追问",
       "type": "frontend",
+      "label": "等待用户补充",
+      "sublabel": "原轮次澄清缺项",
+      "icon": "person",
       "pos": [
-        760,
-        200
+        178,
+        48
       ],
       "size": [
-        352,
-        124
+        164,
+        72
       ],
-      "sublabel": "补缺项回原节点；改原意回理解"
-    },
-    {
-      "id": "repair",
-      "label": "SQL 修复与预算控制",
-      "type": "messagebus",
-      "pos": [
-        860,
-        760
-      ],
-      "size": [
-        252,
-        96
-      ],
-      "sublabel": "预算内修改后完整复检"
-    },
-    {
-      "id": "reconcile",
-      "label": "核查或取消原任务",
-      "type": "backend",
-      "pos": [
-        1320,
-        690
-      ],
-      "size": [
-        192,
-        76
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 350,
+          "end_line": 383
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 403,
+          "end_line": 412
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 173,
+          "end_line": 188
+        }
       ]
     },
     {
       "id": "end",
-      "label": "按原因结束",
       "type": "external",
+      "label": "按原因结束",
+      "sublabel": "失权、超限或失败",
+      "icon": "stop",
       "pos": [
-        1504,
-        848
+        824,
+        554
       ],
       "size": [
-        144,
-        116
+        184,
+        76
       ],
-      "icon": "stop"
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 263,
+          "end_line": 297
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryFailureEvents.java",
+          "line": 191,
+          "end_line": 204
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 278,
+          "end_line": 292
+        }
+      ]
+    },
+    {
+      "id": "reconcile",
+      "type": "messagebus",
+      "label": "核实原执行",
+      "sublabel": "只查原任务，不重发",
+      "icon": "waiting",
+      "pos": [
+        1168,
+        410
+      ],
+      "size": [
+        160,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 911,
+          "end_line": 945
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 224,
+          "end_line": 233
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
+          "line": 127,
+          "end_line": 137
+        }
+      ]
+    },
+    {
+      "id": "issue",
+      "type": "external",
+      "label": "反馈入队",
+      "sublabel": "新建或关联原问事项",
+      "icon": "messagebus",
+      "pos": [
+        1158,
+        556
+      ],
+      "size": [
+        180,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryFailureEvents.java",
+          "line": 191,
+          "end_line": 204
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
+          "line": 79,
+          "end_line": 107
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
+          "line": 85,
+          "end_line": 128
+        }
+      ]
+    },
+    {
+      "id": "timeout",
+      "type": "external",
+      "label": "结束等待",
+      "sublabel": "不再接受本次补充",
+      "icon": "stop",
+      "pos": [
+        408,
+        48
+      ],
+      "size": [
+        152,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
+          "line": 663,
+          "end_line": 681
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 248,
+          "end_line": 257
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 277,
+          "end_line": 292
+        }
+      ]
     }
   ],
   "connections": [
@@ -276,377 +651,225 @@
       "id": "prepare-understand",
       "from": "prepare",
       "to": "understand",
-      "label": "有权",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "understand-retrieve",
       "from": "understand",
       "to": "retrieve",
-      "label": "明确",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "retrieve-enrich",
       "from": "retrieve",
       "to": "enrich",
-      "variant": "emphasis",
-      "label": "候选",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "enrich-generate",
       "from": "enrich",
       "to": "generate",
-      "label": "首次／续作",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "generate-semantic",
       "from": "generate",
       "to": "semantic",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "semantic-security",
       "from": "semantic",
       "to": "security",
-      "label": "通过",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "security-execute",
       "from": "security",
       "to": "execute",
-      "label": "通过",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
       "id": "execute-answer",
       "from": "execute",
       "to": "answer",
-      "label": "结果",
-      "variant": "emphasis",
-      "fromSide": "right",
-      "toSide": "left"
+      "variant": "emphasis"
     },
     {
-      "id": "identity-prepare",
-      "from": "identity",
+      "id": "memory-prepare",
+      "from": "memory",
       "to": "prepare",
-      "label": "当前规则",
+      "label": "同一账号",
       "variant": "dashed"
     },
     {
       "id": "knowledge-retrieve",
       "from": "knowledge",
       "to": "retrieve",
-      "label": "RAG",
+      "label": "获准检索",
       "variant": "dashed"
     },
     {
-      "id": "governance-enrich",
-      "from": "governance",
-      "to": "enrich",
-      "label": "同版治理标签",
-      "variant": "dashed"
-    },
-    {
-      "id": "businessDb-execute",
-      "from": "businessDb",
-      "to": "execute",
-      "label": "只读",
-      "variant": "dashed"
-    },
-    {
-      "id": "outputRules-security",
-      "from": "outputRules",
-      "to": "security",
-      "label": "匹配输出信息",
-      "variant": "dashed"
-    },
-    {
-      "id": "understand-clarify",
-      "from": "understand",
-      "to": "clarify",
-      "label": "缺关键条件",
-      "variant": "security"
-    },
-    {
-      "id": "enrich-clarify",
-      "from": "enrich",
-      "to": "clarify",
-      "label": "缺口径选择",
-      "variant": "security"
-    },
-    {
-      "id": "generate-clarify",
+      "id": "generate-repair",
       "from": "generate",
-      "to": "clarify",
-      "label": "缺查询条件",
-      "variant": "security"
-    },
-    {
-      "id": "semantic-clarify",
-      "from": "semantic",
-      "to": "clarify",
-      "label": "缺用户选择",
-      "variant": "security"
-    },
-    {
-      "id": "security-clarify",
-      "from": "security",
-      "to": "clarify",
-      "label": "缺用户选择",
-      "variant": "security"
-    },
-    {
-      "id": "semantic-enrich",
-      "from": "semantic",
-      "to": "enrich",
-      "label": "缺口径依据",
-      "variant": "dashed",
-      "fromSide": "bottom",
-      "toSide": "bottom"
-    },
-    {
-      "id": "security-enrich",
-      "from": "security",
-      "to": "enrich",
-      "label": "输出含义待补",
-      "variant": "dashed",
-      "fromSide": "bottom",
-      "toSide": "bottom"
-    },
-    {
-      "id": "enrich-semantic",
-      "from": "enrich",
-      "to": "semantic",
-      "label": "恢复意图校验",
-      "variant": "dashed",
-      "fromSide": "bottom",
-      "toSide": "bottom"
-    },
-    {
-      "id": "enrich-security",
-      "from": "enrich",
-      "to": "security",
-      "label": "仅补输出含义，原意凭据有效",
-      "variant": "dashed",
-      "fromSide": "bottom",
-      "toSide": "bottom"
-    },
-    {
-      "id": "semantic-repair",
-      "from": "semantic",
       "to": "repair",
-      "label": "意图不符可修复",
-      "variant": "security"
-    },
-    {
-      "id": "security-repair",
-      "from": "security",
-      "to": "repair",
-      "label": "输出可等价改写",
-      "variant": "security"
-    },
-    {
-      "id": "execute-repair",
-      "from": "execute",
-      "to": "repair",
-      "label": "已停止且 SQL 可修复",
+      "label": "类型不匹配",
       "variant": "security"
     },
     {
       "id": "repair-generate",
       "from": "repair",
       "to": "generate",
-      "label": "重新生成",
+      "label": "修正一次",
       "variant": "dashed"
+    },
+    {
+      "id": "answer-explain",
+      "from": "answer",
+      "to": "explain",
+      "label": "结果已交付",
+      "variant": "emphasis"
+    },
+    {
+      "id": "understand-clarify",
+      "from": "understand",
+      "to": "clarify",
+      "label": "缺少条件",
+      "variant": "dashed"
+    },
+    {
+      "id": "clarify-understand",
+      "from": "clarify",
+      "to": "understand",
+      "label": "补充后续办",
+      "variant": "emphasis"
     },
     {
       "id": "execute-reconcile",
       "from": "execute",
       "to": "reconcile",
-      "label": "执行状态未知",
-      "variant": "security"
+      "label": "回执不明",
+      "variant": "dashed"
     },
     {
       "id": "reconcile-answer",
       "from": "reconcile",
       "to": "answer",
-      "label": "完成且有权交付",
+      "label": "已捕获结果",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "bottom"
+    },
+    {
+      "id": "end-issue",
+      "from": "end",
+      "to": "issue",
+      "label": "知识不足或技术失败",
       "variant": "dashed"
     },
     {
-      "id": "prepare-end",
-      "from": "prepare",
-      "to": "end",
-      "label": "无权或停用",
+      "id": "knowledge-enrich",
+      "from": "knowledge",
+      "to": "enrich",
+      "label": "同版修订",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "generate-clarify",
+      "from": "generate",
+      "to": "clarify",
+      "label": "表或条件不明",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "clarify-timeout",
+      "from": "clarify",
+      "to": "timeout",
+      "label": "取消或到期",
       "variant": "security"
+    },
+    {
+      "id": "generate-output",
+      "from": "generate",
+      "to": "output",
+      "label": "按需",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "security-defer",
+      "from": "security",
+      "to": "defer",
+      "label": "等价查询在途",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "defer-security",
+      "from": "defer",
+      "to": "security",
+      "label": "结算后重核",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
       "id": "enrich-end",
       "from": "enrich",
       "to": "end",
-      "label": "知识不足或预算耗尽",
+      "label": "缺少正式依据",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "semantic-end",
+      "from": "semantic",
+      "to": "end",
+      "label": "无法证实原意",
       "variant": "security"
     },
     {
       "id": "security-end",
       "from": "security",
       "to": "end",
-      "label": "真实无权或禁用",
-      "variant": "security"
-    },
-    {
-      "id": "repair-end",
-      "from": "repair",
-      "to": "end",
-      "label": "预算不足或不可修复",
-      "variant": "security"
+      "label": "失权或受限",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
       "id": "reconcile-end",
       "from": "reconcile",
       "to": "end",
-      "label": "不可交付或仍未知",
-      "variant": "security"
+      "label": "已结束且无结果",
+      "variant": "security",
+      "fromSide": "left",
+      "toSide": "right"
     },
     {
-      "id": "clarify-understand",
-      "from": "clarify",
-      "to": "understand",
-      "label": "改原意／原暂停于此",
-      "variant": "dashed"
+      "id": "output-security",
+      "from": "output",
+      "to": "security",
+      "label": "允许输出",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
-      "id": "answer-repair",
+      "id": "answer-issue",
       "from": "answer",
-      "to": "repair",
-      "label": "结果暴露 SQL 错误",
-      "variant": "dashed"
-    },
-    {
-      "id": "reconcile-repair",
-      "from": "reconcile",
-      "to": "repair",
-      "label": "未取消且确认 SQL 错误",
-      "variant": "dashed"
-    },
-    {
-      "id": "execute-end",
-      "from": "execute",
-      "to": "end",
-      "label": "失权或不可恢复失败",
-      "variant": "security"
-    },
-    {
-      "id": "clarify-prepare",
-      "from": "clarify",
-      "to": "prepare",
-      "label": "明确切源：新请求",
-      "variant": "dashed"
-    },
-    {
-      "id": "clarify-end",
-      "from": "clarify",
-      "to": "end",
-      "label": "取消、到期或失权",
-      "variant": "security"
-    },
-    {
-      "id": "retrieve-end",
-      "from": "retrieve",
-      "to": "end",
-      "label": "无依据或检索超限",
-      "variant": "security"
-    },
-    {
-      "id": "generate-enrich",
-      "from": "generate",
-      "to": "enrich",
-      "label": "缺正式依据",
+      "to": "issue",
+      "label": "点踩并填写原因",
       "variant": "dashed",
       "fromSide": "bottom",
-      "toSide": "bottom"
-    },
-    {
-      "id": "generate-end",
-      "from": "generate",
-      "to": "end",
-      "label": "超限、无进展或失败",
-      "variant": "security"
-    },
-    {
-      "id": "understand-end",
-      "from": "understand",
-      "to": "end",
-      "label": "超出问数范围",
-      "variant": "security"
-    },
-    {
-      "id": "semantic-end",
-      "from": "semantic",
-      "to": "end",
-      "label": "无法满足原意",
-      "variant": "security"
-    },
-    {
-      "id": "answer-end",
-      "from": "answer",
-      "to": "end",
-      "label": "失权或结果不可交付",
-      "variant": "security"
-    },
-    {
-      "id": "understand-prepare",
-      "from": "understand",
-      "to": "prepare",
-      "label": "识别换题：新请求",
-      "variant": "dashed"
-    },
-    {
-      "id": "clarify-enrich",
-      "from": "clarify",
-      "to": "enrich",
-      "label": "仅补缺项",
-      "variant": "dashed"
-    },
-    {
-      "id": "clarify-generate",
-      "from": "clarify",
-      "to": "generate",
-      "label": "仅补缺项",
-      "variant": "dashed"
-    },
-    {
-      "id": "clarify-semantic",
-      "from": "clarify",
-      "to": "semantic",
-      "label": "仅补缺项",
-      "variant": "dashed"
-    },
-    {
-      "id": "clarify-security",
-      "from": "clarify",
-      "to": "security",
-      "label": "仅补缺项",
-      "variant": "dashed"
+      "toSide": "right"
     }
-  ],
-  "cards": []
+  ]
 }

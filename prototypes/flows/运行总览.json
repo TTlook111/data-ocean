@@ -1,397 +1,849 @@
 {
-  "schema_version": 2,
-  "diagram_type": "workflow",
+  "schema_version": 1,
+  "diagram_type": "architecture",
   "meta": {
     "title": "DataOcean 项目运行总览",
     "locale": "zh-CN",
+    "output": "output/diagrams/overview/graph.html",
     "quality_profile": "showcase",
-    "output": "prototypes/flows/运行总览.html",
-    "legend": {
-      "mode": "auto",
-      "entries": {
-        "frontend": {
-          "label": "人员操作"
-        },
-        "backend": {
-          "label": "系统处理"
-        },
-        "database": {
-          "label": "知识与业务数据"
-        },
-        "security": {
-          "label": "访问与校验"
-        },
-        "messagebus": {
-          "label": "问题处理"
-        }
-      }
+    "feedback_links": false,
+    "repository": {
+      "url": "git@github.com:TTlook111/data-ocean.git",
+      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "link_mode": "local-only"
     },
-    "views": [
-      {
-        "id": "knowledge",
-        "label": "知识如何准备",
-        "focus": [
-          "catalog",
-          "govern",
-          "publish",
-          "knowledge",
-          "retrieve"
-        ],
-        "note": "元数据经过业务确认、候选测试与发布，成为问数检索和同版事实补取的依据。知识提供定义，业务库提供实际数值。"
-      },
-      {
-        "id": "query",
-        "label": "一次问数",
-        "focus": [
-          "ask",
-          "retrieve",
-          "sql",
-          "businessDb",
-          "answer"
-        ],
-        "note": "理解问题并检索、补齐知识，生成 SQL 后核对原意、安全、权限和输出；全部通过才只读执行，核对实际结果后回答。"
-      },
-      {
-        "id": "access",
-        "label": "本次访问边界",
-        "focus": [
-          "configure",
-          "boundary",
-          "retrieve",
-          "sql",
-          "businessDb",
-          "answer"
-        ],
-        "note": "后台维护数据源授权与中文输出规则；部门分配初始访问，角色控制功能。知识取用、执行和交付持续复核，不附加部门记录过滤。"
-      },
-      {
-        "id": "improve",
-        "label": "问题如何改进",
-        "focus": [
-          "issue",
-          "handle",
-          "fix",
-          "close",
-          "govern"
-        ],
-        "note": "知识缺口或本人反馈进入问题处理。知识修正经治理与发布，程序或源数据按责任修正；按真实生效结果复验并回告本人。"
-      }
-    ]
-  },
-  "lanes": [
-    {
-      "id": "prepare",
-      "label": "知识准备"
-    },
-    {
-      "id": "access",
-      "label": "身份、权限与运行约束"
-    },
-    {
-      "id": "query",
-      "label": "员工问数"
-    },
-    {
-      "id": "improve",
-      "label": "问题改进"
+    "translations": {
+      "diagram.description.architecture": "从接入、治理和发布到授权问数，再沿问题线索追踪复验、结案和回告。",
+      "node.context.architecture": "运行总览",
+      "legend.architecture.frontend": "人员操作",
+      "viewer.kind.frontend": "人员操作",
+      "legend.architecture.backend": "问数处理",
+      "viewer.kind.backend": "问数处理",
+      "legend.architecture.database": "知识准备",
+      "viewer.kind.database": "知识准备",
+      "legend.architecture.security": "校验与复验",
+      "viewer.kind.security": "校验与复验",
+      "legend.architecture.messagebus": "反馈办理",
+      "viewer.kind.messagebus": "反馈办理",
+      "legend.architecture.external": "数据与线索",
+      "viewer.kind.external": "数据与线索",
+      "viewer.passport.eyebrow": "流程节点",
+      "viewer.passport.close": "关闭节点详情",
+      "viewer.passport.reach": "关联范围",
+      "viewer.lens.title": "按节点类型查看",
+      "viewer.lens.instruction": "选一类查看关联环节，选两类比较直接连接。",
+      "viewer.lens.choose": "请选择节点类型",
+      "viewer.guide.lens.hint": "按节点类型查看各处理环节的连线。"
     }
-  ],
-  "nodes": [
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
     {
       "id": "catalog",
-      "lane": "prepare",
-      "col": 0,
-      "type": "database",
-      "label": "接入并采集元数据",
-      "sublabel": "只读连接、表字段与结构"
+      "type": "external",
+      "label": "只读接入与采集",
+      "sublabel": "表、字段与结构",
+      "icon": "database",
+      "pos": [
+        424,
+        30
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "docs/product/modules/03-datasources.md",
+          "line": 5,
+          "end_line": 9
+        }
+      ]
     },
     {
       "id": "govern",
-      "lane": "prepare",
-      "col": 1,
-      "type": "frontend",
-      "label": "人工确认业务知识",
-      "sublabel": "含义、关系与指标口径",
-      "icon": "person"
+      "type": "database",
+      "label": "确认治理成果",
+      "sublabel": "字段、关联与指标",
+      "icon": "person",
+      "pos": [
+        636,
+        30
+      ],
+      "size": [
+        152,
+        68
+      ],
+      "sources": [
+        {
+          "path": "docs/product/modules/04-governance.md",
+          "line": 5,
+          "end_line": 9
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDocuments.java",
+          "line": 102,
+          "end_line": 123
+        }
+      ]
+    },
+    {
+      "id": "compose",
+      "type": "database",
+      "label": "修订知识文档",
+      "sublabel": "确认正文和引用",
+      "icon": "active",
+      "pos": [
+        844,
+        30
+      ],
+      "size": [
+        152,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDocuments.java",
+          "line": 301,
+          "end_line": 327
+        }
+      ]
     },
     {
       "id": "publish",
-      "lane": "prepare",
-      "col": 2,
-      "type": "security",
-      "label": "测试并发布",
-      "sublabel": "候选通过后切换生效"
-    },
-    {
-      "id": "knowledge",
-      "lane": "prepare",
-      "col": 3,
       "type": "database",
-      "label": "已发布知识",
-      "sublabel": "文档与对应治理修订"
+      "label": "验证并发布",
+      "sublabel": "审核题单 · 整批切换",
+      "icon": "flag",
+      "pos": [
+        1048,
+        30
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeReleasePreflight.java",
+          "line": 169,
+          "end_line": 205
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
+          "line": 140,
+          "end_line": 184
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
+          "line": 391,
+          "end_line": 409
+        }
+      ]
     },
     {
-      "id": "configure",
-      "lane": "access",
-      "col": 3,
+      "id": "department",
       "type": "frontend",
-      "label": "维护授权与输出规则",
-      "sublabel": "后台配置、授权时选用",
-      "icon": "person"
+      "label": "部门初始访问",
+      "sublabel": "直属成员与直属兼任",
+      "icon": "person",
+      "pos": [
+        32,
+        30
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessConfigurationServiceImpl.java",
+          "line": 470,
+          "end_line": 540
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 126,
+          "end_line": 157
+        }
+      ]
     },
     {
-      "id": "boundary",
-      "lane": "access",
-      "col": 4,
-      "type": "security",
-      "label": "取得本次访问边界",
-      "sublabel": "数据源授权与输出规则"
+      "id": "approval",
+      "type": "frontend",
+      "label": "额外访问申请",
+      "sublabel": "独立或联合审批",
+      "icon": "briefcase",
+      "pos": [
+        224,
+        30
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 688,
+          "end_line": 719
+        }
+      ]
     },
     {
       "id": "ask",
-      "lane": "query",
-      "col": 0,
       "type": "frontend",
       "label": "员工选源提问",
-      "sublabel": "在同一对话中提问或补充",
-      "icon": "person"
+      "sublabel": "同源会话与追问",
+      "icon": "person",
+      "pos": [
+        32,
+        166
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
+          "line": 154,
+          "end_line": 182
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1818,
+          "end_line": 1839
+        }
+      ]
+    },
+    {
+      "id": "boundary",
+      "type": "security",
+      "label": "核对当前权限",
+      "sublabel": "功能、来源与输出规则",
+      "icon": "security",
+      "pos": [
+        218,
+        166
+      ],
+      "size": [
+        156,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 126,
+          "end_line": 172
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
+          "line": 154,
+          "end_line": 184
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 234,
+          "end_line": 243
+        }
+      ]
     },
     {
       "id": "retrieve",
-      "lane": "query",
-      "col": 1,
       "type": "backend",
-      "label": "理解并检索知识",
-      "sublabel": "RAG 召回、同版事实补取"
+      "label": "理解并检索",
+      "sublabel": "同源上下文与知识",
+      "icon": "active",
+      "pos": [
+        424,
+        166
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
+          "line": 77,
+          "end_line": 125
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 403,
+          "end_line": 422
+        }
+      ]
     },
     {
-      "id": "sql",
-      "lane": "query",
-      "col": 2,
-      "type": "security",
-      "label": "生成并校验 SQL",
-      "sublabel": "核对原意、安全、权限与输出"
+      "id": "plan",
+      "type": "backend",
+      "label": "编译并复核 SQL",
+      "sublabel": "意图、权限与输出规则",
+      "icon": "decision",
+      "pos": [
+        632,
+        166
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 544,
+          "end_line": 587
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 656,
+          "end_line": 738
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryReviews.java",
+          "line": 16,
+          "end_line": 44
+        }
+      ]
     },
     {
-      "id": "businessDb",
-      "lane": "query",
-      "col": 4,
-      "type": "database",
+      "id": "execute",
+      "type": "backend",
       "label": "只读查询业务库",
-      "sublabel": "执行前复核，取得实际数值"
+      "sublabel": "按当前授权取数",
+      "icon": "database",
+      "pos": [
+        844,
+        166
+      ],
+      "size": [
+        152,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 805,
+          "end_line": 857
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryJdbc.java",
+          "line": 123,
+          "end_line": 162
+        }
+      ]
     },
     {
       "id": "answer",
-      "lane": "query",
-      "col": 5,
-      "type": "frontend",
-      "label": "核对并交付答案",
-      "sublabel": "结果、口径与获准依据",
-      "icon": "success"
+      "type": "backend",
+      "label": "核对并交付",
+      "sublabel": "结果与说明分开",
+      "icon": "success",
+      "pos": [
+        1048,
+        166
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1848,
+          "end_line": 1876
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryExplanations.java",
+          "line": 242,
+          "end_line": 264
+        }
+      ]
+    },
+    {
+      "id": "failure",
+      "type": "external",
+      "label": "问数异常",
+      "sublabel": "知识不足或技术失败",
+      "icon": "flag",
+      "pos": [
+        628,
+        280
+      ],
+      "size": [
+        168,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryFailureEvents.java",
+          "line": 191,
+          "end_line": 204
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 263,
+          "end_line": 296
+        },
+        {
+          "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
+          "line": 224,
+          "end_line": 233
+        }
+      ]
     },
     {
       "id": "issue",
-      "lane": "improve",
-      "col": 1,
       "type": "messagebus",
-      "label": "知识缺口或本人反馈",
-      "sublabel": "自动关联缺口、接收评价"
+      "label": "反馈入队",
+      "sublabel": "同源重复事项可合并",
+      "icon": "messagebus",
+      "pos": [
+        1048,
+        280
+      ],
+      "size": [
+        160,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
+          "line": 85,
+          "end_line": 128
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
+          "line": 79,
+          "end_line": 106
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueLifecycleServiceImpl.java",
+          "line": 415,
+          "end_line": 440
+        }
+      ]
     },
     {
       "id": "handle",
-      "lane": "improve",
-      "col": 2,
-      "type": "frontend",
-      "label": "核实并分类处理",
-      "sublabel": "知识、程序或源数据问题",
-      "icon": "person"
+      "type": "messagebus",
+      "label": "分派与核查",
+      "sublabel": "按归因分派环节",
+      "icon": "decision",
+      "pos": [
+        1048,
+        394
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 162,
+          "end_line": 202
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 287,
+          "end_line": 343
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 882,
+          "end_line": 951
+        }
+      ]
     },
     {
-      "id": "fix",
-      "lane": "improve",
-      "col": 3,
-      "type": "backend",
-      "label": "完成修正并生效",
-      "sublabel": "按责任修正，知识须经发布"
+      "id": "change",
+      "type": "messagebus",
+      "label": "落实修复",
+      "sublabel": "知识发布或外部修正",
+      "icon": "briefcase",
+      "pos": [
+        762,
+        394
+      ],
+      "size": [
+        172,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 1034,
+          "end_line": 1041
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 657,
+          "end_line": 697
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 977,
+          "end_line": 987
+        }
+      ]
     },
     {
-      "id": "close",
-      "lane": "improve",
-      "col": 5,
-      "type": "frontend",
-      "label": "复验并回告本人",
-      "sublabel": "核对原问题及真实处理结果",
-      "icon": "person"
+      "id": "existing",
+      "type": "database",
+      "label": "关联生效版本",
+      "sublabel": "已覆盖原问题",
+      "icon": "database",
+      "pos": [
+        762,
+        520
+      ],
+      "size": [
+        172,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 934,
+          "end_line": 943
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 663,
+          "end_line": 696
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "type": "security",
+      "label": "复验处理结果",
+      "sublabel": "原问或实际修复",
+      "icon": "decision",
+      "pos": [
+        512,
+        390
+      ],
+      "size": [
+        160,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1059,
+          "end_line": 1095
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1121,
+          "end_line": 1170
+        }
+      ]
+    },
+    {
+      "id": "resolve",
+      "type": "messagebus",
+      "label": "已解决结案",
+      "sublabel": "必要复验全部通过",
+      "icon": "success",
+      "pos": [
+        250,
+        394
+      ],
+      "size": [
+        164,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 458,
+          "end_line": 478
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1243,
+          "end_line": 1266
+        }
+      ]
+    },
+    {
+      "id": "explain",
+      "type": "messagebus",
+      "label": "说明结案",
+      "sublabel": "不计入已解决",
+      "icon": "neutral",
+      "pos": [
+        250,
+        520
+      ],
+      "size": [
+        164,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 442,
+          "end_line": 453
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 480,
+          "end_line": 491
+        }
+      ]
+    },
+    {
+      "id": "notice",
+      "type": "messagebus",
+      "label": "站内回告",
+      "sublabel": "按轮次通知原提问人",
+      "icon": "messagebus",
+      "pos": [
+        32,
+        394
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
+          "line": 145,
+          "end_line": 176
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
+          "line": 227,
+          "end_line": 245
+        },
+        {
+          "path": "docs/frontend/pages/query.md",
+          "line": 40,
+          "end_line": 41
+        }
+      ]
     }
   ],
-  "edges": [
+  "connections": [
     {
       "id": "catalog-govern",
       "from": "catalog",
       "to": "govern",
-      "role": "main"
+      "variant": "emphasis"
     },
     {
-      "id": "govern-publish",
+      "id": "govern-compose",
       "from": "govern",
+      "to": "compose",
+      "variant": "emphasis"
+    },
+    {
+      "id": "compose-publish",
+      "from": "compose",
       "to": "publish",
-      "role": "main"
+      "variant": "emphasis"
     },
     {
-      "id": "publish-knowledge",
-      "from": "publish",
-      "to": "knowledge",
-      "role": "main"
-    },
-    {
-      "id": "configure-boundary",
-      "from": "configure",
+      "id": "department-boundary",
+      "from": "department",
       "to": "boundary",
-      "role": "main"
+      "label": "初始授权",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
-      "id": "ask-retrieve",
+      "id": "approval-boundary",
+      "from": "approval",
+      "to": "boundary",
+      "label": "已生效",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "ask-boundary",
       "from": "ask",
-      "to": "retrieve",
-      "role": "main"
-    },
-    {
-      "id": "retrieve-sql",
-      "from": "retrieve",
-      "to": "sql",
-      "label": "依据充分、条件明确",
-      "role": "main"
-    },
-    {
-      "id": "sql-businessDb",
-      "from": "sql",
-      "to": "businessDb",
-      "label": "全部检查通过",
-      "role": "main"
-    },
-    {
-      "id": "businessDb-answer",
-      "from": "businessDb",
-      "to": "answer",
-      "label": "实际查询结果",
-      "role": "main"
-    },
-    {
-      "id": "knowledge-retrieve",
-      "from": "knowledge",
-      "to": "retrieve",
-      "label": "检索与同版补取",
-      "role": "branch",
-      "variant": "dashed"
+      "to": "boundary",
+      "variant": "emphasis"
     },
     {
       "id": "boundary-retrieve",
       "from": "boundary",
       "to": "retrieve",
-      "label": "限定知识取用",
-      "role": "branch",
-      "variant": "dashed"
+      "label": "有权",
+      "variant": "emphasis"
     },
     {
-      "id": "boundary-sql",
-      "from": "boundary",
-      "to": "sql",
-      "label": "落实访问与输出约束",
-      "role": "branch",
-      "variant": "dashed"
+      "id": "publish-retrieve",
+      "from": "publish",
+      "to": "retrieve",
+      "label": "生效文档与同版依据",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
     },
     {
-      "id": "retrieve-issue",
+      "id": "retrieve-plan",
       "from": "retrieve",
-      "to": "issue",
-      "label": "确认知识缺口",
-      "role": "branch",
-      "variant": "dashed"
+      "to": "plan",
+      "variant": "emphasis"
+    },
+    {
+      "id": "plan-execute",
+      "from": "plan",
+      "to": "execute",
+      "label": "通过",
+      "variant": "emphasis"
+    },
+    {
+      "id": "execute-answer",
+      "from": "execute",
+      "to": "answer",
+      "variant": "emphasis"
     },
     {
       "id": "answer-issue",
       "from": "answer",
       "to": "issue",
-      "label": "本人反馈",
-      "role": "branch",
+      "label": "本人点踩",
+      "variant": "dashed"
+    },
+    {
+      "id": "handle-change",
+      "from": "handle",
+      "to": "change",
+      "label": "需修复",
+      "variant": "emphasis"
+    },
+    {
+      "id": "change-verify",
+      "from": "change",
+      "to": "verify",
+      "label": "修复生效",
+      "variant": "emphasis"
+    },
+    {
+      "id": "handle-existing",
+      "from": "handle",
+      "to": "existing",
+      "label": "已有版本覆盖",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "existing-verify",
+      "from": "existing",
+      "to": "verify",
+      "variant": "emphasis",
+      "fromSide": "left",
+      "toSide": "bottom"
+    },
+    {
+      "id": "verify-resolve",
+      "from": "verify",
+      "to": "resolve",
+      "label": "通过",
+      "variant": "emphasis"
+    },
+    {
+      "id": "verify-change",
+      "from": "verify",
+      "to": "change",
+      "label": "退回修正",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top",
+      "labelAt": [
+        720,
+        382
+      ]
+    },
+    {
+      "id": "verify-existing",
+      "from": "verify",
+      "to": "existing",
+      "label": "重核依据",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "resolve-notice",
+      "from": "resolve",
+      "to": "notice",
+      "variant": "emphasis"
+    },
+    {
+      "id": "explain-notice",
+      "from": "explain",
+      "to": "notice",
+      "variant": "emphasis",
+      "fromSide": "left",
+      "toSide": "bottom"
+    },
+    {
+      "id": "retrieve-failure",
+      "from": "retrieve",
+      "to": "failure",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "plan-failure",
+      "from": "plan",
+      "to": "failure",
+      "variant": "dashed"
+    },
+    {
+      "id": "execute-failure",
+      "from": "execute",
+      "to": "failure",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "failure-issue",
+      "from": "failure",
+      "to": "issue",
+      "label": "自动入队",
       "variant": "dashed"
     },
     {
       "id": "issue-handle",
       "from": "issue",
       "to": "handle",
-      "role": "main"
+      "variant": "emphasis"
     },
     {
-      "id": "handle-fix",
+      "id": "handle-explain",
       "from": "handle",
-      "to": "fix",
-      "role": "main"
+      "to": "explain",
+      "label": "符合预期，无需修复",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "bottom"
     },
     {
-      "id": "fix-close",
-      "from": "fix",
-      "to": "close",
-      "label": "按实际生效结果",
-      "role": "main"
-    },
-    {
-      "id": "fix-govern",
-      "from": "fix",
-      "to": "govern",
-      "label": "知识修正走治理发布",
-      "role": "return",
-      "variant": "dashed"
+      "id": "notice-ask",
+      "from": "notice",
+      "to": "ask",
+      "label": "可回原问重查",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
     }
-  ],
-  "cards": [
-    {
-      "dot": "violet",
-      "title": "知识与数值各有来源",
-      "items": [
-        "知识库与同版治理成果提供定义和查询依据；实际业务数值来自本次选中的企业业务库。"
-      ]
-    },
-    {
-      "dot": "rose",
-      "title": "访问边界贯穿问数",
-      "items": [
-        "角色控制功能，部门分配初始数据源及规则；当前源授权、输出规则和治理禁止状态持续约束知识取用、查询与答案交付。"
-      ]
-    }
-  ],
-  "semanticChecks": {
-    "requiredEdges": [
-      {
-        "from": "knowledge",
-        "to": "retrieve"
-      },
-      {
-        "from": "boundary",
-        "to": "retrieve"
-      },
-      {
-        "from": "boundary",
-        "to": "sql"
-      },
-      {
-        "from": "fix",
-        "to": "govern"
-      }
-    ],
-    "requiredPaths": [
-      {
-        "from": "ask",
-        "to": "answer"
-      },
-      {
-        "from": "catalog",
-        "to": "knowledge"
-      },
-      {
-        "from": "issue",
-        "to": "close"
-      }
-    ]
-  }
+  ]
 }

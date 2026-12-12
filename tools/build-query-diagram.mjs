@@ -1,63 +1,85 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { buildDiagram } from './build-flow-diagrams.mjs';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const source = path.join(root, 'prototypes/flows/问数流程.json');
-const graph = JSON.parse(fs.readFileSync(source, 'utf8'));
-const data = JSON.parse(fs.readFileSync(path.join(root, 'prototypes/flows/问数节点详情.json'), 'utf8'));
-const canonical = path.join(root, graph.meta.output);
-const digest = value => crypto.createHash('sha256').update(value).digest('hex');
-const archify = process.env.ARCHIFY_BIN || path.join(os.homedir(), '.agents/skills/archify/bin/archify.mjs');
-if (!process.argv.includes('--reuse-graph')) {
-  const receipt = JSON.parse(execFileSync(process.execPath, [archify, 'deliver', 'architecture', source, canonical, '--quality', 'showcase', '--json'], { cwd: root, encoding: 'utf8' }));
-  if (!receipt.ok || receipt.validation.errors || receipt.validation.warnings) throw new Error('Diagram did not pass its artifact checks.');
+/**
+ * 验证主线阅读顺序、补充和执行核实回路，避免已派发的 SQL 被画成可以重新生成。
+ */
+function validateQuery(graph, details) {
+  const nodes = new Map();
+  for (const node of graph.components) {
+    // 图上的名称也是逐步阅读按钮的名称。
+    nodes.set(node.id, node);
+  }
+  const path = details.mainPath;
+  if (path.length !== 9 || new Set(path).size !== 9 || details.nodes.length !== nodes.size) {
+    // 主线只有九步，其余分支也必须有一份详情。
+    throw new Error('问数主线或节点详情数量与图不一致');
+  }
+
+  const edges = new Set();
+  for (const { from, to } of graph.connections) {
+    // 参数修正只可能来自尚未派发的计划编译。
+    if (to === 'repair' && from !== 'generate') {
+      // 执行失败、回执未知和说明失败均不能成为参数修正入口。
+      throw new Error('执行后不能退回修正参数');
+    }
+    edges.add(from + '-' + to);
+  }
+  for (const [index, id] of path.entries()) {
+    // 每一步沿同一行前进，逐步阅读不能跳过中间环节。
+    const node = nodes.get(id);
+    const prior = nodes.get(path[index - 1]);
+    if (!node || (prior && (
+      prior.pos[0] >= node.pos[0] || prior.pos[1] !== node.pos[1] || !edges.has(prior.id + '-' + id)
+    ))) {
+      // 步骤按钮依据同一顺序生成，避免与图中的实际路径相反。
+      throw new Error('问数主线顺序或连线有误 ' + id);
+    }
+  }
+  for (const edge of [
+    'understand-clarify', 'generate-clarify', 'clarify-understand', 'clarify-timeout',
+    'generate-repair', 'repair-generate', 'generate-output', 'output-security',
+    'security-defer', 'defer-security', 'execute-reconcile', 'reconcile-answer', 'reconcile-end',
+    'answer-explain', 'answer-issue', 'end-issue',
+  ]) {
+    // 分支取消、执行核实和说明重试必须保留各自出口。
+    if (!edges.has(edge)) throw new Error('问数图缺少路径 ' + edge);
+  }
+  for (const detail of details.nodes) {
+    // 取用并移除对应节点，同一节点重复出现也会失败。
+    const node = nodes.get(detail.id);
+    if (!node || !detail.input || !detail.output || !detail.rule) {
+      // 面板不能用其他节点的说明兜底。
+      throw new Error('节点详情缺失或重复 ' + detail.id);
+    }
+    detail.label = node.label;
+    nodes.delete(detail.id);
+  }
 }
-const proof = JSON.parse(fs.readFileSync(canonical.replace(/\.html$/, '.delivery.json'), 'utf8'));
-if (proof.status !== 'current' || proof.specification.sha256 !== digest(fs.readFileSync(source)) || proof.artifact.sha256 !== digest(fs.readFileSync(canonical))) throw new Error('Compiled graph does not match current source.');
-const byId = new Map(graph.components.map(node => [node.id, node]));
-if (data.mainPath.length !== 9 || new Set(data.mainPath).size !== 9) throw new Error('The main path must contain nine execution nodes.');
-for (const [index, id] of data.mainPath.entries()) {
-  const node = byId.get(id);
-  if (!node) throw new Error(`Missing main node ${id}.`);
-  if (node.pos[1] !== byId.get(data.mainPath[0]).pos[1]) throw new Error(`Main node ${id} must remain on the same horizontal level.`);
-  if (index && node.pos[0] <= byId.get(data.mainPath[index - 1]).pos[0]) throw new Error(`Main node ${id} must follow the left-to-right path.`);
-  if (index && !graph.connections.some(edge => edge.from === data.mainPath[index - 1] && edge.to === id)) throw new Error(`Missing main transition into ${id}.`);
+
+/**
+ * 仅在选中节点时显示输入、输出和约束，流向由阅读器直接读取图中的连线。
+ */
+function queryPanel(graph, directory) {
+  const source = readFileSync(join(directory, '问数节点详情.json'), 'utf8');
+  const template = readFileSync(join(directory, '问数流程.template.html'), 'utf8');
+  const details = JSON.parse(source);
+  validateQuery(graph, details);
+  const data = JSON.stringify(details).replaceAll('<', '\\u003c');
+  return {
+    // 固定模板只插入已校验的本地节点数据。
+    html: template.replace('{{QUERY_DATA}}', data),
+    // 独立记录扩展的两个来源，便于回查页面是否已重新生成。
+    proof: {
+      // 节点内容与逐步阅读的顺序。
+      details: createHash('sha256').update(source).digest('hex'),
+      // 阅读器中按需加载的详情布局。
+      template: createHash('sha256').update(template).digest('hex'),
+    },
+  };
 }
-// 每个触发位置直接进入人工追问，不再由通用错误节点代为分流。
-for (const from of ['understand', 'enrich', 'generate', 'semantic', 'security']) {
-  const to = 'clarify';
-  if (!graph.connections.some(edge => edge.from === from && edge.to === to)) throw new Error(`Missing direct clarification entry from ${from}.`);
-}
-if (graph.components.filter(node => node.id === 'clarify').length !== 1) throw new Error('The clarification node must appear once.');
-if (byId.has('supplement')) throw new Error('Governance knowledge must use one shared enrichment node.');
-for (const [from, to] of [['outputRules', 'security'], ['governance', 'enrich'], ['semantic', 'enrich'], ['enrich', 'semantic'], ['security', 'enrich'], ['enrich', 'security']]) if (!graph.connections.some(edge => edge.from === from && edge.to === to)) throw new Error(`Missing shared knowledge loop: ${from} -> ${to}`);
-// 仅补缺项按保存的暂停位置恢复；改变原意才回理解。返回理解也覆盖原本暂停于理解的情况。
-const clarificationTargets = new Set(['understand', 'enrich', 'generate', 'semantic', 'security', 'prepare', 'end']);
-for (const edge of graph.connections.filter(edge => edge.from === 'clarify')) if (!clarificationTargets.has(edge.to)) throw new Error(`Invalid clarification target: ${edge.to}.`);
-for (const to of clarificationTargets) if (!graph.connections.some(edge => edge.from === 'clarify' && edge.to === to)) throw new Error(`Missing clarification route: ${to}`);
-for (const from of ['understand', 'retrieve', 'enrich', 'generate', 'semantic', 'security', 'execute', 'answer', 'repair', 'reconcile', 'clarify']) if (!graph.connections.some(edge => edge.from === from && edge.to === 'end')) throw new Error(`Missing terminal exit: ${from}`);
-const repairSources = new Set(['semantic', 'security', 'execute', 'answer', 'reconcile']);
-for (const edge of graph.connections.filter(edge => edge.to === 'repair')) if (!repairSources.has(edge.from)) throw new Error(`SQL repair must originate after generation: ${edge.from}.`);
-for (const from of repairSources) if (!graph.connections.some(edge => edge.from === from && edge.to === 'repair')) throw new Error(`Missing unified SQL repair entry: ${from}`);
-for (const node of data.nodes) {
-  if (!byId.has(node.id) || !node.purpose || ['input', 'output', 'routes', 'rules'].some(key => !node[key]?.length)) throw new Error(`Incomplete details: ${node.id}`);
-  node.label = byId.get(node.id).label;
-}
-if (data.nodes.length !== graph.components.length) throw new Error('Every node must have details.');
-const native = fs.readFileSync(canonical, 'utf8');
-const extension = fs.readFileSync(path.join(root, 'prototypes/flows/问数流程.template.html'), 'utf8').replace('{{QUERY_DATA}}', () => JSON.stringify(data).replaceAll('<', '\\u003c'));
-const output = native.replace('</body>', `${extension}\n</body>`);
-if (output.includes('{{QUERY_')) throw new Error('Unresolved template markers.');
-const outputPath = path.join(root, 'prototypes/flows/问数流程.html');
-// 内容一致时不重写，避免预览中的 Windows 文件占用影响重复构建。
-if (!fs.existsSync(outputPath) || fs.readFileSync(outputPath, 'utf8') !== output) fs.writeFileSync(outputPath, output, 'utf8');
-// 页面还包含节点契约与交互扩展，单独绑定最终页面及全部输入，避免误用旧原生图回执。
-const pageProof = { graph: digest(native), page: digest(output), mainNodes: data.mainPath, detailPanels: data.nodes.length, viewer: 'native-with-node-details',
-  inputs: ['prototypes/flows/问数流程.json', 'prototypes/flows/问数节点详情.json', 'prototypes/flows/问数流程.template.html'].map(file => ({ file, sha256: digest(fs.readFileSync(path.join(root, file))) })) };
-fs.writeFileSync(outputPath.replace(/\.html$/, '.page-build.json'), JSON.stringify(pageProof, null, 2) + '\n');
-fs.writeFileSync(path.join(path.dirname(canonical), 'page-build.json'), `${JSON.stringify({ graph: digest(native), page: digest(output), mainNodes: data.mainPath, detailPanels: data.nodes.length, viewer: 'native-with-node-details' }, null, 2)}\n`);
-console.log(JSON.stringify({ output: outputPath, mainNodes: 9, detailPanels: data.nodes.length, viewer: 'native-with-node-details' }));
+
+// 保留独立问数图的命令入口，与其余运行图复用构建和证据检查。
+buildDiagram('问数流程', queryPanel);

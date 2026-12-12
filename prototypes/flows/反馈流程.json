@@ -1,0 +1,825 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "反馈数据流程图",
+    "locale": "zh-CN",
+    "output": "output/diagrams/feedback/graph.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "repository": {
+      "url": "git@github.com:TTlook111/data-ocean.git",
+      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "link_mode": "local-only"
+    },
+    "translations": {
+      "diagram.description.architecture": "从用户点踩或问数线索开始，按归因分流，展示各条路径的复验、返工、结案回告和重开条件。",
+      "node.context.architecture": "反馈流程",
+      "legend.architecture.frontend": "人工办理",
+      "viewer.kind.frontend": "人工办理",
+      "legend.architecture.backend": "受理与结案",
+      "viewer.kind.backend": "受理与结案",
+      "legend.architecture.database": "治理与知识",
+      "viewer.kind.database": "治理与知识",
+      "legend.architecture.messagebus": "移交与协作",
+      "viewer.kind.messagebus": "移交与协作",
+      "legend.architecture.security": "复验",
+      "viewer.kind.security": "复验",
+      "legend.architecture.external": "问数线索",
+      "viewer.kind.external": "问数线索",
+      "viewer.passport.eyebrow": "流程节点",
+      "viewer.passport.close": "关闭节点详情",
+      "viewer.passport.reach": "关联范围",
+      "viewer.lens.title": "按节点类型查看",
+      "viewer.lens.instruction": "选一类查看关联环节，选两类比较直接连接。",
+      "viewer.lens.choose": "请选择节点类型",
+      "viewer.guide.lens.hint": "按节点类型查看各处理环节的连线。"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "dislike",
+      "type": "external",
+      "label": "用户点踩",
+      "sublabel": "原提问人填写原因",
+      "icon": "person",
+      "pos": [
+        36,
+        80
+      ],
+      "size": [
+        120,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackService.java",
+          "line": 239,
+          "end_line": 250
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
+          "line": 85,
+          "end_line": 94
+        }
+      ]
+    },
+    {
+      "id": "signal",
+      "type": "external",
+      "label": "问数自动线索",
+      "sublabel": "知识缺口或技术失败",
+      "icon": "flag",
+      "pos": [
+        32,
+        364
+      ],
+      "size": [
+        128,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
+          "line": 79,
+          "end_line": 106
+        }
+      ]
+    },
+    {
+      "id": "queue",
+      "type": "backend",
+      "label": "问题入队",
+      "sublabel": "同源重复可合并",
+      "icon": "messagebus",
+      "pos": [
+        36,
+        224
+      ],
+      "size": [
+        120,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
+          "line": 103,
+          "end_line": 134
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
+          "line": 83,
+          "end_line": 106
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueLifecycleServiceImpl.java",
+          "line": 415,
+          "end_line": 440
+        }
+      ]
+    },
+    {
+      "id": "owner",
+      "type": "frontend",
+      "label": "分派反馈负责人",
+      "sublabel": "转派保留已有进度",
+      "icon": "person",
+      "pos": [
+        188,
+        224
+      ],
+      "size": [
+        128,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 162,
+          "end_line": 202
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "type": "frontend",
+      "label": "核查并确认归因",
+      "sublabel": "核对原问、引用与对象",
+      "icon": "decision",
+      "pos": [
+        356,
+        216
+      ],
+      "size": [
+        152,
+        88
+      ],
+      "sources": [
+        {
+          "path": "frontend/src/modules/feedback/FeedbackKnowledgeWorkflow.tsx",
+          "line": 80,
+          "end_line": 102
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 287,
+          "end_line": 343
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 882,
+          "end_line": 951
+        }
+      ]
+    },
+    {
+      "id": "locate",
+      "type": "frontend",
+      "label": "保留线索",
+      "sublabel": "可请原提问人补充",
+      "icon": "waiting",
+      "pos": [
+        184,
+        80
+      ],
+      "size": [
+        136,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 301,
+          "end_line": 342
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueLifecycleServiceImpl.java",
+          "line": 279,
+          "end_line": 301
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueLifecycleServiceImpl.java",
+          "line": 362,
+          "end_line": 389
+        }
+      ]
+    },
+    {
+      "id": "governance",
+      "type": "database",
+      "label": "修正治理定义",
+      "sublabel": "定位受影响章节",
+      "icon": "database",
+      "pos": [
+        368,
+        80
+      ],
+      "size": [
+        128,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 395,
+          "end_line": 422
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 429,
+          "end_line": 451
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 1034,
+          "end_line": 1041
+        }
+      ]
+    },
+    {
+      "id": "chapter",
+      "type": "database",
+      "label": "更新知识章节",
+      "sublabel": "逐章确认正文或依据",
+      "icon": "active",
+      "pos": [
+        546,
+        80
+      ],
+      "size": [
+        132,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 913,
+          "end_line": 933
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 498,
+          "end_line": 531
+        }
+      ]
+    },
+    {
+      "id": "publish",
+      "type": "database",
+      "label": "整批发布",
+      "sublabel": "构建与标准题验证",
+      "icon": "flag",
+      "pos": [
+        726,
+        80
+      ],
+      "size": [
+        132,
+        64
+      ],
+      "sources": [
+        {
+          "path": "frontend/src/modules/feedback/FeedbackPublication.tsx",
+          "line": 105,
+          "end_line": 153
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 657,
+          "end_line": 696
+        }
+      ]
+    },
+    {
+      "id": "existing",
+      "type": "database",
+      "label": "关联生效版本",
+      "sublabel": "核对版本与覆盖范围",
+      "icon": "database",
+      "pos": [
+        720,
+        224
+      ],
+      "size": [
+        144,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 934,
+          "end_line": 942
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 663,
+          "end_line": 697
+        }
+      ]
+    },
+    {
+      "id": "replay",
+      "type": "security",
+      "label": "原问复验",
+      "sublabel": "必要时重建前文",
+      "icon": "decision",
+      "pos": [
+        912,
+        68
+      ],
+      "size": [
+        128,
+        88
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 995,
+          "end_line": 1022
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1121,
+          "end_line": 1170
+        },
+        {
+          "path": "frontend/src/modules/feedback/FeedbackResolutionDialog.tsx",
+          "line": 562,
+          "end_line": 607
+        }
+      ]
+    },
+    {
+      "id": "assist",
+      "type": "messagebus",
+      "label": "分派环节与任务",
+      "sublabel": "补充核查 · 关联修复",
+      "icon": "briefcase",
+      "pos": [
+        180,
+        364
+      ],
+      "size": [
+        144,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 350,
+          "end_line": 384
+        },
+        {
+          "path": "frontend/src/modules/feedback/FeedbackKnowledgeWorkflow.tsx",
+          "line": 1269,
+          "end_line": 1293
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 172,
+          "end_line": 185
+        }
+      ]
+    },
+    {
+      "id": "handoff",
+      "type": "messagebus",
+      "label": "移交修复",
+      "sublabel": "技术或源数据负责人",
+      "icon": "briefcase",
+      "pos": [
+        540,
+        364
+      ],
+      "size": [
+        144,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 618,
+          "end_line": 649
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 1034,
+          "end_line": 1041
+        }
+      ]
+    },
+    {
+      "id": "effective",
+      "type": "messagebus",
+      "label": "等待修复生效",
+      "sublabel": "登记实际修复结果",
+      "icon": "clock",
+      "pos": [
+        728,
+        364
+      ],
+      "size": [
+        128,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 571,
+          "end_line": 590
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 875,
+          "end_line": 913
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 977,
+          "end_line": 987
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "type": "security",
+      "label": "复验实际修复",
+      "sublabel": "源数据只读复查",
+      "icon": "decision",
+      "pos": [
+        912,
+        364
+      ],
+      "size": [
+        128,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1059,
+          "end_line": 1095
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1121,
+          "end_line": 1151
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 879,
+          "end_line": 886
+        }
+      ]
+    },
+    {
+      "id": "resolve",
+      "type": "backend",
+      "label": "已解决结案",
+      "sublabel": "主线与必要修复均通过",
+      "icon": "success",
+      "pos": [
+        1084,
+        224
+      ],
+      "size": [
+        144,
+        72
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 458,
+          "end_line": 479
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1243,
+          "end_line": 1266
+        }
+      ]
+    },
+    {
+      "id": "explain",
+      "type": "backend",
+      "label": "说明结案",
+      "sublabel": "不计入已解决",
+      "icon": "neutral",
+      "pos": [
+        716,
+        484
+      ],
+      "size": [
+        152,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 442,
+          "end_line": 453
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
+          "line": 480,
+          "end_line": 491
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
+          "line": 1034,
+          "end_line": 1041
+        }
+      ]
+    },
+    {
+      "id": "notice",
+      "type": "backend",
+      "label": "站内回告",
+      "sublabel": "按轮次通知原提问人",
+      "icon": "messagebus",
+      "pos": [
+        1084,
+        484
+      ],
+      "size": [
+        144,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
+          "line": 1243,
+          "end_line": 1266
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
+          "line": 145,
+          "end_line": 176
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
+          "line": 227,
+          "end_line": 245
+        }
+      ]
+    },
+    {
+      "id": "reopen",
+      "type": "frontend",
+      "label": "重开事项",
+      "sublabel": "保留历次结案与回告",
+      "icon": "active",
+      "pos": [
+        184,
+        484
+      ],
+      "size": [
+        136,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackIssueLifecycleServiceImpl.java",
+          "line": 489,
+          "end_line": 515
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
+          "line": 282,
+          "end_line": 292
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "dislike-queue",
+      "from": "dislike",
+      "to": "queue",
+      "variant": "emphasis"
+    },
+    {
+      "id": "signal-queue",
+      "from": "signal",
+      "to": "queue",
+      "variant": "emphasis"
+    },
+    {
+      "id": "queue-owner",
+      "from": "queue",
+      "to": "owner",
+      "variant": "emphasis"
+    },
+    {
+      "id": "owner-review",
+      "from": "owner",
+      "to": "review",
+      "variant": "emphasis"
+    },
+    {
+      "id": "review-locate",
+      "from": "review",
+      "to": "locate",
+      "label": "尚未定位",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "locate-review",
+      "from": "locate",
+      "to": "review",
+      "label": "补齐后核查",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "review-governance",
+      "from": "review",
+      "to": "governance",
+      "label": "口径问题",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelAt": [
+        466,
+        168
+      ]
+    },
+    {
+      "id": "review-chapter",
+      "from": "review",
+      "to": "chapter",
+      "label": "仅改章节",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "governance-chapter",
+      "from": "governance",
+      "to": "chapter",
+      "variant": "emphasis"
+    },
+    {
+      "id": "chapter-publish",
+      "from": "chapter",
+      "to": "publish",
+      "label": "已确认",
+      "variant": "emphasis"
+    },
+    {
+      "id": "publish-replay",
+      "from": "publish",
+      "to": "replay",
+      "label": "生效",
+      "variant": "emphasis"
+    },
+    {
+      "id": "review-existing",
+      "from": "review",
+      "to": "existing",
+      "label": "已有版本覆盖",
+      "variant": "emphasis"
+    },
+    {
+      "id": "existing-replay",
+      "from": "existing",
+      "to": "replay",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "bottom"
+    },
+    {
+      "id": "replay-governance",
+      "from": "replay",
+      "to": "governance",
+      "label": "口径有误，退回治理",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "replay-chapter",
+      "from": "replay",
+      "to": "chapter",
+      "label": "退回指定章节",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "replay-existing",
+      "from": "replay",
+      "to": "existing",
+      "label": "同版重试需新依据",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "replay-resolve",
+      "from": "replay",
+      "to": "resolve",
+      "label": "通过",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "review-assist",
+      "from": "review",
+      "to": "assist",
+      "label": "按需",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "review-handoff",
+      "from": "review",
+      "to": "handoff",
+      "label": "系统缺陷或源数据异常",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "handoff-effective",
+      "from": "handoff",
+      "to": "effective",
+      "label": "已接手",
+      "variant": "emphasis"
+    },
+    {
+      "id": "effective-verify",
+      "from": "effective",
+      "to": "verify",
+      "label": "生效",
+      "variant": "emphasis"
+    },
+    {
+      "id": "verify-effective",
+      "from": "verify",
+      "to": "effective",
+      "label": "未通过",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "bottom"
+    },
+    {
+      "id": "verify-resolve",
+      "from": "verify",
+      "to": "resolve",
+      "label": "通过",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "review-explain",
+      "from": "review",
+      "to": "explain",
+      "label": "符合预期，无需修复",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "explain-notice",
+      "from": "explain",
+      "to": "notice",
+      "variant": "emphasis"
+    },
+    {
+      "id": "resolve-notice",
+      "from": "resolve",
+      "to": "notice",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "notice-reopen",
+      "from": "notice",
+      "to": "reopen",
+      "label": "新证据或同一问题复发",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "bottom"
+    },
+    {
+      "id": "reopen-review",
+      "from": "reopen",
+      "to": "review",
+      "label": "重新核查",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "bottom"
+    }
+  ]
+}
