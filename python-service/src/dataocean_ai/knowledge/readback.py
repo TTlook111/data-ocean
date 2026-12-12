@@ -1,4 +1,6 @@
-"""在发布检查和切换后确认实际代次的内容及同版证据。"""
+"""
+在发布检查和切换后确认实际代次的内容及同版证据。
+"""
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +13,9 @@ router = APIRouter(prefix="/internal/v1/knowledge-index", dependencies=[Depends(
 
 
 class IndexSnapshot(BaseModel):
-    """输入仅来自 Java 当前绑定，身份和内容均须完整一致。"""
+    """
+    输入仅来自 Java 当前绑定，身份和内容均须完整一致。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -25,7 +29,9 @@ class IndexSnapshot(BaseModel):
 
 
 class Readback(BaseModel):
-    """确认回执只提供可复核的身份、指纹和实际片段数。"""
+    """
+    确认回执只提供可复核的身份、指纹和实际片段数。
+    """
 
     collection: str
     fingerprint: str
@@ -34,7 +40,9 @@ class Readback(BaseModel):
 
 @router.post("/readback", response_model=Readback)
 def readback(snapshot: IndexSnapshot) -> Readback:
-    """用 Strong 读取现有代次，不生成或修改索引。"""
+    """
+    用 Strong 读取现有代次，不生成或修改索引。
+    """
     from pymilvus.exceptions import MilvusException
 
     identity = index_identity(

@@ -1,4 +1,6 @@
-"""验证资料裁剪原因、模型输入预算及确切引用的行为。"""
+"""
+验证资料裁剪原因、模型输入预算及确切引用的行为。
+"""
 
 import base64
 import json
@@ -14,7 +16,9 @@ from dataocean_ai.governance.table_description import (
 
 
 def test_table_context_keeps_only_sent_evidence() -> None:
-    """按序列化预算限制长中文资料，并记录超列和无法解析的附件。"""
+    """
+    按序列化预算限制长中文资料，并记录超列和无法解析的附件。
+    """
     context = SourceContext.model_validate(
         {
             "objectName": "fixture",
@@ -48,7 +52,9 @@ def test_table_context_keeps_only_sent_evidence() -> None:
 
 
 def test_unannotated_table_does_not_accept_unsupported_business_fields() -> None:
-    """只提供可检查的记录草稿，即使上游返回了未授权的业务断言。"""
+    """
+    只提供可检查的记录草稿，即使上游返回了未授权的业务断言。
+    """
     context = SourceContext.model_validate(
         {
             "objectName": "community.repairs",

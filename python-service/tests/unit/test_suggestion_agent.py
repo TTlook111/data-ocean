@@ -1,4 +1,6 @@
-"""验证治理建议的按需取证与逐轮资格核对。"""
+"""
+验证治理建议的按需取证与逐轮资格核对。
+"""
 
 import asyncio
 import json
@@ -17,20 +19,26 @@ from dataocean_ai.governance.table_description import ModelAnswer
 
 
 class FixtureModel(FakeMessagesListChatModel):
-    """以预设模型回复驱动正式 Agent 的工具和结果节点。"""
+    """
+    以预设模型回复驱动正式 Agent 的工具和结果节点。
+    """
 
     # 保留各轮实际绑定的工具名称，核对工具退场后的模型调用。
     tools_by_call: list[set[str]] = Field(default_factory=list)
 
     def bind_tools(self, tools, **kwargs):
-        """由固定的测试回复决定工具调用。"""
+        """
+        由固定的测试回复决定工具调用。
+        """
         self.tools_by_call.append({getattr(tool, "name", "") for tool in tools})
         return self
 
 
 @pytest.mark.parametrize("revoked", [False, True])
 def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bool) -> None:
-    """模型要求读资料时取证，第二轮之前撤权则阻止生成。"""
+    """
+    模型要求读资料时取证，第二轮之前撤权则阻止生成。
+    """
     calls = 0
     model = FixtureModel(
         responses=[
@@ -59,11 +67,15 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
 
     @asynccontextmanager
     async def session(_config):
-        """用合成模型替换提供方网络，保留 Agent 的执行循环。"""
+        """
+        用合成模型替换提供方网络，保留 Agent 的执行循环。
+        """
         yield model
 
     async def recheck():
-        """模拟第二次发送前的平台复查结果。"""
+        """
+        模拟第二次发送前的平台复查结果。
+        """
         nonlocal calls
         calls += 1
         if revoked and calls == 2:
@@ -111,7 +123,9 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
 def test_all_governance_nodes_can_request_a_sample(
     monkeypatch, kind: str, native_final: bool
 ) -> None:
-    """四种建议都能按需取值，工作者请求绑定原任务且每轮外发前复核。"""
+    """
+    四种建议都能按需取值，工作者请求绑定原任务且每轮外发前复核。
+    """
     requests = []
     answer_schema = "DiscoveryAnswer" if kind in {"RELATION", "METRIC"} else "ModelAnswer"
     answer = {"candidates": []} if answer_schema == "DiscoveryAnswer" else {"fields": []}
@@ -140,11 +154,15 @@ def test_all_governance_nodes_can_request_a_sample(
 
     @asynccontextmanager
     async def session(_config):
-        """用固定模型响应运行正式取证 Agent。"""
+        """
+        用固定模型响应运行正式取证 Agent。
+        """
         yield fixture
 
     async def finish_candidate(config, _system, prompt, schema):
-        """原结构化协议复用已获准样本和同一模型修订。"""
+        """
+        原结构化协议复用已获准样本和同一模型修订。
+        """
         assert native_final
         assert requests[-1][0] == "recheck"
         assert json.loads(prompt)["sampleExcerpts"] == [{"field": "status", "values": ["已收货"]}]
@@ -158,7 +176,9 @@ def test_all_governance_nodes_can_request_a_sample(
         )
 
     def handle(request: httpx.Request) -> httpx.Response:
-        """记录内部 API 调用并只返回合成依据。"""
+        """
+        记录内部 API 调用并只返回合成依据。
+        """
         requests.append((request.url.path.rsplit("/", 1)[-1], dict(request.url.params)))
         if request.url.path.endswith("/model"):
             # 模拟当前任务领取到的模型配置。
@@ -184,7 +204,9 @@ def test_all_governance_nodes_can_request_a_sample(
         return httpx.Response(200, json={"data": True})
 
     async def verify_node() -> None:
-        """每个节点沿用自己的模型输出契约。"""
+        """
+        每个节点沿用自己的模型输出契约。
+        """
         column = {"name": "status", "type": "VARCHAR", "comment": None}
         discovery = (
             {

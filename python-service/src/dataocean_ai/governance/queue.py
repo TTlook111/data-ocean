@@ -1,4 +1,6 @@
-"""可靠接收表说明生成任务，Redis 仅保存任务引用和受控结果。"""
+"""
+可靠接收表说明生成任务，Redis 仅保存任务引用和受控结果。
+"""
 
 from functools import lru_cache
 from typing import Annotated
@@ -25,7 +27,9 @@ knowledge_router = APIRouter(
 
 
 class QueueState(BaseModel):
-    """供 Java 回读的执行状态与实际模型结果。"""
+    """
+    供 Java 回读的执行状态与实际模型结果。
+    """
 
     # 拒绝将未识别的队列字段作为成功结果。
     model_config = ConfigDict(extra="forbid")
@@ -45,7 +49,9 @@ class QueueState(BaseModel):
 
 @lru_cache(maxsize=1)
 def connection() -> Redis:
-    """复用当前进程的受控 Redis 客户端与连接池。"""
+    """
+    复用当前进程的受控 Redis 客户端与连接池。
+    """
     url = GovernanceSettings.from_environment().redis_url
     if url is None:
         # 启动最小 API 时不会隐式接入外部队列。
@@ -54,17 +60,23 @@ def connection() -> Redis:
 
 
 def prefix() -> str:
-    """在固定配置下隔离本服务的队列和任务状态。"""
+    """
+    在固定配置下隔离本服务的队列和任务状态。
+    """
     return GovernanceSettings.from_environment().namespace
 
 
 def stream() -> str:
-    """返回本模块实际使用的 Redis Stream。"""
+    """
+    返回本模块实际使用的 Redis Stream。
+    """
     return prefix() + ":tasks"
 
 
 def task_key(task: UUID | str, run: int, kind: str = "governance") -> str:
-    """接收重发沿用同一任务和执行代次。"""
+    """
+    接收重发沿用同一任务和执行代次。
+    """
     family = {"governance": "task", "validation": "knowledge-validation"}.get(
         kind, "knowledge-task"
     )
@@ -73,24 +85,32 @@ def task_key(task: UUID | str, run: int, kind: str = "governance") -> str:
 
 @router.put("/{task}/{run}", response_model=QueueState)
 def enqueue(task: UUID, run: Annotated[int, Path(ge=1)]) -> QueueState:
-    """实际接收记录与入队用同一 Redis 事务保存。"""
+    """
+    实际接收记录与入队用同一 Redis 事务保存。
+    """
     return enqueue_work(task, run, "governance")
 
 
 @knowledge_router.put("/{task}/{run}", response_model=QueueState)
 def enqueue_knowledge(task: UUID, run: Annotated[int, Path(ge=1)]) -> QueueState:
-    """以固定任务类型接收或回读知识构建。"""
+    """
+    以固定任务类型接收或回读知识构建。
+    """
     return enqueue_work(task, run, "knowledge")
 
 
 @knowledge_router.put("/validations/{task}/{run}", response_model=QueueState)
 def enqueue_validation(task: UUID, run: Annotated[int, Path(ge=1)]) -> QueueState:
-    """以独立类型接收或回读确切逐题验证。"""
+    """
+    以独立类型接收或回读确切逐题验证。
+    """
     return enqueue_work(task, run, "validation")
 
 
 def enqueue_work(task: UUID, run: int, kind: str) -> QueueState:
-    """同一编号和类型的重投只回读原有状态。"""
+    """
+    同一编号和类型的重投只回读原有状态。
+    """
     key = task_key(task, run, kind)
     try:
         # WATCH 保持同一请求代次在并发重发中只有一笔实际消息。
@@ -119,7 +139,9 @@ def enqueue_work(task: UUID, run: int, kind: str) -> QueueState:
 
 @router.get("/{task}/{run}", response_model=QueueState)
 def status(task: UUID, run: Annotated[int, Path(ge=1)]) -> QueueState:
-    """以确切任务代次读取已提交结果。"""
+    """
+    以确切任务代次读取已提交结果。
+    """
     try:
         saved = connection().get(task_key(task, run))
     except (RedisError, KeyError):

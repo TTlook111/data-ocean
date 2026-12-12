@@ -1,4 +1,6 @@
-"""使用受控配置和单次请求预算生成向量。"""
+"""
+使用受控配置和单次请求预算生成向量。
+"""
 
 import asyncio
 import logging
@@ -18,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 
 async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float]]:
-    """在相同模型配置下向量化完整文本，拒绝不一致的结果。"""
+    """
+    在相同模型配置下向量化完整文本，拒绝不一致的结果。
+    """
     if config.protocol != "OPENAI_EMBEDDINGS" or not texts:
         # 调用入口自己核对协议和业务输入。
         raise ModelFailure("MODEL_FORMAT")

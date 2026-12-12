@@ -1,4 +1,6 @@
-"""对 Java 已核对的同源原问和候选计算语义相似度。"""
+"""
+对 Java 已核对的同源原问和候选计算语义相似度。
+"""
 
 import math
 from typing import Annotated, Literal
@@ -19,14 +21,18 @@ type Question = Annotated[str, Field(min_length=1, max_length=2500)]
 
 
 class SimilarityModel(ModelConfiguration):
-    """相似检索只接收已分配的向量配置。"""
+    """
+    相似检索只接收已分配的向量配置。
+    """
 
     # 生成与重排配置不能用于本节点。
     protocol: Literal["OPENAI_EMBEDDINGS"]
 
 
 class SimilarityRequest(BaseModel):
-    """一次排序只接收最小的原问和已获准候选。"""
+    """
+    一次排序只接收最小的原问和已获准候选。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -41,14 +47,18 @@ class SimilarityRequest(BaseModel):
 
 
 class SimilarityOrder(BaseModel):
-    """只返回候选位置，避免把业务正文带入内部响应。"""
+    """
+    只返回候选位置，避免把业务正文带入内部响应。
+    """
 
     # 位置从零开始，数量最多五条。
     order: list[int]
 
 
 def unit_vector(vector: list[float]) -> list[float]:
-    """使用同一维度向量的方向，忽略模型产生的量级差异。"""
+    """
+    使用同一维度向量的方向，忽略模型产生的量级差异。
+    """
     # 先按最大分量缩放，避免有限但极端的值造成范数溢出。
     scale = max(map(abs, vector))
     scaled = [value / scale for value in vector]
@@ -58,7 +68,9 @@ def unit_vector(vector: list[float]) -> list[float]:
 
 @router.post("/similarity", response_model=SimilarityOrder)
 async def similarity(request: Request) -> SimilarityOrder:
-    """单批向量排序，低相关项留给原有手动搜索。"""
+    """
+    单批向量排序，低相关项留给原有手动搜索。
+    """
     try:
         # 避免请求校验错误响应包含凭据或原问题。
         job = SimilarityRequest.model_validate(await request.json())

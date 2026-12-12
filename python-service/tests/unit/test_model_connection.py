@@ -1,4 +1,6 @@
-"""用合成模型响应验证模型接入协议与内部权限边界。"""
+"""
+用合成模型响应验证模型接入协议与内部权限边界。
+"""
 
 import asyncio
 import json
@@ -44,13 +46,17 @@ from dataocean_ai.governance.security import verify_java
 def test_connection_uses_protocol_adapter(
     monkeypatch: pytest.MonkeyPatch, protocol: str, endpoint: str, request_path: str
 ) -> None:
-    """走与正式调用相同的 SDK，从合成服务验证消息格式和响应解析。"""
+    """
+    走与正式调用相同的 SDK，从合成服务验证消息格式和响应解析。
+    """
     transport_module = httpx2 if protocol == "ANTHROPIC_MESSAGES" else httpx
     base_client = transport_module.AsyncClient
     calls: list[str] = []
 
     def handle(request):
-        """模拟提供方的真实协议响应，截断所有实际外发。"""
+        """
+        模拟提供方的真实协议响应，截断所有实际外发。
+        """
         calls.append(request.url.path)
         if protocol == "OPENAI_EMBEDDINGS":
             # 向量值符合 OpenAI 返回格式，可由现用 SDK 直接解析。
@@ -99,15 +105,21 @@ def test_connection_uses_protocol_adapter(
         )
 
     class SimulatedClient(base_client):
-        """保留 SDK 所需的客户端类型，仅替换测试传输。"""
+        """
+        保留 SDK 所需的客户端类型，仅替换测试传输。
+        """
 
         def __init__(self, **kwargs):
-            """挂载目标协议的内存响应。"""
+            """
+            挂载目标协议的内存响应。
+            """
             kwargs["transport"] = transport_module.MockTransport(handle)
             super().__init__(**kwargs)
 
     def authenticated_java():
-        """仅在合成协议测试中替代真实服务身份。"""
+        """
+        仅在合成协议测试中替代真实服务身份。
+        """
 
     monkeypatch.setattr(transport_module, "AsyncClient", SimulatedClient)
     if protocol in {"OPENAI_CHAT_COMPLETIONS", "OPENAI_EMBEDDINGS"}:
@@ -115,10 +127,14 @@ def test_connection_uses_protocol_adapter(
         sync_client = httpx.Client
 
         class SimulatedSyncClient(sync_client):
-            """在无需网络的单测中承接 SDK 的同步客户端初始化。"""
+            """
+            在无需网络的单测中承接 SDK 的同步客户端初始化。
+            """
 
             def __init__(self, **kwargs):
-                """使用相同的合成响应，无外部地址访问。"""
+                """
+                使用相同的合成响应，无外部地址访问。
+                """
                 kwargs.setdefault("transport", httpx.MockTransport(handle))
                 super().__init__(**kwargs)
 
@@ -339,7 +355,9 @@ def test_model_receipts_borrow_a_separate_pool_without_sharing_request_state(mon
 
 
 def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """未配置机器身份时，在解析可能含秘密的请求体前停止。"""
+    """
+    未配置机器身份时，在解析可能含秘密的请求体前停止。
+    """
     monkeypatch.delenv("AI_JAVA_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("DATAOCEAN_AI_JAVA_PUBLIC_KEY_FILE", raising=False)
     with TestClient(create_app()) as api:
@@ -350,7 +368,9 @@ def test_unconfigured_identity_blocks_probe(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_complete_startup_template(monkeypatch: pytest.MonkeyPatch) -> None:
-    """模板可整份加载，涵盖启动参数和注明用途的基础设施示例。"""
+    """
+    模板可整份加载，涵盖启动参数和注明用途的基础设施示例。
+    """
     path = Path(__file__).resolve().parents[2] / ".env.example"
     entries = {}
     for line in path.read_text(encoding="utf-8").splitlines():

@@ -1,4 +1,6 @@
-"""验证问数接口、安全序列化、跨配置召回以及外部故障边界。"""
+"""
+验证问数接口、安全序列化、跨配置召回以及外部故障边界。
+"""
 
 import asyncio
 import json
@@ -17,7 +19,9 @@ from dataocean_ai.query.journal import stable
 
 
 def model_config(kind: str, revision: str = "21") -> dict:
-    """在当前测试进程构造合成模型配置。"""
+    """
+    在当前测试进程构造合成模型配置。
+    """
     return {
         "revisionId": revision,
         "protocol": kind,
@@ -29,7 +33,9 @@ def model_config(kind: str, revision: str = "21") -> dict:
 
 
 def index(binding: str = "11", revision: str = "21") -> dict:
-    """向量索引都绑定各自的发布代次和摘要。"""
+    """
+    向量索引都绑定各自的发布代次和摘要。
+    """
     return {
         "binding": binding,
         "candidate": "35",
@@ -43,12 +49,16 @@ def index(binding: str = "11", revision: str = "21") -> dict:
 
 @pytest.fixture
 def http(monkeypatch):
-    """以 HTTP 测契约，将持久化调用交给专门的真实 Redis 测试。"""
+    """
+    以 HTTP 测契约，将持久化调用交给专门的真实 Redis 测试。
+    """
     app = FastAPI()
     app.include_router(api.router)
 
     async def run_step(_request, _job, invoke):
-        """模拟当前请求已经获准登记，仍执行各实际接口逻辑。"""
+        """
+        模拟当前请求已经获准登记，仍执行各实际接口逻辑。
+        """
         return await invoke()
 
     app.dependency_overrides[api.verify_java] = lambda: None
@@ -57,7 +67,9 @@ def http(monkeypatch):
 
 
 def test_validation_does_not_echo_credentials_and_request_body(http):
-    """内部输入不合法时只返回可识别错误码。"""
+    """
+    内部输入不合法时只返回可识别错误码。
+    """
     response = http.post(
         "/internal/v1/query/model/plan",
         json={"model": model_config("OPENAI_EMBEDDINGS"), "question": "internal question"},
@@ -67,7 +79,9 @@ def test_validation_does_not_echo_credentials_and_request_body(http):
 
 
 def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
-    """问题理解只发送原问题和同源历史，使用自己的模型修订。"""
+    """
+    问题理解只发送原问题和同源历史，使用自己的模型修订。
+    """
     result = {
         "retrievalQuery": "按线路查询妥投量，不统计已支付订单",
         "conditions": [
@@ -120,7 +134,9 @@ def test_intent_restores_a_uniquely_grounded_short_phrase():
 
 
 def test_intent_discards_only_an_unspoken_dimension():
-    """保留明确的区域取值及原句，去掉模型补出的维度名。"""
+    """
+    保留明确的区域取值及原句，去掉模型补出的维度名。
+    """
     clause = "2026-11-20 装配区的净能耗是多少"
     term = contracts.RequestedTerm(phrase="装配区", value="装配区", field="区域", mode="INCLUDE")
     intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
@@ -202,7 +218,9 @@ def test_intent_does_not_drop_other_types_of_month_conditions(change):
 
 @pytest.mark.parametrize("value", ["库存不足", "原料不足"])
 def test_intent_preserves_scope_in_different_domains(value):
-    """恢复原话时，同一类业务状态不会因为行业名称翻转方向。"""
+    """
+    恢复原话时，同一类业务状态不会因为行业名称翻转方向。
+    """
     for phrase, mode in ((f"列出{value}的记录", "INCLUDE"), (f"排除{value}的记录", "EXCLUDE")):
         # 方向和完整状态在模型回包中已有明确原话证据。
         term = contracts.RequestedTerm(phrase=value, value=value, mode=mode)
@@ -395,7 +413,9 @@ def test_reference_review_checks_new_conditions_after_an_old_echo_is_removed(mon
 
 @pytest.mark.parametrize("metric", ["净销量", "设备利用率"])
 def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
-    """恢复原话后，预计算档位是否存在交给当前发布依据验证。"""
+    """
+    恢复原话后，预计算档位是否存在交给当前发布依据验证。
+    """
     clause = f"上个月{metric}前十的记录有哪些"
     term = contracts.RequestedTerm(phrase=clause, value="前十", field=metric, mode="INCLUDE")
     intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
@@ -411,7 +431,9 @@ def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
 
 
 def test_intent_receipt_reference_keeps_original_fingerprint():
-    """回读身份不含凭据，仍匹配首次派发的检查点指纹。"""
+    """
+    回读身份不含凭据，仍匹配首次派发的检查点指纹。
+    """
     model = model_config("OPENAI_CHAT_COMPLETIONS", "31")
     dispatch = {"model": model, "question": "妥投量是多少？"}
     reference = {
@@ -1021,12 +1043,16 @@ def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup(job):
 
 
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
-    """不同索引使用自己的模型修订和向量，不能跨代次互换。"""
+    """
+    不同索引使用自己的模型修订和向量，不能跨代次互换。
+    """
     embed = AsyncMock(side_effect=[[[0.11]], [[0.22]]])
     monkeypatch.setattr(retrieval, "embed", embed)
 
     def search(candidate, vector):
-        """质检两个真实配置族的预期向量和不同评分顺序。"""
+        """
+        质检两个真实配置族的预期向量和不同评分顺序。
+        """
         assert vector == ([0.22] if candidate.binding == "13" else [0.11])
         score = {"11": 0.2, "12": 0.8, "13": 0.9}[candidate.binding]
         return [(score, contracts.Hit(binding=candidate.binding, ordinal=0, digest="b" * 64))]
@@ -1094,7 +1120,9 @@ def test_retrieval_cancels_sibling_embedding_before_returning_failure(monkeypatc
 
 
 def test_index_search_checks_generation_and_releases_connection(monkeypatch):
-    """缺失配置、跨代次行和向量服务故障均不得生成虚假的匹配。"""
+    """
+    缺失配置、跨代次行和向量服务故障均不得生成虚假的匹配。
+    """
     selected = contracts.Index.model_validate(index())
     monkeypatch.delenv("AI_MILVUS_URI", raising=False)
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):

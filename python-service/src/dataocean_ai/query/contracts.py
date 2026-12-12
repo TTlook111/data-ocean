@@ -49,7 +49,9 @@ class EmbeddingRevisionReference(RevisionReference):
 
 
 class Index(BaseModel):
-    """只接受 Java 已核验的正式索引身份和固定片段列表。"""
+    """
+    只接受 Java 已核验的正式索引身份和固定片段列表。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     binding: Identity
@@ -62,7 +64,9 @@ class Index(BaseModel):
 
 
 class Retrieval(BaseModel):
-    """使用同一个获准问题在有限的已发布代次中检索。"""
+    """
+    使用同一个获准问题在有限的已发布代次中检索。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     # 包含有界的原问、补充、上轮检索上下文及模型整理表述。
@@ -72,7 +76,9 @@ class Retrieval(BaseModel):
 
 
 class Hit(BaseModel):
-    """返回可回读的片段证明，正文仍使用 MySQL 固定快照。"""
+    """
+    返回可回读的片段证明，正文仍使用 MySQL 固定快照。
+    """
 
     binding: Identity
     ordinal: int
@@ -80,14 +86,18 @@ class Hit(BaseModel):
 
 
 class Column(BaseModel):
-    """模型只使用服务端提供的逻辑表名和列名。"""
+    """
+    模型只使用服务端提供的逻辑表名和列名。
+    """
 
     table: str = Field(min_length=1, max_length=80)
     column: str = Field(min_length=1, max_length=80)
 
 
 class Condition(BaseModel):
-    """业务值由 JDBC 参数化绑定。"""
+    """
+    业务值由 JDBC 参数化绑定。
+    """
 
     field: Column
     value: str = Field(min_length=1, max_length=120)
@@ -96,7 +106,9 @@ class Condition(BaseModel):
 
 
 class TimeSelection(BaseModel):
-    """日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。"""
+    """
+    日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。
+    """
 
     field: Column
     mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
@@ -119,7 +131,9 @@ class Grouping(BaseModel):
 
 
 class Plan(BaseModel):
-    """结构化提议不包含原始 SQL 或任何业务库实际结果。"""
+    """
+    结构化提议不包含原始 SQL 或任何业务库实际结果。
+    """
 
     decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
     clarification: str | None = Field(default=None, max_length=180)
@@ -146,7 +160,9 @@ class Plan(BaseModel):
 
 
 class Check(BaseModel):
-    """独立节点对提议或实际输出语义使用封闭状态。"""
+    """
+    独立节点对提议或实际输出语义使用封闭状态。
+    """
 
     decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
 
@@ -460,7 +476,9 @@ class SelectionReview(BaseModel):
 
 
 class ModelJob(BaseModel):
-    """外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。"""
+    """
+    外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     # 回读与首发使用相同的模型身份，只有首发提供凭据。
@@ -523,7 +541,9 @@ class ModelJob(BaseModel):
 
 
 class ExplanationJob(BaseModel):
-    """解释服务只能收到 Java 授权的有限结果快照。"""
+    """
+    解释服务只能收到 Java 授权的有限结果快照。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     model: ChatConfiguration = Field(repr=False)

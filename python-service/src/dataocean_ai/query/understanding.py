@@ -328,7 +328,9 @@ async def verify_reference_ambiguity(
 
 
 async def understand_question(job: ContextJob, amendment: bool = False) -> Intent:
-    """使用当前节点模型提取指标、对象、时间和用户的明确约束。"""
+    """
+    使用当前节点模型提取指标、对象、时间和用户的明确约束。
+    """
     if not isinstance(job.model, ChatConfiguration):
         # 只读身份无法用于新模型调用。
         raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")

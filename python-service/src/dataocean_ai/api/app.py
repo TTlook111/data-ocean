@@ -1,4 +1,6 @@
-"""可独立构建和启动的正式 API，业务工作流按所属批次接入。"""
+"""
+组装内部 API，管理模型传输资源与请求关联标识的生命周期。
+"""
 
 import logging
 from collections.abc import AsyncIterator
@@ -35,7 +37,9 @@ logger = logging.getLogger(__name__)
 
 
 class Health(BaseModel):
-    """只描述本进程存活，不推断数据库、向量服务或执行器就绪。"""
+    """
+    只描述本进程存活，不推断数据库、向量服务或执行器就绪。
+    """
 
     # 当前 HTTP 进程已经能够处理请求。
     status: Literal["UP"] = "UP"
@@ -65,7 +69,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
-    """应用工厂让启动与测试复用同一条真实路由及公共响应边界。"""
+    """
+    应用工厂让启动与测试复用同一条真实路由及公共响应边界。
+    """
     # 正式版本来自同一个已构建包，API 与后续 Worker 不各自定义版本。
     release = version("dataocean-ai")
 
@@ -84,7 +90,9 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def correlate(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        """诊断编号仅用于跨端关联，不作为身份或权限依据。"""
+        """
+        诊断编号仅用于跨端关联，不作为身份或权限依据。
+        """
         trace_id = request.headers.get("X-Trace-Id")
         if trace_id is not None:
             # 外部头必须先验证，避免把任意文本或秘密带入诊断关联。
@@ -107,12 +115,16 @@ def create_app() -> FastAPI:
 
     @app.get("/health", response_model=Result[Health])
     async def health() -> Result[Health]:
-        """报告当前进程存活，不将未接入的 AI 工作流记为可执行。"""
+        """
+        报告当前进程存活，不将未接入的 AI 工作流记为可执行。
+        """
         return Result(code=200, message="成功", data=Health(version=release))
 
     @app.exception_handler(HTTPException)
     async def http_error(_request: Request, error: HTTPException) -> JSONResponse:
-        """未知路径及错误方法也使用公共包装，不披露内部异常详情。"""
+        """
+        未知路径及错误方法也使用公共包装，不披露内部异常详情。
+        """
         # 当前基线只开放健康入口，其余业务端点须在实现和核权后注册。
         message = {
             401: "内部服务身份无效",
@@ -131,7 +143,9 @@ def create_app() -> FastAPI:
 
 
 def main() -> None:
-    """使用中央配置启动宿主机进程，配置无效时交给启动边界明确失败。"""
+    """
+    使用中央配置启动宿主机进程，配置无效时交给启动边界明确失败。
+    """
     settings = Settings.from_environment()
     GovernanceSettings.from_environment().validate_startup(worker=False)
     configure_logging(settings.log_level, settings.log_output)

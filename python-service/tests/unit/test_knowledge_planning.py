@@ -1,4 +1,6 @@
-"""验证独立规划节点的真实内部入口和可外发字段。"""
+"""
+验证独立规划节点的真实内部入口和可外发字段。
+"""
 
 import json
 from unittest.mock import AsyncMock
@@ -11,7 +13,9 @@ from dataocean_ai.knowledge import planning
 
 
 def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
-    """规划只向模型提供当前源资料，并绑定知识规划回执归属。"""
+    """
+    规划只向模型提供当前源资料，并绑定知识规划回执归属。
+    """
     app = FastAPI()
     app.include_router(planning.router)
     app.dependency_overrides[planning.verify_java] = lambda: None
@@ -25,7 +29,9 @@ def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
     }
 
     async def response(config, system, data, schema):
-        """检查实际出站业务身份和模型输入，并返回受控建议。"""
+        """
+        检查实际出站业务身份和模型输入，并返回受控建议。
+        """
         assert model_receipts._scope.get() == model_receipts.CallScope(
             "KNOWLEDGE", "document-plan", "201"
         )

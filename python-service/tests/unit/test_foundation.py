@@ -1,4 +1,6 @@
-"""验证正式包的公开响应和运行配置，不以此替代后续 AI 业务验收。"""
+"""
+验证正式包的公开响应和运行配置，不以此替代后续 AI 业务验收。
+"""
 
 from importlib.metadata import version
 from uuid import UUID
@@ -12,7 +14,9 @@ from dataocean_ai.core.config import Settings
 
 
 def test_health_and_unimplemented_business_boundary() -> None:
-    """健康检查如实描述进程，尚未实现的旧业务路径不能意外进入正式应用。"""
+    """
+    健康检查如实描述进程，尚未实现的旧业务路径不能意外进入正式应用。
+    """
     with TestClient(create_app()) as client:
         response = client.get("/health")
         assert response.status_code == 200
@@ -34,7 +38,9 @@ def test_health_and_unimplemented_business_boundary() -> None:
 
 
 def test_config_reads_declared_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """真实环境变量应经过同一类型转换，而不是绕过启动校验。"""
+    """
+    真实环境变量应经过同一类型转换，而不是绕过启动校验。
+    """
     monkeypatch.setenv("DATAOCEAN_AI_PORT", "18091")
     monkeypatch.setenv("DATAOCEAN_AI_LOG_LEVEL", "warning")
     settings = Settings.from_environment()
@@ -43,7 +49,9 @@ def test_config_reads_declared_environment(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_invalid_listening_port_stops_startup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """无效端口明确拒绝，不静默切换到另一套服务地址。"""
+    """
+    无效端口明确拒绝，不静默切换到另一套服务地址。
+    """
     monkeypatch.setenv("DATAOCEAN_AI_PORT", "0")
     with pytest.raises(ValidationError):
         Settings.from_environment()

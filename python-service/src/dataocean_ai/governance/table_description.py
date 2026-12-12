@@ -1,4 +1,6 @@
-"""治理建议的资料准备、模型调用与证据验证工作流。"""
+"""
+治理建议的资料准备、模型调用与证据验证工作流。
+"""
 
 import json
 from functools import partial
@@ -56,7 +58,9 @@ STRUCTURE_PROMPT = (
 
 
 class TaskContext(TypedDict):
-    """图运行期的可信 Java 连接与任务标识。"""
+    """
+    图运行期的可信 Java 连接与任务标识。
+    """
 
     # 内部服务基址。
     java_url: str
@@ -70,7 +74,9 @@ class TaskContext(TypedDict):
 
 
 class SourceField(BaseModel):
-    """供表说明使用的真实字段技术信息。"""
+    """
+    供表说明使用的真实字段技术信息。
+    """
 
     # 稳定字段编号只用于 Java 验证，该对象只使用实际结构。
     name: str
@@ -83,7 +89,9 @@ class SourceField(BaseModel):
 
 
 class SourceAttachment(BaseModel):
-    """确切资料附件的安全定位与受限大小的内容。"""
+    """
+    确切资料附件的安全定位与受限大小的内容。
+    """
 
     # 仅用于模型依据回指的附件编号。
     id: str
@@ -96,7 +104,9 @@ class SourceAttachment(BaseModel):
 
 
 class SourceNote(BaseModel):
-    """获准取用的一个固定资料修订。"""
+    """
+    获准取用的一个固定资料修订。
+    """
 
     # 平台记录的确切输入编号。
     id: str
@@ -109,7 +119,9 @@ class SourceNote(BaseModel):
 
 
 class SourceContext(BaseModel):
-    """Java 在执行前重新核权后给出精确来源上下文。"""
+    """
+    Java 在执行前重新核权后给出精确来源上下文。
+    """
 
     # 当前表的源端限定名称。
     objectName: str  # noqa: N815
@@ -140,7 +152,9 @@ class SourceContext(BaseModel):
 
 
 class Evidence(BaseModel):
-    """从提交给模型的有界出处中选择证据。"""
+    """
+    从提交给模型的有界出处中选择证据。
+    """
 
     # 对应建议内容的明确字段。
     contentPath: str  # noqa: N815
@@ -162,7 +176,9 @@ class Evidence(BaseModel):
 
 
 class SuggestedField(BaseModel):
-    """跨协议使用封闭字段结构传输一项建议。"""
+    """
+    跨协议使用封闭字段结构传输一项建议。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -175,7 +191,9 @@ class SuggestedField(BaseModel):
 
 
 class ModelAnswer(BaseModel):
-    """模型只在指定字段提出审核前候选。"""
+    """
+    模型只在指定字段提出审核前候选。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -184,7 +202,9 @@ class ModelAnswer(BaseModel):
 
 
 class LocatedCandidate(Candidate):
-    """把模型的临时标号换成可由平台再次核验的引用。"""
+    """
+    把模型的临时标号换成可由平台再次核验的引用。
+    """
 
     # 临时标号不参与跨端结果。
     citations: list[str] = Field(default_factory=list, exclude=True)
@@ -194,7 +214,9 @@ class LocatedCandidate(Candidate):
 
 
 class GenerationResult(BaseModel):
-    """可由 Java 复核的业务结果和受控诊断。"""
+    """
+    可由 Java 复核的业务结果和受控诊断。
+    """
 
     # 已按任务字段范围校验的建议。
     content: dict[str, str]
@@ -216,7 +238,9 @@ class GenerationResult(BaseModel):
 
 
 class ModelGraphState(TypedDict, total=False):
-    """图仅在单次模型调用内保存最少的已准入输入及候选。"""
+    """
+    图仅在单次模型调用内保存最少的已准入输入及候选。
+    """
 
     # 已核对的当次结构及资料。
     context: SourceContext
@@ -253,12 +277,16 @@ class ModelGraphState(TypedDict, total=False):
 
 
 def compact_json(value: object) -> str:
-    """模型消息和预算核对使用同一序列化格式。"""
+    """
+    模型消息和预算核对使用同一序列化格式。
+    """
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def prepare(state: ModelGraphState) -> ModelGraphState:
-    """按实际序列化预算准备固定证据，在裁剪时返回明确原因。"""
+    """
+    按实际序列化预算准备固定证据，在裁剪时返回明确原因。
+    """
     context = state["context"]
     locators: dict[str, Evidence] = {}
     used: list[str] = []
@@ -382,7 +410,9 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
 
 
 async def load_context(_state: ModelGraphState, runtime: Runtime[TaskContext]) -> ModelGraphState:
-    """在图开始时读取 Java 核对后的固定版本来源。"""
+    """
+    在图开始时读取 Java 核对后的固定版本来源。
+    """
     task = runtime.context
     try:
         # 受认证的内部读取只带当次任务标识和执行代次。
@@ -403,7 +433,9 @@ async def load_context(_state: ModelGraphState, runtime: Runtime[TaskContext]) -
 
 
 async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) -> ModelGraphState:
-    """外发前领取当次固定模型，回传已校验候选与实际诊断。"""
+    """
+    外发前领取当次固定模型，回传已校验候选与实际诊断。
+    """
     task = runtime.context
     try:
         # 工作流状态只持有业务输入；秘密在发出模型请求前临时取用。
@@ -484,7 +516,9 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
 
 
 async def recheck_model(task: TaskContext) -> None:
-    """对图内的每一轮模型请求重新校验原任务资格。"""
+    """
+    对图内的每一轮模型请求重新校验原任务资格。
+    """
     try:
         # 不再次领取凭据，Java 只返回是否仍可继续。
         response = await task["client"].post(
@@ -503,7 +537,9 @@ async def recheck_model(task: TaskContext) -> None:
 
 
 async def read_sample(task: TaskContext, round_number: int, reason: str, field: str | None) -> dict:
-    """在 Java 验证当前目标字段后取样，值只在当次执行期间存在。"""
+    """
+    在 Java 验证当前目标字段后取样，值只在当次执行期间存在。
+    """
     try:
         # 字段名通过正文传入，避免被 HTTP 诊断日志记录。
         response = await task["client"].post(
@@ -520,7 +556,9 @@ async def read_sample(task: TaskContext, round_number: int, reason: str, field: 
 
 
 def validate_answer(state: ModelGraphState) -> ModelGraphState:
-    """校验本次候选及实际引用，限制可交付的业务输出。"""
+    """
+    校验本次候选及实际引用，限制可交付的业务输出。
+    """
     if "discovered" in state:
         # 只解析发给模型的来源标号，真实结构关系由 Java 再次核对。
         candidates = []
@@ -573,7 +611,9 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
 
 
 def graph():
-    """显式表达资料准备、模型外发和业务输出校验的边界。"""
+    """
+    显式表达资料准备、模型外发和业务输出校验的边界。
+    """
     builder = StateGraph(ModelGraphState, context_schema=TaskContext)
     builder.add_node("load", load_context)
     builder.add_node("prepare", prepare)

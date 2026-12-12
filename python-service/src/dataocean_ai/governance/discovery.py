@@ -1,4 +1,6 @@
-"""依据同源目录和资料生成关联或指标候选。"""
+"""
+依据同源目录和资料生成关联或指标候选。
+"""
 
 from typing import Literal
 
@@ -42,7 +44,9 @@ DISCOVERY_PROMPT = (
 
 
 class Pair(BaseModel):
-    """只接受实际字段字符串标识组成的有向对。"""
+    """
+    只接受实际字段字符串标识组成的有向对。
+    """
 
     # 关联左侧字段标识。
     left: str
@@ -52,7 +56,9 @@ class Pair(BaseModel):
 
 
 class FieldSummary(BaseModel):
-    """成功目录中的一个稳定字段。"""
+    """
+    成功目录中的一个稳定字段。
+    """
 
     # 字段稳定标识。
     id: str
@@ -69,7 +75,9 @@ class FieldSummary(BaseModel):
 
 
 class TableSummary(BaseModel):
-    """同源有界对象和实际技术键。"""
+    """
+    同源有界对象和实际技术键。
+    """
 
     # 固定对象标识。
     id: str
@@ -85,7 +93,9 @@ class TableSummary(BaseModel):
 
 
 class DiscoveryScope(BaseModel):
-    """一次发现由当前对象、节点和固定目录限定。"""
+    """
+    一次发现由当前对象、节点和固定目录限定。
+    """
 
     # 实际业务节点类型。
     kind: Literal["RELATION", "METRIC"]
@@ -144,7 +154,9 @@ class RelationWindow(BaseModel):
 
 
 class Candidate(BaseModel):
-    """模型提出的待确认定义和可对账标识。"""
+    """
+    模型提出的待确认定义和可对账标识。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -176,7 +188,9 @@ class Candidate(BaseModel):
 
 
 class DiscoveryAnswer(BaseModel):
-    """允许合法的没有新候选结果。"""
+    """
+    允许合法的没有新候选结果。
+    """
 
     model_config = ConfigDict(extra="forbid")
 

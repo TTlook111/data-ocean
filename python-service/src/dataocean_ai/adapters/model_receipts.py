@@ -1,4 +1,6 @@
-"""把实际提供方 HTTP 请求记入平台库，不记录输入、响应正文或凭据。"""
+"""
+把实际提供方 HTTP 请求记入平台库，不记录输入、响应正文或凭据。
+"""
 
 import asyncio
 import logging
@@ -27,7 +29,9 @@ _COUNTER_MAX = 2**31 - 1
 
 @dataclass(frozen=True)
 class CallScope:
-    """在当前异步业务流程内固定诊断归属。"""
+    """
+    在当前异步业务流程内固定诊断归属。
+    """
 
     # 发起调用的模块。
     module: str
@@ -44,12 +48,16 @@ _transport: ContextVar[httpx.AsyncHTTPTransport | None] = ContextVar(
 
 
 class ModelRecordingError(Exception):
-    """尚未确认写入开始回执，提供方请求未发送。"""
+    """
+    尚未确认写入开始回执，提供方请求未发送。
+    """
 
 
 @contextmanager
 def model_call_scope(module: str, node: str, origin: str) -> Iterator[None]:
-    """让单轮、多轮及并行批次的实际请求继承同一业务身份。"""
+    """
+    让单轮、多轮及并行批次的实际请求继承同一业务身份。
+    """
     token = _scope.set(CallScope(module, node, origin))
     try:
         yield
@@ -83,7 +91,9 @@ def receipt_transport_scope(pool: httpx.AsyncHTTPTransport | None) -> Iterator[N
 
 
 async def _write(call: str, action: str, payload: dict) -> bool:
-    """在固定内部服务上有界重试同一幂等动作。"""
+    """
+    在固定内部服务上有界重试同一幂等动作。
+    """
     base = GovernanceSettings.from_environment().java_url
     if not base:
         return False
@@ -117,12 +127,16 @@ async def _write(call: str, action: str, payload: dict) -> bool:
 
 
 def _counter(value: object) -> int | None:
-    """只采纳提供方报告的合法用量计数。"""
+    """
+    只采纳提供方报告的合法用量计数。
+    """
     return value if type(value) is int and 0 <= value <= _COUNTER_MAX else None
 
 
 def _usage(payload: dict, protocol: str) -> tuple[int | None, int | None]:
-    """按不同能力的实际回执字段读取已报告的 Token。"""
+    """
+    按不同能力的实际回执字段读取已报告的 Token。
+    """
     if protocol == "COHERE_RERANK":
         # 计费搜索次数不能换算成 Token，仅采纳提供方实际报告的 Token 数。
         meta = payload.get("meta")
@@ -171,7 +185,9 @@ async def model_call_hooks(
     pending: dict[str, float] = {}
 
     async def start(request) -> None:
-        """开始回执确认后才允许模型请求进入网络。"""
+        """
+        开始回执确认后才允许模型请求进入网络。
+        """
         identity = str(uuid4())
         written = await _write(
             identity,
@@ -189,7 +205,9 @@ async def model_call_hooks(
         request.extensions[_EXTENSION] = identity
 
     async def finish(response) -> None:
-        """已返回的提供方响应只提取状态、型号、用量和耗时。"""
+        """
+        已返回的提供方响应只提取状态、型号、用量和耗时。
+        """
         identity = response.request.extensions[_EXTENSION]
         started = pending[identity]
         codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}

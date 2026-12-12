@@ -1,4 +1,6 @@
-"""提取治理资料的定长文本片段，并为每段保留真实文件位置。"""
+"""
+提取治理资料的定长文本片段，并为每段保留真实文件位置。
+"""
 
 import base64
 import csv
@@ -19,7 +21,9 @@ SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
 def _xml(archive: zipfile.ZipFile, member: str) -> ElementTree.Element:
-    """限制 OpenXML 单成员展开量，拒绝文档声明及自定义实体。"""
+    """
+    限制 OpenXML 单成员展开量，拒绝文档声明及自定义实体。
+    """
     with archive.open(member) as contents:
         # 读取前先按 ZIP 声明大小拒绝过大内容。
         if archive.getinfo(member).file_size > MAX_MEMBER_BYTES:
@@ -32,7 +36,9 @@ def _xml(archive: zipfile.ZipFile, member: str) -> ElementTree.Element:
 
 
 def _openxml(data: bytes, suffix: str) -> Iterator[tuple[str, str]]:
-    """按 Word 段落或 Excel 工作表和单元格回传实有文本。"""
+    """
+    按 Word 段落或 Excel 工作表和单元格回传实有文本。
+    """
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         # 格式解析只访问主文档和内部普通工作表，不读取宏或外部链接。
         if suffix == "docx":
@@ -80,7 +86,9 @@ def _openxml(data: bytes, suffix: str) -> Iterator[tuple[str, str]]:
 
 
 def fragments(name: str, encoded: str) -> Iterator[tuple[str, str]]:
-    """定位附件片段。破损、加密及无文本原件由调用方登记为不可用。"""
+    """
+    定位附件片段。破损、加密及无文本原件由调用方登记为不可用。
+    """
     try:
         # Java 已按 MIME 类型与原件大小限额发送，Python 再检查解析格式。
         suffix = name.rsplit(".", 1)[-1].casefold()
