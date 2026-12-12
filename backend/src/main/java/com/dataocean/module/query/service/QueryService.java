@@ -4,6 +4,8 @@ import static com.dataocean.common.Times.instant;
 import static com.dataocean.module.query.service.QueryProtocol.TERMINAL;
 
 import com.dataocean.common.Ids;
+import com.dataocean.common.PageQuery;
+import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
@@ -19,6 +21,7 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.entity.vo.FeedbackQuestionVO;
 import com.dataocean.module.query.entity.vo.QueryAcceptedVO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
@@ -55,6 +58,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
@@ -288,9 +293,32 @@ public class QueryService {
         long user = UserContext.getUser();
         access.requireSource(user, source);
         return conversations.history(user, source).stream()
-                .map(row ->
-                        new QueryConversationVO(row.getId(), row.getTitle(), row.getLatestRequestId(), instant(row.getUpdatedAt())))
+                .map(this::conversation)
                 .toList();
+    }
+
+    /**
+     * 按当前身份和实时来源权限检索全部同源对话，计数与取数共享读快照。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageVO<QueryConversationVO> searchConversations(long source, String keyword, PageQuery page) {
+        permissions.require("query.view");
+        long user = UserContext.getUser();
+        access.requireSource(user, source);
+        String term = keyword.strip();
+        if (term.isEmpty()) {
+            // 空输入使用最近列表，不把空白当作全量搜索。
+            throw BizIllegalException.invalid("请输入对话关键词");
+        }
+        return PageVO.from(conversations.search(page.toFixedOrderMpPage(), user, source, term), this::conversation);
+    }
+
+    /**
+     * 对话列表和搜索只给出导航所需的标题及最新轮次，不携带回答数据。
+     */
+    private QueryConversationVO conversation(QueryConversationPO row) {
+        return new QueryConversationVO(
+                row.getId(), row.getTitle(), row.getLatestRequestId(), instant(row.getUpdatedAt()));
     }
 
     /**

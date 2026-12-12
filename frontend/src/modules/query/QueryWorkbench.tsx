@@ -11,7 +11,7 @@ import {
   AppstoreOutlined,
   BellOutlined,
 } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Empty, Input, Select, Spin, type RefSelectProps } from 'antd';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useNavigationType, useSearchParams } from 'react-router';
@@ -20,7 +20,7 @@ import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { allowed } from '../../shared/session';
 import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
-import type { Session } from '../iam/types';
+import type { Page, Session } from '../iam/types';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
@@ -275,6 +275,33 @@ export function QueryWorkbench({
     enabled: sourceAvailable,
     retry: false,
   });
+  // 搜索与最近导航分开，换词后取消旧读取，清空后立即恢复最近列表。
+  const keyword = showSearch ? search.trim() : '';
+  const matches = useInfiniteQuery({
+    queryKey: ['workbench-history', source, 'search', keyword],
+    enabled: sourceAvailable && Boolean(keyword),
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      api<Page<Conversation>>(
+        '/query/conversations/search?' +
+          queryString({ sourceId: source, keyword, pageNum: pageParam, pageSize: 40 }),
+        { signal },
+      ),
+    getNextPageParam: ({ pageNum, pageSize, total }) =>
+      pageNum * pageSize < total ? pageNum + 1 : undefined,
+    gcTime: 0,
+    retry: false,
+  });
+  // 同一会话在翻页期间可能被更新；导航只保留一份最新定位。
+  const found = matches.isSuccess
+    ? [
+        ...new Map(
+          matches.data.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const)),
+        ).values(),
+      ]
+    : [];
+  const recent = history.isSuccess ? history.data : [];
+  const navigation = keyword ? [...found, ...recent] : recent;
   const detail = useQuery({
     ...queryTurnOptions(source, id),
     enabled: sourceAvailable && Boolean(id),
@@ -302,16 +329,14 @@ export function QueryWorkbench({
   }
   const previousConversationId =
     lastReadable?.context === context ? lastReadable.conversationId : undefined;
-  const historyConversationId = history.isSuccess
-    ? history.data.find((item) => item.latestRequestId === id)?.id
-    : undefined;
+  const historyConversationId = navigation.find((item) => item.latestRequestId === id)?.id;
   const knownConversationId =
     row?.conversationId ??
     (hiddenTurn && sourceAvailable ? (previousConversationId ?? historyConversationId) : undefined);
   // 地址里的编号需要先出现在当前来源的会话列表中，再用它读取轮次。
   const linkedConversationId =
-    hiddenTurn && sourceAvailable && !knownConversationId && history.isSuccess
-      ? history.data.find((item) => item.id === requestedConversation)?.id
+    hiddenTurn && sourceAvailable && !knownConversationId
+      ? navigation.find((item) => item.id === requestedConversation)?.id
       : undefined;
   const turnsConversationId = knownConversationId ?? linkedConversationId;
   const turns = useQuery({
@@ -631,10 +656,7 @@ export function QueryWorkbench({
     }
   }, [cache, source, state]);
 
-  const visibleConversations = (history.isError ? [] : (history.data ?? [])).filter(
-    (conversation) =>
-      conversation.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
-  );
+  const visibleConversations = keyword ? found : recent;
   const day = new Date().toDateString();
   const conversationGroups = [
     {
@@ -646,10 +668,7 @@ export function QueryWorkbench({
       items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() !== day),
     },
   ];
-  const title =
-    (history.isSuccess && history.data.find((item) => item.id === conversationId)?.title) ||
-    row?.question ||
-    '';
+  const title = navigation.find((item) => item.id === conversationId)?.title || row?.question || '';
   // 轮次接口按倒序返回，从选中轮次的两侧分批读取，再按时间正序呈现。
   const conversationTurns = !turns.isError && sourceAvailable ? (turns.data ?? []) : [];
   const currentTurnIndex = conversationTurns.findIndex((turn) => turn.id === id);
@@ -734,7 +753,11 @@ export function QueryWorkbench({
           className={styles.finder}
           icon={<SearchOutlined aria-hidden />}
           aria-expanded={showSearch}
-          onClick={() => setShowSearch(!showSearch)}
+          onClick={() => {
+            // 收起搜索后不保留隐藏的筛选词。
+            setShowSearch(!showSearch);
+            setSearch('');
+          }}
         >
           搜索对话
         </Button>
@@ -748,7 +771,19 @@ export function QueryWorkbench({
             autoFocus
           />
         )}
-        <nav className={styles.history} aria-label="最近的问数">
+        <nav className={styles.history} aria-label={keyword ? '对话搜索结果' : '最近的问数'}>
+          {/* 搜索异常不能冒充无匹配，也不显示上一组结果。 */}
+          {sourceAvailable && keyword && matches.isPending && <Spin size="small" />}
+          {sourceAvailable && keyword && matches.isError && (
+            <Button type="text" onClick={() => void matches.refetch()}>
+              搜索失败，重试
+            </Button>
+          )}
+          {sourceAvailable && keyword && matches.isSuccess && !found.length && (
+            <span role="status" className={styles.historyHeading}>
+              未找到匹配的对话
+            </span>
+          )}
           {sourceAvailable &&
             conversationGroups.map(
               ({ label, items }) =>
@@ -770,6 +805,15 @@ export function QueryWorkbench({
                   </div>
                 ),
             )}
+          {sourceAvailable && keyword && matches.isSuccess && matches.hasNextPage && (
+            <Button
+              type="text"
+              loading={matches.isFetchingNextPage}
+              onClick={() => void matches.fetchNextPage()}
+            >
+              加载更多对话
+            </Button>
+          )}
         </nav>
         <div className={styles.profile}>
           <ActionMenuButton
@@ -840,6 +884,7 @@ export function QueryWorkbench({
               onChange={(value) => {
                 // 用户明确选择后才切换来源和对话上下文。
                 setSourcePickerOpen(false);
+                setSearch('');
                 open(value);
               }}
             />

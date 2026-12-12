@@ -406,6 +406,52 @@ it.each([
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
+/**
+ * 近期窗口之外的会话按来源检索，下一页和无匹配不能混用上一组搜索结果。
+ */
+it('对话搜索找到第 40、41 条并能清空无匹配的搜索', async () => {
+  const rows = Array.from({ length: 41 }, (_, index) => ({
+    id: 'c' + index,
+    latestRequestId: 'q' + index,
+    title: index === 40 ? '旧仓盘点唯一词' : '盘点第' + (index + 1) + '条',
+    updatedAt: '2026-11-10',
+  }));
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '物流' }];
+    if (path.startsWith('/query/conversations?')) return rows.slice(0, 40);
+    if (path.startsWith('/query/conversations/search?')) {
+      // 服务端先按标题匹配，再返回实际分页。
+      const query = new URLSearchParams(path.split('?')[1]);
+      const pageNum = Number(query.get('pageNum'));
+      const matches = rows.filter((row) => row.title.includes(query.get('keyword')!));
+      return {
+        items: matches.slice((pageNum - 1) * 40, pageNum * 40),
+        total: matches.length,
+        pageNum,
+        pageSize: 40,
+      };
+    }
+    throw new Error(path);
+  });
+  mount('/query?source=1');
+  expect(await screen.findByText('盘点第40条')).toBeVisible();
+  expect(screen.queryByText('旧仓盘点唯一词')).toBeNull();
+  fireEvent.click(screen.getByText('搜索对话'));
+  const input = screen.getByLabelText('按问题搜索');
+  fireEvent.change(input, { target: { value: '旧仓' } });
+  expect(await screen.findByText('旧仓盘点唯一词')).toBeVisible();
+  expect(screen.queryByText('盘点第40条')).toBeNull();
+  fireEvent.change(input, { target: { value: '盘点' } });
+  fireEvent.click(await screen.findByText('加载更多对话'));
+  expect(await screen.findByText('旧仓盘点唯一词')).toBeVisible();
+  expect(screen.getByText('盘点第40条')).toBeVisible();
+  fireEvent.change(input, { target: { value: '找不到' } });
+  expect(await screen.findByText('未找到匹配的对话')).toBeVisible();
+  expect(screen.queryByText('旧仓盘点唯一词')).toBeNull();
+  fireEvent.click(screen.getByText('搜索对话'));
+  expect(screen.getByText('盘点第40条')).toBeVisible();
+});
+
 /** 问数工作台能浏览相邻轮次，并以不同业务单位切换和下载结果。 */
 it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async () => {
   const { objectUrl, context } = downloadBrowser();
@@ -420,6 +466,22 @@ it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async ()
         { id: '1', name: '能耗' },
         { id: '2', name: '物流' },
       ];
+    if (path.startsWith('/query/conversations/search?')) {
+      // 搜索复用服务端匹配的会话摘要。
+      return {
+        items: [
+          {
+            id: 'answer-conversation',
+            title: '能耗历史',
+            latestRequestId: 'answer',
+            updatedAt: '2026-11-11',
+          },
+        ],
+        total: 1,
+        pageNum: 1,
+        pageSize: 40,
+      };
+    }
     if (path.startsWith('/query/conversations?')) {
       return [
         {

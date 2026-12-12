@@ -2,6 +2,7 @@ package com.dataocean.module.query.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.module.query.entity.po.QueryConversationPO;
 
 import java.util.List;
@@ -35,6 +36,19 @@ public interface QueryConversationMapper extends BaseMapper<QueryConversationPO>
                 .eq(QueryConversationPO::getSourceId, source)
                 .orderByDesc(QueryConversationPO::getUpdatedAt, QueryConversationPO::getId)
                 .last(HISTORY_LIMIT_SQL));
+    }
+
+    /**
+     * 账号、来源和字面关键词均在分页前限定，百分号和下划线不作为通配符。
+     */
+    default Page<QueryConversationPO> search(Page<QueryConversationPO> page, long user, long source, String keyword) {
+        return selectPage(
+                page,
+                Wrappers.<QueryConversationPO>lambdaQuery()
+                        .eq(QueryConversationPO::getUserId, user)
+                        .eq(QueryConversationPO::getSourceId, source)
+                        .apply("LOCATE({0}, title) > 0", keyword)
+                        .orderByDesc(QueryConversationPO::getUpdatedAt, QueryConversationPO::getId));
     }
 
     /**

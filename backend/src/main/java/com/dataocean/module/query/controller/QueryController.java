@@ -1,6 +1,8 @@
 package com.dataocean.module.query.controller;
 
 import com.dataocean.common.Ids;
+import com.dataocean.common.PageQuery;
+import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.result.Result;
 import com.dataocean.module.iam.security.RequirePermission;
@@ -86,6 +88,16 @@ public class QueryController {
     @RequirePermission("query.view")
     public Result<List<QueryConversationVO>> conversations(@RequestParam String sourceId) {
         return Result.success(queries.conversations(Ids.parse(sourceId)));
+    }
+
+    /**
+     * 在本人同源历史中按标题检索，独立于最近对话窗口。
+     */
+    @GetMapping("/conversations/search")
+    @RequirePermission("query.view")
+    public Result<PageVO<QueryConversationVO>> searchConversations(
+            @RequestParam String sourceId, @RequestParam String keyword, PageQuery page) {
+        return Result.success(queries.searchConversations(Ids.parse(sourceId), keyword, page));
     }
 
     /** 实际会话的近期轮次可逐条回看。 */

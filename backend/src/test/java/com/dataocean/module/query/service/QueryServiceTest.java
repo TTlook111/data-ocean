@@ -19,6 +19,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dataocean.common.PageQuery;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
@@ -287,6 +288,8 @@ class QueryServiceTest {
         when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
         assertThatThrownBy(() -> service.history(SOURCE)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.conversations(SOURCE)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.searchConversations(SOURCE, "物流", new PageQuery()))
+                .isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.turns(conversationId)).isInstanceOf(BizIllegalException.class);
         verify(conversations).turns(conversationId);
     }
