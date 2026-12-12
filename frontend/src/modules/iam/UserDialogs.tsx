@@ -1,8 +1,9 @@
 import { Alert, App, Button, Checkbox, Empty, Form, Input, Modal, Select, Spin } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { UserOutlined } from '@ant-design/icons';
-import { api, mutation, queryString } from '../../shared/api';
+import { api, ApiError, mutation, queryString } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { useSession, allowed } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { useFormClose } from '../../shared/useFormClose';
@@ -11,7 +12,7 @@ import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Department, Person, PersonForm, Preview, Role, Page } from './types';
+import type { Department, Person, PersonForm, Preview, Role } from './types';
 
 /**
  * 人员资料表单只传稳定 ID，主兼任在同一次保存中完成。
@@ -437,6 +438,8 @@ export function UserActionDialog({
   const requestClose = useFormClose(form, close, busy);
 
   const needsMembership = action === 'transfer' || action === 'enable';
+  // 已选角色以人员详情中的版本为起点，目录刷新不能代替用户重新核对。
+  const roleVersions = useRef(new Map(person.roles.map((role) => [role.id, role.version])));
 
   const departments = useQuery({
     queryKey: ['department-options', action, person.id],
@@ -449,10 +452,10 @@ export function UserActionDialog({
 
   const roles = useQuery({
     queryKey: ['protected-role-options', person.id, action],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       action === 'protected-roles'
-        ? api<Page<Role>>('/iam/roles?pageSize=100').then((page) =>
-            page.items.filter((role) => role.lifecycle !== 'ARCHIVED'),
+        ? optionPages<Role>('/iam/roles', signal).then((items) =>
+            items.filter((role) => role.lifecycle !== 'ARCHIVED'),
           )
         : api<Role[]>(`/iam/role-options?purpose=USER_ENABLE&userId=${person.id}`),
     enabled: action === 'enable' || action === 'protected-roles',
@@ -528,10 +531,34 @@ export function UserActionDialog({
         secondaryDepartmentIds: values.secondaryDepartmentIds ?? [],
       };
 
-      const refs = (values.roleIds ?? []).map((id) => ({
-        roleId: id,
-        version: roles.data!.find((role) => role.id === id)!.version,
-      }));
+      const refs = [];
+      const changed: string[] = [];
+      for (const id of values.roleIds ?? []) {
+        // 已有停用角色允许保留，归档、缺失或新选后停用的角色不能进入预览。
+        const current = roles.data?.find((role) => role.id === id);
+        const original = person.roles.find((role) => role.id === id);
+        if (!current || (!original && current.lifecycle !== 'ENABLED')) {
+          // 仍保留选择和原因，便于核对后移除无效项。
+          setError(`角色「${current?.name ?? original?.name ?? id}」已不可用，请重新选择`);
+          return;
+        }
+        const previous = roleVersions.current.get(id);
+        if (
+          action === 'protected-roles' &&
+          previous !== undefined &&
+          previous !== current.version
+        ) {
+          // 本次只更新核对基准，下一次明确操作才带新版本请求服务端。
+          changed.push(current.name);
+          roleVersions.current.set(id, current.version);
+        }
+        refs.push({ roleId: id, version: current.version });
+      }
+      if (changed.length) {
+        // 一次列明全部变化，避免逐项重复提交。
+        setError(`角色「${changed.join('、')}」版本已变化，请重新核对`);
+        return;
+      }
 
       const actionCode =
         action === 'password-reset'
@@ -591,8 +618,16 @@ export function UserActionDialog({
       });
     } catch (failure) {
       // 保留本次动作的输入并关联可识别字段，不将拒绝误当成提交成功。
-      setError(applyFormError(form, failure));
+      if (action === 'protected-roles' && failure instanceof ApiError && failure.code === 409001) {
+        // 人员或角色在预览前变化后回读目录，不自动重放操作。
+        setError('人员或角色版本已变化，请重新核对分配');
+        await roles.refetch();
+      } else {
+        // 其他业务错误由通用表单定位到字段。
+        setError(applyFormError(form, failure));
+      }
     } finally {
+      // 核对结束后允许修正原草稿。
       setBusy(false);
     }
   }
@@ -689,6 +724,11 @@ export function UserActionDialog({
               <Select
                 mode="multiple"
                 optionFilterProp="label"
+                onSelect={(id: string) => {
+                  // 新选项也记住当时版本，后续搜索不会丢失已选项。
+                  const role = roles.data?.find((item) => item.id === id);
+                  if (role) roleVersions.current.set(id, role.version);
+                }}
                 disabled={action === 'enable' && !allowed(session, 'users.assign')}
                 options={roles.data?.map((role) => ({
                   value: role.id,

@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, mutation } from '../../shared/api';
-import { RoleAssignmentDialog } from './UserDialogs';
+import { renderPage } from '../../shared/test/renderPage';
+import { RoleAssignmentDialog, UserActionDialog } from './UserDialogs';
 import type { Person } from './types';
 
 // 仅模拟本次角色选项与写请求，真实权限仍由独立接口用例验收。
@@ -149,4 +150,57 @@ describe('个人角色分配', () => {
       ],
     });
   });
+});
+
+/**
+ * 受保护分配的初始选项来自人员详情，真实版本来自后续页或服务端并发校验。
+ */
+it.each(['原版本', '版本变化', '已归档'])('受保护分配核对第二页角色，%s', async (scenario) => {
+  const first = Array.from({ length: 100 }, (_, index) => ({
+    ...candidateRole,
+    id: String(200 + index),
+    name: '候选' + index,
+  }));
+  const last = {
+    ...existingRole,
+    version: scenario === '版本变化' ? 3 : 2,
+    lifecycle: scenario === '已归档' ? 'ARCHIVED' : 'ENABLED',
+  };
+  const preview = vi.fn();
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path.startsWith('/iam/roles?')) {
+      // 已有角色只在第 101 项。
+      const second = path.includes('pageNum=2');
+      return { items: second ? [last] : first, pageNum: second ? 2 : 1, pageSize: 100, total: 101 };
+    }
+    preview(options?.body);
+    return { changes: [], warnings: [], affected: [], reviewToken: 'review' };
+  });
+  renderPage(<UserActionDialog action="protected-roles" person={person} close={vi.fn()} />, '/', [
+    'users.assign',
+    'roles.protected',
+  ]);
+  const reason = screen.getByLabelText('操作原因');
+  const check = screen.getByRole('button', { name: '核对影响' });
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.change(reason, { target: { value: '岗位调整' } });
+  fireEvent.click(check);
+  if (scenario !== '原版本') {
+    // 无效时保留人选和原因，不自动改用其他版本。
+    expect(
+      await screen.findByText(scenario === '已归档' ? /原有角色.*不可用/ : /原有角色.*版本已变化/),
+    ).toBeVisible();
+    expect(reason).toHaveValue('岗位调整');
+    expect(preview).not.toHaveBeenCalled();
+    if (scenario === '已归档') return;
+    fireEvent.click(check);
+  }
+  await waitFor(() =>
+    expect(preview).toHaveBeenCalledWith({
+      action: 'PROTECTED_ROLES',
+      expectedVersion: person.version,
+      proposal: { roles: [{ roleId: existingRole.id, version: last.version }], reason: '岗位调整' },
+    }),
+  );
+  expect(mutation).not.toHaveBeenCalled();
 });
