@@ -42,6 +42,10 @@ export function CatalogPage() {
   const page = Number(params.get('pageNum') ?? 1);
   const size = Number(params.get('pageSize') ?? 10);
   const hasFilters = ['objectKeyword', 'objectType', 'catalogState'].some((key) => params.has(key));
+  const sourceId = selected?.id;
+  const objectKeyword = params.get('objectKeyword') ?? '';
+  const objectType = params.get('objectType') ?? undefined;
+  const catalogState = params.get('catalogState') ?? undefined;
   const tab =
     params.get('tab') === 'changes' && allowed(session, 'collections.view') ? 'changes' : 'objects';
   const catalog = useQuery({
@@ -52,6 +56,14 @@ export function CatalogPage() {
       ),
     enabled: Boolean(selected) && tab === 'objects',
   });
+
+  useEffect(() => {
+    // 切回目录或还原同源历史时只同步已应用条件，不监听页码。
+    if (sourceId && tab === 'objects') {
+      // 变化页签有独立的筛选表单。
+      form.setFieldsValue({ objectKeyword, objectType, catalogState });
+    }
+  }, [form, sourceId, tab, objectKeyword, objectType, catalogState]);
 
   useEffect(() => {
     // 详情返回后将焦点交还所在行，随后的刷新不重复移动焦点。
@@ -128,14 +140,7 @@ export function CatalogPage() {
           sources={sources.data}
           selected={selected}
           choose={(source) => {
-            // 来源变更后表单与新来源的结果同步。
-            if (tab === 'objects') {
-              form.setFieldsValue({
-                objectKeyword: undefined,
-                objectType: undefined,
-                catalogState: undefined,
-              });
-            }
+            // 只保留当前页签，由新来源的查询条件还原表单。
             setParams({ source, ...(tab === 'changes' ? { tab } : {}) });
           }}
         />
@@ -169,7 +174,6 @@ export function CatalogPage() {
                 name="catalog-query"
                 form={form}
                 layout="inline"
-                initialValues={Object.fromEntries(params)}
                 onFinish={(values) => {
                   // 查询留在当前来源，并把键盘位置交回关键词。
                   setParams(

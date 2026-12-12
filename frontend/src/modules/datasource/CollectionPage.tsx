@@ -190,11 +190,26 @@ export function CollectionPage() {
   const active = ['QUEUED', 'RUNNING'].includes(detail.data?.state ?? '') && !detail.error;
   // 读回失败时不在底栏保留旧状态计算出的动作。
   const task = detail.error ? undefined : detail.data;
+  const sourceId = selected?.id;
+  const taskNoKeyword = params.get('taskNoKeyword') ?? '';
+  const triggerKind = params.get('triggerKind') ?? undefined;
+  const taskState = params.get('state') ?? undefined;
   const from = params.get('fromDate');
   const to = params.get('toDate');
   const hasFilters = ['taskNoKeyword', 'triggerKind', 'fromDate', 'toDate', 'state'].some((key) =>
     params.has(key),
   );
+
+  useEffect(() => {
+    // 来源或已应用条件变化时恢复表单，不因任务推送、翻页或关闭详情丢弃输入。
+    if (!sourceId) return;
+    form.setFieldsValue({
+      taskNoKeyword,
+      triggerKind,
+      state: taskState,
+      dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
+    });
+  }, [form, sourceId, taskNoKeyword, triggerKind, taskState, from, to]);
 
   /** 关闭由采集回执打开的详情时，刷新后也停留在原列表。 */
   function closeTask() {
@@ -321,12 +336,6 @@ export function CollectionPage() {
           choose={(source) => {
             // 切换来源时清理原任务及未应用的筛选输入。
             setOpened(null);
-            form.setFieldsValue({
-              taskNoKeyword: undefined,
-              triggerKind: undefined,
-              dates: undefined,
-              state: undefined,
-            });
             setParams({ source });
           }}
         />
@@ -349,11 +358,6 @@ export function CollectionPage() {
                 name="collection-query"
                 layout="inline"
                 form={form}
-                initialValues={{
-                  ...Object.fromEntries(params),
-                  dates:
-                    from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
-                }}
                 onFinish={() => {
                   // 保留未展开的日期条件，只有查询或重置才应用。
                   const values = form.getFieldsValue(true);

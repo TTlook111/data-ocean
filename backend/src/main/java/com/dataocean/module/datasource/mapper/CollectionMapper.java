@@ -126,7 +126,8 @@ public class CollectionMapper {
             PageQuery paging) {
         var filters = Wrappers.<CollectionTaskPO>lambdaQuery()
                 .eq(CollectionTaskPO::getSourceId, source)
-                .apply("LOCATE({0}, task_no) > 0", number)
+                // 编号只存 ASCII，中文筛选应返回无匹配，不能触发字符集转换错误。
+                .apply(!number.isEmpty(), "LOCATE({0}, CONVERT(task_no USING utf8mb4)) > 0", number)
                 .eq(!kind.isEmpty(), CollectionTaskPO::getTriggerKind, kind)
                 .eq(!state.isEmpty(), CollectionTaskPO::getState, state)
                 .ge(from != null, CollectionTaskPO::getStartedAt, from)

@@ -3,7 +3,7 @@ import { App, Button, Descriptions, Form, Input, Modal, Select, Space } from 'an
 import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
@@ -83,11 +83,24 @@ export function StructureChanges({
   const size = Number(params.get('pageSize') ?? 10);
   const taskId = params.get('taskId');
   const objectId = params.get('objectId');
+  const keyword = params.get('keyword') ?? '';
+  const changeType = params.get('changeType') ?? undefined;
+  const stage = params.get('stage') ?? undefined;
   const from = params.get('fromDate');
   const to = params.get('toDate');
   const hasFilters = ['keyword', 'changeType', 'fromDate', 'toDate', 'stage'].some((key) =>
     params.has(key),
   );
+
+  useEffect(() => {
+    // 范围和已应用条件随历史还原；仅切页或关闭详情时保留尚未提交的输入。
+    form.setFieldsValue({
+      keyword,
+      changeType,
+      stage,
+      dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
+    });
+  }, [form, taskId, objectId, keyword, changeType, stage, from, to]);
 
   /**
    * 关闭由对账打开的变化时保留来源与普通列表条件。
@@ -126,10 +139,6 @@ export function StructureChanges({
           name="structure-change-query"
           form={form}
           layout="inline"
-          initialValues={{
-            ...Object.fromEntries(params),
-            dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
-          }}
           onFinish={() => {
             // 保留未展开的日期条件，只有查询或重置才应用。
             const values = form.getFieldsValue(true);

@@ -192,6 +192,10 @@ const second = secondarySource.id;
 checked.push(`真实 ${databaseType} 专用只读账号、分项测试、核对启用`);
 assert.equal((await collect(admin, source)).analysis, 'INITIAL_BASELINE');
 assert.equal((await collect(admin, source)).analysis, 'NO_CHANGE');
+// 按原样向两个列表传入中文，ASCII 任务号和变化编码均不得导致存储错误。
+const keyword = encodeURIComponent('库存');
+assert.equal((await admin.ok(`/datasources/${source}/collections?taskNoKeyword=${keyword}`)).total, 0);
+assert.equal((await admin.ok(`/datasources/${source}/changes?keyword=${keyword}`)).total, 0);
 checked.push('真实源库首次采集生成基线，重复采集无变化，任务与目录快照一致');
 
 // 错误密码只阻断当前测试，既有运行凭据和成功目录保持可用。

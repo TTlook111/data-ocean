@@ -29,7 +29,9 @@
     </sql>
 
     <sql id="changeFilter">
-        WHERE c.source_id=#{source} AND (LOCATE(#{word},CONCAT_WS('.',NULLIF(COALESCE(b.namespace,a.namespace),''),COALESCE(b.source_name,a.source_name)))&gt;0 OR LOCATE(#{word},c.attribute_kind)&gt;0
+        <!-- 变化项为 ASCII 编码，按 Unicode 比较，防止对象名中的中文被强制转为 ASCII。 -->
+        WHERE c.source_id=#{source} AND (LOCATE(#{word},CONCAT_WS('.',NULLIF(COALESCE(b.namespace,a.namespace),''),COALESCE(b.source_name,a.source_name)))&gt;0
+            OR LOCATE(#{word},CONVERT(c.attribute_kind USING utf8mb4))&gt;0
             OR LOCATE(#{word},COALESCE(JSON_UNQUOTE(JSON_EXTRACT(c.after_value,'$.name')),''))&gt;0)
           AND (#{type}='' OR c.change_type=#{type}) AND (#{stage}='' OR c.stage=#{stage})
           AND (#{from} IS NULL OR c.discovered_at&gt;=#{from}) AND (#{until} IS NULL OR c.discovered_at&lt;#{until})
