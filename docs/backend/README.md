@@ -13,7 +13,7 @@
 
 Java 基线已确定为 JDK 17，平台数据库使用 MySQL 8 系列，不预先锁定 8.4；MySQL 的具体小版本与补丁在部署基线中固定。接入业务源的数据库类型及版本按适配器能力单独核验，不由平台库版本推定。
 
-前端选择维护在[前端技术选型](../frontend/README.md#前端技术选型)，各端不默认沿用现有业务代码中的依赖。
+前端选择维护在[前端技术选型](../frontend/README.md#前端技术选型)。
 
 Hutool 是 Java 通用工具库，包含字符串、日期、集合、文件与 IO 等工具。优先复用 JDK、现有框架及 Hutool 已有的适用能力，不为已有能力重复封装。它不替代业务服务、安全框架或持久化分层。用途参考 [Hutool 官方仓库](https://github.com/chinabugotech/hutool)；框架职责参考 [LangGraph 官方概述](https://docs.langchain.com/oss/python/langgraph/overview)及 [FastAPI 官方文档](https://fastapi.tiangolo.com/)。
 
@@ -48,7 +48,7 @@ Java 与 Python 的通用命名、目录、复用、依赖、配置、注释及�
 
 跨 Java 与 Python 的职责见[服务职责与数据流](../architecture/服务职责与数据流.md)，用户、会话、请求归属及检查点要求见[存储与会话状态](../architecture/存储与会话状态.md)，命令、流式输出、取消、超时及恢复见[调用与任务协议](../architecture/调用与任务协议.md)，接口和部署细化见[架构待定事项](../architecture/README.md#需要继续讨论的架构问题)。
 
-登录会话、退出与失效、Java／Python 服务 JWT 及凭据文件注入已按[认证方案](../architecture/认证与身份上下文.md)确定；`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。首批会话过滤链、Redis 序列化和本机配置已有实现与验证，准确范围见[首批验收](iam/验收.md#当前验证范围)；跨服务 JWT、任务身份及 SSE 认证仍随对应批次接入。
+登录会话、退出失效、Java／Python 服务 JWT 和凭据文件注入见[认证方案](../architecture/认证与身份上下文.md)。`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。会话过滤链和 Redis 序列化的验证范围见[首批验收](iam/验收.md#当前验证范围)，问数订阅的会话与权限复核见 [QueryStream](../../backend/src/main/java/com/dataocean/module/query/service/QueryStream.java)。
 
 知识内容、索引代次、Embedding 生效配置、暂停禁止及回退的跨端约束统一见[知识版本与索引一致性](../architecture/知识版本与索引一致性.md)，不在 Java 与 Python 各维护一套生效判断。
 

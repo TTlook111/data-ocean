@@ -1,5 +1,5 @@
 """
-验证正式包的公开响应和运行配置，不以此替代后续 AI 业务验收。
+验证公开健康响应、未注册路由和进程启动参数。
 """
 
 from importlib.metadata import version
@@ -13,9 +13,9 @@ from dataocean_ai.api.app import create_app
 from dataocean_ai.core.config import Settings
 
 
-def test_health_and_unimplemented_business_boundary() -> None:
+def test_health_and_http_error_responses() -> None:
     """
-    健康检查如实描述进程，尚未实现的旧业务路径不能意外进入正式应用。
+    核对健康响应的追踪编号、缓存策略及未知路径和错误方法的返回码。
     """
     with TestClient(create_app()) as client:
         response = client.get("/health")

@@ -24,7 +24,8 @@
 .kw-content { padding:24px; display:flex; flex-direction:column; gap:24px; }
 .kw-section { min-width:0; padding:0 0 24px; border-bottom:1px solid var(--do-line); }
 .kw-section:last-child { border-bottom:0; padding-bottom:0; }
-.kw-section h2,.kw-comparison h2 { font-size:16px; line-height:24px; font-weight:600; margin:0 0 16px; }
+/* 发布工作区分区标题与下方内容留出间距。 */
+.kw-section h2 { font-size:16px; line-height:24px; font-weight:600; margin:0 0 16px; }
 .kw-section .ds-prose { margin:8px 0; max-width:900px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .kw-section > .admin-button { margin-right:8px; margin-bottom:8px; }
 .kw-section .rt-scroll { min-height:0; max-height:none; flex:none; }
@@ -34,9 +35,6 @@
 .kw-form .el-select { width:100%; }
 .kw-form .el-textarea__inner { line-height:24px; resize:vertical; }
 .kw-form .el-form-item { margin-bottom:24px; }
-.kw-comparison { display:grid; grid-template-columns:1fr 1fr; gap:24px; padding-bottom:24px; border-bottom:1px solid var(--do-line); }
-.kw-comparison section { min-width:0; }
-.kw-comparison .ds-prose { white-space:pre-wrap; overflow-wrap:anywhere; max-height:360px; overflow:auto; }
 .kw-steps .el-step__title { font-size:14px; }
 .kw-shell .gov-toolbar .status-tag { margin-left:auto; }
 .kw-shell .gov-page-footer { gap:8px; }
@@ -181,6 +179,10 @@
 .kw-shell:has(> .kw-content > .kw-form) > .gov-page-footer { padding-right:max(24px,calc(100% - 824px)); }
 @media (max-height:720px) { .kw-editor-content,.kw-reading-content { overflow:visible; } .kw-editor-layout { height:auto; min-height:440px; } .kw-editor-nav { align-self:start; position:sticky; top:0; max-height:420px; } .kw-editor-pane,.kw-document-view,.kw-document-view.kw-editor-layout { overflow:visible; } }
 @media (max-width:1100px) { .kw-plan-meta,.kw-plan-fields,.kw-plan-result { margin-left:0; } }
-@media (max-width:1100px) { .kw-comparison { grid-template-columns:1fr; } .kw-steps .el-steps--simple { padding:12px; } }
+/* 窄窗口压缩步骤条内距，保留各阶段名称。 */
+@media (max-width:1100px) {
+  /* 简洁步骤条在面板内保持等距。 */
+  .kw-steps .el-steps--simple { padding:12px; }
+}
 @media (max-height:720px) { .kw-shell { overflow:visible; } .kw-content { overflow:visible; flex:none; } .kw-shell .gov-page-footer { position:sticky; bottom:0; z-index:3; } }
 @media (prefers-reduced-motion:reduce) { .kw-shell * { scroll-behavior:auto; transition:none; } }

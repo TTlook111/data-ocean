@@ -294,7 +294,7 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
     snippets: list[dict[str, str]] = []
     limits = set(context.inputLimits)
     if len(context.columns) > 100:
-        # 兼容旧调用方直接传入超量结构。
+        # 结构摘要只纳入前 100 列，超出时须标明覆盖范围。
         limits.add("COLUMN_LIMIT")
     comment = (context.sourceComment or "")[:MAX_EXCERPT_CHARS]
     if context.sourceComment and len(comment) < len(context.sourceComment):

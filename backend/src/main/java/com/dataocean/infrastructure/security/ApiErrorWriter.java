@@ -38,6 +38,6 @@ public class ApiErrorWriter {
         response.setStatus(status);
         response.setContentType("application/json;charset=UTF-8");
         response.setHeader("Cache-Control", "no-store");
-        response.getWriter().write(json.write(new Result<>(code, message, null)));
+        response.getWriter().write(json.write(Result.fail(code, message)));
     }
 }

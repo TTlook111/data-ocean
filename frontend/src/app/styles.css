@@ -1377,10 +1377,6 @@ h3 {
 .ant-form-vertical .ant-form-item .ant-form-item-label > label {
   height: 22px;
 }
-/* 可搜索选择器填满字段区域。 */
-.full-width {
-  width: 100%;
-}
 /* 仅用于非关键补充内容的次级文字。 */
 .muted {
   color: #5b6575;
@@ -1579,7 +1575,7 @@ h3 {
   padding: 0;
   border: 0;
 }
-/* 尚未接入的数据访问页签保留原承载方式与准确状态。 */
+/* 部门初始数据访问的配置摘要和列表共用页签内距。 */
 .template-content {
   padding: 24px;
 }

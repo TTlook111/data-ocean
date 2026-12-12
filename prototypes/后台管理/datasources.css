@@ -46,7 +46,6 @@
 .ds-connection-dialog { width: min(848px,calc(100vw - 80px)); }
 .ds-close-warning h3 { margin: 0 0 12px; font-size: 16px; line-height: 24px; }
 .ds-close-warning p { margin: 0; color: var(--do-muted); }
-.ds-note-dialog { width: min(800px,calc(100vw - 80px)); }
 .ds-connection-dialog.ds-credential-dialog { width: min(480px,calc(100vw - 48px)); }
 .ds-connection-dialog.ds-test-dialog { width: min(720px,calc(100vw - 48px)); }
 /* 长任务使用真实页面，表单保留阅读宽度，操作固定在当前工作区底部。 */
@@ -116,19 +115,15 @@
 .ds-note-block { margin: 12px 0 0; color: var(--do-muted); line-height: 22px; }
 .row-menu-description { display: grid; gap: 4px; max-width: 240px; white-space: normal; padding: 4px 0; color: var(--do-muted); }
 .row-menu-description small { color: var(--do-muted); font-size: 12px; line-height: 18px; }
-.ds-failure-list { display: grid; gap: 16px; }
-.ds-failure-list .cell-sub { margin-top: 4px; white-space: normal; }
 .ds-progress { margin: 24px 0; }
 .ds-check-summary { margin: 16px 0; padding: 12px 16px; background: var(--do-canvas); border-radius: 6px; }
 .ds-check-summary p { margin: 4px 0; }
-.ds-note-dialog .el-upload { max-width: 100%; }
-.ds-note-dialog .el-upload-list { max-width: 100%; }
-.ds-note-dialog .el-upload-list__item-name { min-width: 0; }
 .ds-query-card { flex-wrap: wrap; }
 .ds-query-card > .rl-filters { flex-basis: 440px; }
 @media (max-width: 1023px) {
   .ds-context { gap: 12px; }
-  .ds-connection-dialog, .ds-note-dialog { width: calc(100vw - 48px); }
+  /* 窄窗口为连接弹窗保留两侧边距。 */
+  .ds-connection-dialog { width: calc(100vw - 48px); }
   .ds-test-row { grid-template-columns: 104px 60px minmax(0,1fr); gap: 8px; }
 }
 /* 目录关注项和数量分层排列，各列从同一行起点阅读。 */

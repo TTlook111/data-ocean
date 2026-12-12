@@ -204,13 +204,13 @@ export interface ModelNode {
    */
   code: string;
   /**
-   * 当前业务是否有独立调用入口，旧接口可能省略此状态。
+   * 当前节点是否有独立的模型调用入口。
    */
-  connected?: boolean;
+  connected: boolean;
   /**
-   * 节点可选择的模型能力，早期治理接口只返回生成节点且省略此字段。
+   * 分配模型时必须匹配的节点能力。
    */
-  capability?: keyof typeof modelCapabilities;
+  capability: keyof typeof modelCapabilities;
   /**
    * 未分配时为空。
    */

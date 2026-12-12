@@ -390,12 +390,6 @@
     return entries.find(entry => entry.field === explicit || entry.id === explicit) || entries.find(entry => entry.id === itemSelections.get(record.table.id + ':' + tab)) || pendingEntries(record).find(entry => entry.kind === tab) || entries[0];
   }
   function nextPending(record, current) { return pendingEntries(record).find(entry => entry.id !== current?.id); }
-  function workReason(record, entry) {
-    if (entry.gap) return entry.gap;
-    const source = GovernanceImpactDemo.records.find(item => item.state !== '已完成' && item.source === record.table.source && item.bindings.some(binding => binding.table === record.table.id && binding.entry === entry.id));
-    const change = source && DataSourceDemo.changes.find(change => change.id === source.originId && change.source === source.source);
-    return change ? GovernanceImpactDemo.checksFor(change) : demo.confirmIssue(record, entry) || '核对当前定义和依据后确认。';
-  }
   function badge(text) { return el('span', 'status-tag' + (['未填写', '待审核', '变更待核对', '有待核对问题', '待确认', '业务定义待核对', '待治理', '治理中', '知识处理中'].includes(text) ? ' is-pending' : ['未发布', '不采用', '不适用'].includes(text) ? ' is-disabled' : text === '禁止使用' ? ' ds-status-danger' : ''), text); }
   function stack(primary, secondary) { const node = el('div'); node.append(typeof primary === 'string' ? ui.textCell(primary) : primary); if (secondary) node.append(el('small', 'cell-sub', secondary)); return node; }
   function path(source, table, params = {}) { const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value)); return '#governance/' + encodeURIComponent(source) + (table ? '/' + encodeURIComponent(table) : '') + (query.size ? '?' + query : ''); }

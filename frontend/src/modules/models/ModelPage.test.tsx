@@ -36,6 +36,26 @@ function renderNodes() {
 }
 
 /**
+ * 节点缺少接通状态时，不能凭节点名称开放分配。
+ */
+it('接通状态缺失时不显示模型选择器', async () => {
+  vi.mocked(api).mockImplementation(async (url) => {
+    // 提供可选模型，排除目录为空导致无法分配的情况。
+    if (url === '/models/options') {
+      return [{ id: '1', name: '生成模型', protocol: 'OPENAI_CHAT_COMPLETIONS', enabled: true }];
+    }
+    if (url === '/models/nodes') {
+      // 表说明生成通常有独立调用，本次响应没有确认接通。
+      return [{ code: 'table-description', capability: 'GENERATION', modelId: null, version: 1 }];
+    }
+    throw new Error(url);
+  });
+  renderNodes();
+  expect(await screen.findByText('表说明生成')).toBeVisible();
+  expect(screen.queryByRole('combobox', { name: '为表说明生成分配模型' })).toBeNull();
+});
+
+/**
  * 选择和取消都不产生分配请求，确认后才提交选中模型及原并发版本。
  */
 it.each([

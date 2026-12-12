@@ -13,7 +13,7 @@ import lombok.NoArgsConstructor;
 public class Result<T> {
 
     /**
-     * 所属业务对象或系统契约的稳定编码，不以名称替代身份。
+     * 成功时为 200，失败时保留具体的业务错误码。
      */
     private int code;
 
@@ -28,37 +28,16 @@ public class Result<T> {
     private T data;
 
     /**
-     * 建立该类型所需的明确依赖或值约束。
-     */
-    public Result(T data) {
-        this(200, "success", data);
-    }
-
-    /**
-     * 建立该类型所需的明确依赖或值约束。
-     */
-    public Result(int code, String message) {
-        this(code, message, null);
-    }
-
-    /**
      * 创建带明确泛型数据的统一成功返回。
      */
     public static <T> Result<T> success(T data) {
-        return new Result<>(data);
+        return new Result<>(200, "success", data);
     }
 
     /**
-     * 创建明确失败返回，不将业务失败包装为成功。
-     */
-    public static <T> Result<T> fail(String message) {
-        return new Result<>(500001, message);
-    }
-
-    /**
-     * 创建明确失败返回，不将业务失败包装为成功。
+     * 无字段明细时，只返回业务错误码和可公开的错误说明。
      */
     public static <T> Result<T> fail(int code, String message) {
-        return new Result<>(code, message);
+        return new Result<>(code, message, null);
     }
 }

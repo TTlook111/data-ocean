@@ -41,11 +41,6 @@ public interface RoleMapper extends BaseMapper<RolePO> {
     }
 
     /**
-     * 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。
-     */
-    RolePO lock(long id);
-
-    /**
      * 读取明确角色与版本的不可变历史快照。
      */
     RoleSnapshotPO snapshot(@Param("id") long id, @Param("version") int version);

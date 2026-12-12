@@ -23,11 +23,6 @@ public interface DepartmentMapper extends BaseMapper<DepartmentPO> {
     }
 
     /**
-     * 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。
-     */
-    DepartmentPO lock(long id);
-
-    /**
      * 使用数据库时钟创建部门，并回填数据库生成的编号。
      */
     int insertCreated(DepartmentPO row);

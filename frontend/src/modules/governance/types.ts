@@ -563,24 +563,6 @@ export interface ColumnRow {
 }
 
 /**
- * 一次安全写入对应的版本和确认。
- */
-export interface WriteResult {
-  /**
-   * 本次写入后的版本。
-   */
-  version: number | null;
-  /**
-   * 本命令关联的实际内容修订。
-   */
-  currentRevision: Revision | null;
-  /**
-   * 本命令关联的实际确认。
-   */
-  confirmationId: string | null;
-}
-
-/**
  * B 批资料选择和原文回看所需的最小格式。
  */
 export interface BusinessNoteExcerpt {

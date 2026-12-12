@@ -142,15 +142,14 @@
 }
 
 /* 采集和分项测试的完成、等待及失败在各自文字之外保持一致色义。 */
-:is(.record-page, .ds-editor, .ds-object-page, .ds-task-drawer)
+:is(.record-page, .ds-editor, .ds-object-page)
   :is(.record-status-pass, .record-status-succeeded, .record-status-collected).ant-tag {
   color: #216449;
   background: #e8f4ee;
 }
 
 /* 活动状态使用浅蓝底，便于从历史终态中识别。 */
-:is(.record-page, .ds-editor, .ds-task-drawer)
-  :is(.record-status-queued, .record-status-running).ant-tag {
+:is(.record-page, .ds-editor) :is(.record-status-queued, .record-status-running).ant-tag {
   color: var(--do-primary-hover);
   background: var(--do-selected);
 }
@@ -163,8 +162,7 @@
 }
 
 /* 实际失败使用浅红色，仍以状态文字表达具体结论。 */
-:is(.record-page, .ds-editor, .ds-task-drawer)
-  :is(.record-status-fail, .record-status-failed).ant-tag {
+:is(.record-page, .ds-editor) :is(.record-status-fail, .record-status-failed).ant-tag {
   color: #a32731;
   background: #fceced;
 }

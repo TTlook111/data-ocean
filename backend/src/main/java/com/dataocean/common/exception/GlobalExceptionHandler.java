@@ -34,7 +34,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     ResponseEntity<Result<ErrorVO>> unsupportedMethod(HttpRequestMethodNotSupportedException error) {
-        return ResponseEntity.status(405).body(new Result<>(ErrorCode.VALIDATION_FAILED.getCode(), "当前资源不支持此操作", null));
+        return ResponseEntity.status(405).body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "当前资源不支持此操作"));
     }
 
     /**
@@ -42,7 +42,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(NoResourceFoundException.class)
     ResponseEntity<Result<ErrorVO>> missingResource(NoResourceFoundException error) {
-        return ResponseEntity.status(404).body(new Result<>(ErrorCode.RESOURCE_NOT_FOUND.getCode(), "资源不存在", null));
+        return ResponseEntity.status(404).body(Result.fail(ErrorCode.RESOURCE_NOT_FOUND.getCode(), "资源不存在"));
     }
 
     /**
@@ -54,8 +54,7 @@ public class GlobalExceptionHandler {
         MissingServletRequestPartException.class
     })
     ResponseEntity<Result<ErrorVO>> invalidBinding(Exception error) {
-        return ResponseEntity.badRequest()
-                .body(new Result<>(ErrorCode.VALIDATION_FAILED.getCode(), "请求参数或必要请求头不完整", null));
+        return ResponseEntity.badRequest().body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "请求参数或必要请求头不完整"));
     }
 
     /**
@@ -63,8 +62,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     ResponseEntity<Result<ErrorVO>> uploadTooLarge() {
-        return ResponseEntity.status(413)
-                .body(new Result<>(ErrorCode.VALIDATION_FAILED.getCode(), "上传文件或请求总大小超出限制", null));
+        return ResponseEntity.status(413).body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "上传文件或请求总大小超出限制"));
     }
 
     /**
@@ -72,7 +70,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(CommonException.class)
     ResponseEntity<Result<ErrorVO>> business(CommonException error) {
-        return ResponseEntity.status(error.getStatus()).body(new Result<>(error.getCode(), error.getMessage(), null));
+        return ResponseEntity.status(error.getStatus()).body(Result.fail(error.getCode(), error.getMessage()));
     }
 
     /**
@@ -103,8 +101,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler({HttpMessageNotReadableException.class, IllegalArgumentException.class})
     ResponseEntity<Result<ErrorVO>> unreadable(Exception error) {
-        return ResponseEntity.badRequest()
-                .body(new Result<>(ErrorCode.VALIDATION_FAILED.getCode(), "请求字段、格式或枚举不正确", null));
+        return ResponseEntity.badRequest().body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "请求字段、格式或枚举不正确"));
     }
 
     /**
@@ -119,7 +116,7 @@ public class GlobalExceptionHandler {
                         ? "IAM_ROLE_NAME_EXISTS"
                         : text.contains("uk_department_code") ? "IAM_DEPARTMENT_CODE_EXISTS" : "STATE_CONFLICT";
         return ResponseEntity.status(409)
-                .body(new Result<>(ErrorCode.valueOf(code).getCode(), "该名称、编号或当前关系已存在，请重新核对", null));
+                .body(Result.fail(ErrorCode.valueOf(code).getCode(), "该名称、编号或当前关系已存在，请重新核对"));
     }
 
     /**
@@ -133,7 +130,7 @@ public class GlobalExceptionHandler {
                 response.getHeader("X-Trace-Id"),
                 error.getClass().getSimpleName());
         return ResponseEntity.status(503)
-                .body(new Result<>(ErrorCode.DEPENDENCY_UNAVAILABLE.getCode(), "必要存储当前不可用，请稍后重试", null));
+                .body(Result.fail(ErrorCode.DEPENDENCY_UNAVAILABLE.getCode(), "必要存储当前不可用，请稍后重试"));
     }
 
     /**
@@ -144,7 +141,7 @@ public class GlobalExceptionHandler {
         // 未预期故障在最终处理边界记录一次，外部仍只收到受控提示。
         log.error("请求处理异常，traceId={}", response.getHeader("X-Trace-Id"), error);
         return ResponseEntity.internalServerError()
-                .body(new Result<>(ErrorCode.INTERNAL_ERROR.getCode(), "操作未完成，请通过请求编号联系管理员", null));
+                .body(Result.fail(ErrorCode.INTERNAL_ERROR.getCode(), "操作未完成，请通过请求编号联系管理员"));
     }
 
     /**

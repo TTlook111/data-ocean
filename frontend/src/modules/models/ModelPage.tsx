@@ -37,21 +37,6 @@ import {
 } from './types';
 
 /**
- * 旧接口省略接通状态时，只为旧版已有独立调用的节点保留分配入口。
- */
-const legacyConnectedNodes = new Set([
-  'table-description',
-  'field-explanation',
-  'relation-discovery',
-  'metric-discovery',
-  'sql-generate',
-  'sql-semantic-check',
-  'output-meaning',
-  'result-explanation',
-  'rag-embedding',
-]);
-
-/**
  * 固定本次确认的节点、原分配及准备保存的目标。
  */
 interface ModelAssignment {
@@ -193,12 +178,11 @@ export function ModelPage() {
         setAssignmentDraft(null);
         void message.info('当前分配已与所选一致');
       } else if (
-        !(node.connected ?? legacyConnectedNodes.has(node.code)) ||
+        !node.connected ||
         (draft.modelId !== null &&
-          (!target?.enabled ||
-            protocolCapability[target.protocol] !== (node.capability ?? 'GENERATION')))
+          (!target?.enabled || protocolCapability[target.protocol] !== node.capability))
       ) {
-        // 已停用或能力不匹配的目标不能带入下一次确认。
+        // 节点不再独立调用、目标已停用或能力不匹配时，结束本次分配。
         setAssignmentDraft(null);
         void message.warning('当前节点或所选模型已不可用，请重新选择');
       } else if (node.version !== draft.node.version) {
@@ -282,8 +266,7 @@ export function ModelPage() {
       width: 228,
       className: 'model-node-assignment',
       render: (_, node) => {
-        const connected = node.connected ?? legacyConnectedNodes.has(node.code);
-        if (!connected) {
+        if (!node.connected) {
           // 追问仍在查询规划中共用模型，其他未接入节点只展示状态。
           return (
             <span className="table-secondary">
@@ -291,8 +274,7 @@ export function ModelPage() {
             </span>
           );
         }
-        // 早期治理节点省略能力字段，沿用原有生成模型类型。
-        const capability = node.capability ?? 'GENERATION';
+        // 仅列出符合当前节点能力的模型。
         return (
           <Select<string>
             aria-label={`为${modelNodeInfo[node.code]?.name ?? node.code}分配模型`}
@@ -302,7 +284,7 @@ export function ModelPage() {
             allowClear
             showSearch
             optionFilterProp="label"
-            value={node.modelId ?? null}
+            value={node.modelId}
             disabled={
               !allowed(session, 'models.assign') ||
               assignment.isPending ||
@@ -311,7 +293,7 @@ export function ModelPage() {
             }
             loading={options.isPending}
             options={options.data
-              ?.filter((row) => protocolCapability[row.protocol] === capability)
+              ?.filter((row) => protocolCapability[row.protocol] === node.capability)
               .map((row) => ({
                 value: row.id,
                 label: row.enabled ? row.name : `${row.name}（已停用）`,

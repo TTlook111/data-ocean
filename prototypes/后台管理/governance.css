@@ -72,15 +72,7 @@
 .gov-label-form { width:100%; max-width:800px; }
 .gov-label-form .el-form-item { margin-bottom:16px; }
 .gov-label-form .el-textarea__inner { resize:vertical; line-height:24px; }
-.gov-generation-summary { display:flex; flex-wrap:wrap; gap:4px 16px; margin-bottom:16px; color:var(--do-muted); font-size:12px; line-height:20px; }
-.gov-generation-summary > span:nth-child(3) { color:#805e1c; }
-.gov-field-missing { display:flex; align-items:flex-start; gap:8px; width:100%; margin-top:6px; color:var(--do-muted); font-size:12px; line-height:20px; }
-.gov-field-missing > span { flex:1; min-width:0; }
 /* 问题由 AI 自动列出；回答直接对应业务内容，不再让人工创建核对事项。 */
-.gov-ai-question-summary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; margin-bottom:16px; font-size:12px; line-height:22px; }
-.gov-ai-question-summary strong { color:var(--do-ink); font-weight:500; }
-.gov-ai-question-summary .el-button { height:auto; min-height:24px; padding:0; font-size:12px; }
-.gov-ai-question-summary .el-button + .el-button { margin:0; }
 .gov-ai-question { width:100%; min-width:0; padding:12px; margin:8px 0 0; border:1px solid #e8d7ad; border-radius:6px; background:#fffcf5; line-height:22px; }
 .gov-ai-question > header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; line-height:22px; }
 .gov-ai-question > header .status-tag { flex:none; }
@@ -92,25 +84,6 @@
 .gov-ai-answer-actions .el-button + .el-button { margin:0; }
 .gov-label-form .gov-check-history { margin:4px 0 0; font-size:12px; }
 .gov-check-record + .gov-check-record { margin-top:24px; padding-top:24px; border-top:1px solid var(--do-line); }
-/* 重新生成只使用本弹窗的样式；替换范围、后果和保留入口分别表达。 */
-.gov-regenerate-dialog.el-message-box { width:560px; max-width:calc(100vw - 48px); padding:24px; border-radius:8px; }
-.gov-regenerate-dialog .el-message-box__header { padding:0 32px 0 0; }
-.gov-regenerate-dialog .el-message-box__title { font-size:18px; line-height:26px; font-weight:600; }
-.gov-regenerate-dialog .el-message-box__headerbtn { top:20px; right:20px; width:32px; height:32px; }
-.gov-regenerate-dialog .el-message-box__content { padding:20px 0; }
-.gov-regenerate-dialog .el-message-box__container { display:block; }
-.gov-regenerate-dialog .el-message-box__message { width:100%; }
-.gov-regenerate-dialog .el-message-box__btns { display:flex; justify-content:flex-end; gap:8px; padding:0; }
-.gov-regenerate-dialog .el-message-box__btns .el-button + .el-button { margin:0; }
-.gov-regenerate-dialog .gov-regenerate-replace { color:var(--el-color-danger); border-color:var(--el-color-danger-light-7); background:var(--el-color-danger-light-9); }
-.gov-regenerate-content { width:100%; font-size:14px; line-height:24px; }
-.gov-regenerate-content p { margin:12px 0 0; }
-.gov-regenerate-scope { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding:12px 16px; border-radius:6px; background:var(--do-canvas); }
-.gov-regenerate-scope code { font:14px/22px Consolas,monospace; overflow-wrap:anywhere; }
-.gov-regenerate-scope > span { color:var(--do-muted); }
-.gov-regenerate-warning { margin-top:16px; padding-top:16px; border-top:1px solid var(--do-line); }
-.gov-regenerate-warning strong { color:var(--do-ink); font-weight:500; }
-.gov-regenerate-warning p { margin-top:4px; color:var(--do-muted); font-size:12px; line-height:20px; }
 /* 表和字段引用同一份关联内容，仅在关联页签维护。 */
 .gov-relation-references { max-width:800px; margin-top:24px; padding-top:24px; border-top:1px solid var(--do-line); }
 .gov-relation-references > header, .gov-relation-reference > header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
@@ -262,16 +235,12 @@
 .gov-dependencies h3 { margin:0 0 12px; font-size:14px; font-weight:500; }
 .gov-dependency-list { display:flex; flex-wrap:wrap; gap:8px; }
 .gov-dependency-list .admin-button { display:inline-flex; align-items:center; gap:8px; height:auto; min-height:36px; max-width:100%; padding:8px 12px; white-space:normal; text-align:left; overflow-wrap:anywhere; }
-.gov-dependency-caption { color:var(--do-muted); font-size:12px; }
 .gov-definition { display:grid; gap:16px; margin:0; }
 .gov-definition dd { margin:4px 0 0; white-space:pre-wrap; line-height:24px; overflow-wrap:anywhere; }
 .gov-empty-hint { margin:8px 0 0; color:var(--do-muted); font-size:12px; line-height:18px; }
 .gov-expression:not(.gov-value-empty) { padding:12px; background:var(--do-canvas); border-radius:6px; font-family:Consolas,monospace; }
 .gov-value-empty { color:var(--do-muted); }
 .gov-definition dt { font-size:12px; }
-.gov-basis { padding-top:24px; margin-top:24px; border-top:1px solid var(--do-line); }
-.gov-basis summary { cursor:pointer; color:var(--do-primary); }
-.gov-basis p { margin:12px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--do-muted); }
 .gov-citations { margin-top:24px; padding-top:16px; border-top:1px solid var(--do-line); }
 .gov-citation + .gov-citation { margin-top:16px; }
 .gov-citation-excerpt { margin:12px 0 0; padding-left:16px; border-left:2px solid var(--do-line); }
@@ -300,8 +269,6 @@
 .gov-generation-note-scroll small { flex:none; color:var(--do-muted); font-size:12px; line-height:18px; font-variant-numeric:tabular-nums; }
 .gov-generation-empty { margin:0; padding:24px 16px; border-radius:6px; background:var(--do-canvas); color:var(--do-muted); line-height:22px; }
 .gov-generation-dialog .form-error { flex:none; margin:0; }
-.gov-task-notes { display:grid; gap:12px; }
-.gov-task-notes .do-action { display:block; height:auto; min-height:22px; padding:0; text-align:left; white-space:normal; overflow-wrap:anywhere; }
 .gov-review .gov-status-line { margin-top:16px; font-size:12px; color:var(--do-muted); }
 .gov-page-footer { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; padding:16px 24px; border-top:1px solid var(--do-line); background:#fff; flex:none; }
 .gov-inline-footer { display:block; overflow:hidden; scrollbar-gutter:stable; container-type:inline-size; }
@@ -333,11 +300,7 @@
 .gov-work-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:16px; padding:12px 0; border-bottom:1px solid var(--do-line); }
 .gov-work-row strong { display:block; font-weight:500; line-height:24px; }
 .gov-work-row p { margin:4px 0 0; color:var(--do-muted); line-height:22px; overflow-wrap:anywhere; }
-.gov-draft { padding:24px; max-width:1100px; }
-.gov-draft section { padding:24px 0; border-bottom:1px solid var(--do-line); }
-.gov-draft h2 { margin:0 0 16px; }
 .gov-action-issue { flex-basis:100%; margin:0; color:var(--do-muted); font-size:12px; line-height:18px; }
-.ku-context > .admin-button { margin-left:auto; }
 .gov-shell :focus-visible { outline:2px solid var(--do-primary); outline-offset:-2px; }
 @container (max-width:800px) {
   .gov-editor-layout, .gov-footer-layout { grid-template-columns:minmax(0,1fr); }
