@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 248" role="img" aria-labelledby="title description">
+  <title id="title">日末可售库存 · End-of-day sellable inventory</title>
+  <desc id="description">2026-11-16 – 2026-11-22 · 123, 136, 155, 142, 85, 98, 115 箱 / cases</desc>
+  <defs>
+    <linearGradient id="ocean" x2="1" y2="0.4">
+      <stop stop-color="#0a1b39"/>
+      <stop offset="1" stop-color="#0a2946"/>
+    </linearGradient>
+    <linearGradient id="fill" x2="0" y2="1">
+      <stop stop-color="#4194ff" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#4194ff" stop-opacity=".02"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 数据与 prototypes/inventory-story.html 一致。横轴每天 140，纵轴 y = 300 − 1.6 × 箱数。 -->
+  <rect width="960" height="248" rx="16" fill="url(#ocean)"/>
+  <path d="M36 60H924 M36 108H924 M36 156H924 M36 204H924" stroke="#bad7ff" stroke-opacity=".12"/>
+  <path d="M60 204V103.2 L200 82.4 340 52 480 72.8 620 164 760 143.2 900 116 V204Z" fill="url(#fill)"/>
+
+  <!-- 标出低点之后的两天回升，数值标签保留全部七天的读数。 -->
+  <g fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M60 103.2 L200 82.4 340 52 480 72.8 620 164" stroke="#60a5ff"/>
+    <path d="M620 164 L760 143.2 900 116" stroke="#54e2cc"/>
+  </g>
+  <g fill="#10294d" stroke-width="3.5" stroke="#83bdff">
+    <circle cx="60" cy="103.2" r="5"/>
+    <circle cx="200" cy="82.4" r="5"/>
+    <circle cx="340" cy="52" r="6" fill="#aeceff"/>
+    <circle cx="480" cy="72.8" r="5"/>
+    <circle cx="620" cy="164" r="6" fill="#fff" stroke="#fff"/>
+    <circle cx="760" cy="143.2" r="5" stroke="#54e2cc"/>
+    <circle cx="900" cy="116" r="6" fill="#54e2cc" stroke="#54e2cc"/>
+  </g>
+  <g font-family="system-ui, sans-serif" text-anchor="middle">
+    <g fill="#f2f7ff" font-size="22" font-weight="600">
+      <text x="60" y="84">123</text>
+      <text x="200" y="63">136</text>
+      <text x="340" y="33">155</text>
+      <text x="480" y="54">142</text>
+      <text x="620" y="143">85</text>
+      <text x="760" y="124" fill="#7cf5dd">98</text>
+      <text x="900" y="97" fill="#7cf5dd">115</text>
+    </g>
+    <g fill="#bed2ec" font-size="17">
+      <text x="60" y="231">11.16</text>
+      <text x="200" y="231">11.17</text>
+      <text x="340" y="231">11.18</text>
+      <text x="480" y="231">11.19</text>
+      <text x="620" y="231">11.20</text>
+      <text x="760" y="231">11.21</text>
+      <text x="900" y="231">11.22</text>
+    </g>
+  </g>
+</svg>
