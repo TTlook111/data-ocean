@@ -555,6 +555,61 @@
   font-size: 12px;
 }
 
+.bars {
+  /* 长排行在结果内部滚动，保留全部类别和原始顺序。 */
+  max-height: 380px;
+  overflow: auto;
+  margin: 0;
+  list-style: none;
+  padding: 6px 16px 12px;
+}
+
+.bars li {
+  /* 类别与真实数值独立排版，不让长名称压住绘图区。 */
+  display: grid;
+  grid-template-columns: minmax(88px, 25%) minmax(88px, 1fr) minmax(76px, auto);
+  align-items: center;
+  gap: 14px;
+  min-height: 38px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.bars li > :last-child {
+  /* 原值小数位保留，列内数字右对齐。 */
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  max-width: 180px;
+}
+
+.barTrack {
+  /* 所有行共享同一零轴与比例。 */
+  position: relative;
+  height: 16px;
+  background: #f5f7fb;
+}
+
+.barTrack i {
+  /* 分隔正负方向，零值不画夸大的最小柱。 */
+  position: absolute;
+  inset-block: -5px;
+  width: 1px;
+  background: #bac6d8;
+}
+
+.barTrack b {
+  /* 柱长由数值比例决定。 */
+  position: absolute;
+  inset-block: 0;
+  border-radius: 2px;
+  background: #3166d6;
+}
+
+.barTrack b[data-negative] {
+  /* 负值沿零轴向左。 */
+  background: #bc5e29;
+}
+
 .trendGraphic {
   /* 网格和曲线共用绘图区，底层画布决定稳定高度。 */
   position: relative;

@@ -461,6 +461,66 @@ it('对话搜索找到第 40、41 条并能清空无匹配的搜索', async () =
   expect(screen.getByText('盘点第40条')).toBeVisible();
 });
 
+/**
+ * 分类排行在原表格与柱图间切换时重新核权，保留原排序、精度、零与缺值。
+ */
+it('分类柱状图只用同轮交付的数据并在切换与导出时重新核权', async () => {
+  const { objectUrl, context } = downloadBrowser();
+  const result: QueryResult = {
+    ...series,
+    series: null,
+    columns: [
+      { name: 'dimension', label: '类目' },
+      { name: 'value', label: '销量' },
+    ],
+    unit: '件',
+    rows: [
+      ['茶饮', '20.2500'],
+      ['咖啡', '0'],
+      ['乳品', null],
+      ['果汁', '-2'],
+    ],
+  };
+  let reads = 0;
+  let revoked = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '零售' }];
+    if (path === '/query/requests/answer') {
+      // 每次回看或导出按当前读取权限返回同一份快照。
+      reads++;
+      if (revoked) throw new ApiError(403003, '不可读取');
+      return { ...ended('answer'), state: 'RESULT_DELIVERED', result };
+    }
+    return [];
+  });
+  mount();
+  expect(await screen.findByRole('cell', { name: '20.2500' })).toBeVisible();
+  const before = reads;
+  fireEvent.click(screen.getByText('柱状图'));
+  const chart = await screen.findByRole('list', { name: '类目 · 销量（件）' });
+  expect(reads).toBeGreaterThan(before);
+  expect(
+    within(chart)
+      .getAllByRole('listitem')
+      .map((item) => item.textContent),
+  ).toEqual(['茶饮20.2500', '咖啡0', '乳品空值', '果汁-2']);
+  fireEvent.click(screen.getByRole('button', { name: '导出图表' }));
+  await waitFor(() => expect(objectUrl).toHaveBeenCalledTimes(1));
+  expect(context.fillText).toHaveBeenCalledWith(
+    '20.2500',
+    expect.any(Number),
+    expect.any(Number),
+    expect.any(Number),
+  );
+  expect(objectUrl.mock.calls[0][0].type).toBe('image/png');
+  fireEvent.click(screen.getByText('表格'));
+  expect(await screen.findByRole('cell', { name: '空值' })).toBeVisible();
+  revoked = true;
+  fireEvent.click(screen.getByText('柱状图'));
+  await waitFor(() => expect(screen.queryByRole('cell', { name: '20.2500' })).toBeNull());
+  expect(screen.queryByText('柱状图')).toBeNull();
+});
+
 /** 问数工作台能浏览相邻轮次，并以不同业务单位切换和下载结果。 */
 it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async () => {
   const { objectUrl, context } = downloadBrowser();

@@ -9,6 +9,8 @@ import { Alert, Button, Spin } from 'antd';
 import { useId, useState } from 'react';
 import type { QueryResult, Snapshot } from './types';
 import { TrendPanel } from './TrendChart';
+import { BarPanel } from './BarPanel';
+import { barsFromResult } from './bar';
 import { AnswerRating } from './AnswerRating';
 import { QueryIconButton } from './QueryIconButton';
 import { trendFromResult } from './trend';
@@ -83,6 +85,7 @@ export function QueryAnswer({
   onRequery,
   onDownload,
   onDownloadChart,
+  onVerifyView,
   onExplainAgain,
   onStopExplanation,
   onResultEntry,
@@ -96,6 +99,8 @@ export function QueryAnswer({
   onDownload: () => void;
   /** 按实际结果与当前授权导出图表图片。 */
   onDownloadChart?: () => void;
+  /** 切换分类视图前按当前账号回读同一轮次。 */
+  onVerifyView?: () => Promise<void>;
   /** 对同一结果创建新的解释修订。 */
   onExplainAgain?: () => void;
   /** 停止当前解释，保留已交付的数据。 */
@@ -135,6 +140,7 @@ export function QueryAnswer({
   }
   const metricAnswer = formatMetricAnswer(result);
   const trend = trendFromResult(result);
+  const bars = barsFromResult(result);
   // 两期对比与趋势同样先给结论，再展示已核验的基础数据。
   const leadingExplanation = trend || result.columns[0]?.name === 'comparison_month';
   const explanation = row.explanation?.status === 'COMPLETED' ? row.explanation.text?.trim() : null;
@@ -204,7 +210,7 @@ export function QueryAnswer({
         icon={<DownloadOutlined aria-hidden />}
         onClick={onDownload}
       />
-      {trend && onDownloadChart && (
+      {(trend || bars) && onDownloadChart && (
         <QueryIconButton
           label="导出图表"
           icon={<PictureOutlined aria-hidden />}
@@ -250,7 +256,13 @@ export function QueryAnswer({
             {leadingExplanation && explanation && (
               <p className={styles.trendSummary}>{explanation}</p>
             )}
-            {trend ? <TrendPanel trend={trend} /> : table}
+            {trend ? (
+              <TrendPanel trend={trend} />
+            ) : bars ? (
+              <BarPanel chart={bars} table={table} verify={onVerifyView} />
+            ) : (
+              table
+            )}
             {!leadingExplanation && explanation && (
               <p className={styles.explanation}>{explanation}</p>
             )}

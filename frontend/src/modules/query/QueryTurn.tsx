@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Spin } from 'antd';
 import type { ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
@@ -67,6 +67,7 @@ export function QueryTurn({
   /** 原轮收到澄清的新快照前，保留真实的提交反馈。 */
   pendingStatus?: string;
 }) {
+  const cache = useQueryClient();
   const waiting = row.state === 'WAITING';
   const running = activeState(row.state);
   const progress = running
@@ -102,7 +103,17 @@ export function QueryTurn({
         </QueryProgress>
       )}
       {!running && !waiting && (
-        <QueryAnswer row={row} {...actions} historical={Boolean(onSelect)} />
+        <QueryAnswer
+          row={row}
+          {...actions}
+          historical={Boolean(onSelect)}
+          onVerifyView={() =>
+            cache.refetchQueries(
+              { queryKey: turnKey(row.sourceId, row.id), exact: true },
+              { throwOnError: true },
+            )
+          }
+        />
       )}
       {/* 补充与问数澄清分别保存，入口随原问题的终态出现。 */}
       {(awaitsFeedback || (row.state === 'RESULT_DELIVERED' && row.result)) && (
@@ -131,7 +142,7 @@ export function HistoricalQueryTurn({
   onSelect: () => void;
   /** 每轮导出重新读取本轮结果。 */
   onDownload: () => void;
-  /** 每轮趋势图导出沿用相同核权。 */
+  /** 每轮图表导出沿用相同核权。 */
   onDownloadChart: () => void;
 }) {
   const detail = useQuery(queryTurnOptions(source, id));
