@@ -15,7 +15,7 @@ import {
 } from 'antd';
 import type { TableProps } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, queryString } from '../../shared/api';
+import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { RecordTable } from '../../shared/RecordTable';
@@ -63,6 +63,8 @@ interface ModelAssignment {
    * 目标模型，空值表示解除当前分配。
    */
   modelId: string | null;
+  /** 并发分配改变了本次核对的原值，需要再次明确确认。 */
+  changed?: boolean;
 }
 
 /**
@@ -172,10 +174,40 @@ export function ModelPage() {
       setAssignmentDraft(null);
       void message.success('模型分配已更新');
     },
-    onError: (error) => {
-      // 并发修改或模型停用后刷新可读状态，确认框仍保留本次选择。
-      void message.error(readErrorMessage(error));
-      void client.invalidateQueries({ queryKey: ['models'] });
+    onError: async (error, draft) => {
+      // 核对期间保持确认按钮忙碌，不能在新版本到达前重复写入。
+      const [latest, available] = await Promise.all([nodes.refetch(), options.refetch()]);
+      const node = latest.data?.find((item) => item.code === draft.node.code);
+      const target = available.data?.find((item) => item.id === draft.modelId);
+      if (
+        latest.isError ||
+        available.isError ||
+        !node ||
+        (error instanceof ApiError && error.code === 409001 && node.version === draft.node.version)
+      ) {
+        // 查询失败时缓存中可能仍有旧记录，不能退回过期快照。
+        setAssignmentDraft(null);
+        void message.error('未取得最新分配，请刷新后重新核对');
+      } else if (node.modelId === draft.modelId) {
+        // 他人已分配到同一模型或本次写入仅回执丢失。
+        setAssignmentDraft(null);
+        void message.info('当前分配已与所选一致');
+      } else if (
+        !(node.connected ?? legacyConnectedNodes.has(node.code)) ||
+        (draft.modelId !== null &&
+          (!target?.enabled ||
+            protocolCapability[target.protocol] !== (node.capability ?? 'GENERATION')))
+      ) {
+        // 已停用或能力不匹配的目标不能带入下一次确认。
+        setAssignmentDraft(null);
+        void message.warning('当前节点或所选模型已不可用，请重新选择');
+      } else if (node.version !== draft.node.version) {
+        // 只更新原值和版本，保留选择，不自动重试。
+        setAssignmentDraft({ ...draft, node, changed: true });
+      } else {
+        // 其他失败仍保留本次提案并提示实际原因。
+        void message.error(readErrorMessage(error));
+      }
     },
   });
 
@@ -451,7 +483,7 @@ export function ModelPage() {
           },
         ]}
       />
-      {/* 保留待确认的节点快照，提交成功才关闭弹窗。 */}
+      {/* 并发修改后只保留仍可办理的分配。 */}
       {assignmentDraft && (
         <ModelAssignmentDialog
           draft={assignmentDraft}
@@ -608,6 +640,12 @@ function ModelAssignmentDialog({
       onCancel={onClose}
       onOk={onConfirm}
     >
+      {/* 新原值与用户上一次确认的不同，明确要求再次核对。 */}
+      {draft.changed && (
+        <p role="alert" className="model-assignment-warning">
+          当前分配已变化，请重新核对后确认。
+        </p>
+      )}
       {/* 在同一个浅底区域横向核对已保存模型和变更目标。 */}
       <div className="model-assignment-comparison">
         <dl>
