@@ -77,7 +77,9 @@ class QueryContextTest {
         assertThat(context.rebuild(original, rebuilt, "scope")).isNull();
     }
 
-    /** 旧轮次移到有来源的结构化摘要，不传原数据表或失效口径。 */
+    /**
+     * 旧轮次移到有来源的结构化摘要，不传原数据表或失效口径。
+     */
     @Test
     void keepsFiveRecentTurnsAndSummarizesEarlierAllowedPlans() {
         var rows = mock(QueryRequestMapper.class);
@@ -113,7 +115,9 @@ class QueryContextTest {
         assertThatThrownBy(() -> context.verify(current, "scope", memory)).isInstanceOf(QueryFailure.class);
     }
 
-    /** 跨源的链头即使使用相同会话标识也不会被纳入。 */
+    /**
+     * 跨源的链头即使使用相同会话标识也不会被纳入。
+     */
     @Test
     void rejectsHistoryOutsideTheExactSource() {
         var rows = mock(QueryRequestMapper.class);
@@ -210,7 +214,9 @@ class QueryContextTest {
         assertThat(context.adjacentDay("前一天只看 2 号仓。")).isNull();
     }
 
-    /** 构造不携带业务明细的权威历史记录模块替身。 */
+    /**
+     * 构造不携带业务明细的权威历史记录模块替身。
+     */
     private Request request(
             String id, String previous, String signature, long source, LocalDateTime time, String reasoning) {
         var row = mock(Request.class);

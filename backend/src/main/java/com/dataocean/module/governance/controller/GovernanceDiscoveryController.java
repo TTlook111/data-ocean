@@ -37,10 +37,14 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class GovernanceDiscoveryController {
 
-    /** 当前候选与人工修订。 */
+    /**
+     * 当前候选与人工修订。
+     */
     private final GovernanceDiscovery discovery;
 
-    /** 正式治理接收及队列调度。 */
+    /**
+     * 正式治理接收及队列调度。
+     */
     private final GovernanceGenerationTasks tasks;
 
     /**
@@ -67,7 +71,9 @@ public class GovernanceDiscoveryController {
         return Result.success(discovery.list(Ids.parse(source), Ids.parse(object), kind, query));
     }
 
-    /** 查阅已选定的同源候选定义。 */
+    /**
+     * 查阅已选定的同源候选定义。
+     */
     @GetMapping("/{candidate}")
     @RequirePermission("governance.view")
     public Result<GovernanceCandidateVO> detail(

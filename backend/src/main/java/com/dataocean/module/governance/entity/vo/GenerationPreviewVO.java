@@ -51,13 +51,19 @@ public class GenerationPreviewVO {
     @AllArgsConstructor
     public static class Target {
 
-        /** 当前表说明、字段或发现任务的锚定对象。 */
+        /**
+         * 当前表说明、字段或发现任务的锚定对象。
+         */
         private GovernanceTargetVO target;
 
-        /** 发现类型，普通起草为空。 */
+        /**
+         * 发现类型，普通起草为空。
+         */
         private String discoveryKind;
 
-        /** 候选发现不按定义内容路径拆分。 */
+        /**
+         * 候选发现不按定义内容路径拆分。
+         */
         private List<String> contentPaths;
     }
 }

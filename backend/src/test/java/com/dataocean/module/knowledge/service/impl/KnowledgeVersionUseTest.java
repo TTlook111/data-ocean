@@ -79,13 +79,19 @@ class KnowledgeVersionUseTest {
      */
     private final AccessScopeService access = mock(AccessScopeService.class);
 
-    /** 固定文档中供规划使用的引用。 */
+    /**
+     * 固定文档中供规划使用的引用。
+     */
     private final KnowledgeDocumentMapper documents = mock(KnowledgeDocumentMapper.class);
 
-    /** 记录验证及正文读取是否复用同一次检查。 */
+    /**
+     * 记录验证及正文读取是否复用同一次检查。
+     */
     private final KnowledgeReferences references = mock(KnowledgeReferences.class);
 
-    /** 实际核对使用的当前来源目录。 */
+    /**
+     * 实际核对使用的当前来源目录。
+     */
     private final Source source = new Source(1L, "隔离源", "ENABLED", 10L, 11L, 1, false, null, null, null, null);
 
     /**

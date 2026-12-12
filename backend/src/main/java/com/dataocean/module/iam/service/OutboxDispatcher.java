@@ -63,7 +63,9 @@ public class OutboxDispatcher {
      */
     private final DataOceanProperties properties;
 
-    /** 本地业务消费者只声明自己所属的事件类型。 */
+    /**
+     * 本地业务消费者只声明自己所属的事件类型。
+     */
     private final List<OutboxLocalConsumer> localConsumers;
 
     /**

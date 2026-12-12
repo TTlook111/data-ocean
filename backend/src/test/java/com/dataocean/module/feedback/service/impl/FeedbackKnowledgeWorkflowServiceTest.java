@@ -68,6 +68,9 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
 
+    /**
+     * 控制知识返工所处步骤以及当前范围版本。
+     */
     private final FeedbackKnowledgeWorkflowMapper workflows = mock(FeedbackKnowledgeWorkflowMapper.class);
 
     /**
@@ -75,9 +78,24 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final FeedbackIssueCommands commands = mock(FeedbackIssueCommands.class);
 
+    /**
+     * 控制经办人可执行的知识返工动作。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 提供当前用户获准办理的数据源范围。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 提供返工目标所在的来源和元数据目录。
+     */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 模拟本次返工所绑定的数据源。
+     */
     private final Source source = mock(Source.class);
 
     /**
@@ -85,8 +103,19 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
 
+    /**
+     * 控制知识文档及章节的修订状态。
+     */
     private final KnowledgeDocuments documents = mock(KnowledgeDocuments.class);
+
+    /**
+     * 模拟修订章节依赖的治理依据。
+     */
     private final KnowledgeReferences references = mock(KnowledgeReferences.class);
+
+    /**
+     * 能耗记录值对应的字段，用于核对返工前后的引用修订。
+     */
     private final GovernanceTarget amount = new GovernanceTarget(2, 7, "COLUMN", 39);
 
     /**

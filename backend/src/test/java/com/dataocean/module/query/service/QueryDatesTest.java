@@ -154,7 +154,9 @@ class QueryDatesTest {
         assertThat(QueryDates.followupMonth("那11月呢？", null)).isNull();
     }
 
-    /** 自然周追问不覆盖含明确星期或其他条件的普通问法。 */
+    /**
+     * 自然周追问不覆盖含明确星期或其他条件的普通问法。
+     */
     @Test
     void recognizesPreviousWeekOnlyInPureFollowUp() {
         assertThat(QueryDates.previousWeekFollowup("那上周呢？")).isTrue();

@@ -87,16 +87,59 @@ class FeedbackIssueServicesTest {
      */
     private static final long ACTOR = 7L;
 
+    /**
+     * 提供原反馈和主事项的不同办理状态。
+     */
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
+
+    /**
+     * 模拟经办人可用的功能权限。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 控制事项所属来源对当前经办人的可见性。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 模拟原回答回看和复验轮次的结果。
+     */
     private final QueryService queries = mock(QueryService.class);
+
+    /**
+     * 核对办理动作是否留下相应的审计证据。
+     */
     private final AuditService audit = mock(AuditService.class);
+
+    /**
+     * 模拟同一办理命令的首次提交与回执重放。
+     */
     private final CommandMapper commands = mock(CommandMapper.class);
+
+    /**
+     * 隔离办理过程中使用的授权锁。
+     */
     private final AuthorizationGuard guard = mock(AuthorizationGuard.class);
+
+    /**
+     * 提供分派对象和经办人的账号信息。
+     */
     private final IdentityDirectory users = mock(IdentityDirectory.class);
+
+    /**
+     * 控制重复命令对输入内容的一致性判断。
+     */
     private final Fingerprints fingerprints = mock(Fingerprints.class);
+
+    /**
+     * 模拟已登记的处理结论和复验证据。
+     */
     private final FeedbackResolutionMapper resolutions = mock(FeedbackResolutionMapper.class);
+
+    /**
+     * 核对结案时的回告预览与投递请求。
+     */
     private final FeedbackNoticeService notices = mock(FeedbackNoticeService.class);
 
     /**

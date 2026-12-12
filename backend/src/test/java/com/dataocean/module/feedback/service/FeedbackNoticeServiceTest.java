@@ -30,10 +30,14 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 回告回看独立于首次投递，已读时也必须复核当前原问权限。 */
+/**
+ * 回告回看独立于首次投递，已读时也必须复核当前原问权限。
+ */
 class FeedbackNoticeServiceTest {
 
-    /** 收件人后来被撤权时只看到通用模板，已读事实仍保留。 */
+    /**
+     * 收件人后来被撤权时只看到通用模板，已读事实仍保留。
+     */
     @Test
     void deliveredNoticeDoesNotDiscloseAnAnswerAfterAccessIsRevoked() {
         var mapper = mock(FeedbackNoticeMapper.class);

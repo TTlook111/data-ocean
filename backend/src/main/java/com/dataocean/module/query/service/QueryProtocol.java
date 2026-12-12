@@ -26,13 +26,19 @@ public final class QueryProtocol {
             "USER_CANCELLED",
             "WAIT_EXPIRED");
 
-    /** 协议只通过明确的数据形状使用。 */
+    /**
+     * 协议只通过明确的数据形状使用。
+     */
     private QueryProtocol() {}
 
-    /** 先前已经核验的提问、补充与结构化口径。 */
+    /**
+     * 先前已经核验的提问、补充与结构化口径。
+     */
     public record MemoryTurn(String requestId, String question, String supplement, Plan plan) {}
 
-    /** 原查询接受时间和可披露的近期对话及更早摘要。 */
+    /**
+     * 原查询接受时间和可披露的近期对话及更早摘要。
+     */
     public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {}
 
     /**
@@ -317,7 +323,9 @@ public final class QueryProtocol {
      */
     public record FeedbackOrigin(long userId, long sourceId) {}
 
-    /** 当前已获权的内部证据引用，不包含结果行及 SQL 参数。 */
+    /**
+     * 当前已获权的内部证据引用，不包含结果行及 SQL 参数。
+     */
     public record RatingAnswer(
             QueryAnswerRefVO ref,
             long userId,
@@ -327,7 +335,9 @@ public final class QueryProtocol {
             QueryEvidenceVO evidence,
             String usageRefs) {}
 
-    /** 模型只传受控目录的逻辑标识。 */
+    /**
+     * 模型只传受控目录的逻辑标识。
+     */
     public record Field(String table, String column) {}
 
     /**
@@ -349,7 +359,9 @@ public final class QueryProtocol {
         }
     }
 
-    /** 规划节点只给出运算、业务条件和依据归属。 */
+    /**
+     * 规划节点只给出运算、业务条件和依据归属。
+     */
     public record Plan(
             String decision,
             String clarification,
@@ -377,7 +389,9 @@ public final class QueryProtocol {
             this(decision, clarification, binding, operation, metric, unit, fields, filters, time, null);
         }
 
-        /** 允许已有的不带时间维度的计划和验收用例继续使用。 */
+        /**
+         * 允许已有的不带时间维度的计划和验收用例继续使用。
+         */
         public Plan(
                 String decision,
                 String clarification,
@@ -400,13 +414,19 @@ public final class QueryProtocol {
      */
     public record Grouping(Field field, String order, Integer limit) {}
 
-    /** 绑定可信目录的业务日期，默认标识由 Java 计算。 */
+    /**
+     * 绑定可信目录的业务日期，默认标识由 Java 计算。
+     */
     public record TimeSelection(Field field, String mode, String start, String end, Boolean defaulted) {}
 
-    /** 独立校验节点的有限判断。 */
+    /**
+     * 独立校验节点的有限判断。
+     */
     public record Check(String decision) {}
 
-    /** 持久化的完整执行关联和列血缘用于结果复检。 */
+    /**
+     * 持久化的完整执行关联和列血缘用于结果复检。
+     */
     public record Reasoning(
             QueryEvidenceVO evidence,
             String sql,
@@ -415,10 +435,14 @@ public final class QueryProtocol {
             Plan plan,
             Long configuration) {}
 
-    /** 强一致召回验证使用冻结摘要。 */
+    /**
+     * 强一致召回验证使用冻结摘要。
+     */
     public record Fragment(int ordinal, String digest) {}
 
-    /** 发布候选和向量模型身份必须与命中代次一致。 */
+    /**
+     * 发布候选和向量模型身份必须与命中代次一致。
+     */
     public record Index<M>(
             String binding,
             String candidate,
@@ -428,7 +452,9 @@ public final class QueryProtocol {
             List<Fragment> fragments,
             M embedding) {}
 
-    /** 索引只回已核验的编号及摘要。 */
+    /**
+     * 索引只回已核验的编号及摘要。
+     */
     public record Hit(String binding, int ordinal, String digest) {}
 
     /**

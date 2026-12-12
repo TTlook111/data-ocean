@@ -54,14 +54,39 @@ import org.junit.jupiter.params.provider.CsvSource;
  * 补齐大量结果、可疑执行账号、计量字段与源端取消失败。
  */
 class QueryJdbcTest {
-    /** 使用同一来源和可核对的已编译计划。 */
+    /**
+     * 使用同一来源和可核对的已编译计划。
+     */
     private final Source source = new Source(71, "工业能耗", "ENABLED", 5L, 1L, 1, false, null, null, null, null);
 
+    /**
+     * 模拟源连接的申请、只读核对与会话识别。
+     */
     private final SourceJdbc sourceJdbc = mock(SourceJdbc.class);
+
+    /**
+     * 本轮执行独占的业务库连接。
+     */
     private final Connection connection = mock(Connection.class);
+
+    /**
+     * 记录执行时限、参数绑定和查询动作。
+     */
     private final PreparedStatement statement = mock(PreparedStatement.class);
+
+    /**
+     * 控制业务源实际返回的行与列值。
+     */
     private final ResultSet rows = mock(ResultSet.class);
+
+    /**
+     * 核对派发前是否交付了可追踪的源会话身份。
+     */
     private final Consumer<Session> permit = mock();
+
+    /**
+     * 在模拟驱动上验证实际只读查询流程。
+     */
     private QueryJdbc query;
 
     /**

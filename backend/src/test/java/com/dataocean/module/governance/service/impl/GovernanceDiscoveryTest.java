@@ -63,10 +63,14 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class GovernanceDiscoveryTest {
 
-    /** 固定两端同名字段，具体约束由测试提供。 */
+    /**
+     * 固定两端同名字段，具体约束由测试提供。
+     */
     private static final Pair KEY = new Pair("11", "22");
 
-    /** 捕获持久化边界。 */
+    /**
+     * 捕获持久化边界。
+     */
     private final GovernanceDiscoveryMapper mapper = mock(GovernanceDiscoveryMapper.class);
 
     /**

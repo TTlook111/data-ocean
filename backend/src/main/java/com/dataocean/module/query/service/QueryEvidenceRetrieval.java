@@ -239,7 +239,9 @@ class QueryEvidenceRetrieval {
         });
     }
 
-    /** 外发前及回包后都从当前授权下的发布版本回看候选正文。 */
+    /**
+     * 外发前及回包后都从当前授权下的发布版本回看候选正文。
+     */
     private List<QueryCorpus.Basis> verifiedBasis(
             Request row, String signature, QueryProtocol.Memory memory, List<QueryProtocol.Hit> hits) {
         return runAccess.asActor(row, () -> {
@@ -250,7 +252,9 @@ class QueryEvidenceRetrieval {
         });
     }
 
-    /** 复用已有召回集合，只在多候选且配置可用时尝试排序。 */
+    /**
+     * 复用已有召回集合，只在多候选且配置可用时尝试排序。
+     */
     private RetrievedBasis rankBasis(
             Request row,
             String signature,
@@ -295,7 +299,9 @@ class QueryEvidenceRetrieval {
         return new RetrievedBasis(QueryReranking.restore(hits, bases, decision), decision.applied() ? revision : null);
     }
 
-    /** 下游读取实际获准的证据次序及采用的模型修订。 */
+    /**
+     * 下游读取实际获准的证据次序及采用的模型修订。
+     */
     record RetrievedBasis(List<QueryCorpus.Basis> bases, Long modelRevision, QueryProtocol.Intent intent) {
         /**
          * 排序阶段只负责核对候选，不改写问题理解回执。
@@ -305,7 +311,9 @@ class QueryEvidenceRetrieval {
         }
     }
 
-    /** 在可信原发起人下核实轮次归属、当前规则和历史证据。 */
+    /**
+     * 在可信原发起人下核实轮次归属、当前规则和历史证据。
+     */
     void verifyHistory(Request row, String signature, QueryProtocol.Memory memory) {
         runAccess.asActor(row, () -> {
             runAccess.requireRules(row, signature);

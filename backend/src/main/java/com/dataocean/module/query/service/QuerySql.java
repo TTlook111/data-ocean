@@ -65,6 +65,9 @@ final class QuerySql {
      */
     @FunctionalInterface
     interface ValueComparison {
+        /**
+         * 在同一查询依据下，按目标列的源库比较规则判断两个筛选值是否等价。
+         */
         boolean same(Basis basis, Field field, Object first, Object second);
     }
 
@@ -77,7 +80,9 @@ final class QuerySql {
                 && comparison.same(basis, first.field(), first.value(), second.value());
     }
 
-    /** 标准聚合字段数，其他运算一律不接受。 */
+    /**
+     * 标准聚合字段数，其他运算一律不接受。
+     */
     private static final Map<String, Integer> ARITY = Map.of("COUNT_DISTINCT", 1, "SUM", 1, "SUM_DIFFERENCE", 2);
 
     /**
@@ -85,7 +90,9 @@ final class QuerySql {
      */
     private static final JsonMapper RULES_JSON = JsonMapper.builder().build();
 
-    /** 核对原话是否允许采用具体日期，日期值仍由独立语义节点核对。 */
+    /**
+     * 核对原话是否允许采用具体日期，日期值仍由独立语义节点核对。
+     */
     private static final Pattern REQUESTED_DATE = Pattern.compile(
             """
             (?ix)
@@ -98,7 +105,9 @@ final class QuerySql {
             | yesterday|tomorrow|\\b(?:last|next|this|past)\\s+(?:\\d+\\s+)?(?:days?|weeks?|months?|years?)\\b
             """);
 
-    /** 沿用旧日期需要本题明示，并且冻结上下文中有已验证轮次。 */
+    /**
+     * 沿用旧日期需要本题明示，并且冻结上下文中有已验证轮次。
+     */
     private static final Pattern REFERENCED_DATE =
             Pattern.compile("(?:同一|相同|原|之前的|上次的|刚才的)(?:天|日期|业务日|时间段|日期区间)|时间不变|日期不变|还是那天");
 
@@ -112,7 +121,9 @@ final class QuerySql {
      */
     private static final Pattern CURRENT_DAY = Pattern.compile("今天|今日|当天|本日|现在|当前|实时");
 
-    /** 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。 */
+    /**
+     * 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。
+     */
     private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
 
     /**
@@ -126,7 +137,9 @@ final class QuerySql {
     private static final Pattern CONDITION_CONTINUATION =
             Pattern.compile("这个|那个|这款|那款|那件|同一|同款|同样|继续|刚才|上一轮|原来|[前后上下][一1]天");
 
-    /** 两列求和提议仍要通过既有相减指标的逐字段验证和独立语义核对。 */
+    /**
+     * 两列求和提议仍要通过既有相减指标的逐字段验证和独立语义核对。
+     */
     static Plan normalize(Plan plan) {
         return normalize(plan, false);
     }
@@ -267,7 +280,9 @@ final class QuerySql {
         return List.copyOf(fields);
     }
 
-    /** 仅为已确认需要业务日期的指标补默认值，显式筛选沿用原条件。 */
+    /**
+     * 仅为已确认需要业务日期的指标补默认值，显式筛选沿用原条件。
+     */
     Plan resolveTime(Basis basis, Plan plan, LocalDate today, String question, boolean hasHistory) {
         return resolveTime(basis, plan, today, question, hasHistory, QueryDates.requestedDay(question, today));
     }
@@ -976,7 +991,9 @@ final class QuerySql {
         return withTime(plan, filters, new TimeSelection(field, "DAY", date, date, false));
     }
 
-    /** 只移动已验证日指标的时间范围，按日保留原计算和筛选，避免快照跨日相加。 */
+    /**
+     * 只移动已验证日指标的时间范围，按日保留原计算和筛选，避免快照跨日相加。
+     */
     Plan followPreviousWeek(Basis basis, Plan previous, LocalDate anchor) {
         var time = previous.time();
         if (time == null
@@ -1085,7 +1102,9 @@ final class QuerySql {
         return new QueryUsage.ParameterUse(List.copyOf(context), published);
     }
 
-    /** 明确日期优先，未给日期时只使用原请求时间锚点。 */
+    /**
+     * 明确日期优先，未给日期时只使用原请求时间锚点。
+     */
     private TimeSelection resolvePeriod(Basis basis, Plan plan, TimeSelection selected, LocalDate today) {
         if (selected.field() == null
                 || !QueryCorpus.isDateField(basis, selected.field())
@@ -1135,7 +1154,9 @@ final class QuerySql {
         return new TimeSelection(selected.field(), selected.mode(), start.toString(), end.toString(), defaulted);
     }
 
-    /** 日期解析失败不能变成数据库的隐式日期转换。 */
+    /**
+     * 日期解析失败不能变成数据库的隐式日期转换。
+     */
     private LocalDate parseDay(String text) {
         try {
             return LocalDate.parse(text);
@@ -1144,7 +1165,9 @@ final class QuerySql {
         }
     }
 
-    /** 编译有限读操作，并按已确认指标及所有实际依赖检查口径。 */
+    /**
+     * 编译有限读操作，并按已确认指标及所有实际依赖检查口径。
+     */
     Compiled compile(Basis basis, Plan proposal, boolean mysql, String database) {
         var plan = applyMetricFilters(basis, proposal);
         if (plan.operation() == null
@@ -1408,7 +1431,9 @@ final class QuerySql {
                 joinKeys);
     }
 
-    /** 聚合必须匹配发布中已确认的指标公式。 */
+    /**
+     * 聚合必须匹配发布中已确认的指标公式。
+     */
     GovernanceFactVO metric(Basis basis, Plan plan) {
         Integer arity = ARITY.get(plan.operation());
         if (arity == null || plan.fields() == null || plan.fields().size() != arity) {
@@ -1503,7 +1528,9 @@ final class QuerySql {
         }
     }
 
-    /** 严格检查模型字段是当前片段中的实际字段，表由 JDBC 真实目录提供。 */
+    /**
+     * 严格检查模型字段是当前片段中的实际字段，表由 JDBC 真实目录提供。
+     */
     private void checkField(Basis basis, Field field) {
         if (field == null
                 || !basis.labels().containsKey(field)
@@ -1530,7 +1557,9 @@ final class QuerySql {
         return new QueryColumnVO(field.column(), name.isBlank() ? field.column() : name);
     }
 
-    /** 运算结构只来自服务端允许的语法。 */
+    /**
+     * 运算结构只来自服务端允许的语法。
+     */
     private String aggregate(String operation, List<String> fields) {
         return switch (operation) {
             case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + fields.get(0) + ")";
@@ -1540,7 +1569,9 @@ final class QuerySql {
         };
     }
 
-    /** 只拼接数据库返回的真实库／模式和表标识。 */
+    /**
+     * 只拼接数据库返回的真实库／模式和表标识。
+     */
     private String sqlTable(Basis basis, String name, boolean mysql, String database) {
         var object = basis.tables().get(name).entry().observation().structure().object();
         if (!QueryCorpus.ordinaryTable(basis, name)) {
@@ -1550,18 +1581,24 @@ final class QuerySql {
         return quote(mysql ? database : object.schema(), mysql) + "." + quote(object.name(), mysql);
     }
 
-    /** 模型提议已与真实目录逐项相等，别名由服务端生成。 */
+    /**
+     * 模型提议已与真实目录逐项相等，别名由服务端生成。
+     */
     private String sqlField(Field field, Map<String, String> aliases, boolean mysql) {
         return aliases.get(field.table()) + "." + quote(field.column(), mysql);
     }
 
-    /** 适配当前源的标识引用字符。 */
+    /**
+     * 适配当前源的标识引用字符。
+     */
     private String quote(String name, boolean mysql) {
         String mark = mysql ? "\u0060" : "\"";
         return mark + name.replace(mark, mark + mark) + mark;
     }
 
-    /** 将受控条件映射到明确的日期、数字或文本参数。 */
+    /**
+     * 将受控条件映射到明确的日期、数字或文本参数。
+     */
     private static Object parameter(String type, String value) {
         String nativeType = type.toLowerCase(Locale.ROOT);
         try {

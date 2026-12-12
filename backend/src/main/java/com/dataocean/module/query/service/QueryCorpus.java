@@ -67,11 +67,17 @@ public class QueryCorpus {
      * 复用当前治理禁止及正式知识使用控制。
      */
     private final KnowledgeVersionService versions;
-    /** 源端可信结构和实际标识。 */
+    /**
+     * 源端可信结构和实际标识。
+     */
     private final GovernanceCatalog catalog;
-    /** 固定向量模型修订的回读标识。 */
+    /**
+     * 固定向量模型修订的回读标识。
+     */
     private final ModelRegistry models;
-    /** 已持久化的治理证据。 */
+    /**
+     * 已持久化的治理证据。
+     */
     private final JsonCodec json;
 
     /**
@@ -106,7 +112,9 @@ public class QueryCorpus {
         }
     }
 
-    /** 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。 */
+    /**
+     * 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。
+     */
     public List<Index<RevisionReference>> indexes(long source, List<Long> frozen) {
         var allowed = new ArrayList<Index<RevisionReference>>();
         for (var id : frozen) {
@@ -194,7 +202,9 @@ public class QueryCorpus {
         return chunks;
     }
 
-    /** 只读取实际召回的固定片段并提供该片段确切治理依据。 */
+    /**
+     * 只读取实际召回的固定片段并提供该片段确切治理依据。
+     */
     public Basis basis(long sourceId, Hit hit) {
         return bases(sourceId, List.of(hit)).get(0);
     }
@@ -311,10 +321,14 @@ public class QueryCorpus {
         return new Basis(source, binding, ordinal, body, tables, indexedFields, facts, labels);
     }
 
-    /** 已确认目录与当前片段允许引用的字段。 */
+    /**
+     * 已确认目录与当前片段允许引用的字段。
+     */
     record Table(GovernanceCatalog.Entry entry, Map<String, String> columns) {}
 
-    /** 不同治理类型的数字目标可以重号，实际证据沿类型共同定位。 */
+    /**
+     * 不同治理类型的数字目标可以重号，实际证据沿类型共同定位。
+     */
     private static String factKey(String kind, String targetId) {
         return kind + ":" + targetId;
     }
@@ -353,7 +367,9 @@ public class QueryCorpus {
                         .type());
     }
 
-    /** Java 唯一可信的片段结构，模型不能回填 SQL 标识。 */
+    /**
+     * Java 唯一可信的片段结构，模型不能回填 SQL 标识。
+     */
     record Basis(
             Source source,
             Binding binding,
@@ -364,12 +380,16 @@ public class QueryCorpus {
             Map<String, GovernanceFactVO> facts,
             Map<Field, String> labels) {
 
-        /** 同一片段上读取某类稳定目标的确切治理修订。 */
+        /**
+         * 同一片段上读取某类稳定目标的确切治理修订。
+         */
         GovernanceFactVO fact(String kind, long targetId) {
             return facts.get(factKey(kind, Ids.text(targetId)));
         }
 
-        /** 模型上下文仅含已授权确认内容及逻辑表列。 */
+        /**
+         * 模型上下文仅含已授权确认内容及逻辑表列。
+         */
         QueryEvidenceSnippetDTO snippet() {
             var columns = new LinkedHashMap<String, Map<String, String>>();
             tables.forEach((name, table) -> {
@@ -419,7 +439,9 @@ public class QueryCorpus {
                                     .toList());
         }
 
-        /** 页面仅展示正式依据身份，不外发完整正文或索引字段。 */
+        /**
+         * 页面仅展示正式依据身份，不外发完整正文或索引字段。
+         */
         QueryEvidenceVO evidence() {
             return new QueryEvidenceVO(
                     binding.title(), binding.revision(), Ids.text(binding.documentRevisionId()), ordinal);

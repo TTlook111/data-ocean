@@ -29,7 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class QueryOutputTest {
 
-    /** 实际编译使用的业务输出规则。 */
+    /**
+     * 实际编译使用的业务输出规则。
+     */
     private final QueryOutput output = new QueryOutput();
 
     /**
@@ -177,7 +179,9 @@ class QueryOutputTest {
                 .hasMessage("PERMISSION_DENIED");
     }
 
-    /** 采购值不能交付，作为业务过滤条件时仍核对实际投影。 */
+    /**
+     * 采购值不能交付，作为业务过滤条件时仍核对实际投影。
+     */
     @Test
     void usesActualOutputLineage() {
         var rules = List.of(rule(1, "不得返回商品采购成本或采购单价"));
@@ -196,7 +200,9 @@ class QueryOutputTest {
                 .doesNotThrowAnyException();
     }
 
-    /** 同一规则的新修订会使之前的结果交付签名失效。 */
+    /**
+     * 同一规则的新修订会使之前的结果交付签名失效。
+     */
     @Test
     void refusesUnknownRulesAndChangesSignatureOnRevision() {
         var old = rule(1, "不得返回商品采购成本或采购单价");
@@ -256,7 +262,9 @@ class QueryOutputTest {
         assertThatCode(() -> output.checkResult(rules, data, json)).doesNotThrowAnyException();
     }
 
-    /** 模拟当前服务给出的实际规则修订。 */
+    /**
+     * 模拟当前服务给出的实际规则修订。
+     */
     private OutputRuleVO rule(int version, String content) {
         return new OutputRuleVO("1", "采购限制", content, version, Instant.EPOCH);
     }

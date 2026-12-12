@@ -1750,7 +1750,9 @@ class QueryWorker {
         });
     }
 
-    /** 摘要先落盘再进入理解和规划，恢复及补充沿用同一份上下文。 */
+    /**
+     * 摘要先落盘再进入理解和规划，恢复及补充沿用同一份上下文。
+     */
     private PreparedHistory history(Request row, String signature, RunInput frozen, QueryModels.Run run) {
         var memory = frozen.memory();
         var revision = frozen.historySummaryRevision();
@@ -1803,7 +1805,9 @@ class QueryWorker {
         return selected;
     }
 
-    /** 长对话的发布依赖在后续使用摘要前仍须保持可用。 */
+    /**
+     * 长对话的发布依赖在后续使用摘要前仍须保持可用。
+     */
     private void verifyEarlier(Request row, String signature, QueryProtocol.Memory memory) {
         if (!memory.earlier().isEmpty()) {
             // 短对话继续沿用现有的检索与权限核对路径。
@@ -1811,7 +1815,9 @@ class QueryWorker {
         }
     }
 
-    /** 本轮供后续节点使用的上下文和实际采用的摘要模型修订。 */
+    /**
+     * 本轮供后续节点使用的上下文和实际采用的摘要模型修订。
+     */
     private record PreparedHistory(QueryProtocol.Memory memory, Long modelRevision) {}
 
     /**

@@ -23,20 +23,30 @@ record QueryUsage(
         List<FactRef> facts,
         List<String> contextRequestIds) {
 
-    /** 固定同版知识构建中的确切片段。 */
+    /**
+     * 固定同版知识构建中的确切片段。
+     */
     record KnowledgeRef(
             String bindingId, String buildId, String documentRevisionId, int fragment, List<String> usages) {}
 
-    /** 固定对象世代、结构和实际涉及的列。 */
+    /**
+     * 固定对象世代、结构和实际涉及的列。
+     */
     record ObjectRef(String objectId, int generation, String structureRevisionId, List<ColumnRef> columns) {}
 
-    /** 字段可在同一执行承担多种用途。 */
+    /**
+     * 字段可在同一执行承担多种用途。
+     */
     record ColumnRef(String columnId, String columnRevisionId, List<String> usages) {}
 
-    /** 实际采用的治理修订以原目标编号定位。 */
+    /**
+     * 实际采用的治理修订以原目标编号定位。
+     */
     record FactRef(String kind, String objectId, String targetId, String factRevisionId) {}
 
-    /** 已经确认的参数出处，在许可时合并进入执行证据。 */
+    /**
+     * 已经确认的参数出处，在许可时合并进入执行证据。
+     */
     record ParameterUse(List<String> contextRequestIds, boolean published) {}
 
     /**
@@ -140,7 +150,9 @@ record QueryUsage(
         return id.equals(object.objectId()) && generation == object.generation();
     }
 
-    /** 合并确切片段与沿用条件的出处，保留编译所得的引用。 */
+    /**
+     * 合并确切片段与沿用条件的出处，保留编译所得的引用。
+     */
     QueryUsage withBasis(Basis basis, List<Basis> parameters, List<String> context) {
         var primary = knowledge(basis, List.of("QUERY_BASIS"));
         var refs = new LinkedHashSet<KnowledgeRef>();
@@ -166,7 +178,9 @@ record QueryUsage(
                 context.stream().distinct().toList());
     }
 
-    /** 发布绑定固定构建与文档修订，回查时沿原编号定位。 */
+    /**
+     * 发布绑定固定构建与文档修订，回查时沿原编号定位。
+     */
     private KnowledgeRef knowledge(Basis basis, List<String> usages) {
         var binding = basis.binding();
         return new KnowledgeRef(
@@ -182,21 +196,31 @@ record QueryUsage(
      */
     static final class Capture {
 
-        /** 经过同版校验的目录和治理依据。 */
+        /**
+         * 经过同版校验的目录和治理依据。
+         */
         private final Basis basis;
 
-        /** 跨结果表达式、谓词和连接按稳定列身份归并。 */
+        /**
+         * 跨结果表达式、谓词和连接按稳定列身份归并。
+         */
         private final LinkedHashMap<String, LinkedHashMap<Long, ColumnRef>> fields = new LinkedHashMap<>();
 
-        /** 按治理事实身份与确切修订去重。 */
+        /**
+         * 按治理事实身份与确切修订去重。
+         */
         private final LinkedHashSet<FactRef> facts = new LinkedHashSet<>();
 
-        /** 每个编译候选独立收集，失败草案不会进入许可。 */
+        /**
+         * 每个编译候选独立收集，失败草案不会进入许可。
+         */
         Capture(Basis basis) {
             this.basis = basis;
         }
 
-        /** 登记实际用到的字段和片段内已确认的字段治理。 */
+        /**
+         * 登记实际用到的字段和片段内已确认的字段治理。
+         */
         void field(Field field, String usage) {
             var entry = basis.tables().get(field.table()).entry();
             var column = entry.named(field.column());
@@ -218,7 +242,9 @@ record QueryUsage(
             fact(basis.fact("COLUMN", column.columnId()));
         }
 
-        /** 仅保留编译实际取用的治理修订。 */
+        /**
+         * 仅保留编译实际取用的治理修订。
+         */
         void fact(GovernanceFactVO value) {
             if (value != null) {
                 // 使用治理确认时的原始目标及修订编号。
@@ -226,7 +252,9 @@ record QueryUsage(
             }
         }
 
-        /** 生成独立于结果保留窗口的不可变引用。 */
+        /**
+         * 生成独立于结果保留窗口的不可变引用。
+         */
         QueryUsage finish(Iterable<String> usedTables) {
             var objects = new ArrayList<ObjectRef>();
             for (String table : usedTables) {

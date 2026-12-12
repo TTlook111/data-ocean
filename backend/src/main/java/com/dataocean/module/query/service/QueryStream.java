@@ -28,14 +28,22 @@ public class QueryStream {
      */
     private static final long KEEP_ALIVE_NANOS = Duration.ofSeconds(10).toNanos();
 
-    /** 并发连接数量有界，状态与答复都通过当前订阅资格验证。 */
+    /**
+     * 并发连接数量有界，状态与答复都通过当前订阅资格验证。
+     */
     private final ConcurrentHashMap<String, Subscription> listeners = new ConcurrentHashMap<>();
-    /** 使用真实请求状态和当前来源授权。 */
+    /**
+     * 使用真实请求状态和当前来源授权。
+     */
     private final QueryService queries;
-    /** 后续事件保持同一有效 HTTP 会话。 */
+    /**
+     * 后续事件保持同一有效 HTTP 会话。
+     */
     private final StreamSessionPermission sessions;
 
-    /** 打开连接须验证用户、来源和原会话。 */
+    /**
+     * 打开连接须验证用户、来源和原会话。
+     */
     public SseEmitter open(String request, String session) {
         if (listeners.size() >= 128) {
             throw BizIllegalException.state("问数进度连接繁忙，请稍后重试");
@@ -56,7 +64,9 @@ public class QueryStream {
         return emitter;
     }
 
-    /** 后续事件实时鉴权，失权时关闭并让页面按详情重新校验。 */
+    /**
+     * 后续事件实时鉴权，失权时关闭并让页面按详情重新校验。
+     */
     @Scheduled(fixedDelay = 750)
     void tick() {
         listeners.forEach((id, listener) -> {
@@ -73,7 +83,9 @@ public class QueryStream {
         });
     }
 
-    /** 用同一个事实修订形成幂等游标，重连只回当前状态。 */
+    /**
+     * 用同一个事实修订形成幂等游标，重连只回当前状态。
+     */
     private void send(String id, Subscription listener, QueryService.Progress next) {
         try {
             long now = System.nanoTime();
@@ -100,24 +112,38 @@ public class QueryStream {
         }
     }
 
-    /** 回收断线和终态订阅。 */
+    /**
+     * 回收断线和终态订阅。
+     */
     private void close(String id, Subscription listener) {
         listeners.remove(id);
         listener.emitter.complete();
     }
 
-    /** 权限随原会话验证，每次发送只保留上一已发进度。 */
+    /**
+     * 权限随原会话验证，每次发送只保留上一已发进度。
+     */
     @RequiredArgsConstructor
     private static class Subscription {
-        /** 原请求编号。 */
+        /**
+         * 原请求编号。
+         */
         private final String request;
-        /** Redis 服务端会话编号，仅用于校验。 */
+        /**
+         * Redis 服务端会话编号，仅用于校验。
+         */
         private final String session;
-        /** 原可信登录主体。 */
+        /**
+         * 原可信登录主体。
+         */
         private final IamPrincipal actor;
-        /** 当前 SSE 连接。 */
+        /**
+         * 当前 SSE 连接。
+         */
         private final SseEmitter emitter;
-        /** 最近一次实际发送的状态。 */
+        /**
+         * 最近一次实际发送的状态。
+         */
         private volatile QueryService.Progress previous;
 
         /**

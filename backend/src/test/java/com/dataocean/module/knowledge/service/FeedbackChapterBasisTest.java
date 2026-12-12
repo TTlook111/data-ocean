@@ -61,7 +61,14 @@ class FeedbackChapterBasisTest {
      */
     private final GovernanceTarget amount = new GovernanceTarget(2, 7, "COLUMN", 39);
 
+    /**
+     * 用于区分指标级依据与原字段级依据的治理目标。
+     */
     private final GovernanceTarget metric = new GovernanceTarget(2, 7, "METRIC", 90);
+
+    /**
+     * 固定原章节、字段和依据修订，供检测返工范围变化。
+     */
     private final Scope scope = new Scope(9, 8, 30, 0, 7L, "COLUMN", 39L, 74L);
 
     /**
@@ -74,7 +81,14 @@ class FeedbackChapterBasisTest {
      */
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
 
+    /**
+     * 控制当前治理定义是否仍可用于章节返工。
+     */
     private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
+
+    /**
+     * 按实际引用规则核对草稿与已确认的治理依据。
+     */
     private final KnowledgeReferences references = new KnowledgeReferences(governance, json);
 
     /**
@@ -82,9 +96,24 @@ class FeedbackChapterBasisTest {
      */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
 
+    /**
+     * 模拟原章节所属的数据源。
+     */
     private final Source source = mock(Source.class);
+
+    /**
+     * 模拟原文档、当前草稿及章节修订的读取。
+     */
     private final KnowledgeDocuments documents = mock(KnowledgeDocuments.class);
+
+    /**
+     * 隔离生成和采纳修订时的命令防重。
+     */
     private final MutationService commands = mock(MutationService.class);
+
+    /**
+     * 验证章节修订建议与原始依据的一致性。
+     */
     private final KnowledgeDraftGenerations drafts = new KnowledgeDraftGenerations(
             mock(KnowledgePlanMapper.class),
             documents,

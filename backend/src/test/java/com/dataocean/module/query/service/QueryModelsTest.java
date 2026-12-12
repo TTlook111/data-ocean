@@ -44,11 +44,24 @@ import org.springframework.web.client.RestClient;
  */
 class QueryModelsTest {
 
-    /** 当前节点分配与外发登记由测试明确给出。 */
+    /**
+     * 当前节点分配与外发登记由测试明确给出。
+     */
     private final ModelRegistry registry = mock(ModelRegistry.class);
 
+    /**
+     * 模拟模型步骤的登记、状态和历史回执。
+     */
     private final QueryAiStepMapper steps = mock(QueryAiStepMapper.class);
+
+    /**
+     * 固定请求与执行代次，区分同一轮次的调用。
+     */
     private final Run run = new Run("query-a", 3, false);
+
+    /**
+     * 使用固定参考时间和空历史隔离本轮模型输入。
+     */
     private final Memory memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
 
     /**
@@ -545,7 +558,9 @@ class QueryModelsTest {
                 });
     }
 
-    /** 摘要节点的澄清回读保持同一阶段，并只携带固定修订标识。 */
+    /**
+     * 摘要节点的澄清回读保持同一阶段，并只携带固定修订标识。
+     */
     @Test
     void summaryUsesItsOwnStepAndOmitsCredentialsOnLookup() {
         when(steps.issue("query-a", 3, "history-summary")).thenReturn(1).thenReturn(0);

@@ -64,7 +64,9 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class FeedbackController {
 
-    /** 按回答和原命令回查评价资源。 */
+    /**
+     * 按回答和原命令回查评价资源。
+     */
     private static final String RATING = "/api/v1/query/requests/{answerId}/answers/{answerRevision}/rating";
 
     /**
@@ -72,7 +74,9 @@ public class FeedbackController {
      */
     private static final String QUESTIONS_SUPPLEMENT = "/api/v1/query/requests/{id}/feedback-supplements";
 
-    /** 反馈服务维护独立的资格、提交及队列状态。 */
+    /**
+     * 反馈服务维护独立的资格、提交及队列状态。
+     */
     private final FeedbackService feedback;
 
     /**
@@ -90,17 +94,23 @@ public class FeedbackController {
      */
     private final FeedbackWorkService work;
 
-    /** 站内回告从同一本人收件箱读取。 */
+    /**
+     * 站内回告从同一本人收件箱读取。
+     */
     private final FeedbackNoticeService notices;
 
-    /** 读取本人当前评价。 */
+    /**
+     * 读取本人当前评价。
+     */
     @GetMapping(RATING)
     @RequirePermission(access = RequirePermission.Access.AUTHENTICATED)
     public Result<Rating> rating(@PathVariable String answerId, @PathVariable int answerRevision) {
         return Result.success(feedback.rating(answerId, answerRevision));
     }
 
-    /** 成功接收点踩不等于后台已创建事项。 */
+    /**
+     * 成功接收点踩不等于后台已创建事项。
+     */
     @PostMapping(RATING)
     @RequirePermission(access = RequirePermission.Access.AUTHENTICATED)
     public ResponseEntity<Result<Receipt>> rate(
@@ -113,7 +123,9 @@ public class FeedbackController {
                 .body(Result.success(receipt));
     }
 
-    /** 原回包不明时核对同一评价命令。 */
+    /**
+     * 原回包不明时核对同一评价命令。
+     */
     @GetMapping(RATING + "/commands/{commandId}")
     @RequirePermission(access = RequirePermission.Access.AUTHENTICATED)
     public Result<Receipt> receipt(
@@ -121,21 +133,27 @@ public class FeedbackController {
         return Result.success(feedback.receipt(answerId, answerRevision, commandId));
     }
 
-    /** 后台列表按本人的实际办理资格或负责人范围查询。 */
+    /**
+     * 后台列表按本人的实际办理资格或负责人范围查询。
+     */
     @GetMapping("/api/v1/feedback/issues")
     @RequirePermission("feedback.view")
     public Result<PageVO<IssueRow>> issues(@Valid @ModelAttribute FeedbackIssueQuery query) {
         return Result.success(issueQuery.issues(query));
     }
 
-    /** 队列与筛选选项共用后台事项查看权限。 */
+    /**
+     * 队列与筛选选项共用后台事项查看权限。
+     */
     @GetMapping("/api/v1/feedback/sources")
     @RequirePermission("feedback.view")
     public Result<List<QuerySourceOptionVO>> sources() {
         return Result.success(issueQuery.sources());
     }
 
-    /** 详情只向当前有权查看的人提供对应业务投影。 */
+    /**
+     * 详情只向当前有权查看的人提供对应业务投影。
+     */
     @GetMapping("/api/v1/feedback/issues/{id}")
     @RequirePermission("feedback.view")
     public Result<FeedbackIssueDetailVO> detail(@PathVariable String id) {
@@ -224,7 +242,9 @@ public class FeedbackController {
         return Result.success(lifecycle.reopen(id, command, input));
     }
 
-    /** 可交接的负责人由实际角色决定，支持标准分页和搜索。 */
+    /**
+     * 可交接的负责人由实际角色决定，支持标准分页和搜索。
+     */
     @GetMapping("/api/v1/feedback/assignees")
     @RequirePermission("feedback.assign")
     public Result<PageVO<UserOptionVO>> candidates(
@@ -232,7 +252,9 @@ public class FeedbackController {
         return Result.success(issueQuery.candidates(page, keyword));
     }
 
-    /** 分派时将事项目标和原命令身份一起提交。 */
+    /**
+     * 分派时将事项目标和原命令身份一起提交。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/assignments")
     @RequirePermission("feedback.assign")
     public Result<MutationVO> assign(
@@ -322,7 +344,9 @@ public class FeedbackController {
         return Result.success(work.submitSourceData(id, task, command, input));
     }
 
-    /** 负责人提交核查依据，事务内重新确认当前责任。 */
+    /**
+     * 负责人提交核查依据，事务内重新确认当前责任。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/reviews")
     @RequirePermission("feedback.process")
     public Result<MutationVO> review(
@@ -333,7 +357,9 @@ public class FeedbackController {
         return Result.success(work.review(id, task, command, input));
     }
 
-    /** 从当前分派和核查提交实际技术处理结果。 */
+    /**
+     * 从当前分派和核查提交实际技术处理结果。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/results")
     @RequirePermission("feedback.process")
     public Result<MutationVO> submitResult(
@@ -344,7 +370,9 @@ public class FeedbackController {
         return Result.success(work.submitResult(id, task, command, input));
     }
 
-    /** 关联已经正式上线的治理结果，不在反馈模块另行发布知识。 */
+    /**
+     * 关联已经正式上线的治理结果，不在反馈模块另行发布知识。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/knowledge-results")
     @RequirePermission("feedback.process")
     public Result<MutationVO> submitKnowledge(
@@ -377,7 +405,9 @@ public class FeedbackController {
         return Result.success(work.replayQuestion(id, task, command, previousId));
     }
 
-    /** 人工复验固定实际操作人、来源权限和当前结果版本。 */
+    /**
+     * 人工复验固定实际操作人、来源权限和当前结果版本。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/verifications")
     @RequirePermission("feedback.verify")
     public Result<MutationVO> verify(
@@ -388,7 +418,9 @@ public class FeedbackController {
         return Result.success(work.verify(id, task, command, input));
     }
 
-    /** 结案前只读核对受控回告和原接收人。 */
+    /**
+     * 结案前只读核对受控回告和原接收人。
+     */
     @GetMapping("/api/v1/feedback/issues/{id}/closure-preview")
     @RequirePermission("feedback.close")
     public Result<FeedbackClosurePreviewVO> closurePreview(
@@ -396,7 +428,9 @@ public class FeedbackController {
         return Result.success(work.closurePreview(id, outcome, reason));
     }
 
-    /** 成功结案时接收站内任务，实际交付异步确认。 */
+    /**
+     * 成功结案时接收站内任务，实际交付异步确认。
+     */
     @PostMapping("/api/v1/feedback/issues/{id}/closures")
     @RequirePermission("feedback.close")
     public Result<MutationVO> close(
@@ -406,14 +440,18 @@ public class FeedbackController {
         return Result.success(work.close(id, command, input));
     }
 
-    /** 问数失权后仍可读取本人的通用反馈提示。 */
+    /**
+     * 问数失权后仍可读取本人的通用反馈提示。
+     */
     @GetMapping("/api/v1/feedback/notices")
     @RequirePermission(access = RequirePermission.Access.AUTHENTICATED)
     public Result<PageVO<FeedbackNoticeVO>> inbox(@ModelAttribute PageQuery page) {
         return Result.success(notices.inbox(page));
     }
 
-    /** 已读限定当前用户，稳定消息编号天然防止重复写入。 */
+    /**
+     * 已读限定当前用户，稳定消息编号天然防止重复写入。
+     */
     @PutMapping("/api/v1/feedback/notices/{id}/read")
     @RequirePermission(access = RequirePermission.Access.AUTHENTICATED)
     public Result<FeedbackNoticeVO> read(@PathVariable String id) {

@@ -17,10 +17,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 
-/** 候选排序不能创造、替换或丢弃正式知识片段。 */
+/**
+ * 候选排序不能创造、替换或丢弃正式知识片段。
+ */
 class QueryRerankingTest {
 
-    /** 使用两个有效同源片段的固定身份。 */
+    /**
+     * 使用两个有效同源片段的固定身份。
+     */
     private final List<Hit> hits = List.of(new Hit("1", 0, "a"), new Hit("2", 0, "b"));
 
     /**
@@ -40,7 +44,9 @@ class QueryRerankingTest {
         return Stream.of(new RerankOrder(List.of(0, 0)), new RerankOrder(List.of(0)), new RerankOrder(List.of(1, 2)));
     }
 
-    /** 只对同一批身份应用已保存顺序，同编号不同摘要要拒绝。 */
+    /**
+     * 只对同一批身份应用已保存顺序，同编号不同摘要要拒绝。
+     */
     @Test
     void restoresOnlyTheSameVerifiedFragments() {
         var before = List.of(mock(Basis.class), mock(Basis.class));

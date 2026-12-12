@@ -121,11 +121,34 @@ public class KnowledgeBuildStream {
      */
     @RequiredArgsConstructor
     private static class Subscription {
+        /**
+         * 订阅所属的数据源，限定候选进度的读取范围。
+         */
         private final long source;
+
+        /**
+         * 本次监听的候选版本编号。
+         */
         private final long candidate;
+
+        /**
+         * 订阅建立时的登录会话，后续推送前按此复核。
+         */
         private final String sessionId;
+
+        /**
+         * 发起订阅的用户身份，供异步线程核验权限。
+         */
         private final IamPrincipal actor;
+
+        /**
+         * 向该浏览器连接发送当前候选的进度。
+         */
         private final SseEmitter emitter;
+
+        /**
+         * 上一次推送的进度快照，用于识别状态变化。
+         */
         private volatile Progress previous;
     }
 }

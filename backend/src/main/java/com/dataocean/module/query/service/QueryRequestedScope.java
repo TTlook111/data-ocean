@@ -35,7 +35,9 @@ import java.util.stream.Stream;
 record QueryRequestedScope(
         List<RequestedTerm> terms, List<VerifiedCondition> verified, Set<Field> governed, Set<Field> edited) {
 
-    /** 实际日期已由 Java 绑定，无维度的重复日期不再作为额外业务筛选。 */
+    /**
+     * 实际日期已由 Java 绑定，无维度的重复日期不再作为额外业务筛选。
+     */
     static boolean repeatsVerifiedDay(RequestedTerm term, LocalDate day) {
         return term != null
                 && day != null
@@ -45,7 +47,9 @@ record QueryRequestedScope(
                 && day.toString().equals(term.value());
     }
 
-    /** 简短追问只提取一个取值，明确说出其他业务条件时继续正常规划。 */
+    /**
+     * 简短追问只提取一个取值，明确说出其他业务条件时继续正常规划。
+     */
     private static final Pattern SHORT_VALUE_FOLLOWUP =
             Pattern.compile("^\\s*(?:那(?:么)?|换成)\\s*([\\p{L}\\p{N}_ -]{1,40}?)\\s*呢[？?。\\s]*$");
 
@@ -181,7 +185,9 @@ record QueryRequestedScope(
     private static final Pattern EXPLICIT_CODE =
             Pattern.compile("(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9][A-Za-z0-9_-]*");
 
-    /** 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。 */
+    /**
+     * 获取原话里的候选值，维度必须再用前轮过滤和发布映射核对。
+     */
     static String shortFollowupValue(String question) {
         if (question == null) {
             return null;
@@ -190,7 +196,9 @@ record QueryRequestedScope(
         return input.matches() ? input.group(1).strip() : null;
     }
 
-    /** 只有旧条件中的维度可能命中时才进入沿用口径的分支。 */
+    /**
+     * 只有旧条件中的维度可能命中时才进入沿用口径的分支。
+     */
     static boolean mentionsPreviousDimension(Basis basis, Plan previous, String value) {
         if (basis.binding() == null || !Ids.text(basis.binding().id()).equals(previous.binding())) {
             return false;
@@ -199,7 +207,9 @@ record QueryRequestedScope(
                 .anyMatch(filter -> filter.field().equals(candidate.field())));
     }
 
-    /** 只替换一个可证明的旧等值筛选，保留其他字段、指标及已绑定的整个时间范围。 */
+    /**
+     * 只替换一个可证明的旧等值筛选，保留其他字段、指标及已绑定的整个时间范围。
+     */
     static Plan replacePreviousValue(QuerySql compiler, Basis basis, Plan previous, String value) {
         var candidates = governedValues(basis, value);
         if (candidates.size() != 1) {
@@ -223,7 +233,9 @@ record QueryRequestedScope(
         return compiler.withTime(previous, filters, previous.time());
     }
 
-    /** 从本片段已确认的业务值映射查找候选，按实际源字段类型核验参数。 */
+    /**
+     * 从本片段已确认的业务值映射查找候选，按实际源字段类型核验参数。
+     */
     private static List<Condition> governedValues(Basis basis, String value) {
         var matches = new LinkedHashSet<Condition>();
         for (var field : basis.labels().keySet()) {

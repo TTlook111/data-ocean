@@ -18,29 +18,41 @@ import java.util.List;
  */
 record QueryMonthComparison(YearMonth base, YearMonth target) {
 
-    /** 日期比较由服务端确认，模型只提供指标及业务字段。 */
+    /**
+     * 日期比较由服务端确认，模型只提供指标及业务字段。
+     */
     static final String MODE = "MONTH_COMPARE";
 
-    /** JDBC 和交付核对使用的受控月份结果列。 */
+    /**
+     * JDBC 和交付核对使用的受控月份结果列。
+     */
     static final String COLUMN = "comparison_month";
 
-    /** 比较模式以起始值记录基期的月初，结束值记录对比期的月末。 */
+    /**
+     * 比较模式以起始值记录基期的月初，结束值记录对比期的月末。
+     */
     TimeSelection bind(Field field) {
         return new TimeSelection(
                 field, MODE, base.atDay(1).toString(), target.atEndOfMonth().toString(), false);
     }
 
-    /** 无论基期是否更早，关联核对始终从真实最早日开始。 */
+    /**
+     * 无论基期是否更早，关联核对始终从真实最早日开始。
+     */
     LocalDate firstDay() {
         return (base.isBefore(target) ? base : target).atDay(1);
     }
 
-    /** 实际涉及月份的最晚日，交给现有适用窗口检查。 */
+    /**
+     * 实际涉及月份的最晚日，交给现有适用窗口检查。
+     */
     LocalDate lastDay() {
         return (base.isAfter(target) ? base : target).atEndOfMonth();
     }
 
-    /** 只还原已确定且合法的两个自然月。 */
+    /**
+     * 只还原已确定且合法的两个自然月。
+     */
     static QueryMonthComparison from(TimeSelection time) {
         if (time == null || !MODE.equals(time.mode())) {
             return null;
@@ -63,7 +75,9 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
         }
     }
 
-    /** 回读只接受 SQL 选定的两个月份，缺记录保留空值并以基期为首行。 */
+    /**
+     * 回读只接受 SQL 选定的两个月份，缺记录保留空值并以基期为首行。
+     */
     void orderRows(QueryDataVO data) {
         if (data.isTruncated()) {
             throw QueryFailure.technical();
@@ -83,7 +97,9 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
                 Arrays.asList(target.toString(), actual.get(target.toString()))));
     }
 
-    /** 只从实际月值计算差额和涨跌幅，基期为零时不返回虚构百分比。 */
+    /**
+     * 只从实际月值计算差额和涨跌幅，基期为零时不返回虚构百分比。
+     */
     String summarize(QueryDataVO data) {
         if (data.isTruncated()
                 || data.getRows().size() != 2
@@ -123,7 +139,9 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
         }
     }
 
-    /** 缺测与实测零值分开显示。 */
+    /**
+     * 缺测与实测零值分开显示。
+     */
     private String amount(String value, String unit) {
         return value == null ? "暂无数据" : value + unit;
     }

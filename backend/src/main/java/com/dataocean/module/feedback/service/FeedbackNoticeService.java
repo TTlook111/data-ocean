@@ -55,8 +55,19 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      */
     private static final String EVENT = "feedback.completion.recorded";
 
+    /**
+     * 回告消费者的回执标识，用于阻止同一完成事件重复投递。
+     */
     private static final String CONSUMER = "FEEDBACK_NOTICE";
+
+    /**
+     * 接收人无权回看详情时使用的最小回告内容。
+     */
     private static final String LIMITED = "该反馈已完成处理，详细结果受当前权限限制。";
+
+    /**
+     * 接收账号不可用时记录的未投递原因。
+     */
     private static final String UNAVAILABLE = "接收账号当前不可用，本次仅记录回告状态。";
 
     /**
@@ -64,13 +75,44 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
      */
     private final FeedbackNoticeMapper notices;
 
+    /**
+     * 投递前核对原提问人的账号是否仍可用。
+     */
     private final IdentityDirectory users;
+
+    /**
+     * 核对接收人当前拥有的功能权限。
+     */
     private final PermissionService permissions;
+
+    /**
+     * 按接收人重查来源范围及输出限制。
+     */
     private final AccessScopeService access;
+
+    /**
+     * 逐轮核对接收人能否打开关联的原回答。
+     */
     private final QueryService queries;
+
+    /**
+     * 用共享锁保持回告处理所依据的授权范围稳定。
+     */
     private final AuthorizationGuard guard;
+
+    /**
+     * 锁定完成事件并保存回告消费者的处理回执。
+     */
     private final OutboxMapper outbox;
+
+    /**
+     * 序列化接收人清单和回告事件载荷。
+     */
     private final JsonCodec json;
+
+    /**
+     * 将回告处理和消费回执置于同一事务。
+     */
     private final TransactionTemplate transactions;
 
     /**

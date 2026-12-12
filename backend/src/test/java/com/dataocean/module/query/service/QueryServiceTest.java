@@ -125,15 +125,50 @@ class QueryServiceTest {
      */
     private static final long USER = 7L;
 
+    /**
+     * 物流业务源的固定编号，限定会话和知识范围。
+     */
     private static final long SOURCE = 72L;
+
+    /**
+     * 查询计划所引用的发布绑定编号。
+     */
     private static final long BINDING = 6L;
+
+    /**
+     * 当前问数轮次的唯一标识。
+     */
     private final String id = UUID.randomUUID().toString();
+
+    /**
+     * 本次提问的幂等键，供核实原提交。
+     */
     private final String command = UUID.randomUUID().toString();
+
+    /**
+     * 固定同一用例内问数记录的 UTC 时间。
+     */
     private final LocalDateTime time = LocalDateTime.now(ZoneOffset.UTC);
+
+    /**
+     * 选择物流线路字段核对计划与返回列。
+     */
     private final Field label = new Field("deliveries", "route");
+
+    /**
+     * 模拟只读库交付的一行线路明细。
+     */
     private final QueryDataVO data = new QueryDataVO(
             List.of(new QueryColumnVO("route", "线路")), List.of(List.of("三号线")), false, "", "", null, null);
+
+    /**
+     * 按固定发布绑定读取线路字段的明细计划。
+     */
     private final Plan plan = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), List.of());
+
+    /**
+     * 用已启用的物流来源模拟连接和快照状态。
+     */
     private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
 
     /**
@@ -141,19 +176,74 @@ class QueryServiceTest {
      */
     private final QueryRequestMapper requests = mock(QueryRequestMapper.class);
 
+    /**
+     * 控制会话归属及历史轮次的查找结果。
+     */
     private final QueryConversationMapper conversations = mock(QueryConversationMapper.class);
+
+    /**
+     * 隔离追问历史及前文条件的组装。
+     */
     private final QueryContext context = mock(QueryContext.class);
+
+    /**
+     * 控制已交付结果对应的说明修订。
+     */
     private final QueryExplanations explanations = mock(QueryExplanations.class);
+
+    /**
+     * 模拟用户当前的数据源授权和输出范围。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 模拟后台执行时对原提问人身份的复核。
+     */
     private final ServiceActorPermission actors = mock(ServiceActorPermission.class);
+
+    /**
+     * 控制当前操作者拥有的问数功能。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 为查询提供当前来源及其元数据版本。
+     */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 控制问数所依赖的知识版本是否仍然可用。
+     */
     private final KnowledgeVersionService versions = mock(KnowledgeVersionService.class);
+
+    /**
+     * 提供当前来源可参与问数的知识片段。
+     */
     private final QueryCorpus corpus = mock(QueryCorpus.class);
+
+    /**
+     * 替代外部模型调用并控制各步骤回执。
+     */
     private final QueryModels models = mock(QueryModels.class);
+
+    /**
+     * 模拟只读 SQL 的派发、执行和停止情况。
+     */
     private final QueryJdbc jdbc = mock(QueryJdbc.class);
+
+    /**
+     * 按真实序列化规则构造和读取测试快照。
+     */
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
+
+    /**
+     * 控制原请求和重试内容是否一致。
+     */
     private final Fingerprints fingerprints = mock(Fingerprints.class);
+
+    /**
+     * 用于无额外输出限制场景的授权范围。
+     */
     private final AccessScopeVO grant = new AccessScopeVO(null, List.of(), List.of());
     /**
      * 提问和结果读取使用正式接口服务。
@@ -165,6 +255,9 @@ class QueryServiceTest {
      */
     private QueryWorker worker;
 
+    /**
+     * 各用例按执行阶段设置的请求记录。
+     */
     private Request row;
 
     /**

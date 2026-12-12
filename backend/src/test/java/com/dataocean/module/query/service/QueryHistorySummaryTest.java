@@ -18,7 +18,9 @@ import org.junit.jupiter.api.Test;
  */
 class QueryHistorySummaryTest {
 
-    /** 两个规格均移出窗口时，只有更正后的实际计划参与摘要。 */
+    /**
+     * 两个规格均移出窗口时，只有更正后的实际计划参与摘要。
+     */
     @Test
     void compactsSupersededSpecificationWithoutSendingHistoricalText() {
         var initial = turn("older", "日末可售库存", "SKU-1");
@@ -37,7 +39,9 @@ class QueryHistorySummaryTest {
         assertThat(QueryHistorySummary.apply(memory, decision).recent()).containsExactly(otherMetric);
     }
 
-    /** 新近纠正可以排除旧值，同列在另一指标的不同值不会把历史混到一起。 */
+    /**
+     * 新近纠正可以排除旧值，同列在另一指标的不同值不会把历史混到一起。
+     */
     @Test
     void keepsOtherMetricsAndFallsBackForInvalidReferences() {
         var older = turn("older", "日末可售库存", "SKU-1");
@@ -55,7 +59,9 @@ class QueryHistorySummaryTest {
         }
     }
 
-    /** 模拟含商品编码和原话的已核验结构化计划。 */
+    /**
+     * 模拟含商品编码和原话的已核验结构化计划。
+     */
     private MemoryTurn turn(String id, String metric, String code) {
         var sku = new Field("sku", "code");
         return new MemoryTurn(

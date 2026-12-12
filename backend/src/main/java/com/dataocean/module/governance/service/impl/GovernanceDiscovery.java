@@ -73,32 +73,50 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class GovernanceDiscovery {
 
-    /** 解析普通 `表名.列名` 及带 Schema 的物理引用。 */
+    /**
+     * 解析普通 `表名.列名` 及带 Schema 的物理引用。
+     */
     private static final Pattern QUALIFIED = Pattern.compile(
             "([\\p{L}_][\\p{L}\\p{N}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}_]*)?)\\.([\\p{L}_][\\p{L}\\p{N}_]*)");
 
-    /** 平台候选及版本操作。 */
+    /**
+     * 平台候选及版本操作。
+     */
     private final GovernanceDiscoveryMapper candidates;
 
-    /** 来源快照、对象归属与当前事实。 */
+    /**
+     * 来源快照、对象归属与当前事实。
+     */
     private final GovernanceCatalog catalog;
 
-    /** 已确认的表和列定义版本。 */
+    /**
+     * 已确认的表和列定义版本。
+     */
     private final GovernanceEntries entries;
 
-    /** 确切业务资料修订。 */
+    /**
+     * 确切业务资料修订。
+     */
     private final GovernanceNotes notes;
 
-    /** 继续使用既有的操作授权。 */
+    /**
+     * 继续使用既有的操作授权。
+     */
     private final PermissionService permissions;
 
-    /** 对明确内部结构序列化。 */
+    /**
+     * 对明确内部结构序列化。
+     */
     private final JsonCodec json;
 
-    /** 人工创建使用共用的命令防重和提交回执。 */
+    /**
+     * 人工创建使用共用的命令防重和提交回执。
+     */
     private final MutationService commands;
 
-    /** 在创建事务内记录操作和稳定候选身份。 */
+    /**
+     * 在创建事务内记录操作和稳定候选身份。
+     */
     private final AuditService audit;
 
     /**
@@ -318,7 +336,9 @@ public class GovernanceDiscovery {
         return PageVO.from(candidates.list(page.toFixedOrderMpPage(), source, object, kind), row -> view(row, origin));
     }
 
-    /** 反馈修订弹窗只回读当前绑定的候选，沿用列表相同的证据可见性。 */
+    /**
+     * 反馈修订弹窗只回读当前绑定的候选，沿用列表相同的证据可见性。
+     */
     @Transactional(readOnly = true)
     public GovernanceCandidateVO detail(long source, long object, long id) {
         var origin = catalog.source(source, false);
@@ -911,7 +931,9 @@ public class GovernanceDiscovery {
         return new Dependency(target.object(), target.kind(), target.target(), item.getHeadRevisionId());
     }
 
-    /** 将关联或指标当前确认连同固定依赖交付给知识模块。 */
+    /**
+     * 将关联或指标当前确认连同固定依赖交付给知识模块。
+     */
     GovernanceFactVO confirmedForKnowledge(
             Source source, GovernanceTarget target, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var row = candidates.read(source.id(), target.object(), target.target());

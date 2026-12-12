@@ -41,11 +41,17 @@ class QueryContext {
     private static final Pattern ADJACENT_DAY =
             Pattern.compile("^\\s*(?:那(?:么)?|再)?\\s*([前后上下])(?:一|1)天\\s*(?:呢|的呢)?[？?。.!！\\s]*$");
 
-    /** 原始轮次只从权威库回读。 */
+    /**
+     * 原始轮次只从权威库回读。
+     */
     private final QueryRequestMapper requests;
-    /** 历史绑定仍须满足当前使用资格。 */
+    /**
+     * 历史绑定仍须满足当前使用资格。
+     */
     private final KnowledgeVersionService versions;
-    /** 固化的实际执行计划用于还原条件。 */
+    /**
+     * 固化的实际执行计划用于还原条件。
+     */
     private final JsonCodec json;
 
     /**
@@ -170,7 +176,9 @@ class QueryContext {
         return "前".equals(match.group(1)) || "上".equals(match.group(1)) ? -1 : 1;
     }
 
-    /** 已冻结历史在后续调用前重新核对，失效时宁可停止也不继续外发。 */
+    /**
+     * 已冻结历史在后续调用前重新核对，失效时宁可停止也不继续外发。
+     */
     void verify(Request row, String rules, Memory memory) {
         for (var item : java.util.stream.Stream.concat(memory.recent().stream(), memory.earlier().stream())
                 .toList()) {
@@ -202,7 +210,9 @@ class QueryContext {
         return usage == null || usage.objects() == null || usage.objects().isEmpty() ? null : usage;
     }
 
-    /** 用户、来源和对话三个边界必须同时满足。 */
+    /**
+     * 用户、来源和对话三个边界必须同时满足。
+     */
     private boolean belongs(Request current, Request older) {
         return older != null
                 && current.userId() == older.userId()
@@ -210,7 +220,9 @@ class QueryContext {
                 && Objects.equals(current.conversationId(), older.conversationId());
     }
 
-    /** 历史权限、输出限制或正式知识变化会使对应上下文不可用。 */
+    /**
+     * 历史权限、输出限制或正式知识变化会使对应上下文不可用。
+     */
     private boolean usable(Request turn, String rules) {
         if (!"RESULT_DELIVERED".equals(turn.state())
                 || turn.result() == null

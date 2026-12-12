@@ -76,7 +76,14 @@ public class KnowledgeTests {
      */
     private final PermissionService permissions;
 
+    /**
+     * 对题目草稿和审核操作执行幂等校验。
+     */
     private final MutationService commands;
+
+    /**
+     * 记录题目变更和审核所用的操作依据。
+     */
     private final AuditService audit;
 
     /**

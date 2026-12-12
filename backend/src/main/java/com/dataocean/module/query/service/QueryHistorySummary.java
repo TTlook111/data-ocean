@@ -51,7 +51,9 @@ final class QueryHistorySummary {
         return new Memory(frozen.timeAnchor(), plans, earlier);
     }
 
-    /** 摘要节点不读取历史原话、补充或已返回的业务数值。 */
+    /**
+     * 摘要节点不读取历史原话、补充或已返回的业务数值。
+     */
     private static MemoryTurn planOnly(MemoryTurn turn) {
         return new MemoryTurn(turn.requestId(), null, null, turn.plan());
     }

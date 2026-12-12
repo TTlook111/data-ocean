@@ -28,7 +28,9 @@ import lombok.RequiredArgsConstructor;
 @RequestMapping("/api/v1/knowledge/overview")
 public class KnowledgeOverviewController {
 
-    /** 核实发生量、期末存量和下钻权限。 */
+    /**
+     * 核实发生量、期末存量和下钻权限。
+     */
     private final KnowledgeOverviewService overview;
 
     /**

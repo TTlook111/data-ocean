@@ -30,37 +30,57 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class FeedbackIntake implements OutboxLocalConsumer {
 
-    /** 共用可靠事件中的评价类型。 */
+    /**
+     * 共用可靠事件中的评价类型。
+     */
     private static final String TYPE = "feedback.rating.recorded";
 
-    /** 每条成功入队的原事件取得唯一的本地消费回执。 */
+    /**
+     * 每条成功入队的原事件取得唯一的本地消费回执。
+     */
     private static final String CONSUMER = "FEEDBACK_ISSUE_INTAKE";
 
-    /** 权威评价、事项和关联。 */
+    /**
+     * 权威评价、事项和关联。
+     */
     private final FeedbackMapper feedback;
 
-    /** 复用问数原轮次作为同一回答的串行边界。 */
+    /**
+     * 复用问数原轮次作为同一回答的串行边界。
+     */
     private final QueryService query;
 
-    /** 共用派发、重试和消费回执。 */
+    /**
+     * 共用派发、重试和消费回执。
+     */
     private final OutboxMapper outbox;
 
-    /** 消费与补偿均使用短事务。 */
+    /**
+     * 消费与补偿均使用短事务。
+     */
     private final TransactionTemplate transactions;
 
-    /** 通道载荷仅携带动作。 */
+    /**
+     * 通道载荷仅携带动作。
+     */
     private final JsonCodec json;
 
-    /** 与共用派发器使用同一开关。 */
+    /**
+     * 与共用派发器使用同一开关。
+     */
     private final DataOceanProperties properties;
 
-    /** 确切匹配评价事件类型。 */
+    /**
+     * 确切匹配评价事件类型。
+     */
     @Override
     public String eventType() {
         return TYPE;
     }
 
-    /** 与原评价同事务写入，补偿时沿用同一事实。 */
+    /**
+     * 与原评价同事务写入，补偿时沿用同一事实。
+     */
     void enqueue(Event event) {
         var payload = json.write(Map.of("action", event.action()));
         outbox.appendAt(new OutboxPO(
@@ -82,7 +102,9 @@ public class FeedbackIntake implements OutboxLocalConsumer {
                 null));
     }
 
-    /** 当前派发租约下创建或关联事项，失败由共用派发器重试。 */
+    /**
+     * 当前派发租约下创建或关联事项，失败由共用派发器重试。
+     */
     @Override
     public boolean consume(OutboxPO delivery) {
         var event = readEvent(delivery.getEventId());
@@ -135,7 +157,9 @@ public class FeedbackIntake implements OutboxLocalConsumer {
         }));
     }
 
-    /** 核对已投递状态和原事件，为未完成入队的记录补投。 */
+    /**
+     * 核对已投递状态和原事件，为未完成入队的记录补投。
+     */
     @Scheduled(fixedDelay = 15000)
     public void reconcile() {
         if (!properties.isOutboxEnabled()) {
@@ -157,7 +181,9 @@ public class FeedbackIntake implements OutboxLocalConsumer {
         }
     }
 
-    /** 重新派发已有原事件，保护当前持有的租约。 */
+    /**
+     * 重新派发已有原事件，保护当前持有的租约。
+     */
     private void reconcile(String id) {
         try {
             var event = readEvent(id);
@@ -187,7 +213,9 @@ public class FeedbackIntake implements OutboxLocalConsumer {
         }
     }
 
-    /** 事件内容以 MySQL 原评价为准。 */
+    /**
+     * 事件内容以 MySQL 原评价为准。
+     */
     private Event readEvent(String id) {
         var event = feedback.event(id);
         if (event == null) {
@@ -197,7 +225,9 @@ public class FeedbackIntake implements OutboxLocalConsumer {
         return event;
     }
 
-    /** 诊断不带用户原文或数据库异常内容。 */
+    /**
+     * 诊断不带用户原文或数据库异常内容。
+     */
     private DataIntegrityViolationException inconsistent() {
         return new DataIntegrityViolationException("反馈事件与原回答或入队记录不一致");
     }
