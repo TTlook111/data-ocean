@@ -9,7 +9,6 @@ import com.dataocean.module.iam.entity.po.DepartmentPO;
 import java.util.List;
 import java.util.Objects;
 
-
 /**
  * 部门与成员的持久化适配，业务状态和权限由所属服务核验。
  */
@@ -22,11 +21,6 @@ public interface DepartmentMapper extends BaseMapper<DepartmentPO> {
         return selectList(
                 Wrappers.<DepartmentPO>lambdaQuery().orderByAsc(DepartmentPO::getSortOrder, DepartmentPO::getId));
     }
-
-    /**
-     * 领取当前配置或业务记录的排他锁，提交前重新核验权威事实。
-     */
-    DepartmentPO lock(long id);
 
     /**
      * 使用数据库时钟创建部门，并回填数据库生成的编号。

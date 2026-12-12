@@ -102,6 +102,11 @@ public class CatalogPageVO {
         private List<String> catalogStates;
 
         /**
+         * 当前访问丢失或身份待核实对应的变化编号，仅对有变化阅读权的人员提供。
+         */
+        private String changeId;
+
+        /**
          * 观察所在快照。
          */
         private String snapshotId;

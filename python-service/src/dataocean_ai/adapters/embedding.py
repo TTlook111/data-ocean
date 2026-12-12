@@ -1,4 +1,6 @@
-"""使用受控配置和单次请求预算生成向量。"""
+"""
+使用受控配置和单次请求预算生成向量。
+"""
 
 import asyncio
 import logging
@@ -18,13 +20,16 @@ logger = logging.getLogger(__name__)
 
 
 async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float]]:
-    """在相同模型配置下向量化完整文本，拒绝不一致的结果。"""
+    """
+    在相同模型配置下向量化完整文本，拒绝不一致的结果。
+    """
     if config.protocol != "OPENAI_EMBEDDINGS" or not texts:
         # 调用入口自己核对协议和业务输入。
         raise ModelFailure("MODEL_FORMAT")
     try:
         # 由调用者控制批量。SDK 的默认重复调用、截断和代理回退不参与构建。
         async with (
+            model_call_hooks(config) as hooks,
             asyncio.timeout(config.timeout),
             httpx.AsyncClient(
                 follow_redirects=False,
@@ -32,7 +37,7 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
                 timeout=config.timeout,
                 # 和生成适配器共用连接恢复与复用策略。
                 transport=model_transport(),
-                event_hooks=model_call_hooks(config),
+                event_hooks=hooks,
             ) as client,
             AsyncExitStack() as clients,
         ):

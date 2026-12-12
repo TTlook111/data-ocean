@@ -3,7 +3,7 @@ import { App, Button, Descriptions, Form, Input, Modal, Select, Space } from 'an
 import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
@@ -14,7 +14,7 @@ import { QueryDateRange } from '../../shared/QueryDateRange';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from './CollectionPage';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import type { StructureChange } from './types';
@@ -56,6 +56,7 @@ export function StructureChanges({
   source,
   navigation,
 }: {
+  /** 限定结构变化列表的来源。 */
   source: string;
   /** 嵌入目录时将原型页签放入结果面板。 */
   navigation?: ReactNode;
@@ -83,11 +84,24 @@ export function StructureChanges({
   const size = Number(params.get('pageSize') ?? 10);
   const taskId = params.get('taskId');
   const objectId = params.get('objectId');
+  const keyword = params.get('keyword') ?? '';
+  const changeType = params.get('changeType') ?? undefined;
+  const stage = params.get('stage') ?? undefined;
   const from = params.get('fromDate');
   const to = params.get('toDate');
   const hasFilters = ['keyword', 'changeType', 'fromDate', 'toDate', 'stage'].some((key) =>
     params.has(key),
   );
+
+  useEffect(() => {
+    // 范围和已应用条件随历史还原；仅切页或关闭详情时保留尚未提交的输入。
+    form.setFieldsValue({
+      keyword,
+      changeType,
+      stage,
+      dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
+    });
+  }, [form, taskId, objectId, keyword, changeType, stage, from, to]);
 
   /**
    * 关闭由对账打开的变化时保留来源与普通列表条件。
@@ -126,10 +140,6 @@ export function StructureChanges({
           name="structure-change-query"
           form={form}
           layout="inline"
-          initialValues={{
-            ...Object.fromEntries(params),
-            dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
-          }}
           onFinish={() => {
             // 保留未展开的日期条件，只有查询或重置才应用。
             const values = form.getFieldsValue(true);
@@ -427,14 +437,24 @@ function ChangeDecision({
   ready,
   done,
 }: {
+  /** 当前处理的结构变化。 */
   change: StructureChange;
+  /** 结构变化接口的来源路径。 */
   path: string;
+  /** 退出本次核实。 */
   close: () => void;
+  /** 将本次核实内容送入确认弹窗。 */
   ready: (review: ReviewSubmission) => void;
+  /** 提交后刷新变化与关联目录。 */
   done: () => void;
 }) {
   const { message } = App.useApp();
-  const [form] = Form.useForm<{ decision: string; evidence: string }>();
+  const [form] = Form.useForm<{
+    /** 对象身份或结构变化的核实决定。 */
+    decision: string;
+    /** 支持该决定的事实依据。 */
+    evidence: string;
+  }>();
   const options =
     change.changeType === 'ACCESS_LOST'
       ? [
@@ -534,7 +554,15 @@ const snapshotLabels: Record<string, string> = {
 /**
  * 普通结构事实按属性展示，其他类型保留原始证据。
  */
-function ChangeSnapshot({ value: snapshot, absent }: { value: unknown; absent: string }) {
+function ChangeSnapshot({
+  value: snapshot,
+  absent,
+}: {
+  /** 本次展示的前后结构证据。 */
+  value: unknown;
+  /** 未提供该侧快照时的提示。 */
+  absent: string;
+}) {
   // 单项变化只呈现对应属性值，字段名由抽屉页头说明。
   const value =
     snapshot && typeof snapshot === 'object' && 'name' in snapshot && 'value' in snapshot
@@ -566,7 +594,9 @@ function ChangeSnapshot({ value: snapshot, absent }: { value: unknown; absent: s
   );
 }
 
-/** 布尔值使用可读用语，长内容允许换行并保留实际值。 */
+/**
+ * 布尔值使用可读用语，长内容允许换行并保留实际值。
+ */
 function displayValue(value: unknown, absent: string) {
   if (value == null || value === '') return absent;
   if (typeof value === 'boolean') return value ? '是' : '否';

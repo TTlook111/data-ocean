@@ -184,12 +184,20 @@ public class FeedbackOverviewServiceImpl implements FeedbackOverviewService {
      * 在本次事务获得的权威范围与截止时间。
      */
     private record Scope(
-            /** 当前会话可选择的全部数据源。 */
+            /**
+             * 当前会话可选择的全部数据源。
+             */
             List<OverviewSourceVO> options,
-            /** 本次实际参与统计的来源编号。 */
+            /**
+             * 本次实际参与统计的来源编号。
+             */
             List<Long> ids,
-            /** 请求使用的实际期间及数据库截止时刻。 */
+            /**
+             * 请求使用的实际期间及数据库截止时刻。
+             */
             OverviewPeriod period,
-            /** 当前条件回读使用的共享授权版本。 */
+            /**
+             * 当前条件回读使用的共享授权版本。
+             */
             long securityVersion) {}
 }

@@ -18,7 +18,9 @@ export type OverviewOptions = ComposeOption<
   | TooltipComponentOption
 >;
 
-/** 用 ECharts 自身的图形动画保留坐标轴、缺口、堆叠及圆弧的统计含义。 */
+/**
+ * 用 ECharts 自身的图形动画保留坐标轴、缺口、堆叠及圆弧的统计含义。
+ */
 export function drawingOptions(
   options: OverviewOptions,
   delay: number,
@@ -49,7 +51,9 @@ export function drawingOptions(
   };
 }
 
-/** 指示线只走当前时间轴，坐标来自已排版的 ECharts 图表。 */
+/**
+ * 指示线只走当前时间轴，坐标来自已排版的 ECharts 图表。
+ */
 export function sweepAxis(
   instance: EChartsType,
   marker: HTMLDivElement | null,

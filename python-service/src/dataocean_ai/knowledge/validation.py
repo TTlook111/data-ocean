@@ -1,4 +1,6 @@
-"""按当前候选证据逐题召回，并返回确切代次的可核查命中。"""
+"""
+按当前候选证据逐题召回，并返回确切代次的可核查命中。
+"""
 
 import asyncio
 from typing import TypedDict
@@ -17,7 +19,9 @@ from dataocean_ai.knowledge.index import BATCH_SIZE, Verified, authority
 
 
 class Question(BaseModel):
-    """已获准发送的冻结题干。"""
+    """
+    已获准发送的冻结题干。
+    """
 
     # 结果以稳定题标识关联 Java 的审核版本。
     id: str = Field(pattern="^[0-9]+$")
@@ -25,7 +29,9 @@ class Question(BaseModel):
 
 
 class ValidationInput(BaseModel):
-    """只从受认证 Java 服务获取验证的固定索引和调用许可。"""
+    """
+    只从受认证 Java 服务获取验证的固定索引和调用许可。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -41,7 +47,9 @@ class ValidationInput(BaseModel):
 
 
 class Hit(BaseModel):
-    """一题的实际命中，空命中由 Java 记录为异常。"""
+    """
+    一题的实际命中，空命中由 Java 记录为异常。
+    """
 
     # 不返回向量、正文、期待答案或连接信息。
     id: str
@@ -49,7 +57,9 @@ class Hit(BaseModel):
 
 
 class ValidationReceipt(BaseModel):
-    """对照 Java 固定代次使用的逐题召回证明。"""
+    """
+    对照 Java 固定代次使用的逐题召回证明。
+    """
 
     # 保留源索引权限边界和同一候选指纹。
     collection: str
@@ -58,7 +68,9 @@ class ValidationReceipt(BaseModel):
 
 
 class ValidationState(TypedDict, total=False):
-    """节点只交换临时向量和确切回执。"""
+    """
+    节点只交换临时向量和确切回执。
+    """
 
     # 原题和安全配置只在 Runtime 内。
     vectors: list[list[float]]
@@ -66,7 +78,9 @@ class ValidationState(TypedDict, total=False):
 
 
 class ValidationContext(TypedDict):
-    """本次运行的有界服务依赖。"""
+    """
+    本次运行的有界服务依赖。
+    """
 
     # Java 路径由部署和权威任务决定。
     source: ValidationInput
@@ -76,7 +90,9 @@ class ValidationContext(TypedDict):
 
 
 async def _vectors(_state: ValidationState, runtime: Runtime[ValidationContext]):
-    """使用候选的固定向量配置对每道题运行真实向量化。"""
+    """
+    使用候选的固定向量配置对每道题运行真实向量化。
+    """
     ctx = runtime.context
     job = ctx["source"]
     vectors: list[list[float]] = []
@@ -89,7 +105,9 @@ async def _vectors(_state: ValidationState, runtime: Runtime[ValidationContext])
 
 
 def _search(job: ValidationInput, vectors: list[list[float]]) -> ValidationReceipt:
-    """使用 Strong 实际查询既有索引并逐条确认归属。"""
+    """
+    使用 Strong 实际查询既有索引并逐条确认归属。
+    """
     from pymilvus.exceptions import MilvusException
 
     identity = {
@@ -141,7 +159,9 @@ def _search(job: ValidationInput, vectors: list[list[float]]) -> ValidationRecei
 
 
 async def _recall(state: ValidationState, runtime: Runtime[ValidationContext]):
-    """只在当前获准代次查询并在交付前复核。"""
+    """
+    只在当前获准代次查询并在交付前复核。
+    """
     ctx = runtime.context
     await authority(ctx["client"], ctx["endpoint"], "recheck", ctx["run"])
     result = await asyncio.to_thread(_search, ctx["source"], state["vectors"])
@@ -150,7 +170,9 @@ async def _recall(state: ValidationState, runtime: Runtime[ValidationContext]):
 
 
 def _graph():
-    """逐题召回按向量化和独立读取执行。"""
+    """
+    逐题召回按向量化和独立读取执行。
+    """
     graph = StateGraph(ValidationState, context_schema=ValidationContext)
     graph.add_node("embed", _vectors)
     graph.add_node("recall", _recall)
@@ -161,7 +183,9 @@ def _graph():
 
 
 async def execute_validation(task: str, run: int, base: str) -> ValidationReceipt:
-    """一次领取确切索引和获准题单，预算覆盖整段召回。"""
+    """
+    一次领取确切索引和获准题单，预算覆盖整段召回。
+    """
     endpoint = f"{base}/internal/v1/knowledge/validations/{task}"
     async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
         try:

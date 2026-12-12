@@ -5,7 +5,7 @@ import dayjs from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { api, mutation, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { QueryDateRange } from '../../shared/QueryDateRange';
@@ -14,6 +14,18 @@ import { DetailFooter, readErrorMessage } from '../../shared/Records';
 import { useFormClose } from '../../shared/useFormClose';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { OutputRule, PersonOption, SourceOption } from './types';
+
+/**
+ * 来源、规则和审批人搜索后保留的选项，用于跨页回显。
+ */
+export type AccessOption = {
+  /** 已选对象编号。 */
+  value: string;
+  /** 回显的业务名称。 */
+  label: string;
+  /** 输出规则可回看的完整内容。 */
+  content?: string;
+};
 
 /**
  * 所有访问子页共用请求前缀与后端状态名称。
@@ -44,7 +56,12 @@ export const accessState: Record<string, string> = {
 /**
  * 集中呈现真实状态，文字在没有颜色时仍能理解。
  */
-export function AccessStatus({ value }: { value: string }) {
+export function AccessStatus({
+  value,
+}: {
+  /** 服务端返回的申请或授权状态。 */
+  value: string;
+}) {
   const color = ['READY', 'EFFECTIVE'].includes(value)
     ? 'success'
     : ['APPROVED', 'IN_PROGRESS'].includes(value)
@@ -73,7 +90,12 @@ export function personLabel(person?: PersonOption | null) {
 /**
  * 后台表格用两行保留姓名和登录名，长身份不会跨列。
  */
-export function AccessPerson({ person }: { person?: PersonOption | null }) {
+export function AccessPerson({
+  person,
+}: {
+  /** 当前可见的经办人，未确定时为空。 */
+  person?: PersonOption | null;
+}) {
   if (!person) {
     // 责任尚未配置或此行不对应审批身份。
     return <span>—</span>;
@@ -97,7 +119,12 @@ export interface AccessFilter {
   /** 需要短占位时保留完整的搜索口径。 */
   ariaLabel?: string;
   /** 状态等字典选项。 */
-  options?: { value: string; label: string }[];
+  options?: {
+    /** 筛选提交的状态代码。 */
+    value: string;
+    /** 选项的显示名称。 */
+    label: string;
+  }[];
   /** 使用可搜索的数据源选项。 */
   kind?: 'source';
   /** 日期范围会由起止两项合并为一个控件。 */
@@ -202,9 +229,13 @@ export function AccessToolbar({
   search,
   action,
 }: {
+  /** 当前页面提供的筛选项。 */
   filters: AccessFilter[];
+  /** 已应用的访问查询条件。 */
   query: Record<string, string>;
+  /** 提交筛选并回到有效页。 */
   search: (values: Record<string, string | undefined>) => void;
+  /** 与查询区并列的业务操作。 */
   action?: ReactNode;
 }) {
   const [form] = Form.useForm<Record<string, string | DateRange | undefined>>();
@@ -470,14 +501,23 @@ export function AccessGrid<T extends object>({
   action,
   header,
 }: {
+  /** 当前授权列表的接口路径。 */
   path: string;
+  /** 区分不同列表的查询缓存。 */
   namespace?: string;
+  /** 按业务对象定义的桌面表格列。 */
   columns: TableProps<T>['columns'];
+  /** 用于稳定定位行的字段或函数。 */
   rowKey: TableProps<T>['rowKey'];
+  /** 允许用户修改的查询条件。 */
   filters: AccessFilter[];
+  /** 由当前入口固定的访问范围。 */
   fixed?: Record<string, string>;
+  /** 当前范围内没有记录时的提示。 */
   empty: string;
+  /** 页面获准执行的操作。 */
   action?: ReactNode;
+  /** 列表上方的业务上下文。 */
   header?: ReactNode;
 }) {
   const { query, read, search, pagination, filtered } = useAccessList<T>(
@@ -527,15 +567,25 @@ export function AccessSelect({
   remember,
   id,
 }: {
+  /** 决定读取来源、规则或审批人目录。 */
   kind: 'source' | 'rule' | 'approver';
+  /** 选择控件对外提供的名称。 */
   label: string;
+  /** 当前选中的一项或多项编号。 */
   value?: string | string[];
+  /** 回传变更后的有效选项。 */
   onChange?: (value: string | string[]) => void;
+  /** 是否可一次选择多个对象。 */
   multiple?: boolean;
+  /** 是否允许清空选择。 */
   allowClear?: boolean;
+  /** 下拉列表相对输入框的位置。 */
   placement?: SelectProps['placement'];
-  selected?: { value: string; label: string; content?: string }[];
-  remember?: (option: { value: string; label: string; content?: string }) => void;
+  /** 跨搜索条件保留的已选对象。 */
+  selected?: AccessOption[];
+  /** 把新选项加入当前表单的可回看集合。 */
+  remember?: (option: AccessOption) => void;
+  /** 关联表单标签的控件编号。 */
   id?: string;
 }) {
   const [term, setTerm] = useState('');
@@ -595,6 +645,7 @@ export function AccessSelect({
 export function AccessEditor<T extends object, P extends Preview = Preview>({
   title,
   reviewTitle,
+  confirmText,
   successMessage,
   context,
   form,
@@ -610,21 +661,37 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
   preview,
   renderImpact,
 }: {
+  /** 编辑阶段显示的操作名称。 */
   title: string;
+  /** 影响核对阶段的标题。 */
   reviewTitle?: string;
-  /** 操作落地后确认的交付结果。 */
-  successMessage: string;
+  /** 多种操作共用表单时，按核对快照显示对应的最终动作。 */
+  confirmText?: (values: T) => string;
+  /** 写入成功后按同一份快照反馈结果。 */
+  successMessage: string | ((values: T) => string);
+  /** 当前申请、人员或来源的识别信息。 */
   context?: ReactNode;
+  /** 编辑与核对共用的表单实例。 */
   form: FormInstance<T>;
+  /** 从现有业务记录回填的值。 */
   initialValues?: Partial<T>;
+  /** 本次可编辑的业务字段。 */
   children: ReactNode;
+  /** 展示将要提交的内容及影响。 */
   confirm: (values: T, preview?: P) => ReactNode;
+  /** 携带原命令与核对凭据提交。 */
   save: (values: T, command: string, reviewToken?: string) => Promise<unknown>;
+  /** 取消或完成后退出编辑。 */
   close: () => void;
+  /** 操作成功后刷新所属页面。 */
   done?: () => void;
+  /** 是否按危险操作展示确认入口。 */
   danger?: boolean;
+  /** 随表单显示的补充操作。 */
   extra?: ReactNode;
+  /** 进入核对前准备当前表单。 */
   prepare?: () => void;
+  /** 按本次输入取得服务端影响预览。 */
   preview?: (values: T) => Promise<P>;
   /** 有逐源明细的操作可自行展示同次核对的引用及后果。 */
   renderImpact?: (preview: P) => ReactNode;
@@ -632,7 +699,14 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
   useReturnFocus();
   const cache = useQueryClient();
   const { message } = App.useApp();
-  const [review, setReview] = useState<{ values: T; command: string; preview?: P } | null>(null);
+  const [review, setReview] = useState<{
+    /** 进入核对时冻结的表单内容。 */
+    values: T;
+    /** 重试相同提交使用的命令编号。 */
+    command: string;
+    /** 与当前输入匹配的影响预览。 */
+    preview?: P;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requestClose = useFormClose(form, close, busy);
@@ -648,7 +722,9 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
       // 写入成功后回读当前列表及来源。
       await save(review.values, review.command, review.preview?.reviewToken);
       await cache.invalidateQueries();
-      message.success(successMessage);
+      message.success(
+        typeof successMessage === 'string' ? successMessage : successMessage(review.values),
+      );
       done?.();
       close();
     } catch (failure) {
@@ -716,7 +792,7 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
               }
             }}
           >
-            {review ? '确认提交' : '核对'}
+            {review ? (confirmText?.(review.values) ?? '确认提交') : '核对'}
           </Button>
         </Space>
       }

@@ -35,22 +35,34 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class KnowledgeOverviewServiceImpl implements KnowledgeOverviewService {
 
-    /** 四类期末文档指标。 */
+    /**
+     * 四类期末文档指标。
+     */
     private static final Set<String> STOCK = Set.of("AVAILABLE", "UPDATING", "PAUSED", "FORBIDDEN");
 
-    /** 已核实发布和两类逐题异常。 */
+    /**
+     * 已核实发布和两类逐题异常。
+     */
     private static final Set<String> ACTIVITY = Set.of("PUBLISHED", "FAILED", "EXECUTION_ERROR");
 
-    /** 角色和账号状态的共同读边界。 */
+    /**
+     * 角色和账号状态的共同读边界。
+     */
     private final AuthorizationGuard guard;
 
-    /** 区分看板、文档及发布明细查看权。 */
+    /**
+     * 区分看板、文档及发布明细查看权。
+     */
     private final PermissionService permissions;
 
-    /** 可回看的原始发布及验证事实。 */
+    /**
+     * 可回看的原始发布及验证事实。
+     */
     private final KnowledgeOverviewMapper mapper;
 
-    /** 同一时点的真实正式文档状态。 */
+    /**
+     * 同一时点的真实正式文档状态。
+     */
     private final KnowledgeOverviewHistory history;
 
     /**

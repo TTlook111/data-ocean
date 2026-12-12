@@ -1,4 +1,6 @@
-"""从当前进程读取已声明的运行参数，不隐式加载仓库根目录的 Compose 环境。"""
+"""
+从当前进程读取已声明的运行参数，不隐式加载仓库根目录的 Compose 环境。
+"""
 
 import os
 from pathlib import Path
@@ -8,12 +10,16 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 def env(name: str, previous: str, default: str = "") -> str:
-    """优先读取短变量名，已有部署仍可沿用旧配置。"""
+    """
+    优先读取短变量名，已有部署仍可沿用旧配置。
+    """
     return os.getenv(name, os.getenv(previous, default))
 
 
 class Settings(BaseModel):
-    """启动前完成边界校验，错误配置直接阻止进程启动。"""
+    """
+    启动前完成边界校验，错误配置直接阻止进程启动。
+    """
 
     # 参数在启动时固定，运行期间不偷偷改变进程监听或日志等级。
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -32,7 +38,9 @@ class Settings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> Self:
-        """只读取本应用前缀，避免另一端的环境变量改变当前进程行为。"""
+        """
+        只读取本应用前缀，避免另一端的环境变量改变当前进程行为。
+        """
         return cls.model_validate(
             {
                 "host": env("AI_HOST", "DATAOCEAN_AI_HOST", "127.0.0.1"),
@@ -44,7 +52,9 @@ class Settings(BaseModel):
 
 
 class GovernanceSettings(BaseModel):
-    """集中读取内部调用、凭据文件和任务队列的启动参数。"""
+    """
+    集中读取内部调用、凭据文件和任务队列的启动参数。
+    """
 
     # 错误不回显 Redis URL 等运行参数。
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
@@ -66,7 +76,9 @@ class GovernanceSettings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> Self:
-        """读取正式业务配置，保留独立健康入口的最小部署方式。"""
+        """
+        读取正式业务配置，保留独立健康入口的最小部署方式。
+        """
         return cls(
             redis_url=env("AI_QUEUE_URL", "DATAOCEAN_AI_GOVERNANCE_REDIS_URL") or None,
             namespace=env(
@@ -79,7 +91,9 @@ class GovernanceSettings(BaseModel):
         )
 
     def validate_startup(self, *, worker: bool) -> None:
-        """在启动边界明确报告必要配置缺项，避免任务进入半配置进程。"""
+        """
+        在启动边界明确报告必要配置缺项，避免任务进入半配置进程。
+        """
         if not worker and self.redis_url is None and self.java_public_key is None:
             # 单独使用基础 API 时，业务端点仍按已有边界拒绝调用。
             return

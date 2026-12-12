@@ -717,11 +717,14 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      */
     public void requireRollbackEvidence(Source source, Binding target) {
         var questions = requirePassed(source, target.buildId(), target.candidateId(), target.validationId());
-        var original = questions.stream().map(Question::testRevisionId).sorted().toList();
-        var current = preflight.requireRelatedTests(source.id(), target.documentId(), target.documentRevisionId());
-        if (!original.equals(current)) {
-            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "直接上一版的相关已审核题单已变化");
-        }
+        // 当前题目可能已用于新文档修订。只比较原候选冻结集、目标修订审核集与已核权的通过集。
+        var passed = questions.stream().map(Question::testRevisionId).sorted().toList();
+        preflight.requireRollbackTests(
+                source.id(),
+                target.documentId(),
+                target.documentRevisionId(),
+                builds.testRevisions(target.candidateId()),
+                passed);
     }
 
     /**
@@ -730,6 +733,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     private List<Question> requirePassed(Source source, String buildId, long candidateId, String id) {
         var run = id == null ? null : runs.get(id);
         if (run == null
+                || run.sourceId() != source.id()
                 || !run.buildId().equals(buildId)
                 || run.candidateId() != candidateId
                 || !"READY_TO_PUBLISH".equals(run.state())) {

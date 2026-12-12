@@ -18,7 +18,8 @@ import {
 import { allowed, useSession } from '../../shared/session';
 import { PersonEditor, RoleAssignmentDialog, UserActionDialog } from './UserDialogs';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Department, Page, Person } from './types';
+import type { Page } from '../../shared/contracts';
+import type { Department, Person } from './types';
 import { AccessScopes } from '../access/ScopePages';
 
 /**
@@ -43,7 +44,12 @@ export function UsersPage() {
   // 详情分配角色后回到原按钮，抽屉保持挂载以保留阅读位置。
   const assignmentTrigger = useRef<HTMLElement | null>(null);
 
-  const [action, setAction] = useState<{ person: Person; name: string } | null>(null);
+  const [action, setAction] = useState<{
+    /** 当前操作所选人员。 */
+    person: Person;
+    /** 要办理的人员管理动作。 */
+    name: string;
+  } | null>(null);
 
   const query = params.toString();
 

@@ -51,6 +51,28 @@ class QueryDatesTest {
     }
 
     /**
+     * 省略结束日的年月时，补充业务区域也不能把区间压成起始日。
+     */
+    @Test
+    void keepsAbbreviatedDayRangeWhenAnAnswerSuppliesOnlyTheRegion() {
+        var anchor = LocalDate.of(2026, 11, 22);
+        var question = "同一个区域，2026 年 11 月 17 日到 20 日的逐日净能耗呢？用折线图展示。";
+
+        assertThat(QueryDates.requestedDay(question, anchor)).isNull();
+        assertThat(QueryDates.requestedDay(question, "装配区", anchor)).isNull();
+        assertThat(QueryDates.requestedDay(question, "装配区", anchor, false)).isEqualTo(LocalDate.of(2026, 11, 17));
+        assertThat(QueryDates.abbreviatedDayRange(question))
+                .isEqualTo(new QueryDates.DayRange(LocalDate.of(2026, 11, 17), LocalDate.of(2026, 11, 20)));
+        assertThatThrownBy(() -> QueryDates.abbreviatedDayRange("查询2026年11月17日至31日的净能耗"))
+                .isInstanceOf(QueryFailure.class);
+        assertThat(QueryDates.abbreviatedDayRange("对比2026年11月17日到20日、21日到24日的净能耗"))
+                .isNull();
+        assertThat(QueryDates.abbreviatedDayRange("查2026年11月17日到20日、21日到24日的净能耗"))
+                .isNull();
+        assertThat(QueryDates.abbreviatedDayRange(question + "\n补充：日期改到18日")).isNull();
+    }
+
+    /**
      * 口语日号缺月时提醒，实际仓库序号不应触发日期澄清。
      */
     @Test
@@ -132,7 +154,9 @@ class QueryDatesTest {
         assertThat(QueryDates.followupMonth("那11月呢？", null)).isNull();
     }
 
-    /** 自然周追问不覆盖含明确星期或其他条件的普通问法。 */
+    /**
+     * 自然周追问不覆盖含明确星期或其他条件的普通问法。
+     */
     @Test
     void recognizesPreviousWeekOnlyInPureFollowUp() {
         assertThat(QueryDates.previousWeekFollowup("那上周呢？")).isTrue();

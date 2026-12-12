@@ -1,8 +1,9 @@
 import { Alert, App, Button, Checkbox, Empty, Form, Input, Modal, Select, Spin } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { UserOutlined } from '@ant-design/icons';
-import { api, mutation, queryString } from '../../shared/api';
+import { api, ApiError, mutation, queryString } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { useSession, allowed } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { useFormClose } from '../../shared/useFormClose';
@@ -11,7 +12,9 @@ import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Department, Person, PersonForm, Preview, Role, Page } from './types';
+import type { Preview } from '../../shared/contracts';
+import { passwordFormat } from './passwordRules';
+import type { Department, Person, PersonForm, Role } from './types';
 
 /**
  * 人员资料表单只传稳定 ID，主兼任在同一次保存中完成。
@@ -190,13 +193,7 @@ export function PersonEditor({
                 name="initialPassword"
                 label="初始密码"
                 extra="首次登录需修改初始密码。"
-                rules={[
-                  { required: true, message: '请输入初始密码' },
-                  {
-                    pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                    message: '密码需为 8–32 位，包含字母和数字',
-                  },
-                ]}
+                rules={[{ required: true, message: '请输入初始密码' }, passwordFormat]}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>
@@ -266,7 +263,15 @@ export function PersonEditor({
 /**
  * 普通角色直接勾选保存，受保护分配保留只读，已有停用普通角色可以移出。
  */
-export function RoleAssignmentDialog({ person, close }: { person: Person; close: () => void }) {
+export function RoleAssignmentDialog({
+  person,
+  close,
+}: {
+  /** 当前分配角色的人员。 */
+  person: Person;
+  /** 关闭分配窗口并回到原人员。 */
+  close: () => void;
+}) {
   useReturnFocus();
 
   const [search, setSearch] = useState('');
@@ -418,8 +423,11 @@ export function UserActionDialog({
   action,
   close,
 }: {
+  /** 操作所针对的账号。 */
   person: Person;
+  /** 当前身份管理动作。 */
   action: string;
+  /** 退出操作核对。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -437,6 +445,8 @@ export function UserActionDialog({
   const requestClose = useFormClose(form, close, busy);
 
   const needsMembership = action === 'transfer' || action === 'enable';
+  // 已选角色以人员详情中的版本为起点，目录刷新不能代替用户重新核对。
+  const roleVersions = useRef(new Map(person.roles.map((role) => [role.id, role.version])));
 
   const departments = useQuery({
     queryKey: ['department-options', action, person.id],
@@ -449,10 +459,10 @@ export function UserActionDialog({
 
   const roles = useQuery({
     queryKey: ['protected-role-options', person.id, action],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       action === 'protected-roles'
-        ? api<Page<Role>>('/iam/roles?pageSize=100').then((page) =>
-            page.items.filter((role) => role.lifecycle !== 'ARCHIVED'),
+        ? optionPages<Role>('/iam/roles', signal).then((items) =>
+            items.filter((role) => role.lifecycle !== 'ARCHIVED'),
           )
         : api<Role[]>(`/iam/role-options?purpose=USER_ENABLE&userId=${person.id}`),
     enabled: action === 'enable' || action === 'protected-roles',
@@ -506,12 +516,19 @@ export function UserActionDialog({
    * 为每个动作构造明确提案，密码仅加入正式写入请求。
    */
   async function prepare(values: {
+    /** 本次账号操作的业务依据。 */
     reason: string;
+    /** 创建或重置时使用的临时密码，不进入影响摘要。 */
     initialPassword?: string;
+    /** 该人员的主部门编号。 */
     primaryDepartmentId: string;
+    /** 需要保留的兼任部门编号。 */
     secondaryDepartmentIds: string[];
+    /** 操作完成后分配的角色集合。 */
     roleIds: string[];
+    /** 是否已确认恢复后的组织和访问配置。 */
     reviewedAccess: boolean;
+    /** 恢复管理分配时对应的原审计记录。 */
     sourceAuditId: string;
   }) {
     // 查询失败或仍在读取时，Enter 也不能绕过禁用的预览按钮。
@@ -528,10 +545,34 @@ export function UserActionDialog({
         secondaryDepartmentIds: values.secondaryDepartmentIds ?? [],
       };
 
-      const refs = (values.roleIds ?? []).map((id) => ({
-        roleId: id,
-        version: roles.data!.find((role) => role.id === id)!.version,
-      }));
+      const refs = [];
+      const changed: string[] = [];
+      for (const id of values.roleIds ?? []) {
+        // 已有停用角色允许保留，归档、缺失或新选后停用的角色不能进入预览。
+        const current = roles.data?.find((role) => role.id === id);
+        const original = person.roles.find((role) => role.id === id);
+        if (!current || (!original && current.lifecycle !== 'ENABLED')) {
+          // 仍保留选择和原因，便于核对后移除无效项。
+          setError(`角色「${current?.name ?? original?.name ?? id}」已不可用，请重新选择`);
+          return;
+        }
+        const previous = roleVersions.current.get(id);
+        if (
+          action === 'protected-roles' &&
+          previous !== undefined &&
+          previous !== current.version
+        ) {
+          // 本次只更新核对基准，下一次明确操作才带新版本请求服务端。
+          changed.push(current.name);
+          roleVersions.current.set(id, current.version);
+        }
+        refs.push({ roleId: id, version: current.version });
+      }
+      if (changed.length) {
+        // 一次列明全部变化，避免逐项重复提交。
+        setError(`角色「${changed.join('、')}」版本已变化，请重新核对`);
+        return;
+      }
 
       const actionCode =
         action === 'password-reset'
@@ -591,8 +632,16 @@ export function UserActionDialog({
       });
     } catch (failure) {
       // 保留本次动作的输入并关联可识别字段，不将拒绝误当成提交成功。
-      setError(applyFormError(form, failure));
+      if (action === 'protected-roles' && failure instanceof ApiError && failure.code === 409001) {
+        // 人员或角色在预览前变化后回读目录，不自动重放操作。
+        setError('人员或角色版本已变化，请重新核对分配');
+        await roles.refetch();
+      } else {
+        // 其他业务错误由通用表单定位到字段。
+        setError(applyFormError(form, failure));
+      }
     } finally {
+      // 核对结束后允许修正原草稿。
       setBusy(false);
     }
   }
@@ -689,6 +738,11 @@ export function UserActionDialog({
               <Select
                 mode="multiple"
                 optionFilterProp="label"
+                onSelect={(id: string) => {
+                  // 新选项也记住当时版本，后续搜索不会丢失已选项。
+                  const role = roles.data?.find((item) => item.id === id);
+                  if (role) roleVersions.current.set(id, role.version);
+                }}
                 disabled={action === 'enable' && !allowed(session, 'users.assign')}
                 options={roles.data?.map((role) => ({
                   value: role.id,
@@ -720,13 +774,7 @@ export function UserActionDialog({
             <Form.Item
               name="initialPassword"
               label="新初始密码"
-              rules={[
-                { required: true, message: '请输入新初始密码' },
-                {
-                  pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                  message: '密码需为 8–32 位，包含字母和数字',
-                },
-              ]}
+              rules={[{ required: true, message: '请输入新初始密码' }, passwordFormat]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>

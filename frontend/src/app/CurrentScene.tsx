@@ -154,7 +154,12 @@ function moveFish(fish: Fish, current: Current | null, radius: number, frame: nu
 /**
  * 404 和断线各有一个字形，水面用同一套物理反馈接收指针或键盘。
  */
-export function CurrentScene({ signal }: { signal: boolean }) {
+export function CurrentScene({
+  signal,
+}: {
+  /** 是否展示连接异常场景。 */
+  signal: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const current = useRef<Current | null>(null);
   const invalidate = useRef(() => {});

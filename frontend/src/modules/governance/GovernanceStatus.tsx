@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { Candidate, DiscoveryKind } from './GovernanceDiscoveryPanel';
 import type { ColumnRow, GovernanceObject, Target } from './types';
 
@@ -35,9 +35,13 @@ export function GovernanceStatus({
   choose,
   openCandidate,
 }: {
+  /** 当前来源的治理接口前缀。 */
   base: string;
+  /** 按表汇总的治理对象。 */
   object: GovernanceObject;
+  /** 进入选定对象的治理定义。 */
   choose: (target: Target) => void;
+  /** 定位到待处理的关联或指标候选。 */
   openCandidate: (kind: DiscoveryKind, id: string, page: number) => void;
 }) {
   const [pendingPage, setPendingPage] = useState(1);
@@ -81,7 +85,9 @@ export function GovernanceStatus({
   const table = object.tableEntry;
   const tablePending = table.pendingReview || table.state !== 'CONFIRMED';
 
-  /** 按原字段身份回到治理编辑器。 */
+  /**
+   * 按原字段身份回到治理编辑器。
+   */
   const columnRow = ({ target, name, state, pendingReview }: ColumnRow): StatusRow => ({
     id: 'COLUMN:' + target.targetId,
     kind: '字段',
@@ -91,7 +97,9 @@ export function GovernanceStatus({
     open: () => choose(target),
   });
 
-  /** 关联和指标保留各自待复核和不可读状态。 */
+  /**
+   * 关联和指标保留各自待复核和不可读状态。
+   */
   const candidateRows = (kind: DiscoveryKind, rows: Candidate[], pageNum: number) => {
     const name = kind === 'RELATION' ? '关联' : '指标';
     return rows.map((row): StatusRow => ({
@@ -211,8 +219,21 @@ export function GovernanceStatus({
   );
 }
 
-/** 呈现已加载的治理条目，文字和入口沿通用列表轴排列。 */
-function StatusTable({ title, rows, empty }: { title: string; rows: StatusRow[]; empty?: string }) {
+/**
+ * 呈现已加载的治理条目，文字和入口沿通用列表轴排列。
+ */
+function StatusTable({
+  title,
+  rows,
+  empty,
+}: {
+  /** 该组治理条目的名称。 */
+  title: string;
+  /** 需要显示当前处理状态的记录。 */
+  rows: StatusRow[];
+  /** 该组暂时没有条目时的提示。 */
+  empty?: string;
+}) {
   return (
     <section className="gov-status-section" aria-label={title}>
       <h2>{title}</h2>
@@ -249,7 +270,9 @@ function StatusTable({ title, rows, empty }: { title: string; rows: StatusRow[];
   );
 }
 
-/** 以页面业务术语表达当前待办和已经办结的状态。 */
+/**
+ * 以页面业务术语表达当前待办和已经办结的状态。
+ */
 function reviewState(state: string, pendingReview: boolean) {
   const labels: Record<string, string> = {
     UNSTARTED: '待填写',

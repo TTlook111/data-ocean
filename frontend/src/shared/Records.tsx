@@ -18,7 +18,15 @@ export const statuses: Record<string, string> = {
 /**
  * 状态用文字和克制色彩共同表达，归档保留历史含义。
  */
-export function Status({ value, label }: { value: string; label?: string }) {
+export function Status({
+  value,
+  label,
+}: {
+  /** 供状态样式区分业务阶段的编码。 */
+  value: string;
+  /** 用户可读的状态名称。 */
+  label?: string;
+}) {
   return (
     <Tag className={`record-status record-status-${value.toLowerCase()}`}>
       {label ?? statuses[value] ?? value}
@@ -121,10 +129,15 @@ export function ReadState({
   loading = false,
   loadingText = '正在加载',
 }: {
+  /** 当前读取失败的原因。 */
   error: Error | null;
+  /** 按原参数重新读取。 */
   retry: () => void;
+  /** 已成功取得数据的内容区。 */
   children: ReactNode;
+  /** 成功但没有记录时的替代内容。 */
   empty?: boolean;
+  /** 是否正在等待本次读取。 */
   loading?: boolean;
   /** 读请求的具体名称，缺省时使用共用等待文案。 */
   loadingText?: string;
@@ -152,7 +165,15 @@ export function ReadState({
 /**
  * 底部固定的详情动作区，保持危险操作和关闭入口可达。
  */
-export function DetailFooter({ children, close }: { children?: ReactNode; close: () => void }) {
+export function DetailFooter({
+  children,
+  close,
+}: {
+  /** 当前对象可执行的详情操作。 */
+  children?: ReactNode;
+  /** 关闭详情并返回原入口。 */
+  close: () => void;
+}) {
   return (
     <div className="detail-footer">
       <span />

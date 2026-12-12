@@ -1,4 +1,6 @@
-"""验证问数接口、安全序列化、跨配置召回以及外部故障边界。"""
+"""
+验证问数接口、安全序列化、跨配置召回以及外部故障边界。
+"""
 
 import asyncio
 import json
@@ -17,7 +19,9 @@ from dataocean_ai.query.journal import stable
 
 
 def model_config(kind: str, revision: str = "21") -> dict:
-    """在当前测试进程构造合成模型配置。"""
+    """
+    在当前测试进程构造合成模型配置。
+    """
     return {
         "revisionId": revision,
         "protocol": kind,
@@ -29,7 +33,9 @@ def model_config(kind: str, revision: str = "21") -> dict:
 
 
 def index(binding: str = "11", revision: str = "21") -> dict:
-    """向量索引都绑定各自的发布代次和摘要。"""
+    """
+    向量索引都绑定各自的发布代次和摘要。
+    """
     return {
         "binding": binding,
         "candidate": "35",
@@ -43,12 +49,16 @@ def index(binding: str = "11", revision: str = "21") -> dict:
 
 @pytest.fixture
 def http(monkeypatch):
-    """以 HTTP 测契约，将持久化调用交给专门的真实 Redis 测试。"""
+    """
+    以 HTTP 测契约，将持久化调用交给专门的真实 Redis 测试。
+    """
     app = FastAPI()
     app.include_router(api.router)
 
     async def run_step(_request, _job, invoke):
-        """模拟当前请求已经获准登记，仍执行各实际接口逻辑。"""
+        """
+        模拟当前请求已经获准登记，仍执行各实际接口逻辑。
+        """
         return await invoke()
 
     app.dependency_overrides[api.verify_java] = lambda: None
@@ -57,7 +67,9 @@ def http(monkeypatch):
 
 
 def test_validation_does_not_echo_credentials_and_request_body(http):
-    """内部输入不合法时只返回可识别错误码。"""
+    """
+    内部输入不合法时只返回可识别错误码。
+    """
     response = http.post(
         "/internal/v1/query/model/plan",
         json={"model": model_config("OPENAI_EMBEDDINGS"), "question": "internal question"},
@@ -67,7 +79,9 @@ def test_validation_does_not_echo_credentials_and_request_body(http):
 
 
 def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
-    """问题理解只发送原问题和同源历史，使用自己的模型修订。"""
+    """
+    问题理解只发送原问题和同源历史，使用自己的模型修订。
+    """
     result = {
         "retrievalQuery": "按线路查询妥投量，不统计已支付订单",
         "conditions": [
@@ -120,7 +134,9 @@ def test_intent_restores_a_uniquely_grounded_short_phrase():
 
 
 def test_intent_discards_only_an_unspoken_dimension():
-    """保留明确的区域取值及原句，去掉模型补出的维度名。"""
+    """
+    保留明确的区域取值及原句，去掉模型补出的维度名。
+    """
     clause = "2026-11-20 装配区的净能耗是多少"
     term = contracts.RequestedTerm(phrase="装配区", value="装配区", field="区域", mode="INCLUDE")
     intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
@@ -202,7 +218,9 @@ def test_intent_does_not_drop_other_types_of_month_conditions(change):
 
 @pytest.mark.parametrize("value", ["库存不足", "原料不足"])
 def test_intent_preserves_scope_in_different_domains(value):
-    """恢复原话时，同一类业务状态不会因为行业名称翻转方向。"""
+    """
+    恢复原话时，同一类业务状态不会因为行业名称翻转方向。
+    """
     for phrase, mode in ((f"列出{value}的记录", "INCLUDE"), (f"排除{value}的记录", "EXCLUDE")):
         # 方向和完整状态在模型回包中已有明确原话证据。
         term = contracts.RequestedTerm(phrase=value, value=value, mode=mode)
@@ -212,9 +230,192 @@ def test_intent_preserves_scope_in_different_domains(value):
         ]
 
 
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize(
+    ("field", "ending"),
+    [(None, ""), ("channel_code", ""), ("channel_code", "？"), ("channel_code", "？用图展示。")],
+)
+def test_intent_ignores_old_parameter_echo_without_clearing_other_ambiguity(
+    ambiguous, field, ending
+):
+    """
+    历史参数复述不参与新原话校验，独立歧义和明确的新筛选仍保留。
+    """
+    clause = "同一个渠道，查逐日总量，排除退款"
+    echo = contracts.RequestedTerm(phrase=clause + ending, value="WEB", mode="INCLUDE", field=field)
+    requested = contracts.RequestedTerm(phrase=clause, value="退款", mode="EXCLUDE")
+    memory = {
+        "recent": [{"plan": {"filters": [{"value": "WEB", "field": {"column": "channel_code"}}]}}]
+    }
+    intent = contracts.Intent(
+        retrievalQuery=clause,
+        conditions=[echo, requested],
+        scopeReference="渠道",
+        ambiguous=ambiguous,
+        ambiguity="SCOPE" if ambiguous else None,
+    )
+    clauses = [clause, "用图展示"] if "用图展示" in ending else [clause]
+    restored = understanding.restore_question_clauses(intent, clauses, memory)
+    assert restored.conditions == [requested]
+    assert restored.ambiguous is ambiguous
+    assert restored.ambiguity == intent.ambiguity
+    assert understanding.restore_question_clauses(intent, [clause]).ambiguous is True
+
+
+@pytest.mark.parametrize("other_ambiguity", [False, True])
+@pytest.mark.parametrize("field", [None, "渠道"])
+@pytest.mark.parametrize("value", [None, "渠道", "同一个渠道"])
+def test_reference_placeholder_is_reviewed_separately_from_other_scope(
+    monkeypatch, http, other_ambiguity, field, value
+):
+    """
+    模型回显维度、独立指代短语或空值时，复核仍区分回指缺值和其他歧义。
+    """
+    question = "同一个渠道，查这几天总量"
+    if other_ambiguity:
+        question += "，只看白班或夜班"
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[
+            contracts.RequestedTerm(
+                phrase=question if value == "渠道" else "同一个渠道",
+                value=value,
+                mode="INCLUDE",
+                field=field,
+            )
+        ],
+        scopeReference="渠道",
+        ambiguous=True,
+        ambiguity="SCOPE",
+    )
+    review = contracts.ReferenceScopeReview(ambiguous=other_ambiguity)
+    generate = AsyncMock(side_effect=[(first, None), (review, None)])
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    assert response.json()["scopeReference"] == "渠道"
+    assert response.json()["conditions"] == []
+    assert response.json()["ambiguous"] is other_ambiguity
+    assert generate.await_count == 2
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["question"] == question.split("，", 1)[1]
+
+
+@pytest.mark.parametrize("phrase", ["排除同一个渠道", "同一个渠道或其他范围", "非同一个渠道"])
+def test_incomplete_filter_is_not_a_standalone_reference(phrase):
+    """
+    否定、组合或只截取其中一段时，缺值条件仍需用户澄清。
+    """
+    term = contracts.RequestedTerm(phrase="同一个渠道", value=None, mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery=phrase, conditions=[term], scopeReference="渠道", ambiguous=False
+    )
+    restored = understanding.restore_question_clauses(intent, [phrase])
+    assert restored.ambiguous
+    assert restored.conditions == [term]
+
+
+def test_restatement_keeps_explicit_value_without_inventing_a_history_reference():
+    """
+    完整重述含明确业务值，不能再添加原话没有提到的历史维度。
+    """
+    clause = "2026-11-17 至 2026-11-20，装配区每天的净能耗是多少"
+    term = contracts.RequestedTerm(phrase=clause, value="装配区", mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery=clause, conditions=[term], scopeReference="区域", ambiguous=False
+    )
+    restored = understanding.restore_question_clauses(intent, [clause])
+    assert restored.scopeReference is None
+    assert restored.conditions == [term]
+    # 额外提到沿用条件时不能消除需要核实的指代。
+    assert understanding.restore_question_clauses(intent, ["其他条件不变", clause]) == intent
+
+
+def test_reference_name_as_explicit_value_in_another_clause_is_preserved():
+    """
+    回指维度与另一句的字面取值同名时，仍保留用户明确提出的筛选。
+    """
+    clause = "只查名为“渠道”的活动"
+    term = contracts.RequestedTerm(phrase=clause, value="渠道", mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery="沿用同一个渠道。" + clause,
+        conditions=[term],
+        scopeReference="渠道",
+        ambiguous=False,
+    )
+    assert understanding.restore_question_clauses(
+        intent, ["沿用同一个渠道", clause]
+    ).conditions == [term]
+
+
+@pytest.mark.parametrize("ambiguity", [None, "METRIC"])
+def test_ungrounded_condition_blocks_reference_review(monkeypatch, http, ambiguity):
+    """
+    新筛选无法唯一定位时暂停，并保留本来就存在的指标缺失原因。
+    """
+    question = "同一个渠道，总量呢？排除退款。排除退款。"
+    term = contracts.RequestedTerm(phrase="排除退款", value="退款", mode="EXCLUDE")
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[term],
+        scopeReference="渠道",
+        ambiguous=ambiguity is not None,
+        ambiguity=ambiguity,
+    )
+    generate = AsyncMock(
+        side_effect=[(first, None), (contracts.ReferenceScopeReview(ambiguous=False), None)]
+    )
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    assert response.json()["ambiguous"] is True
+    assert response.json()["ambiguity"] == (ambiguity or "SCOPE")
+    assert generate.await_count == 1
+
+
+def test_reference_review_checks_new_conditions_after_an_old_echo_is_removed(monkeypatch, http):
+    """
+    历史编码复述被移除后，额外筛选仍须覆盖原问，不能仅靠回指证据继续。
+    """
+    question = "同一个渠道，查总量，只统计白班"
+    memory = {"recent": [{"plan": {"filters": [{"value": "WEB"}]}}]}
+    echo = contracts.RequestedTerm(phrase=question, value="WEB", mode="INCLUDE")
+    first = contracts.Intent(
+        retrievalQuery=question,
+        conditions=[echo],
+        scopeReference="渠道",
+        ambiguous=False,
+    )
+    generate = AsyncMock(
+        side_effect=[(first, None), (contracts.ReferenceScopeReview(ambiguous=True), None)]
+    )
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={
+            "model": model_config("OPENAI_CHAT_COMPLETIONS"),
+            "question": question,
+            "memory": memory,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["conditions"] == []
+    assert response.json()["ambiguous"] is True
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["conditions"] == []
+
+
 @pytest.mark.parametrize("metric", ["净销量", "设备利用率"])
 def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
-    """恢复原话后，预计算档位是否存在交给当前发布依据验证。"""
+    """
+    恢复原话后，预计算档位是否存在交给当前发布依据验证。
+    """
     clause = f"上个月{metric}前十的记录有哪些"
     term = contracts.RequestedTerm(phrase=clause, value="前十", field=metric, mode="INCLUDE")
     intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
@@ -230,7 +431,9 @@ def test_intent_does_not_rewrite_confirmed_rank_evidence(metric):
 
 
 def test_intent_receipt_reference_keeps_original_fingerprint():
-    """回读身份不含凭据，仍匹配首次派发的检查点指纹。"""
+    """
+    回读身份不含凭据，仍匹配首次派发的检查点指纹。
+    """
     model = model_config("OPENAI_CHAT_COMPLETIONS", "31")
     dispatch = {"model": model, "question": "妥投量是多少？"}
     reference = {
@@ -276,6 +479,46 @@ def test_supplement_preserves_edit_and_full_list_context(monkeypatch, http):
     _, prompt, data, _ = generate.await_args.args
     assert [item["segment"] for item in json.loads(data)["segments"]] == [1, 2]
     assert all(action in prompt for action in ("APPEND", "REPLACE", "REMOVE"))
+
+
+@pytest.mark.parametrize(("dimension", "value"), [("产品", "原味燕麦奶"), ("班次", "夜班")])
+def test_clarification_is_context_for_a_value_without_a_field(monkeypatch, http, dimension, value):
+    """
+    不同业务维度的短答共用澄清协议，实际条件仍来自答复原文。
+    """
+    clarification = f"请补充要查询的{dimension}。"
+    model = model_config("OPENAI_CHAT_COMPLETIONS")
+    result = contracts.SupplementIntent.model_validate(
+        {
+            "retrievalQuery": value,
+            "edits": [{"segment": 1, "value": value, "mode": "INCLUDE", "action": "APPEND"}],
+            "ambiguous": False,
+            "resolvesClarification": True,
+        }
+    )
+    generate = AsyncMock(return_value=(result, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={
+            "model": model,
+            "question": value,
+            "clarification": clarification,
+            "originalQuestion": f"沿用同一个{dimension}，查这周总量。",
+        },
+        headers={"x-query-step": "supplement-scope-clarified"},
+    )
+    assert response.status_code == 200
+    assert response.json()["resolvesClarification"] is True
+    term = response.json()["conditions"][0]
+    assert term["field"] is None and term["value"] == term["through"] == value
+    _, _, payload, _ = generate.await_args.args
+    assert json.loads(payload)["clarification"] == clarification
+    assert dimension in json.loads(payload)["originalQuestion"]
+    assert (
+        "clarification"
+        not in contracts.ContextJob.model_validate({"model": model, "question": value}).model_dump()
+    )
 
 
 def test_supplement_retries_bad_format_and_binds_repeated_edits(monkeypatch, http):
@@ -393,7 +636,9 @@ def test_rerank_node_uses_its_own_receipt_and_complete_order(monkeypatch, http, 
     "step", ["plan", "repair-parameter", "semantic", "semantic-retry", "output"]
 )
 def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
-    """为工厂能耗检查规划和审核，服务凭据不会拼进模型正文。"""
+    """
+    核对规划、口径审核和输出审核各自收到的规则与实际范围。
+    """
     expected = (
         {"decision": "READY", "operation": "SUM"}
         if step in {"plan", "repair-parameter"}
@@ -405,11 +650,20 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
     generate = AsyncMock(return_value=(schema.model_validate(expected), None))
     monkeypatch.setattr(planning, "generate", generate)
     field = {"table": "meter_daily", "column": "measured_on"}
+    reading = {"table": "meter_daily", "column": "reading"}
+    fixed = {"field": {"table": "meter_daily", "column": "state"}, "value": "CONFIRMED"}
+    workshop = {"field": {"table": "meter_daily", "column": "workshop_code"}, "value": "A"}
     job = {
         "model": model_config("OPENAI_CHAT_COMPLETIONS"),
         "question": "比较车间能耗",
+        "rules": ["不得返回客户联系电话"],
         "plan": {
             "decision": "READY",
+            "binding": "88",
+            "operation": "SUM",
+            "metric": "能耗合计",
+            "fields": [reading],
+            "filters": [workshop, fixed],
             "time": {
                 "field": field,
                 "mode": "TREND",
@@ -422,6 +676,15 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
             {
                 "binding": "88",
                 "text": "旧说明使用默认计量方式",
+                "tables": {
+                    "meter_daily": {
+                        "reading": "能耗读数",
+                        "measured_on": "业务日期",
+                        "unit": "计量单位",
+                        "state": "筛选状态",
+                        "workshop_code": "车间编码",
+                    },
+                },
                 "metrics": [
                     {
                         "name": "能耗合计",
@@ -429,12 +692,7 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
                         "metricRules": {
                             "dateMode": "BUSINESS_DAY",
                             "dateField": field,
-                            "fixedFilters": [
-                                {
-                                    "field": {"table": "meter_daily", "column": "state"},
-                                    "value": "CONFIRMED",
-                                }
-                            ],
+                            "fixedFilters": [fixed],
                             "unitMode": "COLUMN",
                             "unitField": {"table": "meter_daily", "column": "unit"},
                         },
@@ -443,24 +701,122 @@ def test_model_routes_use_only_fixed_scope(monkeypatch, http, step):
             }
         ],
     }
+    # 同名候选的固定筛选不能被当成实际选中指标的条件。
+    job["evidence"].append(
+        {
+            "binding": "89",
+            "metrics": [{"name": "能耗合计", "metricRules": {"fixedFilters": [workshop]}}],
+        }
+    )
+    if step in {"semantic", "semantic-retry"}:
+        # 等价候选必须和选中候选使用同一套实际编译的固定筛选。
+        job["selection"] = {
+            "terms": [],
+            "conditions": [workshop],
+            "excluded": [
+                {
+                    "binding": "88",
+                    "ordinal": 1,
+                    "reason": "EQUIVALENT_PLAN",
+                    "evidence": {
+                        "snippet": job["evidence"][0],
+                        "columns": [],
+                        "observedPlan": job["plan"],
+                        "actualObjects": ["7"],
+                        "boundDates": ["2026-11-16", "2026-11-22"],
+                    },
+                },
+            ],
+            "selected": {
+                "snippet": job["evidence"][0],
+                "columns": [],
+                "observedPlan": job["plan"],
+                "actualObjects": ["7"],
+                "boundDates": ["2026-11-16", "2026-11-22"],
+            },
+        }
     response = http.post(f"/internal/v1/query/model/{step}", json=job)
     assert response.status_code == 200
     assert response.json()["decision"] == expected["decision"]
     _, system, data, result_type = generate.await_args.args
+    model_input = json.loads(data)
     assert result_type is schema
     assert "secret-fixture-value" not in data
-    assert json.loads(data)["evidence"] == job["evidence"]
+    if step in {"semantic", "semantic-retry"}:
+        # 业务口径审核不将披露规则当作额外的查询条件或知识缺口。
+        assert "rules" not in model_input
+        assert model_input["verifiedMetricFilters"] == [fixed]
+        assert model_input["plan"]["filters"] == [workshop, fixed]
+        selection = model_input["selection"]
+        selected = selection["selected"]
+        assert selected["observedPlan"]["filters"] == [workshop, fixed]
+        assert selection["excluded"][0]["evidence"]["observedPlan"] == selected["observedPlan"]
+        assert selected["actualObjects"] == ["7"]
+        assert selected["snippet"] == job["evidence"][0]
+        assert model_input["evidence"] == job["evidence"]
+    elif step == "output":
+        # 输出复核仍看到所有实际披露的列、指标派生和原规则，省去正文及查询绑定值。
+        assert model_input == {
+            "question": job["question"],
+            "rules": job["rules"],
+            "plan": {
+                "operation": "SUM",
+                "metric": "能耗合计",
+                "fields": [reading],
+                "time": {"field": field, "mode": "TREND"},
+            },
+            "evidence": [
+                {
+                    "tables": {
+                        "meter_daily": {
+                            "reading": "能耗读数",
+                            "measured_on": "业务日期",
+                            "unit": "计量单位",
+                        },
+                    },
+                    "metrics": [{"name": "能耗合计", "rule": "SUM(meter_daily.reading)"}],
+                },
+            ],
+        }
+    else:
+        # 规划仍收到完整的证据、披露限制和预备计划。
+        assert model_input["rules"] == job["rules"]
+        assert model_input["evidence"] == job["evidence"]
+        assert model_input["plan"]["filters"] == [workshop, fixed]
+        assert "verifiedMetricFilters" not in model_input
     if step in {"plan", "semantic", "semantic-retry"}:
         # 规划和语义复核以确认规则核对口径，也能看到需要核验的实际列。
         assert "以确认规则为准" in system or "以 metricRules 确认" in system
-    if step in {"semantic", "semantic-retry", "output"}:
-        # 独立审核按服务端确定的完整时间范围处理。
-        assert "包含起止日" in json.loads(data)["question"]
-    else:
+    if step in {"semantic", "semantic-retry"}:
+        # 语义审核按服务端确定的完整时间范围处理。
+        assert "包含起止日" in model_input["question"]
+    elif step != "output":
         # 规划与普通审核使用不同结构，参数修复保留原含义。
         assert "READY 的形状" in system
     assert ("输入 plan 的值与字段实际类型不兼容" in system) == (step == "repair-parameter")
     assert ("上一次返回的结构无法使用" in system) == (step == "semantic-retry")
+
+
+@pytest.mark.parametrize("requested, applied", [(True, True), (False, False)])
+def test_semantic_scope_retains_explicit_or_unverified_fixed_filters(requested, applied):
+    """
+    用户也指定固定筛选列或执行范围缺少固定条件时，完整证据仍参与审核。
+    """
+    condition = {"field": {"table": "orders", "column": "state"}, "value": "COMPLETED"}
+    metric = {"name": "订单金额", "metricRules": {"fixedFilters": [condition]}}
+    plan = {"binding": "1", "metric": "订单金额", "filters": [condition] if applied else []}
+    job = {
+        "plan": plan,
+        "selection": {
+            "conditions": [condition] if requested else [],
+            "selected": {"observedPlan": plan},
+        },
+        "evidence": [{"binding": "1", "metrics": [metric]}],
+    }
+    planning._prepare_semantic_scope(job)
+    assert "verifiedMetricFilters" not in job
+    assert metric["metricRules"]["fixedFilters"] == [condition]
+    assert job["plan"]["filters"] == ([condition] if applied else [])
 
 
 @pytest.mark.parametrize(
@@ -687,12 +1043,16 @@ def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup(job):
 
 
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
-    """不同索引使用自己的模型修订和向量，不能跨代次互换。"""
+    """
+    不同索引使用自己的模型修订和向量，不能跨代次互换。
+    """
     embed = AsyncMock(side_effect=[[[0.11]], [[0.22]]])
     monkeypatch.setattr(retrieval, "embed", embed)
 
     def search(candidate, vector):
-        """质检两个真实配置族的预期向量和不同评分顺序。"""
+        """
+        质检两个真实配置族的预期向量和不同评分顺序。
+        """
         assert vector == ([0.22] if candidate.binding == "13" else [0.11])
         score = {"11": 0.2, "12": 0.8, "13": 0.9}[candidate.binding]
         return [(score, contracts.Hit(binding=candidate.binding, ordinal=0, digest="b" * 64))]
@@ -760,7 +1120,9 @@ def test_retrieval_cancels_sibling_embedding_before_returning_failure(monkeypatc
 
 
 def test_index_search_checks_generation_and_releases_connection(monkeypatch):
-    """缺失配置、跨代次行和向量服务故障均不得生成虚假的匹配。"""
+    """
+    缺失配置、跨代次行和向量服务故障均不得生成虚假的匹配。
+    """
     selected = contracts.Index.model_validate(index())
     monkeypatch.delenv("AI_MILVUS_URI", raising=False)
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):

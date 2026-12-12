@@ -40,7 +40,9 @@ class QueryRoute(APIRoute):
 
     @override
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
-        """包装同一个参数和身份边界的处理器。"""
+        """
+        包装同一个参数和身份边界的处理器。
+        """
         original = super().get_route_handler()
 
         async def handle(request: Request) -> Response:
@@ -66,7 +68,9 @@ router = APIRouter(
 
 @router.post("/retrieve")
 async def retrieve(job: Retrieval, request: Request) -> list[Hit]:
-    """把同一原请求的真实检索回执交给持久化边界。"""
+    """
+    把同一原请求的真实检索回执交给持久化边界。
+    """
     with model_call_scope("QUERY", "rag-embedding", request.headers.get("X-Query-Id", "")):
         # 查询多个向量修订时，每个实际网络请求各自记录。
         return await journal(request, job, lambda: recall(job))
@@ -84,7 +88,9 @@ async def rerank_candidates(job: RerankJob, request: Request) -> RerankOrder:
 
 @router.post("/intent")
 async def intent(job: ContextJob, request: Request) -> Intent:
-    """独立执行问题理解并沿用问数阶段回执去重。"""
+    """
+    独立执行问题理解并沿用问数阶段回执去重。
+    """
     with model_call_scope("QUERY", "intent", request.headers.get("X-Query-Id", "")):
         # 只有首次实际外发进入提供方客户端，回读不会产生新的模型调用记录。
         step = request.headers.get("x-query-step", "")
@@ -108,7 +114,9 @@ async def model(
     job: ModelJob,
     request: Request,
 ) -> Plan | Check:
-    """从同一请求的 Redis 检查点恢复已执行节点。"""
+    """
+    从同一请求的 Redis 检查点恢复已执行节点。
+    """
     node = {
         "plan": "sql-generate",
         "repair-parameter": "sql-repair",
@@ -123,6 +131,8 @@ async def model(
 
 @router.post("/explanation")
 async def explain(job: ExplanationJob, request: Request) -> ExplanationSelection:
-    """按原查询和说明修订独立生成，任何路径都不执行 SQL。"""
+    """
+    按原查询和说明修订独立生成，任何路径都不执行 SQL。
+    """
     with model_call_scope("QUERY", "result-explanation", request.headers.get("X-Query-Id", "")):
         return await journal(request, job, lambda: explain_result(job))

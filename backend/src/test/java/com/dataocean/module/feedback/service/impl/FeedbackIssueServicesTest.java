@@ -13,7 +13,6 @@ import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.Fingerprints;
@@ -21,6 +20,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.SecretKeyProvider;
 import com.dataocean.infrastructure.persistence.CommandMapper;
 import com.dataocean.infrastructure.persistence.CommandPO;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.infrastructure.persistence.MybatisConfig;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
@@ -36,10 +36,10 @@ import com.dataocean.module.feedback.entity.dto.ReviewIssueDTO;
 import com.dataocean.module.feedback.entity.dto.SourceDataResultDTO;
 import com.dataocean.module.feedback.entity.dto.SubmitIssueResultDTO;
 import com.dataocean.module.feedback.entity.dto.VerifyIssueDTO;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackClosurePreviewVO;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper;
 import com.dataocean.module.feedback.mapper.FeedbackLifecycleMapper.Supplement;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
@@ -87,16 +87,59 @@ class FeedbackIssueServicesTest {
      */
     private static final long ACTOR = 7L;
 
+    /**
+     * 提供原反馈和主事项的不同办理状态。
+     */
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
+
+    /**
+     * 模拟经办人可用的功能权限。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 控制事项所属来源对当前经办人的可见性。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 模拟原回答回看和复验轮次的结果。
+     */
     private final QueryService queries = mock(QueryService.class);
+
+    /**
+     * 核对办理动作是否留下相应的审计证据。
+     */
     private final AuditService audit = mock(AuditService.class);
+
+    /**
+     * 模拟同一办理命令的首次提交与回执重放。
+     */
     private final CommandMapper commands = mock(CommandMapper.class);
+
+    /**
+     * 隔离办理过程中使用的授权锁。
+     */
     private final AuthorizationGuard guard = mock(AuthorizationGuard.class);
+
+    /**
+     * 提供分派对象和经办人的账号信息。
+     */
     private final IdentityDirectory users = mock(IdentityDirectory.class);
+
+    /**
+     * 控制重复命令对输入内容的一致性判断。
+     */
     private final Fingerprints fingerprints = mock(Fingerprints.class);
+
+    /**
+     * 模拟已登记的处理结论和复验证据。
+     */
     private final FeedbackResolutionMapper resolutions = mock(FeedbackResolutionMapper.class);
+
+    /**
+     * 核对结案时的回告预览与投递请求。
+     */
     private final FeedbackNoticeService notices = mock(FeedbackNoticeService.class);
 
     /**
@@ -689,7 +732,8 @@ class FeedbackIssueServicesTest {
         var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
         when(feedback.issue(3L)).thenReturn(row);
         when(workflows.selectById(3L))
-                .thenReturn(new FeedbackWorkflowPO(3L, 2, "EXISTING", "EXISTING", null, null, null, null, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        3L, 2, "EXISTING", "EXISTING", null, null, null, null, null, null, null));
         when(workflows.handler(3L, "EXISTING")).thenReturn(null);
         when(permissions.has("feedback.process")).thenReturn(true);
         when(permissions.has("releases.view")).thenReturn(true);
@@ -737,7 +781,8 @@ class FeedbackIssueServicesTest {
         when(fingerprints.command(eq("feedback.verify.context"), eq("1"), any()))
                 .thenReturn(new byte[32]);
         when(workflows.selectById(3L))
-                .thenReturn(new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        3L, 2, "TECHNICAL", "HANDOFF", null, null, null, null, null, null, null));
         when(tasks.list(3L, false)).thenReturn(List.of(task));
         when(resolutions.result(3L, 3))
                 .thenReturn(new FeedbackResolutionMapper.ResultRecord(
@@ -888,7 +933,8 @@ class FeedbackIssueServicesTest {
         String id = UUID.randomUUID().toString();
         when(feedback.lockIssue(3L)).thenReturn(row);
         when(workflows.selectById(3L))
-                .thenReturn(new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "CLOSE", null, null, null, null, null, null, null));
+                .thenReturn(
+                        new FeedbackWorkflowPO(3L, 2, "TECHNICAL", "CLOSE", null, null, null, null, null, null, null));
         when(lifecycle.supplement(id))
                 .thenReturn(
                         new Supplement(id, 3, row.requestId(), "原请求", null, row.updatedAt(), null, null, null, null));
@@ -912,7 +958,8 @@ class FeedbackIssueServicesTest {
         var row = pending(null);
         var task = new Task(3L, 2, "TECHNICAL", 8L, null, null, "SUBMITTED", true, 3, null, row.updatedAt(), false);
         when(workflows.selectById(3L))
-                .thenReturn(new FeedbackWorkflowPO(3L, 2, "GOVERNANCE", "VERIFY", 1L, "TABLE", 1L, 2L, null, null, null));
+                .thenReturn(
+                        new FeedbackWorkflowPO(3L, 2, "GOVERNANCE", "VERIFY", 1L, "TABLE", 1L, 2L, null, null, null));
         when(workflows.handler(3L, "VERIFY")).thenReturn(8L);
 
         assertThat(verification.canVerifyStep(row, task, ACTOR)).isTrue();

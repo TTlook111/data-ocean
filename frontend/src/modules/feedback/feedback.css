@@ -261,11 +261,6 @@
   overflow-wrap: anywhere;
 }
 
-.feedback-governance-entry {
-  display: inline-block;
-  margin-top: 8px;
-}
-
 .feedback-stage-heading,
 .feedback-task-tools {
   display: flex;
@@ -1397,22 +1392,6 @@
 .feedback-entries li {
   padding: 12px 0;
   border-bottom: 1px solid var(--do-line);
-}
-
-/* 操作记录之间保留完整段落间距，单条记录末尾无需分割线。 */
-.feedback-history-list > li {
-  padding-block: 20px;
-}
-
-/* 首条从页签的内容起点开始，最后一条收在正文结束处。 */
-.feedback-history-list > li:first-child {
-  padding-block-start: 0;
-}
-
-/* 去掉末条装饰线，分割线只表示记录之间的边界。 */
-.feedback-history-list > li:last-child {
-  padding-block-end: 0;
-  border-bottom: 0;
 }
 
 /* 标题先读，时间在同一标题行收尾，多倍缩放时可换行。 */

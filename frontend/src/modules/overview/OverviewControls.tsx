@@ -45,7 +45,12 @@ export function OverviewToolbar<
   /** 按来源统计的看板展示来源和统计时效。 */
   showContext?: boolean;
   /** 在报表重新读取时由页面保持日历是否打开。 */
-  datePicker?: { open: boolean; onOpenChange: (open: boolean) => void };
+  datePicker?: {
+    /** 日期范围面板是否展开。 */
+    open: boolean;
+    /** 同步日期选择器与外层面板的开关。 */
+    onOpenChange: (open: boolean) => void;
+  };
 }) {
   const { data, report, refresh, range, period, today, apply, chooseSource } = view;
   const [refreshing, setRefreshing] = useState(false);

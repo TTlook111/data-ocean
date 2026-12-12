@@ -16,12 +16,13 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tan
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
-import type { ReleaseTestReturn } from './types';
+import type { Page } from '../../shared/contracts';
+import type { DocumentChoice, ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
 import { MetricTestFields } from './MetricTestFields';
 import { metricExpected, metricNeeds, type MetricRule, type MetricValues } from './metricTest';
@@ -30,38 +31,54 @@ import './knowledge.css';
 
 /** 题单中准备的实际判定条件。 */
 type TestInput = {
-  /** 确切的文档及修订。 */
+  /** 题目所属的稳定文档编号。 */
   documentId: string;
+  /** 保存本题时绑定的确切文档修订。 */
   documentRevisionId: string;
-  /** 题目与判定类型。 */
+  /** 待验证的用户提问。 */
   question: string;
+  /** 区分能力验证与适用边界。 */
   coverage: 'CAPABILITY' | 'BOUNDARY';
+  /** 决定哪些独立期望和执行条件参与审核。 */
   mode: 'NUMERIC' | 'METRIC' | 'EXPLANATION';
-  /** 业务指标的固定窗口与人工独立预期。 */
+  /** 业务指标的计算窗口和固定条件。 */
   metricRule?: MetricRule;
+  /** 人工独立准备的业务指标预期。 */
   expectedMetric?: MetricValues;
-  /** 独立预期和来源。 */
+  /** 数值题应得到的计数。 */
   expectedCount?: number;
+  /** 说明题独立判定所需的要点。 */
   expectedExplanation?: string;
+  /** 用于复核预期的独立数据依据。 */
   evidence?: string;
   /** 数值题使用的实际治理身份和过滤值。 */
   countRule?: {
+    /** 计数所用的已确认指标。 */
     metricId?: string;
+    /** 统计涉及的已确认关联。 */
     relationId?: string;
+    /** 限定分类的治理目标编号。 */
     categoryId?: string;
+    /** 实际参与过滤的分类值。 */
     categoryValue?: string;
   };
 };
 
 /** 同源题单读取摘要和当前内容。 */
 type TestRow = {
-  /** 题目稳定身份及归属。 */
+  /** 题目的稳定编号。 */
   id: string;
+  /** 该题绑定的知识文档编号。 */
   documentId: string;
-  /** 可审核题干、版本和实际状态。 */
+  /** 本次题目读取时的确认修订，与原题依据分开保留。 */
+  confirmedDocument: DocumentChoice | null;
+  /** 当前题目修订的题干。 */
   question: string;
+  /** 保存与审核前核对的并发版本。 */
   version: number;
+  /** 审核动作绑定的题目修订编号。 */
   revisionId: string;
+  /** 服务端确认的题目办理状态。 */
   state: 'DRAFT' | 'REVIEWED' | 'REVIEW';
 };
 
@@ -75,18 +92,45 @@ type TestDetail = {
   content: Omit<TestInput, 'documentId'>;
 };
 
-/** 题单通过实际已确认修订准备预期和依据。 */
+/**
+ * 题目详情和表单共用同一来源与文档目录，避免编辑时丢失跨页候选。
+ */
+type TestEditorContext = {
+  /** 当前题单所属的数据源。 */
+  source: string;
+  /** 独立详情中显示的来源名称。 */
+  sourceName: string;
+  /** 新题优先沿用列表选中的文档。 */
+  preferredDocument?: string;
+  /** 当前来源全部可选的已确认文档及对应修订。 */
+  documents: DocumentChoice[];
+  /** 保存或切换后定位到指定题目。 */
+  opened: (id: string) => void;
+};
+
+/**
+ * 题单通过实际已确认修订准备预期和依据。
+ */
 export function KnowledgeTestPage() {
   const { params, setParams, sources, selected } = useSourceSelection('TEST_CASES');
   const location = useLocation();
   const navigate = useNavigate();
   const open = params.get('testId') ?? undefined;
   const [suggesting, setSuggesting] = useState(false);
-  const focusTest = (location.state as { focusTest?: string } | null)?.focusTest;
+  const focusTest = (
+    location.state as {
+      /** 返回标准题列表时需要定位的题目编号。 */
+      focusTest?: string;
+    } | null
+  )?.focusTest;
   const restored = useRef<string>(undefined);
   const session = useSession();
-  const taskReturn = (location.state as { releaseTestReturn?: ReleaseTestReturn } | null)
-    ?.releaseTestReturn;
+  const taskReturn = (
+    location.state as {
+      /** 从发布任务进入题单时保留的文档修订和返回位置。 */
+      releaseTestReturn?: ReleaseTestReturn;
+    } | null
+  )?.releaseTestReturn;
   const documentFilter = taskReturn?.document.id ?? params.get('documentId') ?? undefined;
   const source = !taskReturn || selected?.id === params.get('source') ? selected?.id : undefined;
   const path = '/knowledge/sources/' + source + '/test-cases';
@@ -121,14 +165,12 @@ export function KnowledgeTestPage() {
   });
   const documents = useQuery({
     queryKey: ['knowledge-test-documents', source],
-    enabled: Boolean(source) && !taskReturn,
-    queryFn: () =>
-      api<Page<{ id: string; title: string; revisionId: string }>>(
-        path + '/document-options?pageSize=100',
-      ),
+    enabled: Boolean(source) && !taskReturn && !reviewingQueue,
+    queryFn: ({ signal }) => optionPages<DocumentChoice>(path + '/document-options', signal),
   });
-  // 任务自带明确的目标修订，关联题不用在通用文档选项的第一页查找。
-  const docChoices = taskReturn ? [taskReturn.document] : (documents.data?.items ?? []);
+  // 发布任务指定修订优先，已有题目独立使用详情中的同源文档，只有选题和新建需要完整选项。
+  const bound = taskReturn?.document ?? detail.data?.test.confirmedDocument;
+  const docChoices = taskReturn || reviewingQueue ? (bound ? [bound] : []) : (documents.data ?? []);
   const suggestionDocuments = documentFilter
     ? docChoices.filter((doc) => doc.id === documentFilter)
     : docChoices;
@@ -154,7 +196,9 @@ export function KnowledgeTestPage() {
     )?.focus();
   }, [open, focusTest, list.isSuccess, location.key]);
 
-  /** 同一地址保留题目、来源和筛选，切换由当前编辑器保护。 */
+  /**
+   * 同一地址保留题目、来源和筛选，切换由当前编辑器保护。
+   */
   function openTest(id: string, replace = false) {
     if (id === open) {
       document.getElementById('knowledge-test-heading')?.focus();
@@ -317,10 +361,10 @@ export function KnowledgeTestPage() {
                   </aside>
                 )}
                 <div className="knowledge-test-editor">
-                  {/* 文档选项到齐后再挂载题目表单，读取期间不显示内部编号。 */}
+                  {/* 新建需要选择文档，已有题目不等待下拉框读取。 */}
                   <ReadState
-                    loading={!taskReturn && documents.isPending}
-                    error={taskReturn ? null : documents.error}
+                    loading={!taskReturn && !reviewingQueue && documents.isPending}
+                    error={taskReturn || reviewingQueue ? null : documents.error}
                     retry={() => void documents.refetch()}
                   >
                     <TestEditor
@@ -375,7 +419,9 @@ export function KnowledgeTestPage() {
                       title: '关联文档',
                       width: 192,
                       render: (_, row) =>
-                        docChoices.find((doc) => doc.id === row.documentId)?.title ?? '—',
+                        (taskReturn?.document.id === row.documentId
+                          ? taskReturn.document.title
+                          : row.confirmedDocument?.title) ?? '—',
                     },
                     {
                       title: '状态',
@@ -425,7 +471,9 @@ export function KnowledgeTestPage() {
   );
 }
 
-/** 读取当前题目并以实际修订初始化编辑区。 */
+/**
+ * 读取当前题目并以实际修订初始化编辑区。
+ */
 function TestEditor({
   source,
   sourceName,
@@ -434,16 +482,11 @@ function TestEditor({
   documents,
   preferredDocument,
   opened,
-}: {
-  source: string;
-  /** 独立详情显示来源而不重新展示列表选择器。 */
-  sourceName: string;
+}: TestEditorContext & {
+  /** 既有题目编号，创建入口使用 new。 */
   id: string;
   /** 当前题目详细读取与队列共用。 */
   detail: UseQueryResult<TestDetail>;
-  preferredDocument?: string;
-  documents: { id: string; title: string; revisionId: string }[];
-  opened: (id: string) => void;
 }) {
   const path = '/knowledge/sources/' + source + '/test-cases';
   if (id === 'new')
@@ -474,7 +517,9 @@ function TestEditor({
   );
 }
 
-/** 同一表单分别执行保存和审核，期望条件始终可独立回看。 */
+/**
+ * 同一表单分别执行保存和审核，期望条件始终可独立回看。
+ */
 function TestForm({
   source,
   sourceName,
@@ -483,15 +528,11 @@ function TestForm({
   documents,
   preferredDocument,
   opened,
-}: {
-  source: string;
-  /** 本题已经固定的来源名称。 */
-  sourceName: string;
+}: TestEditorContext & {
+  /** 绑定当前来源的标准题接口路径。 */
   path: string;
-  preferredDocument?: string;
-  current?: { test: TestRow; content: Omit<TestInput, 'documentId'> };
-  documents: { id: string; title: string; revisionId: string }[];
-  opened: (id: string) => void;
+  /** 编辑时沿用读回的题目修订，创建时为空。 */
+  current?: TestDetail;
 }) {
   const session = useSession();
   const { message } = App.useApp();
@@ -511,20 +552,37 @@ function TestForm({
   const outdated = Boolean(current && doc && revisionId !== doc.revisionId);
   const [error, setError] = useState<Error>();
   const [step, setStep] = useState(current ? 'expected' : 'scope');
-  const commandRef = useRef<{ body: string; id: string }>(undefined);
+  const commandRef = useRef<{
+    /** 用于判定保存或审核输入是否变化的快照。 */
+    body: string;
+    /** 相同题目操作重试时沿用的命令。 */
+    id: string;
+  }>(undefined);
   const editing = allowed(session, 'test-cases.edit');
   const reviewing = allowed(session, 'test-cases.review');
   const basis = useQuery({
     queryKey: ['knowledge-test-basis', source, doc?.id, revisionId],
     enabled: Boolean(doc && revisionId && mode !== 'EXPLANATION' && !outdated),
     queryFn: () =>
-      api<{ id: string; kind: string; label: string }[]>(
-        path + '/document-options/' + doc?.id + '/facts?' + queryString({ revisionId }),
-      ),
+      api<
+        {
+          /** 当前文档所引用的治理目标编号。 */
+          id: string;
+          /** 区分指标、关联和字段依据。 */
+          kind: string;
+          /** 题目条件选择器显示的依据名称。 */
+          label: string;
+        }[]
+      >(path + '/document-options/' + doc?.id + '/facts?' + queryString({ revisionId })),
   });
   const save = useMutation({
     onMutate: draft.startWrite,
-    mutationFn: async (input: { action: 'save' | 'review'; values?: TestInput }) => {
+    mutationFn: async (input: {
+      /** 区分保存草稿与提交审核。 */
+      action: 'save' | 'review';
+      /** 保存时填写的题目条件及独立期望。 */
+      values?: TestInput;
+    }) => {
       const review = input.action === 'review';
       const payload = review
         ? { expectedVersion: current?.test.version, revisionId: current?.test.revisionId }
@@ -588,7 +646,9 @@ function TestForm({
     if (error) document.getElementById('knowledge-test-error')?.focus();
   }, [error]);
 
-  /** 只允许选取文档实际采用的类型与确切治理身份。 */
+  /**
+   * 只允许选取文档实际采用的类型与确切治理身份。
+   */
   function options(kind: string) {
     return (
       basis.data
@@ -597,7 +657,9 @@ function TestForm({
     );
   }
 
-  /** 更新依据前由用户明确选择，并清除需要重选的数值字段身份。 */
+  /**
+   * 更新依据前由用户明确选择，并清除需要重选的数值字段身份。
+   */
   function useCurrentRevision() {
     form.setFieldValue('documentRevisionId', doc?.revisionId);
     form.setFieldValue('countRule', undefined);
@@ -839,7 +901,9 @@ function TestForm({
 /** 当前审核状态在列表与编辑区表达一致。 */
 const testStates = { DRAFT: '草稿', REVIEWED: '已审核', REVIEW: '待复核' };
 
-/** 审核操作使用已保存内容，缺项关联到当前按钮。 */
+/**
+ * 审核操作使用已保存内容，缺项关联到当前按钮。
+ */
 function reviewNeeds(content: Omit<TestInput, 'documentId'>) {
   const missing: string[] = [];
   if (!content.evidence?.trim()) missing.push('数据与判定依据');
@@ -856,7 +920,9 @@ function reviewNeeds(content: Omit<TestInput, 'documentId'>) {
   return missing;
 }
 
-/** 表单按当前判定方式比较，切换后保留输入但只保存有效条件。 */
+/**
+ * 表单按当前判定方式比较，切换后保留输入但只保存有效条件。
+ */
 function testDraftKey(input: Partial<TestInput>) {
   const rule = input.countRule;
   return JSON.stringify([

@@ -16,6 +16,7 @@ import {
 import type { UploadFile } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import { useBlocker, useNavigate } from 'react-router';
 import { AccessGrid, AccessPerson } from '../access/AccessControls';
 import type { PersonOption } from '../access/types';
@@ -25,9 +26,19 @@ import { allowed, useSession } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { leaveUnsavedChangesOptions } from '../../shared/discardChangesDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from './CollectionPage';
 import { DatasourceStatus } from './Presentation';
+
+/**
+ * 资料编辑和提交核对使用的表单内容，附件单独维护。
+ */
+type NoteFields = {
+  /** 供检索和引用的资料标题。 */
+  title: string;
+  /** 可被治理引用的资料正文。 */
+  body?: string;
+};
 
 /**
  * 资料清单使用经授权的稳定归属与当前修订。
@@ -116,7 +127,12 @@ export function BusinessNotesPage() {
   const navigate = useNavigate();
   const { params, setParams, sources, selected } = useSourceSelection('BUSINESS_NOTES');
   const sourceFilters = useRef(new Map<string, string>());
-  const [stateAction, setStateAction] = useState<{ row: NoteRow; action: NoteAction }>();
+  const [stateAction, setStateAction] = useState<{
+    /** 本次操作针对的资料。 */
+    row: NoteRow;
+    /** 对资料状态执行的动作。 */
+    action: NoteAction;
+  }>();
   const detailId = params.get('detail');
   const editing = params.get('edit');
   const note = useQuery({
@@ -359,7 +375,15 @@ export function BusinessNotesPage() {
 /**
  * 使用原始修订核对资料、说明和可下载附件。
  */
-function NoteDrawer({ id, close }: { id: string; close: () => void }) {
+function NoteDrawer({
+  id,
+  close,
+}: {
+  /** 需要回看的资料编号。 */
+  id: string;
+  /** 退出资料详情。 */
+  close: () => void;
+}) {
   const [revision, setRevision] = useState<number>();
   const read = useQuery({
     queryKey: ['business-note', id, revision],
@@ -420,12 +444,16 @@ function NoteEditor({
   sourceName,
   close,
 }: {
+  /** 编辑时回填的资料版本。 */
   detail?: NoteDetail;
+  /** 资料所属的数据源编号。 */
   sourceId?: string;
+  /** 编辑区显示的来源名称。 */
   sourceName?: string;
+  /** 取消编辑或返回资料列表。 */
   close: () => void;
 }) {
-  const [form] = Form.useForm<{ title: string; body?: string }>();
+  const [form] = Form.useForm<NoteFields>();
   const { message, modal } = App.useApp();
   const cache = useQueryClient();
   const [files, setFiles] = useState<UploadFile[]>([]);
@@ -462,7 +490,7 @@ function NoteEditor({
   /**
    * 用 multipart 提交当前修订，原文件通过独立部件传输。
    */
-  async function submit(values: { title: string; body?: string }) {
+  async function submit(values: NoteFields) {
     if (!values.body?.trim() && files.length === 0 && retained.length === 0) {
       // 正文与原件均为空时回到业务说明字段。
       setError('请填写业务说明或选择附件。');
@@ -510,15 +538,28 @@ function NoteEditor({
     }
   }
 
+  /**
+   * 保存期间拒绝文件拖入附件区，避免浏览器默认打开文件。
+   */
+  function preventFileDropWhileSaving(event: DragEvent<HTMLDivElement>) {
+    if (busy && event.dataTransfer.types.includes('Files')) {
+      // 上传组件禁用时由附件区阻止浏览器接管拖放。
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'none';
+    }
+  }
+
   return (
     <section
       className="panel note-editor"
       aria-label={`业务说明 · ${detail?.note.sourceName ?? sourceName ?? ''}`}
     >
+      {/* 保存结果确认前锁定表单，避免输入偏离本次提交。 */}
       <Form
         form={form}
         className="note-editor-form"
         layout="vertical"
+        disabled={busy}
         initialValues={{
           title: detail?.content.title,
           body: detail?.content.body,
@@ -542,7 +583,11 @@ function NoteEditor({
               label="附件"
               extra="PDF、DOCX、XLSX、CSV、TXT、Markdown；单个文件不超过 20 MB"
             >
-              <div className="access-stack">
+              <div
+                className="access-stack"
+                onDragOver={preventFileDropWhileSaving}
+                onDrop={preventFileDropWhileSaving}
+              >
                 {retained.map((file) => (
                   <Space key={file.id}>
                     <span>{file.name}</span>
@@ -585,7 +630,7 @@ function NoteEditor({
                     command.current = null;
                   }}
                 >
-                  <Button disabled={retained.length + files.length >= 5}>选择附件</Button>
+                  <Button disabled={busy || retained.length + files.length >= 5}>选择附件</Button>
                 </Upload>
               </div>
             </Form.Item>
@@ -601,7 +646,7 @@ function NoteEditor({
                 type="primary"
                 htmlType="submit"
                 loading={busy}
-                disabled={Boolean(detail) && !changed}
+                disabled={busy || (Boolean(detail) && !changed)}
               >
                 保存
               </Button>
@@ -621,8 +666,11 @@ function NoteStateDialog({
   action,
   close,
 }: {
+  /** 待变更状态的资料。 */
   row: NoteRow;
+  /** 本次资料生命周期动作。 */
   action: NoteAction;
+  /** 退出核对并回到资料列表。 */
   close: () => void;
 }) {
   const { message, modal } = App.useApp();
@@ -714,12 +762,19 @@ function FormNoteWithdraw({
   close,
   preview,
 }: {
+  /** 本次资料操作的名称。 */
   title: string;
+  /** 即将受影响的资料。 */
   row: NoteRow;
+  /** 本次撤回的业务原因。 */
   reason: string;
+  /** 保留用户编辑的撤回原因。 */
   setReason: (value: string) => void;
+  /** 是否正在读取影响或提交。 */
   busy: boolean;
+  /** 退出撤回表单。 */
   close: () => void;
+  /** 核对本次撤回对治理依据的影响。 */
   preview: () => void;
 }) {
   return (

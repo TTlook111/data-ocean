@@ -54,19 +54,44 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class QueryCorpusTest {
 
-    /** 同一源上的两个模式均可存在同名物理表。 */
+    /**
+     * 同一源上的两个模式均可存在同名物理表。
+     */
     private static final long SOURCE = 72L;
 
-    /** 当前轮次只固定这个发布版本。 */
+    /**
+     * 当前轮次只固定这个发布版本。
+     */
     private static final long BINDING = 6L;
 
-    /** 模拟平台库中的目录、冻结片段及已发布文档。 */
+    /**
+     * 模拟平台库中的目录、冻结片段及已发布文档。
+     */
     private final KnowledgeVersionService versions = mock(KnowledgeVersionService.class);
 
+    /**
+     * 提供候选知识及已构建索引的读取结果。
+     */
     private final KnowledgeBuildMapper builds = mock(KnowledgeBuildMapper.class);
+
+    /**
+     * 控制本轮来源的目录与结构状态。
+     */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 解析测试样例中的结构化知识内容。
+     */
     private final JsonMapper mapper = JsonMapper.builder().build();
+
+    /**
+     * 沿用应用的序列化规则读取固定知识快照。
+     */
     private final JsonCodec json = new JsonCodec(mapper);
+
+    /**
+     * 模拟已启用且具有固定连接修订的物流来源。
+     */
     private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
 
     /**
@@ -84,7 +109,9 @@ class QueryCorpusTest {
      */
     private final ModelRegistry models = mock(ModelRegistry.class);
 
-    /** 仅替换平台读写，使用实际补查、片段验证和 SQL 编译。 */
+    /**
+     * 仅替换平台读写，使用实际补查、片段验证和 SQL 编译。
+     */
     private final QueryCorpus corpus =
             new QueryCorpus(new KnowledgeQueryIndex(publications, candidates, builds), versions, catalog, models, json);
 

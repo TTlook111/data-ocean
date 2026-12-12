@@ -25,7 +25,9 @@ type RunDetail = {
   validation: ValidationDetail;
 };
 
-/** 使用原型的三阶段独立任务区回看和办理隔离恢复。 */
+/**
+ * 使用原型的三阶段独立任务区回看和办理隔离恢复。
+ */
 export function KnowledgeRecoveryWorkspace({
   source,
   sourceName,
@@ -60,8 +62,11 @@ export function KnowledgeRecoveryWorkspace({
   const cache = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   const [taskQuestion, setTaskQuestion] = useState<{
+    /** 当前回看的单题恢复验证结果。 */
     row: ValidationQuestion;
+    /** 是否从人工裁定入口打开。 */
     judge: boolean;
+    /** 关闭单题详情后恢复焦点的位置。 */
     trigger: string;
   }>();
   const report = useQuery({
@@ -85,7 +90,9 @@ export function KnowledgeRecoveryWorkspace({
     heading.current?.focus({ preventScroll: true });
   }, [runId]);
 
-  /** 回读同一运行和版本可办理状态。 */
+  /**
+   * 回读同一运行和版本可办理状态。
+   */
   async function refresh() {
     await Promise.all([
       report.refetch(),
@@ -93,7 +100,9 @@ export function KnowledgeRecoveryWorkspace({
     ]);
   }
 
-  /** 关闭证据弹窗时把焦点交回原题。 */
+  /**
+   * 关闭证据弹窗时把焦点交回原题。
+   */
   function closeQuestion() {
     const trigger = taskQuestion?.trigger;
     setTaskQuestion(undefined);

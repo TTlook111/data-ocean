@@ -19,6 +19,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dataocean.common.PageQuery;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
@@ -48,12 +49,12 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QueryExplanationVO;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
-import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
@@ -89,6 +90,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -123,15 +125,50 @@ class QueryServiceTest {
      */
     private static final long USER = 7L;
 
+    /**
+     * 物流业务源的固定编号，限定会话和知识范围。
+     */
     private static final long SOURCE = 72L;
+
+    /**
+     * 查询计划所引用的发布绑定编号。
+     */
     private static final long BINDING = 6L;
+
+    /**
+     * 当前问数轮次的唯一标识。
+     */
     private final String id = UUID.randomUUID().toString();
+
+    /**
+     * 本次提问的幂等键，供核实原提交。
+     */
     private final String command = UUID.randomUUID().toString();
+
+    /**
+     * 固定同一用例内问数记录的 UTC 时间。
+     */
     private final LocalDateTime time = LocalDateTime.now(ZoneOffset.UTC);
+
+    /**
+     * 选择物流线路字段核对计划与返回列。
+     */
     private final Field label = new Field("deliveries", "route");
+
+    /**
+     * 模拟只读库交付的一行线路明细。
+     */
     private final QueryDataVO data = new QueryDataVO(
             List.of(new QueryColumnVO("route", "线路")), List.of(List.of("三号线")), false, "", "", null, null);
+
+    /**
+     * 按固定发布绑定读取线路字段的明细计划。
+     */
     private final Plan plan = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), List.of());
+
+    /**
+     * 用已启用的物流来源模拟连接和快照状态。
+     */
     private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
 
     /**
@@ -139,19 +176,74 @@ class QueryServiceTest {
      */
     private final QueryRequestMapper requests = mock(QueryRequestMapper.class);
 
+    /**
+     * 控制会话归属及历史轮次的查找结果。
+     */
     private final QueryConversationMapper conversations = mock(QueryConversationMapper.class);
+
+    /**
+     * 隔离追问历史及前文条件的组装。
+     */
     private final QueryContext context = mock(QueryContext.class);
+
+    /**
+     * 控制已交付结果对应的说明修订。
+     */
     private final QueryExplanations explanations = mock(QueryExplanations.class);
+
+    /**
+     * 模拟用户当前的数据源授权和输出范围。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 模拟后台执行时对原提问人身份的复核。
+     */
     private final ServiceActorPermission actors = mock(ServiceActorPermission.class);
+
+    /**
+     * 控制当前操作者拥有的问数功能。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 为查询提供当前来源及其元数据版本。
+     */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 控制问数所依赖的知识版本是否仍然可用。
+     */
     private final KnowledgeVersionService versions = mock(KnowledgeVersionService.class);
+
+    /**
+     * 提供当前来源可参与问数的知识片段。
+     */
     private final QueryCorpus corpus = mock(QueryCorpus.class);
+
+    /**
+     * 替代外部模型调用并控制各步骤回执。
+     */
     private final QueryModels models = mock(QueryModels.class);
+
+    /**
+     * 模拟只读 SQL 的派发、执行和停止情况。
+     */
     private final QueryJdbc jdbc = mock(QueryJdbc.class);
+
+    /**
+     * 按真实序列化规则构造和读取测试快照。
+     */
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
+
+    /**
+     * 控制原请求和重试内容是否一致。
+     */
     private final Fingerprints fingerprints = mock(Fingerprints.class);
+
+    /**
+     * 用于无额外输出限制场景的授权范围。
+     */
     private final AccessScopeVO grant = new AccessScopeVO(null, List.of(), List.of());
     /**
      * 提问和结果读取使用正式接口服务。
@@ -163,6 +255,9 @@ class QueryServiceTest {
      */
     private QueryWorker worker;
 
+    /**
+     * 各用例按执行阶段设置的请求记录。
+     */
     private Request row;
 
     /**
@@ -197,6 +292,7 @@ class QueryServiceTest {
                 guard,
                 requests,
                 conversations,
+                context,
                 users,
                 runAccess,
                 models,
@@ -287,6 +383,8 @@ class QueryServiceTest {
         when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
         assertThatThrownBy(() -> service.history(SOURCE)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.conversations(SOURCE)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.searchConversations(SOURCE, "物流", new PageQuery()))
+                .isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.turns(conversationId)).isInstanceOf(BizIllegalException.class);
         verify(conversations).turns(conversationId);
     }
@@ -364,12 +462,15 @@ class QueryServiceTest {
     void displaysSafeModelFailureDetails() {
         when(row.state()).thenReturn("TECHNICAL_FAILURE");
         when(row.failurePhase()).thenReturn("GENERATING");
-        when(row.failureCode()).thenReturn("MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED");
+        when(row.failureCode())
+                .thenReturn(
+                        "MODEL_RATE_LIMIT", "MODEL_AUTH", "MODEL_FORMAT", "QUERY_STEP_FAILED", "MODEL_RESULT_UNKNOWN");
 
         assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "调用限额");
         assertThat(service.read(id).getFailureDetail()).contains("检查模型配置");
         assertThat(service.read(id).getFailureDetail()).contains("格式不符合要求");
         assertThat(service.read(id).getFailureDetail()).contains("未返回可用结果");
+        assertThat(service.read(id).getFailureDetail()).contains("确定查询条件", "核对模型连接和调用记录");
     }
 
     /**
@@ -416,7 +517,8 @@ class QueryServiceTest {
         when(row.previousId()).thenReturn(UUID.randomUUID().toString());
         when(row.inheritContext()).thenReturn(true);
         assertThat(service.canReplayFeedback(id, grant)).isFalse();
-        assertThatThrownBy(() -> service.replayFeedback(id, grant, command)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, null))
+                .isInstanceOf(BizIllegalException.class);
 
         when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
         var unavailable = service.feedbackQuestion(id, grant);
@@ -558,6 +660,29 @@ class QueryServiceTest {
     }
 
     /**
+     * 在途和结束的原问只返回收据。串源、串会话、串账号或撤权不能借核实读取请求。
+     */
+    @Test
+    void checksOriginalSubmissionWithoutStartingAnotherRun() {
+        assertThat(service.receipt(SOURCE, null, command)).isNull();
+        when(requests.byCommand(USER, command)).thenReturn(row);
+        String conversation = row.conversationId();
+        assertThat(service.receipt(SOURCE, conversation, command).getId()).isEqualTo(id);
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.receipt(SOURCE + 1, conversation, command))
+                .isInstanceOf(BizIllegalException.class);
+        when(row.state()).thenReturn("RESULT_DELIVERED");
+        when(row.conversationId()).thenReturn(id);
+        assertThat(service.receipt(SOURCE, null, command).getId()).isEqualTo(id);
+        when(row.userId()).thenReturn(USER + 1);
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        when(row.userId()).thenReturn(USER);
+        when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+    }
+
+    /**
      * 新命令开启会话，重放只返回原回执，未知执行不能再派发。
      */
     @Test
@@ -605,6 +730,161 @@ class QueryServiceTest {
         when(requests.byCommand(USER, command)).thenReturn(row);
         when(row.commandFingerprint()).thenReturn(new byte[] {1});
         assertThat(service.ask(input, command).getId()).isEqualTo(id);
+    }
+
+    /**
+     * 追问复验必须绑定本人的实际前轮和原反馈，撤权、错配前文都不能开新轮次。
+     */
+    @Test
+    void replaysFollowupOnlyInVerifiersOwnCheckedConversation() {
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        String signature = service.feedbackRuleSignature(grant);
+        String previous = UUID.randomUUID().toString();
+        String originalParent = UUID.randomUUID().toString();
+        var parent = record("RESULT_DELIVERED");
+        when(parent.id()).thenReturn(previous);
+        delivered(parent);
+        when(requests.get(previous)).thenReturn(parent);
+        var memory = new Memory(
+                "2026-11-01T00:00:00Z", List.of(new MemoryTurn(originalParent, "原问前文", null, plan)), List.of());
+        when(row.runInput())
+                .thenReturn(json.write(new RunInput(
+                        signature,
+                        memory,
+                        List.of(BINDING),
+                        30L,
+                        31L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null)));
+        when(row.userId()).thenReturn(USER + 1);
+        when(row.ruleSignature()).thenReturn(signature);
+        when(row.previousId()).thenReturn(originalParent);
+        when(row.inheritContext()).thenReturn(true);
+        when(row.supplement()).thenReturn("只看签收");
+        assertThat(service.canRebuildFeedback(id, grant)).isFalse();
+        when(access.findSource(USER + 1, SOURCE)).thenReturn(Optional.of(grant));
+        assertThat(service.canRebuildFeedback(id, grant)).isTrue();
+        assertThat(service.canReplayFeedback(id, grant)).isFalse();
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, null))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, id))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.replayFeedback(id, grant, command, previous))
+                .isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+        // 只有同一会话且已核验范围一致的输入能实际入队。
+        String conversation = parent.conversationId();
+        when(context.rebuild(row, parent, signature)).thenReturn(memory);
+        when(conversations.lock(conversation))
+                .thenReturn(new QueryConversationPO(conversation, USER, SOURCE, "重建", previous, time, time));
+        var accepted = service.replayFeedback(id, grant, command, previous);
+        verify(conversations).use(conversation, accepted.getId());
+        verify(requests)
+                .insert(argThat(input -> previous.equals(input.previous())
+                        && conversation.equals(input.conversation())
+                        && input.user() == USER
+                        && id.equals(input.recheckOriginId())
+                        && input.inherit()
+                        && "只看签收".equals(input.supplement())));
+    }
+
+    /**
+     * 单轮复验不允许借重建入口注入额外的会话，且须保留原问的补充和关联编号。
+     */
+    @Test
+    void standaloneFeedbackReplayRejectsInjectedHistoryAndKeepsEvidence() {
+        delivered(row);
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        when(row.supplement()).thenReturn("只看签收");
+        assertThatThrownBy(() -> service.replayFeedback(
+                        id, grant, command, UUID.randomUUID().toString()))
+                .isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+
+        // 正常提交仍在新的独立会话中生成可追溯的复验请求。
+        var accepted = service.replayFeedback(id, grant, command, null);
+        verify(requests)
+                .insert(argThat(input -> input.previous() == null
+                        && accepted.getId().equals(input.conversation())
+                        && !input.inherit()
+                        && id.equals(input.recheckOriginId())
+                        && "只看签收".equals(input.supplement())));
+    }
+
+    /**
+     * 复验从受理到工作者派发之间再次核对历史和权限。失效时禁止退化为独立问题。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"rebuilt", "standalone", "revoked", "unavailable", "different-conversation", "expired"})
+    void validatesRebuiltHistoryAtDispatch(String scenario) throws SQLException {
+        ready();
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        String signature = service.feedbackRuleSignature(grant);
+        String originId = UUID.randomUUID().toString();
+        String previousId = UUID.randomUUID().toString();
+        var original = record("KNOWLEDGE_INSUFFICIENT");
+        var previous = record("RESULT_DELIVERED");
+        var anchor = time.minusDays(3);
+        when(original.id()).thenReturn(originId);
+        when(original.userId()).thenReturn(USER + 1);
+        when(original.createdAt()).thenReturn(anchor);
+        when(original.failureRuleSignature()).thenReturn(signature);
+        when(requests.get(originId)).thenReturn(original);
+        when(row.recheckOriginId()).thenReturn(originId);
+        when(previous.id()).thenReturn(previousId);
+        when(requests.get(previousId)).thenReturn(previous);
+
+        // 单轮原问只冻结原日期，追问则必须带复验人自己的有效前轮。
+        boolean standalone = "standalone".equals(scenario);
+        var memory = new Memory(
+                anchor.toInstant(ZoneOffset.UTC).toString(),
+                standalone ? List.of() : List.of(new MemoryTurn(previousId, "本人重建的前轮", null, plan)),
+                List.of());
+        if (!standalone) {
+            // 在工作者侧模拟实际重新取得的当前授权和同一会话的历史。
+            when(row.previousId()).thenReturn(previousId);
+            when(row.inheritContext()).thenReturn(true);
+            String conversation = row.conversationId();
+            if (!"different-conversation".equals(scenario)) {
+                // 错配场景保留夹具默认的其他会话。
+                when(previous.conversationId()).thenReturn(conversation);
+            }
+            when(access.findSource(USER + 1, SOURCE)).thenReturn(Optional.of(grant));
+            if ("revoked".equals(scenario)) {
+                // 原账号在队列等待期间失权。
+                when(actors.require(USER + 1, 1L, "query.view")).thenThrow(BizIllegalException.denied());
+            } else if ("unavailable".equals(scenario)) {
+                // 已删除的原请求不能提供复验依据。
+                when(requests.get(originId)).thenReturn(null);
+            } else if (!"expired".equals(scenario)) {
+                // 过期前轮不能给出可用的复验记忆。
+                when(context.rebuild(original, previous, signature)).thenReturn(memory);
+            }
+        }
+        worker.work();
+        if (standalone || "rebuilt".equals(scenario)) {
+            // 问题理解只能收到原日期锚点和已按当前权限验证的本人前文。
+            verify(models).understand(any(), eq(31L), anyInt(), anyString(), eq(memory));
+        } else {
+            // 失权或历史不完整时模型和业务 SQL 都不能外发。
+            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
+            verify(requests, never()).permit(any());
+            verify(requests)
+                    .stop(
+                            eq(id),
+                            eq(2),
+                            eq("expired".equals(scenario) ? "KNOWLEDGE_INSUFFICIENT" : "PERMISSION_DENIED"),
+                            eq("NOT_SUBMITTED"),
+                            any(),
+                            any(),
+                            any());
+        }
     }
 
     /**
@@ -2629,6 +2909,237 @@ class QueryServiceTest {
                 new QuerySql().compile(original, previous, false, "logistics").usage();
         when(context.capture(eq(row), anyString())).thenReturn(memory);
         when(context.executionUsage(eq(row), anyString(), eq(turn))).thenReturn(usage);
+    }
+
+    /**
+     * 不同业务维度共用历史继承和原轮澄清，完整重问与追问使用相同逐日口径。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "history",
+                "business-name-history",
+                "business-name-supplement-history",
+                "answer",
+                "product-history",
+                "product-answer",
+                "product-unaliased-answer",
+                "full",
+                "full-iso",
+                "missing",
+                "no-lineage",
+                "expired-before-dispatch",
+                "unknown-answer",
+                "other-ambiguity",
+                "resolved-ambiguity-answer",
+                "unresolved-ambiguity-answer"
+            })
+    void preservesReferencedDimensionAndDayRange(String scenario) throws Exception {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        boolean product = scenario.startsWith("product-");
+        var dimension = product ? "产品" : "区域";
+        var answer = product ? "原味燕麦奶" : "装配区";
+        // 正式治理记录可以只有业务名称，物理列、说明和查询别名均不同。
+        boolean businessName = scenario.startsWith("business-name-");
+        var alias = businessName || "product-unaliased-answer".equals(scenario) ? "" : dimension;
+        var clarification = "请补充要查询的" + dimension + "。";
+        var amount = new Field("deliveries", "amount");
+        var day = new Field("deliveries", "business_date");
+        var region = new Field("deliveries", product ? "product_code" : "region_code");
+        var shift = new Field("deliveries", "shift");
+        var filter = new Condition(region, "ASSEMBLY");
+        var tables = deliveryTable(
+                "biz_a",
+                11,
+                new Column(13, 13, amount.column(), "decimal(12,2)", false, "", 2),
+                new Column(14, 14, day.column(), "date", false, "", 3),
+                new Column(15, 15, region.column(), "varchar(20)", false, "", 4),
+                new Column(16, 16, shift.column(), "varchar(20)", false, "", 5));
+        var mapper = JsonMapper.builder().build();
+        var metric = new GovernanceFactVO(
+                new GovernanceTargetVO("11", "METRIC", "20"),
+                "30",
+                1,
+                "11",
+                "净能耗",
+                mapper.readTree(
+                        """
+                        {"rule":"SUM(deliveries.amount)","metricRules":{"dateMode":"BUSINESS_DAY", "dateFieldId":"14",
+                        "fixedFilters":[],"unitMode":"FIXED","unit":"kWh"}}
+                        """),
+                List.of(new GovernanceTargetVO("11", "COLUMN", "13"), new GovernanceTargetVO("11", "COLUMN", "14")));
+        var regionFact = new GovernanceFactVO(
+                new GovernanceTargetVO("11", "COLUMN", "15"),
+                "40",
+                1,
+                "11",
+                dimension + "编码",
+                mapper.readTree(
+                        """
+                        {"queryAliases":"%s","businessName":"%s","valueMappings":[{"code":"ASSEMBLY","meaning":"%s"}]}
+                        """
+                                .formatted(alias, businessName ? dimension : "", answer)),
+                List.of());
+        when(basis.tables()).thenReturn(tables);
+        when(basis.fields()).thenReturn(Map.of("13", amount, "14", day, "15", region, "16", shift));
+        when(basis.labels()).thenReturn(Map.of(amount, "净能耗", day, "业务日期", region, dimension + "编码", shift, "班次"));
+        when(basis.facts()).thenReturn(Map.of("METRIC:20", metric, "COLUMN:15", regionFact));
+        when(basis.fact("COLUMN", 15)).thenReturn(regionFact);
+
+        var start = LocalDate.of(2026, 11, 17);
+        var end = LocalDate.of(2026, 11, 20);
+        var trend = new TimeSelection(day, "TREND", start.toString(), end.toString(), false);
+        boolean resolvedAmbiguity = "resolved-ambiguity-answer".equals(scenario);
+        boolean unresolvedAmbiguity = "unresolved-ambiguity-answer".equals(scenario);
+        var expectedFilters = resolvedAmbiguity ? List.of(new Condition(shift, "白班"), filter) : List.of(filter);
+        var expected = new Plan("READY", null, "6", "SUM", "净能耗", "kWh", List.of(amount), expectedFilters, trend);
+        var compiler = new QuerySql();
+        var expectedSql = compiler.compile(basis, expected, false, "logistics");
+        boolean full = scenario.startsWith("full");
+        var dates = "full-iso".equals(scenario) ? "2026-11-17 至 2026-11-20" : "2026 年 11 月 17 日到 20 日";
+        boolean otherAmbiguity = "other-ambiguity".equals(scenario) || resolvedAmbiguity || unresolvedAmbiguity;
+        boolean expiredBeforeDispatch = "expired-before-dispatch".equals(scenario);
+        var question = (full ? answer : "同一个" + dimension) + "，" + dates + "的逐日净能耗呢？用折线图展示。"
+                + (otherAmbiguity ? "白班或夜班。" : "");
+        when(row.question()).thenReturn(question);
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any()))
+                .thenReturn(
+                        full
+                                ? new Intent(question)
+                                : new Intent(
+                                        question,
+                                        List.of(),
+                                        otherAmbiguity,
+                                        otherAmbiguity ? "SCOPE" : null,
+                                        dimension));
+        if (scenario.endsWith("history") || "no-lineage".equals(scenario) || otherAmbiguity || expiredBeforeDispatch) {
+            // 旧日期和旧班次不属于本轮回指的维度。
+            var previous = compiler.withTime(
+                    expected,
+                    List.of(filter, new Condition(shift, "DAY")),
+                    new TimeSelection(day, "DAY", end.toString(), end.toString(), false));
+            historicalExecution(basis, previous);
+            if ("no-lineage".equals(scenario)) {
+                // 原记录缺少可核验的血缘时，不凭模型回执猜业务维度。
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(null);
+            }
+            if (expiredBeforeDispatch) {
+                // 理解阶段仍可读取，派发时历史已失效。
+                var usage =
+                        compiler.compile(basis, previous, false, "logistics").usage();
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, (QueryUsage) null);
+            }
+        }
+        if ("business-name-supplement-history".equals(scenario)) {
+            // 反馈复验已带入原补充，没有重新向复验人发出澄清。
+            when(row.supplement()).thenReturn(answer);
+            var term = new RequestedTerm(answer, answer, null, "INCLUDE", null, "REPLACE", answer);
+            when(models.understandSupplement(any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question)))
+                    .thenReturn(new Intent(answer, List.of(term), false, null, null, null));
+        }
+        if (scenario.endsWith("answer")) {
+            // 只给取值的答复由实际澄清问题帮助识别。
+            var supplied = otherAmbiguity ? "班次为白班" : "unknown-answer".equals(scenario) ? "未知值" : answer;
+            var livePrompt = otherAmbiguity ? "你想包含或排除哪些业务范围？" : clarification;
+            var term = otherAmbiguity
+                    ? new RequestedTerm(supplied, "白班", "班次", "INCLUDE", null, "APPEND")
+                    : new RequestedTerm(supplied, supplied, null, "INCLUDE", null, "APPEND");
+            when(row.clarificationCommand()).thenReturn("clarified-command");
+            when(row.clarification()).thenReturn(livePrompt);
+            when(row.supplement()).thenReturn(supplied);
+            when(models.understandSupplement(
+                            any(), eq(31L), anyInt(), eq(supplied), any(), eq(livePrompt), eq(question)))
+                    .thenReturn(new Intent(supplied, List.of(term), false, null, null, resolvedAmbiguity));
+        }
+        boolean mustAsk =
+                "missing".equals(scenario) || "no-lineage".equals(scenario) || otherAmbiguity && !resolvedAmbiguity;
+        var waitingPrompt = otherAmbiguity ? "你想包含或排除哪些业务范围？" : clarification;
+        when(requests.waitForAnswer(id, 2, waitingPrompt)).thenReturn(1);
+        var proposed = compiler.withTime(
+                expected,
+                full ? List.of(filter) : List.of(new Condition(region, "WRONG")),
+                "full-iso".equals(scenario)
+                        ? trend
+                        : new TimeSelection(day, "DAY", start.toString(), start.toString(), false));
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(proposed);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), anyList()))
+                .thenReturn(proposed);
+        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+                .thenReturn("ALLOW");
+        when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
+            // 使用真实编译器核对边界和 SQL，模型给错的区域及单日都不得进入派发。
+            var compiled = compiler.compile(basis, call.getArgument(1), false, "logistics");
+            assertThat(compiled.sql()).isEqualTo(expectedSql.sql()).contains("BETWEEN ? AND ?", "GROUP BY");
+            assertThat(compiled.parameters()).containsExactlyElementsOf(expectedSql.parameters());
+            assertThat(compiled.parameters()).contains(start, end, "ASSEMBLY").doesNotContain("DAY", "WRONG");
+            assertThat(compiled.series().getStart()).isEqualTo(start.toString());
+            assertThat(compiled.series().getEnd()).isEqualTo(end.toString());
+            return compiled;
+        });
+        var captured = record("FINALIZING");
+        delivered(captured);
+        when(captured.state()).thenReturn("FINALIZING");
+        doAnswer(call -> {
+                    // 使用真实派发许可及原轮次的捕获回调，源端返回合成结果。
+                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), any(), any());
+        when(requests.permit(any())).thenReturn(1);
+        when(requests.capture(eq(id), anyString(), anyString())).thenAnswer(call -> {
+            // 捕获和交付继续使用原请求编号。
+            when(requests.get(id)).thenReturn(captured);
+            return 1;
+        });
+        when(requests.deliver(id, 2)).thenReturn(1);
+
+        worker.work();
+
+        if (expiredBeforeDispatch) {
+            // 原计划可以编译，派发锁内的核验必须阻止实际执行许可。
+            verify(jdbc).compile(eq(basis), any());
+            verify(requests, never()).permit(any());
+            verify(requests, never()).deliver(anyString(), anyInt());
+            return;
+        }
+        if (mustAsk || "unknown-answer".equals(scenario) || "product-unaliased-answer".equals(scenario)) {
+            // 维度缺失、取值未知或还有独立歧义时不得派发扩大范围的 SQL。
+            if (mustAsk) {
+                verify(requests).waitForAnswer(id, 2, waitingPrompt);
+            }
+            verify(requests, never()).permit(any());
+            verify(jdbc, never()).compile(any(), any());
+            return;
+        }
+        verify(requests)
+                .permit(argThat(permit -> permit.id().equals(id)
+                        && (!scenario.endsWith("history") || permit.usageRefs().contains("old-with-typed-date"))));
+        verify(requests).deliver(id, 2);
+        verify(jdbc)
+                .compile(
+                        eq(basis),
+                        argThat(candidate -> candidate.time().equals(trend)
+                                && candidate.filters().equals(expectedFilters)));
+        if (!full) {
+            // 模型拿到明确的业务维度，同时保留原问的指标、日期和图表要求。
+            verify(models)
+                    .plan(
+                            any(),
+                            anyLong(),
+                            anyInt(),
+                            argThat(input -> input.contains("本轮筛选维度和取值：" + dimension + "为")
+                                    && input.contains("2026-11-17 至 2026-11-20")
+                                    && input.contains("净能耗")
+                                    && input.contains("折线图")),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            anyList());
+        }
     }
 
     /**

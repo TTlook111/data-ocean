@@ -47,14 +47,23 @@ const descriptions: Record<keyof typeof feedbackStepTitles, [string, string, str
 
 /** 一张任务表承载主流程、补充核查和独立修复的办理入口。 */
 export type FeedbackTaskEntry = {
+  /** 用于在主线与任务间切换的稳定标识。 */
   id: string;
+  /** 当前要完成的办理事项。 */
   title: string;
+  /** 实际责任人或责任团队。 */
   owner: string;
+  /** 对应的业务状态代码。 */
   state: string;
+  /** 面向办理人展示的阶段名称。 */
   status: string;
+  /** 本次任务需要关注的说明。 */
   note?: string | null;
+  /** 当前环节仍在等待的前置工作。 */
   dependency?: string;
+  /** 展开后的证据或处理内容。 */
   body?: ReactNode;
+  /** 当前账号可以执行的主要操作。 */
   primary?: ReactNode;
 };
 
@@ -102,19 +111,31 @@ export function FeedbackWorkPanel({
   tasks,
   children,
 }: {
+  /** 当前办理事项及其归因证据。 */
   detail: IssueDetail;
+  /** 经服务端确认的知识办理路线。 */
   workflow?: KnowledgeWorkflow | null;
+  /** 本次办理故障对应的页面提示。 */
   error?: ReactNode;
+  /** 调整已登记的核实结论。 */
   updateReview?: () => void;
   /** 从当前事项的核查上下文请求原提问人补充。 */
   requestSupplement?: () => void;
+  /** 进入当前责任分配。 */
   openAssignment?: () => void;
+  /** 补充独立的核查事项。 */
   addCheck?: () => void;
+  /** 新增关联修复任务。 */
   addRepair?: () => void;
+  /** 当前工作区选中的任务。 */
   selectedTask?: FeedbackTaskEntry;
+  /** 阻止主线前进的前置任务。 */
   blockedTask?: FeedbackTaskEntry;
+  /** 切换到指定任务继续处理。 */
   onSelectTask: (id?: string) => void;
+  /** 主线和关联任务的展示顺序。 */
   tasks: FeedbackTaskEntry[];
+  /** 当前阶段允许展示的业务内容。 */
   children?: ReactNode;
 }) {
   const stage = workState(detail, workflow);
@@ -139,7 +160,12 @@ export function FeedbackWorkPanel({
   const currentHandler = workflow?.steps.find((step) => step.code === stage)?.handlerName;
   const handler = currentHandler ?? detail.issue.assigneeName;
   const evidence = detail.evidenceRestricted ? undefined : detail.question?.evidence;
-  const steps: { code: keyof typeof feedbackStepTitles; handlerName: string | null }[] = workflow
+  const steps: {
+    /** 知识流程的实际环节代码。 */
+    code: keyof typeof feedbackStepTitles;
+    /** 当前负责该环节的办理人。 */
+    handlerName: string | null;
+  }[] = workflow
     ? [{ code: 'LOCATE', handlerName: null }, ...workflow.steps]
     : [{ code: stage, handlerName: null }];
   const active =

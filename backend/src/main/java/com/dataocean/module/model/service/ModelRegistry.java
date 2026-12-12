@@ -196,7 +196,8 @@ public class ModelRegistry {
             id = modelId;
             current = checkedModel(id, input.getVersion());
             if (!capability(input.getProtocol()).equals(capability(current.protocol()))
-                    && assignments.exists(Wrappers.<ModelAssignmentPO>lambdaQuery().eq(ModelAssignmentPO::getModelId, id))) {
+                    && assignments.exists(
+                            Wrappers.<ModelAssignmentPO>lambdaQuery().eq(ModelAssignmentPO::getModelId, id))) {
                 // 变更模型能力前必须解除旧分配，避免已有节点接入错误协议。
                 throw BizIllegalException.state("请先解除节点分配，再修改模型类型");
             }

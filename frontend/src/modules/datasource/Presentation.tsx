@@ -85,7 +85,12 @@ export function datasourceLabel(value?: string | null) {
 /**
  * 复用后台状态控件，数据源语义使用自己的标签。
  */
-export function DatasourceStatus({ value }: { value: string }) {
+export function DatasourceStatus({
+  value,
+}: {
+  /** 数据源或采集任务的状态代码。 */
+  value: string;
+}) {
   return <Status value={value} label={datasourceLabel(value)} />;
 }
 

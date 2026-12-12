@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.iam.entity.po.GuardPO;
 
-
 /**
  * 公共契约的持久化适配，业务状态和权限由所属服务核验。
  */

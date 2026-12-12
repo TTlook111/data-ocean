@@ -21,11 +21,11 @@ import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeCheckDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Check;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Step;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Activity;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
@@ -434,7 +434,11 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         workflows.clearChapters(row.id(), flow.getScopeVersion());
         for (var chapter : affected) {
             workflows.addChapter(
-                    row.id(), flow.getScopeVersion(), chapter.documentId(), chapter.chapterIndex(), chapter.revisionId());
+                    row.id(),
+                    flow.getScopeVersion(),
+                    chapter.documentId(),
+                    chapter.chapterIndex(),
+                    chapter.revisionId());
         }
         return new FeedbackWorkflowPO(
                 row.id(),
@@ -502,7 +506,11 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
                         documents.confirm(row.sourceId(), documentId, command, confirmation);
                     }
                     if (workflows.confirmChapter(
-                                    row.id(), flow.getScopeVersion(), documentId, index, Ids.parse(input.getRevisionId()))
+                                    row.id(),
+                                    flow.getScopeVersion(),
+                                    documentId,
+                                    index,
+                                    Ids.parse(input.getRevisionId()))
                             != 1) {
                         throw BizIllegalException.conflict();
                     }

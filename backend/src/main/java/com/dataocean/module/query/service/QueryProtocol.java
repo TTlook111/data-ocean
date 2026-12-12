@@ -26,13 +26,19 @@ public final class QueryProtocol {
             "USER_CANCELLED",
             "WAIT_EXPIRED");
 
-    /** 协议只通过明确的数据形状使用。 */
+    /**
+     * 协议只通过明确的数据形状使用。
+     */
     private QueryProtocol() {}
 
-    /** 先前已经核验的提问、补充与结构化口径。 */
+    /**
+     * 先前已经核验的提问、补充与结构化口径。
+     */
     public record MemoryTurn(String requestId, String question, String supplement, Plan plan) {}
 
-    /** 原查询接受时间和可披露的近期对话及更早摘要。 */
+    /**
+     * 原查询接受时间和可披露的近期对话及更早摘要。
+     */
     public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {}
 
     /**
@@ -45,6 +51,7 @@ public final class QueryProtocol {
      * @param rerankRevision 候选重排的固定修订，零或空值表示沿用召回顺序
      * @param rerank 首次理解后的候选排序或回退
      * @param clarifiedRerank 同轮补充后生成的独立顺序
+     * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
      */
     public record RunInput(
             String signature,
@@ -59,7 +66,42 @@ public final class QueryProtocol {
             SummaryDecision historySummary,
             Long rerankRevision,
             RerankDecision rerank,
-            RerankDecision clarifiedRerank) {}
+            RerankDecision clarifiedRerank,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups) {
+        /**
+         * 旧版冻结输入缺少流程选择，恢复时沿用原规则和回执。
+         */
+        RunInput(
+                String signature,
+                Memory memory,
+                List<Long> bindings,
+                long generationRevision,
+                long semanticRevision,
+                Long outputRevision,
+                Long repairRevision,
+                Long intentRevision,
+                Long historySummaryRevision,
+                SummaryDecision historySummary,
+                Long rerankRevision,
+                RerankDecision rerank,
+                RerankDecision clarifiedRerank) {
+            this(
+                    signature,
+                    memory,
+                    bindings,
+                    generationRevision,
+                    semanticRevision,
+                    outputRevision,
+                    repairRevision,
+                    intentRevision,
+                    historySummaryRevision,
+                    historySummary,
+                    rerankRevision,
+                    rerank,
+                    clarifiedRerank,
+                    null);
+        }
+    }
 
     /**
      * 摘要模型只引用 Java 提供的已核验轮次，内容由源计划组装。
@@ -83,12 +125,33 @@ public final class QueryProtocol {
      * @param conditions 原话中的明确业务条件，旧回执可能缺失
      * @param ambiguous 本轮业务条件不能确定时由调用方澄清
      * @param ambiguity 区分指标缺失和业务范围歧义，允许旧回执省略
+     * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
+     * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
      */
     public record Intent(
             String retrievalQuery,
             List<RequestedTerm> conditions,
             Boolean ambiguous,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification) {
+        /**
+         * 原问的回执没有澄清答复。
+         */
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, null);
+        }
+        /**
+         * 已冻结的回执可能已经区分歧义原因，但没有单维度回指。
+         */
+        public Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous, String ambiguity) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, null);
+        }
         /**
          * 已冻结但未区分指标和范围的回执继续可读。
          */
@@ -260,7 +323,9 @@ public final class QueryProtocol {
      */
     public record FeedbackOrigin(long userId, long sourceId) {}
 
-    /** 当前已获权的内部证据引用，不包含结果行及 SQL 参数。 */
+    /**
+     * 当前已获权的内部证据引用，不包含结果行及 SQL 参数。
+     */
     public record RatingAnswer(
             QueryAnswerRefVO ref,
             long userId,
@@ -270,7 +335,9 @@ public final class QueryProtocol {
             QueryEvidenceVO evidence,
             String usageRefs) {}
 
-    /** 模型只传受控目录的逻辑标识。 */
+    /**
+     * 模型只传受控目录的逻辑标识。
+     */
     public record Field(String table, String column) {}
 
     /**
@@ -292,7 +359,9 @@ public final class QueryProtocol {
         }
     }
 
-    /** 规划节点只给出运算、业务条件和依据归属。 */
+    /**
+     * 规划节点只给出运算、业务条件和依据归属。
+     */
     public record Plan(
             String decision,
             String clarification,
@@ -320,7 +389,9 @@ public final class QueryProtocol {
             this(decision, clarification, binding, operation, metric, unit, fields, filters, time, null);
         }
 
-        /** 允许已有的不带时间维度的计划和验收用例继续使用。 */
+        /**
+         * 允许已有的不带时间维度的计划和验收用例继续使用。
+         */
         public Plan(
                 String decision,
                 String clarification,
@@ -343,13 +414,19 @@ public final class QueryProtocol {
      */
     public record Grouping(Field field, String order, Integer limit) {}
 
-    /** 绑定可信目录的业务日期，默认标识由 Java 计算。 */
+    /**
+     * 绑定可信目录的业务日期，默认标识由 Java 计算。
+     */
     public record TimeSelection(Field field, String mode, String start, String end, Boolean defaulted) {}
 
-    /** 独立校验节点的有限判断。 */
+    /**
+     * 独立校验节点的有限判断。
+     */
     public record Check(String decision) {}
 
-    /** 持久化的完整执行关联和列血缘用于结果复检。 */
+    /**
+     * 持久化的完整执行关联和列血缘用于结果复检。
+     */
     public record Reasoning(
             QueryEvidenceVO evidence,
             String sql,
@@ -358,10 +435,14 @@ public final class QueryProtocol {
             Plan plan,
             Long configuration) {}
 
-    /** 强一致召回验证使用冻结摘要。 */
+    /**
+     * 强一致召回验证使用冻结摘要。
+     */
     public record Fragment(int ordinal, String digest) {}
 
-    /** 发布候选和向量模型身份必须与命中代次一致。 */
+    /**
+     * 发布候选和向量模型身份必须与命中代次一致。
+     */
     public record Index<M>(
             String binding,
             String candidate,
@@ -371,7 +452,9 @@ public final class QueryProtocol {
             List<Fragment> fragments,
             M embedding) {}
 
-    /** 索引只回已核验的编号及摘要。 */
+    /**
+     * 索引只回已核验的编号及摘要。
+     */
     public record Hit(String binding, int ordinal, String digest) {}
 
     /**

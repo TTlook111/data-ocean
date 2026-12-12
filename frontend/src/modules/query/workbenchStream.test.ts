@@ -13,13 +13,26 @@ afterEach(() => {
  */
 it('健康连接跳过同版本回放，关闭的传输重新连接，切换后丢弃迟到事件', () => {
   vi.useFakeTimers();
+  /**
+   * 模拟可关闭的事件通道，让用例分别控制断线和迟到事件。
+   */
   class Channel extends EventTarget {
+    /** 依创建顺序保留旧通道，供测试向已关闭的连接派发迟到事件。 */
     static opened: Channel[] = [];
+    /** 沿用 EventSource 的连接中和永久关闭状态码。 */
     readyState = 0;
+
+    /**
+     * 每次重连登记独立通道，防止测试误用上一轮事件目标。
+     */
     constructor() {
       super();
       Channel.opened.push(this);
     }
+
+    /**
+     * 模拟浏览器将当前通道标为永久关闭。
+     */
     close() {
       this.readyState = 2;
     }

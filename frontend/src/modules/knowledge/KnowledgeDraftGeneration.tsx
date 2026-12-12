@@ -7,6 +7,26 @@ import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
 /**
+ * 当前正文与生成建议按同一章节结构对照。
+ */
+type DraftSection = {
+  /** 当前对照章节的标题。 */
+  title: string;
+  /** 该侧的完整章节内容。 */
+  body: string;
+};
+
+/**
+ * 按输入快照判断生成或采纳重试能否沿用同一命令。
+ */
+type DraftCommand = {
+  /** 该次请求序列化后的输入。 */
+  payload: string;
+  /** 本次操作的幂等命令编号。 */
+  id: string;
+};
+
+/**
  * 发起正文时冻结人工核对的文档职责和主动依据。
  */
 type Scope = {
@@ -33,11 +53,16 @@ type Generation = {
   /** 建议与原章节及其实际确认依据。 */
   changes: Array<{
     /** 替换建议对应的原文，新章节为空。 */
-    original: { title: string; body: string } | null;
+    original: DraftSection | null;
     /** 建议章节内容。 */
-    proposed: { title: string; body: string };
+    proposed: DraftSection;
     /** 明确采用的主动治理事实。 */
-    basis: Array<{ number: number; label: string }>;
+    basis: Array<{
+      /** 本节引用的治理依据序号。 */
+      number: number;
+      /** 核对时显示的依据名称。 */
+      label: string;
+    }>;
   }>;
 };
 
@@ -70,9 +95,17 @@ export function KnowledgeDraftGeneration({
   /** 当前正文使用的建议顺序。 */
   suggestionIndex: number;
   /** 原建议的职责、事实和已有文档身份。 */
-  suggestion: Scope & { existingDocumentId: string | null };
+  suggestion: Scope & {
+    /** 规划命中已有文档时指向该文档，新建时为空。 */
+    existingDocumentId: string | null;
+  };
   /** 可供作者调整的原规划确切依据。 */
-  facts: Array<{ number: number; label: string }>;
+  facts: Array<{
+    /** 规划中标识依据的序号。 */
+    number: number;
+    /** 选择生成范围时展示的治理依据。 */
+    label: string;
+  }>;
   /** 规划回看可恢复的实际任务编号。 */
   taskId?: string;
   /** 草稿采纳及已有正文更新需要编辑权限。 */
@@ -84,7 +117,7 @@ export function KnowledgeDraftGeneration({
   const location = useLocation();
   const [scopeOpen, setScopeOpen] = useState(false);
   const [form] = Form.useForm<Scope>();
-  const command = useRef<{ payload: string; id: string }>(undefined);
+  const command = useRef<DraftCommand>(undefined);
   const generation = useQuery({
     queryKey: ['knowledge-draft-generation', endpoint, taskId],
     enabled: Boolean(taskId),
@@ -129,7 +162,10 @@ export function KnowledgeDraftGeneration({
   const inProgress = report?.state === 'QUEUED' || report?.state === 'RUNNING';
   const canGenerate = (!suggestion.existingDocumentId || mayEdit) && !report?.appliedDocumentId;
   const documentURL = '/knowledge/' + report?.appliedDocumentId + '?' + queryString({ source });
-  const navigation = location.state as { listSearch?: string } | null;
+  const navigation = location.state as {
+    /** 从生成结果进入文档时保留的列表查询。 */
+    listSearch?: string;
+  } | null;
   // 同一结果采纳后仍可回看，历史差异不再显示采纳操作。
   const review = report?.state === 'SUCCEEDED' && (
     <DraftReview
@@ -261,10 +297,15 @@ function DraftReview({
   /** 当前用户是否能保存草稿。 */
   mayEdit: boolean;
   /** 已保存后打开实际文档。 */
-  openDraft: (document: { id: string; version?: number }) => void;
+  openDraft: (document: {
+    /** 采纳建议后打开的文档编号。 */
+    id: string;
+    /** 采纳后返回的文档并发版本。 */
+    version?: number;
+  }) => void;
 }) {
   const [selected, setSelected] = useState<number[]>([]);
-  const command = useRef<{ payload: string; id: string }>(undefined);
+  const command = useRef<DraftCommand>(undefined);
   const update = Boolean(report.existingDocumentId);
   const adopt = useMutation({
     mutationFn: async () => {

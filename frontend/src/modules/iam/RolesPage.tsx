@@ -31,7 +31,8 @@ import { useReturnFocus } from '../../shared/useReturnFocus';
 import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { CapabilityPage, Page, Person, Preview, Role, RoleForm } from './types';
+import type { Page, Preview } from '../../shared/contracts';
+import type { CapabilityPage, Person, Role, RoleForm } from './types';
 
 /**
  * 从角色成员打开人员详情时才加载详情及关联的数据访问模块。
@@ -53,12 +54,19 @@ function PermissionPicker({
   readOnly = false,
   footer,
 }: {
+  /** 按页面组织的功能权限目录。 */
   pages: CapabilityPage[];
+  /** 已选择的功能权限代码。 */
   value?: string[];
+  /** 更新当前角色的权限草稿。 */
   onChange?: (value: string[]) => void;
+  /** 是否按受保护角色的规则处理。 */
   protectedMode?: boolean;
+  /** 是否禁止编辑当前权限选择。 */
   disabled?: boolean;
+  /** 是否在配置可授予的权限范围。 */
   grantLimit?: boolean;
+  /** 是否只供回看该角色的实际权限。 */
   readOnly?: boolean;
   /**
    * 独立角色编辑的操作区，固定在右侧用途清单下方。
@@ -261,7 +269,12 @@ export function RolesPage() {
 
   const [detailTab, setDetailTab] = useState('permissions');
 
-  const [action, setAction] = useState<{ role: Role; name: string } | null>(null);
+  const [action, setAction] = useState<{
+    /** 操作针对的角色。 */
+    role: Role;
+    /** 需要核对的角色动作。 */
+    name: string;
+  } | null>(null);
 
   const records = useQuery({
     queryKey: ['roles', params.toString()],
@@ -590,7 +603,12 @@ export function RoleEditor() {
 
   const selectedCodes = Form.useWatch('permissionCodes', form) ?? [];
 
-  const state = location.state as { copy?: Role; returnSearch?: string } | null;
+  const state = location.state as {
+    /** 作为新角色初始配置的复制来源。 */
+    copy?: Role;
+    /** 返回角色列表时需恢复的查询参数。 */
+    returnSearch?: string;
+  } | null;
 
   const catalog = useQuery({
     queryKey: ['permissions'],
@@ -831,13 +849,17 @@ function RoleMembers({
   edit,
   close,
 }: {
+  /** 当前查看成员的角色。 */
   role: Role;
+  /** 进入角色详情时选中的页签。 */
   initialTab: string;
   /**
    * 复用列表动作资格，在详情底栏承接当前角色的低频办理。
    */
   actions: (role: Role) => React.ReactNode;
+  /** 编辑当前角色配置。 */
   edit: () => void;
+  /** 回到上一层角色页面。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -1091,7 +1113,18 @@ function RoleMembers({
 /**
  * 角色状态和上限调整留在列表上下文，经真实影响核对后提交。
  */
-function RoleAction({ role, action, close }: { role: Role; action: string; close: () => void }) {
+function RoleAction({
+  role,
+  action,
+  close,
+}: {
+  /** 待调整的角色。 */
+  role: Role;
+  /** 要执行的角色管理动作。 */
+  action: string;
+  /** 退出操作核对。 */
+  close: () => void;
+}) {
   useReturnFocus();
 
   const [form] = Form.useForm();
@@ -1107,9 +1140,12 @@ function RoleAction({ role, action, close }: { role: Role; action: string; close
   const grant = useQuery({
     queryKey: ['grant-limit', role.id],
     queryFn: () =>
-      api<{ version: number; grantablePermissionCodes: string[] }>(
-        `/iam/roles/${role.id}/grant-limit`,
-      ),
+      api<{
+        /** 保存前须核实的授予范围版本。 */
+        version: number;
+        /** 当前角色允许向他人授予的功能代码。 */
+        grantablePermissionCodes: string[];
+      }>(`/iam/roles/${role.id}/grant-limit`),
     enabled: action === 'grant-limit',
   });
 
@@ -1181,7 +1217,12 @@ function RoleAction({ role, action, close }: { role: Role; action: string; close
   /**
    * 状态和上限使用各自 DTO，核对后保留同一完整提案。
    */
-  async function prepare(values: { reason: string; grantablePermissionCodes?: string[] }) {
+  async function prepare(values: {
+    /** 本次角色变更的原因。 */
+    reason: string;
+    /** 拟保存的功能授予上限。 */
+    grantablePermissionCodes?: string[];
+  }) {
     // 键盘提交与按钮遵循同一就绪边界，避免预览尚未回填的选择。
     if (!grantReady || busy) return;
     setBusy(true);

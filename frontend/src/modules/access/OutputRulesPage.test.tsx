@@ -53,7 +53,12 @@ it('新增规则在保存前告知阻断后果，修改后重新核对', async (
   vi.mocked(api).mockImplementation(async (path, options) => {
     if (path.startsWith('/access/rules?')) return { items: [], total: 0, pageNum: 1, pageSize: 10 };
     // 模拟服务端保存前去掉首尾空白，核对页应展示返回的正文。
-    const content = (options?.body as { content: string }).content.trim();
+    const content = (
+      options?.body as {
+        /** 提交到核对接口的规则正文。 */
+        content: string;
+      }
+    ).content.trim();
     expect(path).toBe('/access/rules/impact-preview');
     return {
       action: 'OUTPUT_RULE_CREATE',

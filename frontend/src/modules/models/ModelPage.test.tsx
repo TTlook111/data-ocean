@@ -4,7 +4,7 @@ import { App, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, ApiError } from '../../shared/api';
 import { ModelPage } from './ModelPage';
 
 // 保留真实选择器和确认框，使用受控响应核对请求发生的时机。
@@ -15,6 +15,45 @@ vi.mock('../../shared/api', async (importOriginal) => ({
 
 // 页面以有模型分配权限的验收角色进入。
 vi.mock('../../shared/session', () => ({ useSession: () => ({}), allowed: () => true }));
+
+/**
+ * 使用独立缓存挂载分配页，关闭动画以便稳定检查确认框内容。
+ */
+function renderNodes() {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
+      {/* 与正式页面相同的浮层上下文可保留确认行为。 */}
+      <App>
+        <QueryClientProvider client={cache}>
+          <MemoryRouter initialEntries={['/models?tab=nodes']}>
+            <ModelPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+}
+
+/**
+ * 节点缺少接通状态时，不能凭节点名称开放分配。
+ */
+it('接通状态缺失时不显示模型选择器', async () => {
+  vi.mocked(api).mockImplementation(async (url) => {
+    // 提供可选模型，排除目录为空导致无法分配的情况。
+    if (url === '/models/options') {
+      return [{ id: '1', name: '生成模型', protocol: 'OPENAI_CHAT_COMPLETIONS', enabled: true }];
+    }
+    if (url === '/models/nodes') {
+      // 表说明生成通常有独立调用，本次响应没有确认接通。
+      return [{ code: 'table-description', capability: 'GENERATION', modelId: null, version: 1 }];
+    }
+    throw new Error(url);
+  });
+  renderNodes();
+  expect(await screen.findByText('表说明生成')).toBeVisible();
+  expect(screen.queryByRole('combobox', { name: '为表说明生成分配模型' })).toBeNull();
+});
 
 /**
  * 选择和取消都不产生分配请求，确认后才提交选中模型及原并发版本。
@@ -30,12 +69,19 @@ it.each([
   const modelName = node === 'rag-rerank' ? '新重排模型' : '新生成模型';
   let selected: string | null = initial;
   let version = 3;
-  const save = vi.fn(({ modelId }: { modelId: string }) => {
-    // 模拟服务端写入后提供新的分配快照。
-    selected = modelId;
-    version += 1;
-    return true;
-  });
+  const save = vi.fn(
+    ({
+      modelId,
+    }: {
+      /** 预期提交的节点目标模型。 */
+      modelId: string;
+    }) => {
+      // 模拟服务端写入后提供新的分配快照。
+      selected = modelId;
+      version += 1;
+      return true;
+    },
+  );
   vi.mocked(api).mockImplementation(async (url, options) => {
     // 确认框的前后状态及写入记录由各自的正式接口提供。
     if (url === '/models/nodes') {
@@ -58,23 +104,16 @@ it.each([
       ];
     }
     if (url === `/models/nodes/${node}` && options?.method === 'PUT') {
-      return save(options.body as { modelId: string });
+      return save(
+        options.body as {
+          /** 保存请求携带的目标模型编号。 */
+          modelId: string;
+        },
+      );
     }
     throw new Error(`未预期的验收接口 ${url}`);
   });
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
-      {/* 与正式页面相同的浮层上下文可保留确认行为。 */}
-      <App>
-        <QueryClientProvider client={cache}>
-          <MemoryRouter initialEntries={['/models?tab=nodes']}>
-            <ModelPage />
-          </MemoryRouter>
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  renderNodes();
 
   const picker = await screen.findByRole('combobox', { name: `为${label}分配模型` });
   await waitFor(() => expect(picker).toBeEnabled());
@@ -111,4 +150,75 @@ it.each([
     version: 3,
   });
   expect(displayedModel).toHaveTextContent(modelName);
+});
+
+/**
+ * 另一位管理员先提交后，保留有效目标并重新确认；已达到目标或目标失效时不再写入。
+ */
+it.each(['可继续', '已分配', '已停用', '回读失败'])('分配冲突后的目标状态为%s', async (state) => {
+  const writes: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (url === '/models/nodes/intent') {
+      // 第一次提交与管理员的并发修改冲突。
+      writes.push(options?.body);
+      if (writes.length === 1) throw new ApiError(409001, '内容已变化，请重新读取并核对');
+      return true;
+    }
+    if (url === '/models/nodes') {
+      // 失败回读不允许继续使用查询缓存里的旧版本。
+      if (writes.length && state === '回读失败') throw new Error('无法读取节点');
+      const modelId =
+        writes.length === 0 ? '1' : writes.length > 1 || state === '已分配' ? '2' : '3';
+      return [
+        {
+          code: 'intent',
+          connected: true,
+          capability: 'GENERATION',
+          version: 3 + writes.length,
+          modelId,
+        },
+      ];
+    }
+    if (url === '/models/options') {
+      // 只模拟相同能力的模型，第二项有可能在核对期间停用。
+      return ['原模型', '目标模型', '他人新分配'].map((name, index) => ({
+        id: String(index + 1),
+        name,
+        protocol: 'OPENAI_CHAT_COMPLETIONS',
+        enabled: !(writes.length && index === 1 && state === '已停用'),
+      }));
+    }
+    throw new Error(url);
+  });
+  renderNodes();
+  const picker = await screen.findByRole('combobox', { name: '为问题理解分配模型' });
+  await waitFor(() => expect(picker).toBeEnabled());
+  fireEvent.mouseDown(picker);
+  fireEvent.click(
+    await screen.findByText('目标模型', { selector: '.ant-select-item-option-content' }),
+  );
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: '确认分配' }));
+  if (state === '可继续') {
+    // 新版本只在用户再次明确确认后发出。
+    await waitFor(() => {
+      // 弹窗入场期间内容可能已挂载，等到新旧分配和核对提示都实际可见。
+      expect(dialog.getByText('他人新分配')).toBeVisible();
+      expect(dialog.getByText('目标模型')).toBeVisible();
+      expect(dialog.getByText(/请重新核对/)).toBeVisible();
+    });
+    expect(writes).toEqual([{ modelId: '2', version: 3 }]);
+    const confirm = dialog.getByRole('button', { name: '确认分配' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+  }
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(writes).toEqual(
+    state === '可继续'
+      ? [
+          { modelId: '2', version: 3 },
+          { modelId: '2', version: 4 },
+        ]
+      : [{ modelId: '2', version: 3 }],
+  );
 });

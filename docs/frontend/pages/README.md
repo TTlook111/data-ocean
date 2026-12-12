@@ -25,6 +25,12 @@
 | 治理 | [页面](../../../prototypes/后台管理/governance.js)、[逐项定义](../../../prototypes/后台管理/governance-data.js) | 人工确认、依赖修订、来源影响、知识更新及禁止状态 |
 | 知识与发布 | [页面](../../../prototypes/后台管理/knowledge-update.js)、[状态](../../../prototypes/后台管理/knowledge-workspace-data.js) | 已确认治理、文档与题单修订、候选测试、发布及恢复 |
 | 问数 | [页面](../../../prototypes/app/workbench.js)、[运行状态](../../../prototypes/app/query-flow.js)、[跨页交接](../../../prototypes/shared/query-knowledge-bridge.js)；流程维护读[结构源](../../../prototypes/flows/问数流程.json)与[节点说明](../../../prototypes/flows/问数节点详情.json)，查看[生成图](../../../prototypes/flows/问数流程.html) | 当前授权与规则、同版知识、历史结果、申请及反馈 |
-| 反馈 | [页面](../../../prototypes/后台管理/feedback.js)、[事项](../../../prototypes/后台管理/feedback-data.js) | 分派不扩权、修复依据、复验、合并、结案回告及重开 |
+| 反馈 | [页面](../../../prototypes/后台管理/feedback.js)、[事项](../../../prototypes/后台管理/feedback-data.js) | 分派不扩权、按归因办理、复验与返工、合并、结案回告及重开 |
 | 看板 | [总览](../../../prototypes/后台管理/dashboard.js)、[模块概览](../../../prototypes/后台管理/module-dashboards.js) | 统计口径、期间、当前源与业务入口；固定统计样例边界 |
 | 模型与诊断 | [页面](../../../prototypes/后台管理/system-models.js)、[状态](../../../prototypes/后台管理/system-model-data.js) | 节点用途、所选与生效索引、调用快照及来源任务 |
+
+## 项目运行图
+
+[运行总览](../../../prototypes/项目运行图.html#overview)、[知识发布](../../../prototypes/项目运行图.html#knowledge)、[员工问数](../../../prototypes/项目运行图.html#query)、[访问申请](../../../prototypes/项目运行图.html#access)和[反馈处理](../../../prototypes/项目运行图.html#feedback)按当前实现展示业务流程。问数的九步用于顺序阅读，同一计划的意图复核与按需输出复核可以并行。
+
+图形与依据维护在 [flows](../../../prototypes/flows/) 内各图同名的 JSON 文件中。业务变化时核对受影响的节点、连线和源码版本。五张图共用[画布样式](../../../prototypes/flows/运行图.css)和[详情定位](../../../prototypes/flows/运行图.js)。使用本机 Archify 在仓库根目录运行 [`node tools/build-flow-diagrams.mjs`](../../../tools/build-flow-diagrams.mjs) 重建全部页面，或在命令后加图名（如 `发布流程`）单独重建。原生图和回执保留在 `output/diagrams`，离线页面和 `.page-build.json` 随结构源维护。

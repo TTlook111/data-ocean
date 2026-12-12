@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Session } from '../modules/iam/types';
+import type { Session } from './contracts';
 
 /**
  * 登录信息仅控制界面，真实访问仍由各个服务入口核验。

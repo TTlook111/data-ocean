@@ -5,15 +5,31 @@ import { api, queryString } from '../../shared/api';
 import { ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { StructureChange } from '../datasource/types';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { BusinessNoteExcerpt, Definition, NoteReference } from './types';
 
 /**
  * 保留可回看的固定资料版本或已核实来源。
  */
 export type SourcePeek =
-  | { kind: 'note'; id: string; revision: number; attachmentId?: string | null; section?: string }
-  | { kind: 'change'; id: string };
+  | {
+      /** 资料原文与附件的回看入口。 */
+      kind: 'note';
+      /** 被引用的业务资料编号。 */
+      id: string;
+      /** 使用的历史资料修订号。 */
+      revision: number;
+      /** 需要定位的原件编号。 */
+      attachmentId?: string | null;
+      /** 在资料原文中引用的章节或位置。 */
+      section?: string;
+    }
+  | {
+      /** 结构变化的回看入口。 */
+      kind: 'change';
+      /** 待查看的变化编号。 */
+      id: string;
+    };
 
 /**
  * 将实际保存的附件位置转成可阅读的行号、页码或单元格。
@@ -52,8 +68,11 @@ export function GovernanceSourceDrawer({
   source,
   close,
 }: {
+  /** 当前回看的资料修订或结构变化。 */
   peek: SourcePeek;
+  /** 原始证据所属的数据源。 */
   source: string;
+  /** 退出证据回看并恢复原操作。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -152,9 +171,18 @@ export function GovernanceNotePicker({
   apply,
   close,
 }: {
+  /** 可供引用的业务资料范围。 */
   source: string;
-  fields: { key: keyof Definition; label: string }[];
+  /** 可接受资料引用的治理内容项。 */
+  fields: {
+    /** 资料要绑定的定义字段。 */
+    key: keyof Definition;
+    /** 引用选择区中的字段名称。 */
+    label: string;
+  }[];
+  /** 将已选资料位置交回当前定义。 */
   apply: (references: NoteReference[], title: string, revision: number) => void;
+  /** 放弃选择并返回治理编辑器。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -165,7 +193,14 @@ export function GovernanceNotePicker({
   const list = useQuery({
     queryKey: ['governance-note-options', source, term],
     queryFn: () =>
-      api<Page<{ id: string; title: string }>>(
+      api<
+        Page<{
+          /** 可以回看和引用的资料编号。 */
+          id: string;
+          /** 资料检索结果的标题。 */
+          title: string;
+        }>
+      >(
         '/business-notes?' +
           queryString({ sourceId: source, state: 'ACTIVE', keyword: term, pageSize: 100 }),
       ),

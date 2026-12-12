@@ -34,6 +34,9 @@ export function useGenerationTask(source: string, request?: string) {
     // 任务切换和模态关闭时释放原流，避免迟到进度应用到其他条目。
     if (!active || typeof EventSource === 'undefined') return;
     const stream = new EventSource('/api/v1' + path);
+    /**
+     * 标记当前任务流已连通，并回读授权范围内的生成进度。
+     */
     const updated = () => {
       // 通知只触发授权详情回读，事件内容不落入编辑区。
       setConnected(path);

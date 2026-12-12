@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
-import type { Session } from '../iam/types';
+import type { Session } from '../../shared/contracts';
 import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
 import type { IssueDetail, KnowledgeWorkflow } from './types';
 
@@ -186,8 +186,15 @@ function mount(current: KnowledgeWorkflow | null = workflow) {
   const refresh = vi.fn().mockResolvedValue(undefined);
   const onAction = vi.fn();
 
-  /** 测试与详情页一样，从任务表选中任务并切换实际办理入口。 */
-  function Workstation({ next }: { next: KnowledgeWorkflow | null }) {
+  /**
+   * 测试与详情页一样，从任务表选中任务并切换实际办理入口。
+   */
+  function Workstation({
+    next,
+  }: {
+    /** 模拟服务端在一次办理后返回的新事项状态。 */
+    next: KnowledgeWorkflow | null;
+  }) {
     const [taskId, selectTask] = useState<string>();
     return (
       <FeedbackKnowledgeWorkflow

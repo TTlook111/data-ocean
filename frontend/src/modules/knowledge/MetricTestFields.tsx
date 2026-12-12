@@ -5,7 +5,12 @@ import { metricDays, pointsByDay, type MetricPoint, type MetricRule } from './me
 /**
  * 可选的同版治理身份。
  */
-type Option = { value: string; label: string };
+type Option = {
+  /** 表单保存的依据标识。 */
+  value: string;
+  /** 选择器显示的指标或字段名称。 */
+  label: string;
+};
 
 /**
  * 按日期绑定输入，缩短窗口或更换起日不会把旧数值挪给另一日。
@@ -16,9 +21,13 @@ function ExpectedPoints({
   onChange,
   disabled,
 }: {
+  /** 需要逐日填写期望的业务日期。 */
   days: string[];
+  /** 当前已录入的逐日期望值。 */
   value?: MetricPoint[];
+  /** 回传编辑后的独立期望。 */
   onChange?: (value: MetricPoint[]) => void;
+  /** 回看时是否锁定输入。 */
   disabled: boolean;
 }) {
   const byDay = pointsByDay(days, value);
@@ -89,8 +98,11 @@ export function MetricTestFields({
   columns,
   disabled,
 }: {
+  /** 本文档引用的可用指标。 */
   metrics: Option[];
+  /** 允许选作统计条件的字段。 */
   columns: Option[];
+  /** 当前题目是否只供回看。 */
   disabled: boolean;
 }) {
   const form = Form.useFormInstance();

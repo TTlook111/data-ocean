@@ -49,7 +49,9 @@ class EmbeddingRevisionReference(RevisionReference):
 
 
 class Index(BaseModel):
-    """只接受 Java 已核验的正式索引身份和固定片段列表。"""
+    """
+    只接受 Java 已核验的正式索引身份和固定片段列表。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     binding: Identity
@@ -62,7 +64,9 @@ class Index(BaseModel):
 
 
 class Retrieval(BaseModel):
-    """使用同一个获准问题在有限的已发布代次中检索。"""
+    """
+    使用同一个获准问题在有限的已发布代次中检索。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     # 包含有界的原问、补充、上轮检索上下文及模型整理表述。
@@ -72,7 +76,9 @@ class Retrieval(BaseModel):
 
 
 class Hit(BaseModel):
-    """返回可回读的片段证明，正文仍使用 MySQL 固定快照。"""
+    """
+    返回可回读的片段证明，正文仍使用 MySQL 固定快照。
+    """
 
     binding: Identity
     ordinal: int
@@ -80,14 +86,18 @@ class Hit(BaseModel):
 
 
 class Column(BaseModel):
-    """模型只使用服务端提供的逻辑表名和列名。"""
+    """
+    模型只使用服务端提供的逻辑表名和列名。
+    """
 
     table: str = Field(min_length=1, max_length=80)
     column: str = Field(min_length=1, max_length=80)
 
 
 class Condition(BaseModel):
-    """业务值由 JDBC 参数化绑定。"""
+    """
+    业务值由 JDBC 参数化绑定。
+    """
 
     field: Column
     value: str = Field(min_length=1, max_length=120)
@@ -96,7 +106,9 @@ class Condition(BaseModel):
 
 
 class TimeSelection(BaseModel):
-    """日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。"""
+    """
+    日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。
+    """
 
     field: Column
     mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
@@ -119,7 +131,9 @@ class Grouping(BaseModel):
 
 
 class Plan(BaseModel):
-    """结构化提议不包含原始 SQL 或任何业务库实际结果。"""
+    """
+    结构化提议不包含原始 SQL 或任何业务库实际结果。
+    """
 
     decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
     clarification: str | None = Field(default=None, max_length=180)
@@ -146,7 +160,9 @@ class Plan(BaseModel):
 
 
 class Check(BaseModel):
-    """独立节点对提议或实际输出语义使用封闭状态。"""
+    """
+    独立节点对提议或实际输出语义使用封闭状态。
+    """
 
     decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
 
@@ -205,7 +221,9 @@ class RerankOrder(BaseModel):
 
 
 class ContextJob(BaseModel):
-    """检索前的上下文节点仅接受问题、获准记忆及该节点配置。"""
+    """
+    检索前的上下文节点接收原话、获准记忆和必要的澄清问题。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     # 首次调用含有凭据，回读只校验同一修订的身份。
@@ -214,6 +232,24 @@ class ContextJob(BaseModel):
     question: str = Field(min_length=1, max_length=1210, repr=False)
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
+    # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
+    clarification: str | None = Field(default=None, max_length=180, repr=False)
+    # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
+    originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        省略未使用的澄清问题，保持既有节点的回执指纹。
+        """
+        data = handler(self)
+        if self.clarification is None:
+            # 历史摘要和旧版问数沿用原输入形状。
+            data.pop("clarification", None)
+        if self.originalQuestion is None:
+            # 既有节点的原始输入不增加空键。
+            data.pop("originalQuestion", None)
+        return data
 
 
 class RequestedTerm(BaseModel):
@@ -263,6 +299,10 @@ class Intent(BaseModel):
     ambiguous: bool | None = None
     # 区分没有选定指标与明确维度内的范围歧义。
     ambiguity: Literal["METRIC", "SCOPE"] | None = None
+    # 原问题明确要求沿用的单个业务维度，逐字引用用户原话。
+    scopeReference: str | None = Field(default=None, min_length=1, max_length=80)  # noqa: N815
+    # 只有补充节点确认当前缺项已明确时给出判断。
+    resolvesClarification: bool | None = None  # noqa: N815
 
     @model_serializer(mode="wrap")
     def keep_legacy_intent_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -272,6 +312,12 @@ class Intent(BaseModel):
         data = handler(self)
         if self.ambiguity is None:
             data.pop("ambiguity", None)
+        if self.scopeReference is None:
+            # 只在实际存在单维度回指时增加字段。
+            data.pop("scopeReference", None)
+        if self.resolvesClarification is None:
+            # 旧回执保持原形状。
+            data.pop("resolvesClarification", None)
         return data
 
 
@@ -294,6 +340,16 @@ class ScopeEdit(BaseModel):
     field: str | None = Field(default=None, min_length=1, max_length=80)
 
 
+class ReferenceScopeReview(BaseModel):
+    """
+    判断回指之外是否仍有影响业务范围的歧义。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # 仅判断其他筛选，回指对象由服务端核实并按需询问。
+    ambiguous: bool
+
+
 class SupplementIntent(BaseModel):
     """
     补充节点的模型返回形状，不含重复的原句和前缀。
@@ -306,6 +362,8 @@ class SupplementIntent(BaseModel):
     edits: list[ScopeEdit] = Field(max_length=8)
     # 只有业务含义存在歧义时为真。
     ambiguous: bool
+    # 在实际澄清上下文中确认补充是否明确消解了原问题的缺项。
+    resolvesClarification: bool | None = None  # noqa: N815
 
 
 class HistorySummary(BaseModel):
@@ -418,7 +476,9 @@ class SelectionReview(BaseModel):
 
 
 class ModelJob(BaseModel):
-    """外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。"""
+    """
+    外发内容仅来自 Java 获准范围，不加入 SQL 实际结果。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     # 回读与首发使用相同的模型身份，只有首发提供凭据。
@@ -481,7 +541,9 @@ class ModelJob(BaseModel):
 
 
 class ExplanationJob(BaseModel):
-    """解释服务只能收到 Java 授权的有限结果快照。"""
+    """
+    解释服务只能收到 Java 授权的有限结果快照。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     model: ChatConfiguration = Field(repr=False)

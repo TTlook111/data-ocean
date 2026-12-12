@@ -22,7 +22,7 @@ import { allowed, useSession } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import {
   accessPath,
   accessList,
@@ -209,10 +209,15 @@ function GrantDirectoryDrawer({
   openRequest,
   revoke,
 }: {
+  /** 当前选中的授权来源记录。 */
   entry: GrantDirectoryEntry;
+  /** 返回原授权目录。 */
   close: () => void;
+  /** 当前用户是否能撤销授权。 */
   canRevoke: boolean;
+  /** 回看产生本次授权的申请。 */
   openRequest: (id: string) => void;
+  /** 进入撤销影响核对。 */
   revoke: (row: AccessGrant) => void;
 }) {
   const session = useSession();
@@ -338,7 +343,12 @@ function GrantDirectoryDrawer({
 /**
  * 独立或联合审批生成的来源，管理和本人页面均可回看。
  */
-function PersonalGrants({ mine = false }: { mine?: boolean }) {
+function PersonalGrants({
+  mine = false,
+}: {
+  /** 是否只查看本人的直接授权。 */
+  mine?: boolean;
+}) {
   const session = useSession();
   const [selected, setSelected] = useState<AccessGrant>();
   const [revoking, setRevoking] = useState<AccessGrant>();
@@ -469,7 +479,12 @@ function PersonalGrants({ mine = false }: { mine?: boolean }) {
 /**
  * 部门派生来源以组织配置及任职区间回看，来源条件由组织配置办理。
  */
-function DepartmentGrants({ mine = false }: { mine?: boolean }) {
+function DepartmentGrants({
+  mine = false,
+}: {
+  /** 是否只查看本人的部门派生授权。 */
+  mine?: boolean;
+}) {
   const session = useSession();
   const [selected, setSelected] = useState<DepartmentGrant>();
   return (
@@ -616,12 +631,18 @@ function RevokeEditor({
   close,
   onSaved = close,
 }: {
+  /** 要撤销的实际授权记录。 */
   row: AccessGrant;
+  /** 取消撤销并返回上一层。 */
   close: () => void;
+  /** 成功后重新读取当前有效授权。 */
   onSaved?: () => void;
 }) {
   useReturnFocus();
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 本次撤销的业务原因。 */
+    reason: string;
+  }>();
   const [submission, setSubmission] = useState<ReviewSubmission>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -629,7 +650,12 @@ function RevokeEditor({
   /**
    * 取真实影响及对应签名后才显示确认按钮。
    */
-  async function review({ reason }: { reason: string }) {
+  async function review({
+    reason,
+  }: {
+    /** 随影响预览提交的撤销原因。 */
+    reason: string;
+  }) {
     setBusy(true);
     setError(undefined);
     const path = `${accessPath}/grants/${row.id}`;
@@ -685,7 +711,15 @@ function RevokeEditor({
 /**
  * 本人和管理员分别从允许的入口读取同一权威访问范围。
  */
-export function AccessScopes({ userId, action }: { userId?: string; action?: React.ReactNode }) {
+export function AccessScopes({
+  userId,
+  action,
+}: {
+  /** 当前查看的人员编号。 */
+  userId?: string;
+  /** 当前人员范围内可用的业务操作。 */
+  action?: React.ReactNode;
+}) {
   const session = useSession();
   const [params, setParams] = useSearchParams();
   const [selected, setSelected] = useState<AccessScope>();
@@ -881,7 +915,12 @@ export function AccessScopes({ userId, action }: { userId?: string; action?: Rea
 /**
  * 直属部门视图接入真实配置及成员变更后影响。
  */
-export function DepartmentAccessPanel({ id }: { id: string }) {
+export function DepartmentAccessPanel({
+  id,
+}: {
+  /** 正在检查访问范围的部门编号。 */
+  id: string;
+}) {
   const session = useSession();
   const [editing, setEditing] = useState(false);
   const read = useQuery({
@@ -965,12 +1004,22 @@ function DepartmentAccessEditor({
   close,
   allowClear,
 }: {
+  /** 要修改的部门访问配置。 */
   row: DepartmentAccess;
+  /** 退出来源配置。 */
   close: () => void;
+  /** 能否移除已配置的全部来源。 */
   allowClear: boolean;
 }) {
   const [form] = Form.useForm<{
-    sources: { sourceId: string; ruleIds: string[] }[];
+    /** 部门成员可派生的来源及规则。 */
+    sources: {
+      /** 部门获准访问的数据源。 */
+      sourceId: string;
+      /** 该来源需要遵守的输出规则。 */
+      ruleIds: string[];
+    }[];
+    /** 本次范围变更的业务原因。 */
     reason?: string;
   }>();
   const [sources, setSources] = useState(

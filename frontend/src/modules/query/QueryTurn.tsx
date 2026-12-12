@@ -1,20 +1,21 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Spin } from 'antd';
 import type { ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { QueryAnswer, activeState, statusText } from './QueryAnswer';
-import { turnKey } from './workbenchRefresh';
+import { TURN_UNVERIFIED, turnKey, turnSnapshot, type TurnRead } from './workbenchRefresh';
 import { QueryFeedbackSupplement } from './QueryFeedbackSupplement';
 import type { Snapshot } from './types';
 import styles from './query.module.css';
 
-/** 当前与历史轮次共享缓存及实时核权，读取不会再次执行查询。 */
+/**
+ * 当前与历史轮次共享缓存及实时核权，读取不会再次执行查询。
+ */
 export function queryTurnOptions(source: string, id: string) {
   return queryOptions({
     queryKey: turnKey(source, id),
-    queryFn: ({ signal }): Promise<Snapshot | null> =>
-      api<Snapshot>('/query/requests/' + id, { signal }),
+    queryFn: ({ signal }): Promise<TurnRead> => api<Snapshot>('/query/requests/' + id, { signal }),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -22,7 +23,16 @@ export function queryTurnOptions(source: string, id: string) {
   });
 }
 
-/** 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。 */
+/**
+ * 单轮读取报告依据失效，或联合核对已撤下该轮快照。
+ */
+export function queryTurnHidden(error: unknown, read?: TurnRead) {
+  return read === null || (error instanceof ApiError && error.code === 409301);
+}
+
+/**
+ * 共用提交和查询进度的等待行，阶段文字更新时保持播报容器稳定。
+ */
 export function QueryProgress({
   children,
   announce = true,
@@ -46,7 +56,9 @@ export function QueryProgress({
   );
 }
 
-/** 一个轮次按原序展示问题、澄清、补充和当前可查看的答复。 */
+/**
+ * 一个轮次按原序展示问题、澄清、补充和当前可查看的答复。
+ */
 export function QueryTurn({
   row,
   onSelect,
@@ -61,6 +73,7 @@ export function QueryTurn({
   /** 原轮收到澄清的新快照前，保留真实的提交反馈。 */
   pendingStatus?: string;
 }) {
+  const cache = useQueryClient();
   const waiting = row.state === 'WAITING';
   const running = activeState(row.state);
   const progress = running
@@ -96,7 +109,17 @@ export function QueryTurn({
         </QueryProgress>
       )}
       {!running && !waiting && (
-        <QueryAnswer row={row} {...actions} historical={Boolean(onSelect)} />
+        <QueryAnswer
+          row={row}
+          {...actions}
+          historical={Boolean(onSelect)}
+          onVerifyView={() =>
+            cache.refetchQueries(
+              { queryKey: turnKey(row.sourceId, row.id), exact: true },
+              { throwOnError: true },
+            )
+          }
+        />
       )}
       {/* 补充与问数澄清分别保存，入口随原问题的终态出现。 */}
       {(awaitsFeedback || (row.state === 'RESULT_DELIVERED' && row.result)) && (
@@ -106,7 +129,9 @@ export function QueryTurn({
   );
 }
 
-/** 历史快照读取必须按原请求核验来源和会话。 */
+/**
+ * 历史快照读取必须按原请求核验来源和会话。
+ */
 export function HistoricalQueryTurn({
   id,
   source,
@@ -125,12 +150,13 @@ export function HistoricalQueryTurn({
   onSelect: () => void;
   /** 每轮导出重新读取本轮结果。 */
   onDownload: () => void;
-  /** 每轮趋势图导出沿用相同核权。 */
+  /** 每轮图表导出沿用相同核权。 */
   onDownloadChart: () => void;
 }) {
   const detail = useQuery(queryTurnOptions(source, id));
-  const row = detail.data;
-  if (detail.isPending) {
+  const unverified = detail.data === TURN_UNVERIFIED;
+  const row = turnSnapshot(detail.data);
+  if (detail.isPending || (unverified && detail.isFetching)) {
     // 在时间线原来的位置等待，后续轮次不会替换此轮。
     return (
       <div className={styles.historyLoading}>
@@ -145,16 +171,23 @@ export function HistoricalQueryTurn({
     row.conversationId !== conversationId
   ) {
     // 当前校验失败时，缓存里的旧问题和答案都不继续显示。
+    const hidden = queryTurnHidden(detail.error, detail.data);
     const restricted =
-      !detail.isError ||
+      (!detail.isError && !unverified) ||
       (detail.error instanceof ApiError && [403003, 404001, 409005].includes(detail.error.code));
     return (
       <Alert
         showIcon
-        type={restricted ? 'warning' : 'error'}
-        title={restricted ? '当前权限不足，无法读取该轮问数。' : '暂时无法读取该轮问数。'}
+        type={hidden || restricted ? 'warning' : 'error'}
+        title={
+          hidden
+            ? '该轮问答已不可回看。'
+            : restricted
+              ? '当前权限不足，无法读取该轮问数。'
+              : '暂时无法读取该轮问数。'
+        }
         action={
-          restricted ? undefined : (
+          hidden || restricted ? undefined : (
             <Button size="small" onClick={() => void detail.refetch()}>
               重试
             </Button>

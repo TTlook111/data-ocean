@@ -14,10 +14,14 @@ import java.util.List;
  */
 final class QueryReranking {
 
-    /** 与业务权限及外发调用分开，验证只依赖已经读到的候选。 */
+    /**
+     * 与业务权限及外发调用分开，验证只依赖已经读到的候选。
+     */
     private QueryReranking() {}
 
-    /** 校验回包是完整排列，缺失或无效时固定原召回顺序。 */
+    /**
+     * 校验回包是完整排列，缺失或无效时固定原召回顺序。
+     */
     static RerankDecision decide(List<Hit> hits, RerankOrder reply) {
         var order = reply == null ? null : reply.order();
         if (order == null
@@ -30,7 +34,9 @@ final class QueryReranking {
         return new RerankDecision(order.stream().map(hits::get).toList(), true);
     }
 
-    /** 恢复时只在仍获准的同一批编号、片段序号及摘要上应用原决定。 */
+    /**
+     * 恢复时只在仍获准的同一批编号、片段序号及摘要上应用原决定。
+     */
     static List<Basis> restore(List<Hit> hits, List<Basis> bases, RerankDecision decision) {
         var current = new HashMap<Hit, Basis>();
         for (int i = 0; i < hits.size(); i++) {

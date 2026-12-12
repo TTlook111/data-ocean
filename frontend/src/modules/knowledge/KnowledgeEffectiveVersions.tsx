@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { VersionAvailability, type PublishedVersion } from './ReleasePublicationPanel';
 import { versionAvailabilityLabels, type EffectiveVersionListPosition } from './types';
 
@@ -55,7 +55,9 @@ export function KnowledgeEffectiveVersions({
       ),
   });
   const returnState = location.state as {
+    /** 返回后恢复焦点的版本条目。 */
     effectiveVersionFocus?: string;
+    /** 离开版本列表前保留的阅读位置。 */
     effectiveVersionPosition?: EffectiveVersionListPosition;
   } | null;
   const focus = returnState?.effectiveVersionFocus;

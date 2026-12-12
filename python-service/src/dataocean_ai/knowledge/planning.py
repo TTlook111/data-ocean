@@ -1,4 +1,6 @@
-"""在同一已确认数据源内独立规划知识文档。"""
+"""
+在同一已确认数据源内独立规划知识文档。
+"""
 
 import json
 from typing import Annotated, Literal
@@ -17,7 +19,9 @@ Identity = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
 
 
 class Target(BaseModel):
-    """已确认治理定义的同源身份。"""
+    """
+    已确认治理定义的同源身份。
+    """
 
     # 所属表或稳定对象编号。
     objectId: Identity  # noqa: N815
@@ -28,7 +32,9 @@ class Target(BaseModel):
 
 
 class Definition(BaseModel):
-    """只携带 Java 检查过的治理定义与依赖。"""
+    """
+    只携带 Java 检查过的治理定义与依赖。
+    """
 
     # 固定治理身份与确认修订。
     target: Target
@@ -41,7 +47,9 @@ class Definition(BaseModel):
 
 
 class Fact(BaseModel):
-    """规划模型用本次序号指回原定义。"""
+    """
+    规划模型用本次序号指回原定义。
+    """
 
     # 快照内的稳定序号。
     number: int = Field(gt=0)
@@ -50,7 +58,9 @@ class Fact(BaseModel):
 
 
 class ExistingDocument(BaseModel):
-    """已有文档只以身份和标题参与匹配。"""
+    """
+    已有文档只以身份和标题参与匹配。
+    """
 
     # 同源文档编号。
     id: Identity
@@ -59,7 +69,9 @@ class ExistingDocument(BaseModel):
 
 
 class Planning(BaseModel):
-    """实际源范围及本轮固定资料。"""
+    """
+    实际源范围及本轮固定资料。
+    """
 
     # 供模型表达当前源范围。
     sourceName: str = Field(min_length=1, max_length=160)  # noqa: N815
@@ -72,7 +84,9 @@ class Planning(BaseModel):
 
 
 class PlanningRequest(BaseModel):
-    """任务、模型配置和事实由受认证的 Java 侧提供。"""
+    """
+    任务、模型配置和事实由受认证的 Java 侧提供。
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     # 本次真实平台任务。
@@ -84,7 +98,9 @@ class PlanningRequest(BaseModel):
 
 
 class Suggestion(BaseModel):
-    """一份可由用户核对的规划建议。"""
+    """
+    一份可由用户核对的规划建议。
+    """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 建议文档名和职责。
@@ -101,7 +117,9 @@ class Suggestion(BaseModel):
 
 
 class PlanResult(BaseModel):
-    """不含正文、不改变发布状态的规划结果。"""
+    """
+    不含正文、不改变发布状态的规划结果。
+    """
 
     model_config = ConfigDict(extra="forbid")
     # 现有已确认事实不足以支持目标时允许没有建议。
@@ -110,7 +128,9 @@ class PlanResult(BaseModel):
 
 @router.post("/document-plans")
 async def document_plans(request: Request) -> PlanResult:
-    """独立规划本源的文档，并按实际模型请求登记用量。"""
+    """
+    独立规划本源的文档，并按实际模型请求登记用量。
+    """
     try:
         job = PlanningRequest.model_validate(await request.json())
     except ValueError:

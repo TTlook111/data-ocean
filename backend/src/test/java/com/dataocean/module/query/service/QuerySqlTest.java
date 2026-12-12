@@ -109,7 +109,9 @@ class QuerySqlTest {
                 new Grouping(dimension, "DESC", QueryJdbc.MAX_RESULT_ROWS + 1));
     }
 
-    /** 双列提议只有匹配已确认的相减公式才可以绑定并生成 SQL。 */
+    /**
+     * 双列提议只有匹配已确认的相减公式才可以绑定并生成 SQL。
+     */
     @Test
     void normalizesAndCompilesVerifiedDifference() {
         var stock = new Field("stock_snapshot", "on_hand");
@@ -160,7 +162,9 @@ class QuerySqlTest {
                 .hasMessage("OUT_OF_SCOPE");
     }
 
-    /** 相同等值条件调整顺序或小数写法后，使用同样的 SQL 与实际绑定值。 */
+    /**
+     * 相同等值条件调整顺序或小数写法后，使用同样的 SQL 与实际绑定值。
+     */
     @Test
     void normalizesEquivalentSqlParameters() {
         var stock = new Field("stock_snapshot", "on_hand");
@@ -193,7 +197,9 @@ class QuerySqlTest {
         assertThat(a.parameters()).isEqualTo(b.parameters());
     }
 
-    /** 类型错误或过大的数量级都必须在 JDBC 许可前识别。 */
+    /**
+     * 类型错误或过大的数量级都必须在 JDBC 许可前识别。
+     */
     @ParameterizedTest
     @ValueSource(strings = {"SKU-1001", "1e200"})
     void detectsIncompatibleNumericParameters(String value) {
@@ -209,7 +215,9 @@ class QuerySqlTest {
                         .isTrue());
     }
 
-    /** 业务日默认从原请求锚点取值，显式时间和不同统计口径仍独立。 */
+    /**
+     * 业务日默认从原请求锚点取值，显式时间和不同统计口径仍独立。
+     */
     @Test
     void usesCurrentBusinessDayForPointAndSevenDaysForTrend() {
         var stock = new Field("stock_snapshot", "on_hand");
@@ -552,7 +560,9 @@ class QuerySqlTest {
         assertThat(compiler.followBusinessDay(basis, fixed, series, -1)).isNull();
     }
 
-    /** 上周追问沿用已验证的原计划，按业务自然周区间逐日执行。 */
+    /**
+     * 上周追问沿用已验证的原计划，按业务自然周区间逐日执行。
+     */
     @Test
     void keepsConfirmedFiltersWhenFollowingPreviousCalendarWeek() {
         var stock = new Field("stock_snapshot", "on_hand");
@@ -577,7 +587,9 @@ class QuerySqlTest {
         assertThat(week.metric()).isEqualTo(previous.metric());
     }
 
-    /** 已确认的指标名称与计算式要同时匹配，同片段的近义指标不能代替。 */
+    /**
+     * 已确认的指标名称与计算式要同时匹配，同片段的近义指标不能代替。
+     */
     @Test
     void rejectsFormulaOfAnotherMetricWhenTheRequestedNameIsKnown() {
         var stock = new Field("stock_snapshot", "on_hand");
@@ -630,7 +642,9 @@ class QuerySqlTest {
                 .isEqualTo("实际在库");
     }
 
-    /** 日期解析与商品校验对「上周」使用同一组纯追问表达。 */
+    /**
+     * 日期解析与商品校验对「上周」使用同一组纯追问表达。
+     */
     @ParameterizedTest
     @ValueSource(strings = {"上周？", "那么上个星期？", "那上周呢？"})
     void acceptsConfirmedProductForAllPreviousWeekFollowups(String question) {
@@ -1357,7 +1371,9 @@ class QuerySqlTest {
         return new Column(id, id, name, type, false, "", (int) id);
     }
 
-    /** 保留同一确切字段和指标，仅测试真实目录对象类型变化。 */
+    /**
+     * 保留同一确切字段和指标，仅测试真实目录对象类型变化。
+     */
     private Basis basis(String type, Field stock, Field locked, Field date, GovernanceFactVO metric) {
         var ref = new ObjectRef("warehouse", "", "stock_snapshot", type, "", null, null);
         var structure = new Structure(ref, List.of(), List.of(), List.of(), List.of());

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { ColumnRow, GovernanceRow, Target } from './types';
 
 /**
@@ -27,7 +27,12 @@ export type Dependencies = {
   /**
    * 顺序无关审核版本，关系的每一行必须两端齐全。
    */
-  pairs: { left?: DependencyField; right?: DependencyField }[];
+  pairs: {
+    /** 关联左侧的连接字段。 */
+    left?: DependencyField;
+    /** 与左侧配对的右侧字段。 */
+    right?: DependencyField;
+  }[];
   /**
    * 指标计算、过滤及关联条件实际引用的补充字段。
    */
@@ -44,10 +49,15 @@ export function GovernanceDependencyDialog({
   close,
   apply,
 }: {
+  /** 当前依赖可选的数据源。 */
   source: string;
+  /** 是否按关联关系核对两侧字段。 */
   relation: boolean;
+  /** 已保存的依赖和连接条件。 */
   initial: Dependencies;
+  /** 放弃本次依赖调整。 */
   close: () => void;
+  /** 将核对过的依赖写回编辑草稿。 */
   apply: (selection: Dependencies) => void;
 }) {
   useReturnFocus();
@@ -184,21 +194,31 @@ function ColumnPicker({
   value,
   changed,
 }: {
+  /** 限定可选表和字段的来源。 */
   source: string;
+  /** 当前字段选择器的业务用途。 */
   label: string;
+  /** 已选中的字段引用。 */
   value?: DependencyField;
+  /** 将新字段传回依赖编辑区。 */
   changed: (value?: DependencyField) => void;
 }) {
-  const [table, setTable] = useState<{ value: string; label: string }>();
+  const [table, setTable] = useState<{
+    /** 当前选中表的编号。 */
+    value: string;
+    /** 搜索条件变化后保留的表名。 */
+    label: string;
+  }>();
   const [objectTerm, setObjectTerm] = useState('');
   const [fieldTerm, setFieldTerm] = useState('');
   const base = '/governance/sources/' + source;
   const objects = useQuery({
     queryKey: ['governance', source, 'dependent-objects', objectTerm],
     queryFn: () =>
-      api<{ page: Page<GovernanceRow> }>(
-        base + '/objects?' + queryString({ keyword: objectTerm, pageSize: 30 }),
-      ),
+      api<{
+        /** 同源目录中符合筛选的对象页。 */
+        page: Page<GovernanceRow>;
+      }>(base + '/objects?' + queryString({ keyword: objectTerm, pageSize: 30 })),
   });
   const fields = useQuery({
     queryKey: ['governance', source, 'dependent-columns', table?.value, fieldTerm],

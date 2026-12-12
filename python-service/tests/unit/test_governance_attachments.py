@@ -1,4 +1,6 @@
-"""核对正常附件的确切位置和不可解析附件的降级行为。"""
+"""
+核对正常附件的确切位置和不可解析附件的降级行为。
+"""
 
 import base64
 import io
@@ -11,12 +13,16 @@ from dataocean_ai.governance.attachments import fragments
 
 
 def _encoded(data: bytes) -> str:
-    """按工作者收到的附件格式编码测试文件。"""
+    """
+    按工作者收到的附件格式编码测试文件。
+    """
     return base64.b64encode(data).decode()
 
 
 def _archive(name: str, text: str) -> str:
-    """构造只含实际文档成员的 OpenXML 测试件。"""
+    """
+    构造只含实际文档成员的 OpenXML 测试件。
+    """
     buffer = io.BytesIO()
     with ZipFile(buffer, mode="w") as archive:
         # 只提供附件提取器按格式约定读取的成员。
@@ -25,7 +31,9 @@ def _archive(name: str, text: str) -> str:
 
 
 def _pdf(text: str | None, encrypted: bool = False) -> str:
-    """构造有文本、无文本或加密的真实 PDF。"""
+    """
+    构造有文本、无文本或加密的真实 PDF。
+    """
     writer = PdfWriter()
     page = writer.add_blank_page(width=150, height=100)
     if text:
@@ -55,7 +63,9 @@ def _pdf(text: str | None, encrypted: bool = False) -> str:
 
 
 def test_preserves_text_and_office_locations():
-    """固定 TXT、Markdown、跨行 CSV 和两种 Office 文档的实际位置。"""
+    """
+    固定 TXT、Markdown、跨行 CSV 和两种 Office 文档的实际位置。
+    """
     assert list(fragments("a.txt", _encoded(b"one\nsecond")))[1] == ("TEXT_LINE:2", "second")
     assert list(fragments("a.md", _encoded(b"# Rule"))) == [("TEXT_LINE:1", "# Rule")]
     csv = _encoded(b'name,value\r\n"two\r\nlines",7')
@@ -76,7 +86,9 @@ def test_preserves_text_and_office_locations():
 
 
 def test_pdf_location_and_unavailable_inputs():
-    """PDF 文本按页定位，加密、无文本、损坏和超限成员不作为依据。"""
+    """
+    PDF 文本按页定位，加密、无文本、损坏和超限成员不作为依据。
+    """
     assert list(fragments("a.pdf", _pdf("Test rule"))) == [("PDF_PAGE:1", "Test rule")]
     assert list(fragments("a.pdf", _pdf("Private", encrypted=True))) == []
     assert list(fragments("a.pdf", _pdf(None))) == [("PDF_PAGE:1", "")]

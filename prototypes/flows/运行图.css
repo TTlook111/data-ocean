@@ -1,0 +1,72 @@
+/* 单图无需额外的架构诊断入口和节点索引，仍可从画布聚焦每个节点。 */
+#code-analysis-info,
+#reader-rail,
+#rail-reveal {
+  display: none;
+}
+
+/* 退出演示时也不为已隐藏的右侧索引预留空栏。 */
+html[data-reader-rail="true"] .container {
+  display: block;
+}
+
+/* 聚焦节点时只看业务信息和相邻环节，源码位置保留在结构源中。 */
+#focus-evidence,
+#focus-passport-meta {
+  display: none;
+}
+
+/* 点击画布左侧的节点时把详情放到右侧；手动拖动后尊重读者指定的位置。 */
+#focus-chip[data-align-right]:not([data-manual-placement]) {
+  left: auto;
+  right: 16px;
+}
+
+/* 在较矮的窗口中为图内工具留出空间，超长内容在面板内部滚动。 */
+.diagram-container #focus-chip {
+  max-height: calc(100% - 92px);
+  overflow-y: auto;
+}
+
+/* 保留标题与原生工具，将矮窗口的空间优先留给画布。 */
+html[data-present="true"]:not([data-embed]) body {
+  padding: 8px 12px 12px;
+}
+
+/* 标题下的画布随项目运行图的实际可用高度伸缩。 */
+html[data-present="true"]:not([data-embed]) .container {
+  height: calc(100dvh - 20px);
+  gap: 4px;
+}
+
+/* 各环节名称与办理条件区分字级。 */
+.diagram-container [data-node-id] text[data-node-label] {
+  font-size: 16px;
+}
+
+/* 加大节点主副行间距，避免中文字体的上下边界相贴。 */
+.diagram-container [data-node-id] text[data-detail="context"] {
+  transform: translateY(4px);
+}
+
+/* 窄屏和矮窗口下补偿整图缩放带来的字号损失。 */
+@media (max-width: 1280px), (max-height: 720px) {
+  /* 只增加主行字号，长条件仍可在节点中完整显示。 */
+  .diagram-container [data-node-id] text[data-node-label] {
+    font-size: 17px;
+  }
+}
+
+/* 缩放至一屏时仍可直接核对节点依据和连线条件。 */
+.diagram-container [data-node-id] text[data-detail="context"],
+.diagram-container [data-edge-id] text {
+  font-size: 12px;
+}
+
+/* 连线靠近文字时，用当前画布底色隔开字形与虚线。 */
+.diagram-container [data-edge-id] text {
+  paint-order: stroke;
+  stroke: var(--mask);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}

@@ -88,6 +88,11 @@ public class KnowledgeTestVO {
         private String documentId;
 
         /**
+         * 同源文档当前确认的身份和标题，题目原先绑定的修订仍由内容单独记录。
+         */
+        private DocumentOption confirmedDocument;
+
+        /**
          * 当前题干。
          */
         private String question;

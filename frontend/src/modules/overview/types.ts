@@ -32,7 +32,12 @@ export type OverviewReport<P extends DashboardRange> = {
  */
 export type DashboardReport<P extends DashboardRange> = OverviewReport<P> & {
   /** 当前可统计的来源。 */
-  sources: { id: string; name: string }[];
+  sources: {
+    /** 用于限定概览口径的数据源编号。 */
+    id: string;
+    /** 来源筛选框中的显示名称。 */
+    name: string;
+  }[];
 };
 
 /**

@@ -1,4 +1,6 @@
-"""按固定候选构建独立代次，完成 Strong 回读后才交付回执。"""
+"""
+按固定候选构建独立代次，完成 Strong 回读后才交付回执。
+"""
 
 import asyncio
 import json
@@ -21,7 +23,9 @@ BATCH_SIZE = 8
 
 
 class Evidence(BaseModel):
-    """回读治理事实时必需的稳定对象与修订。"""
+    """
+    回读治理事实时必需的稳定对象与修订。
+    """
 
     # 普通同名列和结构版本不能替换当前事实。
     objectId: str  # noqa: N815
@@ -33,7 +37,9 @@ class Evidence(BaseModel):
 
 
 class Fragment(BaseModel):
-    """章节及条件作为一个完整片段进入独立索引。"""
+    """
+    章节及条件作为一个完整片段进入独立索引。
+    """
 
     # 稳定章节顺序和同版证据。
     ordinal: int = Field(ge=0)
@@ -43,7 +49,9 @@ class Fragment(BaseModel):
 
 
 class IndexInput(BaseModel):
-    """仅从受认证 Java 任务领取的固定执行输入。"""
+    """
+    仅从受认证 Java 任务领取的固定执行输入。
+    """
 
     # 错误信息隐藏正文、连接值及凭据。
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -60,7 +68,9 @@ class IndexInput(BaseModel):
 
 
 class Verified(BaseModel):
-    """Strong 回读的片段编号与校验摘要。"""
+    """
+    Strong 回读的片段编号与校验摘要。
+    """
 
     # 确切片段身份证明。
     ordinal: int
@@ -68,7 +78,9 @@ class Verified(BaseModel):
 
 
 class IndexReceipt(BaseModel):
-    """去除正文与向量，仅返回 Java 可二次核对的构建结果。"""
+    """
+    去除正文与向量，仅返回 Java 可二次核对的构建结果。
+    """
 
     # 隔离代次和对应候选的绑定。
     collection: str
@@ -79,7 +91,9 @@ class IndexReceipt(BaseModel):
 
 
 class IndexState(TypedDict, total=False):
-    """图只保留这一轮的临时向量和可核对回执。"""
+    """
+    图只保留这一轮的临时向量和可核对回执。
+    """
 
     # 模型配置、正文及连接放在 Runtime，不写入图状态或外部追踪。
     vectors: list[list[float]]
@@ -87,7 +101,9 @@ class IndexState(TypedDict, total=False):
 
 
 class IndexContext(TypedDict):
-    """工作者本次调用依赖，保持固定目的地及授权。"""
+    """
+    工作者本次调用依赖，保持固定目的地及授权。
+    """
 
     # Java 任务 URL 由部署提供，不能从文档或模型结果决定。
     endpoint: str
@@ -97,7 +113,9 @@ class IndexContext(TypedDict):
 
 
 async def authority(client: httpx.AsyncClient, endpoint: str, action: str, run: int):
-    """用独立工作者身份取用或复核原构建任务。"""
+    """
+    用独立工作者身份取用或复核原构建任务。
+    """
     try:
         reply = await client.post(
             f"{endpoint}/{action}",
@@ -118,7 +136,9 @@ async def authority(client: httpx.AsyncClient, endpoint: str, action: str, run: 
 
 
 async def _vectors(_state: IndexState, runtime: Runtime[IndexContext]) -> IndexState:
-    """分批向量化完整章节及本篇代表性问题。"""
+    """
+    分批向量化完整章节及本篇代表性问题。
+    """
     ctx = runtime.context
     job = ctx["source"]
     texts = [fragment.body for fragment in job.fragments] + [job.question]
@@ -134,7 +154,9 @@ async def _vectors(_state: IndexState, runtime: Runtime[IndexContext]) -> IndexS
 
 
 async def _index(state: IndexState, runtime: Runtime[IndexContext]) -> IndexState:
-    """写入隔离 Milvus 代次并读回实际片段与代表性问题命中。"""
+    """
+    写入隔离 Milvus 代次并读回实际片段与代表性问题命中。
+    """
     ctx = runtime.context
     await authority(ctx["client"], ctx["endpoint"], "recheck", ctx["run"])
     receipt = await asyncio.to_thread(_persist, ctx["source"], state["vectors"])
@@ -145,7 +167,9 @@ async def _index(state: IndexState, runtime: Runtime[IndexContext]) -> IndexStat
 def index_identity(
     candidate: str, revision: str, fingerprint: str, embedding: str, generation: str
 ) -> dict[str, str]:
-    """构建与发布核验沿用相同的代次归属字段。"""
+    """
+    构建与发布核验沿用相同的代次归属字段。
+    """
     return {
         "candidate": candidate,
         "revision": revision,
@@ -156,7 +180,9 @@ def index_identity(
 
 
 def indexed_rows(identity: dict[str, str], fragments: list[Fragment]) -> dict[int, dict]:
-    """形成同版正文及治理引用的确切存储快照。"""
+    """
+    形成同版正文及治理引用的确切存储快照。
+    """
     return {
         fragment.ordinal: {
             **identity,
@@ -172,7 +198,9 @@ def indexed_rows(identity: dict[str, str], fragments: list[Fragment]) -> dict[in
 
 
 def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
-    """在不可变候选代次内回读每个片段和实际向量搜索结果。"""
+    """
+    在不可变候选代次内回读每个片段和实际向量搜索结果。
+    """
     from pymilvus.exceptions import MilvusException
 
     name = job.collection
@@ -251,7 +279,9 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
 
 
 def _graph():
-    """构建按确定的向量化、写入和真实读取顺序执行。"""
+    """
+    构建按确定的向量化、写入和真实读取顺序执行。
+    """
     flow = StateGraph(IndexState, context_schema=IndexContext)
     flow.add_node("embed", _vectors)
     flow.add_node("index", _index)
@@ -262,7 +292,9 @@ def _graph():
 
 
 async def execute_index(task: str, run: int, base: str) -> IndexReceipt:
-    """按持久队列任务领取一次授权并运行固定构建。"""
+    """
+    按持久队列任务领取一次授权并运行固定构建。
+    """
     endpoint = f"{base}/internal/v1/knowledge/builds/{task}"
     async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
         try:

@@ -8,18 +8,28 @@ import { ReadState, displayTime } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { documentStates, type KnowledgeRow } from './types';
 import './knowledge.css';
 
-/** 知识文档列表保留当前源、查询和返回位置。 */
+/**
+ * 知识文档列表保留当前源、查询和返回位置。
+ */
 export function KnowledgePage() {
   const { params, setParams, sources, selected } = useSourceSelection('KNOWLEDGE');
-  const [form] = Form.useForm<{ keyword?: string }>();
+  const [form] = Form.useForm<{
+    /** 限定知识文档列表的查询关键词。 */
+    keyword?: string;
+  }>();
   const navigate = useNavigate();
   const location = useLocation();
   const session = useSession();
-  const returned = (location.state as { focusDocument?: string } | null)?.focusDocument;
+  const returned = (
+    location.state as {
+      /** 从文档详情返回时重新定位的文档编号。 */
+      focusDocument?: string;
+    } | null
+  )?.focusDocument;
   const restored = useRef<string>(undefined);
   const size = Number(params.get('pageSize') ?? 10);
   const pageNum = Number(params.get('pageNum') ?? 1);
@@ -52,7 +62,9 @@ export function KnowledgePage() {
     )?.focus();
   }, [list.isSuccess, location.key, returned]);
 
-  /** 同一源下打开正文，保留原查询地址。 */
+  /**
+   * 同一源下打开正文，保留原查询地址。
+   */
   function open(id: string, editVersion?: number) {
     navigate('/knowledge/' + id + '?' + queryString({ source }), {
       state: {
@@ -62,7 +74,9 @@ export function KnowledgePage() {
     });
   }
 
-  /** 重置查询条件，保留当前源和每页条数。 */
+  /**
+   * 重置查询条件，保留当前源和每页条数。
+   */
   function reset(next = source) {
     form.setFieldValue('keyword', '');
     setParams(queryString({ source: next, pageSize: size }));

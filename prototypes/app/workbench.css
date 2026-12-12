@@ -63,7 +63,7 @@ body { margin: 0; }
   text-decoration: none;
 }
 .brand img { width: 27px; height: 30px; object-fit: contain; }
-.new, .finder, .history, .menu-toggle, .sidebar-close {
+.new, .finder, .history {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -211,11 +211,6 @@ input.search-box, .search-box input {
 .prototype-tools > div { display: grid; gap: 4px; padding: 8px; }
 .prototype-tools :is(a,button) { padding: 8px; border: 0; border-radius: 6px; color: inherit; background: transparent; text-align: left; text-decoration: none; font: inherit; cursor: pointer; }
 .prototype-tools :is(a,button):hover { background: #edf3fa; }
-.account-current-name { margin-inline-start: auto; color: var(--do-muted); }
-.account-denied { width: min(560px, calc(100% - 48px)); margin: auto; padding: 32px; border: 1px solid var(--do-line); border-radius: 8px; background: var(--do-panel); }
-.account-denied h1 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 600; }
-.account-denied p { margin: 16px 0 24px; color: var(--do-muted); }
-.account-denied a { text-decoration: none; }
 .main {
   display: grid;
   grid-template-rows: 60px minmax(0, 1fr) auto;
@@ -290,7 +285,6 @@ input.search-box, .search-box input {
 .receipt-item h3 { font-size: 15px; margin: 3px 0; }
 .receipt-link { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 0; background: transparent; border: 0; color: var(--blue); text-align: left; font-size: 13px; }
 .access-ended { color: var(--muted); font-size: 14px; }
-.menu-toggle, .sidebar-close, .scrim { display: none; }
 
 /* 宽屏保留选稿中的阅读行长；短对话居中，内容变长后由同一滚动区承载。 */
 .transcript {
@@ -349,8 +343,6 @@ input.search-box, .search-box input {
 }
 .prompt-line img { flex: none; width: 20px; height: 20px; object-fit: contain; }
 .assistant-turn.compact .choices { margin-left: 28px; }
-.answer-body { min-width: 0; }
-.answer-body > p { margin: 0; }
 .choices, .prompts { display: flex; flex-wrap: wrap; gap: 8px; }
 .choices { margin-top: 10px; }
 .choice, .prompt {
@@ -448,6 +440,5 @@ input.search-box, .search-box input {
   .bar { flex-wrap: wrap; padding: 8px 16px; }
   .bar-tools { margin-left: auto; }
   .source-picker #data-source-picker { width: 148px; }
-  .menu-toggle, .sidebar-close { display: none; }
   :root { --thread-width: calc(100% - 32px); }
 }

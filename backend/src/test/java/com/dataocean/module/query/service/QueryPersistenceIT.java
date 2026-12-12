@@ -3,8 +3,11 @@ package com.dataocean.module.query.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
+import com.dataocean.infrastructure.persistence.MybatisConfig;
 import com.dataocean.module.feedback.mapper.FeedbackQueryIssueMapper;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.mapper.QueryConversationMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
@@ -16,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -49,12 +53,52 @@ class QueryPersistenceIT {
             assertThat(stored.getTitle()).isEqualTo(prefix);
             assertThat(stored.getCreatedAt()).isNotNull();
             assertThat(stored.getUpdatedAt()).isNotNull();
-            assertThat(conversations.history(23, 41)).extracting(row -> row.getId()).contains(id);
-            assertThat(conversations.history(24, 41)).extracting(row -> row.getId()).doesNotContain(id);
+            assertThat(conversations.history(23, 41))
+                    .extracting(row -> row.getId())
+                    .contains(id);
+            assertThat(conversations.history(24, 41))
+                    .extracting(row -> row.getId())
+                    .doesNotContain(id);
 
             // 仅更新该对话的最新轮次位置。
             conversations.use(id, next);
             assertThat(conversations.lock(id).getLatestRequestId()).isEqualTo(next);
+        });
+    }
+
+    /**
+     * 最近列表仍取四十条，检索在同源本人范围内先匹配后分页。
+     */
+    @Test
+    void searchesBeyondRecentConversationsWithoutCrossingUserOrSource() {
+        withSession(session -> {
+            // 时间显式分开，避免同毫秒插入时由随机编号决定第 40 与第 41 条。
+            var mapper = session.getMapper(QueryConversationMapper.class);
+            var time = LocalDateTime.of(2026, 11, 1, 0, 0);
+            for (int i = 1; i <= 41; i++) {
+                // 同一关键词对应四十一条，末项同时包含两个字面通配符。
+                var id = UUID.randomUUID().toString();
+                var title = i == 41 ? "盘点%_旧仓" : "盘点第" + i + "条";
+                mapper.insert(new QueryConversationPO(id, 92001L, 92002L, title, id, time, time.minusMinutes(i)));
+            }
+            var other = UUID.randomUUID().toString();
+            mapper.create(other, 92003, 92002, "盘点%_旧仓", other);
+            var another = UUID.randomUUID().toString();
+            mapper.create(another, 92001, 92004, "盘点%_旧仓", another);
+            assertThat(mapper.history(92001, 92002))
+                    .hasSize(40)
+                    .extracting(QueryConversationPO::getTitle)
+                    .contains("盘点第40条")
+                    .doesNotContain("盘点%_旧仓");
+            var page = mapper.search(new Page<>(2, 40), 92001, 92002, "盘点");
+            assertThat(page.getTotal()).isEqualTo(41);
+            assertThat(page.getRecords())
+                    .extracting(QueryConversationPO::getTitle)
+                    .containsExactly("盘点%_旧仓");
+            assertThat(mapper.search(new Page<>(), 92001, 92002, "%_").getTotal())
+                    .isOne();
+            assertThat(mapper.search(new Page<>(), 92001, 92002, "无匹配").getTotal())
+                    .isZero();
         });
     }
 
@@ -245,7 +289,8 @@ class QueryPersistenceIT {
     private void withSession(Consumer<SqlSession> test) {
         var url = System.getenv("DO_QUERY_TEST_MYSQL_URL");
         assertThat(url)
-                .matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/(?:dataocean_inventory_e2e|do_mp_review)_[0-9]+(?:\\?.*)?");
+                .matches(
+                        "jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/(?:dataocean_inventory_e2e|do_mp_review)_[0-9]+(?:\\?.*)?");
         var source = new UnpooledDataSource(
                 "com.mysql.cj.jdbc.Driver",
                 url,
@@ -254,6 +299,8 @@ class QueryPersistenceIT {
         var config = new MapperTestConfiguration(new Environment("query-review", new JdbcTransactionFactory(), source));
         config.setMapUnderscoreToCamelCase(true);
         config.setArgNameBasedConstructorAutoMapping(true);
+        // 对话搜索按与正式服务相同的插件统计与分页。
+        config.addInterceptor(new MybatisConfig().mybatisPlusInterceptor());
         config.addMapper(QueryRequestMapper.class);
         config.addMapper(QueryAiStepMapper.class);
         config.addMapper(FeedbackQueryIssueMapper.class);

@@ -66,7 +66,12 @@ export function DatasourceManagementPage() {
 /**
  * 管理员在同一源清单内配置两位具名责任人。
  */
-function ResponsibilitiesPage({ header }: { header: ReactNode }) {
+function ResponsibilitiesPage({
+  header,
+}: {
+  /** 审批责任列表上方的筛选或导航。 */
+  header: ReactNode;
+}) {
   const session = useSession();
   const [editing, setEditing] = useState<Responsibility>();
   const [detail, setDetail] = useState<Responsibility>();
@@ -175,8 +180,21 @@ function ResponsibilitiesPage({ header }: { header: ReactNode }) {
 /**
  * 两位责任人必须明确不同，核对时显示新旧角色安排。
  */
-export function ResponsibilityEditor({ row, close }: { row: Responsibility; close: () => void }) {
-  const [form] = Form.useForm<{ primaryUserId: string; alternateUserId: string }>();
+export function ResponsibilityEditor({
+  row,
+  close,
+}: {
+  /** 当前正在配置审批责任的来源。 */
+  row: Responsibility;
+  /** 退出本次责任配置。 */
+  close: () => void;
+}) {
+  const [form] = Form.useForm<{
+    /** 正常接收审批任务的人员编号。 */
+    primaryUserId: string;
+    /** 需要替代审批时的人员编号。 */
+    alternateUserId: string;
+  }>();
   const [people, setPeople] = useState<Record<string, string>>({
     ...(row.primary ? { [row.primary.id]: personLabel(row.primary) } : {}),
     ...(row.alternate ? { [row.alternate.id]: personLabel(row.alternate) } : {}),
@@ -341,8 +359,21 @@ export function OutputRulesPage() {
 /**
  * 核对修改后的限制内容及共享变更范围。
  */
-function RuleEditor({ row, close }: { row?: OutputRule; close: () => void }) {
-  const [form] = Form.useForm<{ name: string; content: string }>();
+function RuleEditor({
+  row,
+  close,
+}: {
+  /** 编辑时回填的规则，创建时为空。 */
+  row?: OutputRule;
+  /** 退出规则编辑。 */
+  close: () => void;
+}) {
+  const [form] = Form.useForm<{
+    /** 供审批和配置时识别的规则名称。 */
+    name: string;
+    /** 实际限制结果交付的规则正文。 */
+    content: string;
+  }>();
   const [params, setParams] = useSearchParams();
   const operation = row ? 'output-rules.edit' : 'output-rules.create';
   return (
@@ -412,7 +443,12 @@ function RuleEditor({ row, close }: { row?: OutputRule; close: () => void }) {
 /**
  * 就近说明问数能否执行这条限制，并按数据源展示同次核对的有效引用。
  */
-function OutputRuleImpact({ preview }: { preview: OutputRulePreview }) {
+function OutputRuleImpact({
+  preview,
+}: {
+  /** 当前规则修改涉及的来源和影响。 */
+  preview: OutputRulePreview;
+}) {
   const sources = preview.sources;
   return (
     <section className="output-rule-impact" aria-label="问数执行与当前引用">

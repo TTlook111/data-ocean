@@ -365,7 +365,9 @@
     }
   }
 
-  // 个人管理和后台只保留统一入口，旧的嵌入式审批页面已移除。
+  /**
+   * 个人资料和管理页面由后台承载，工作台只更新账号菜单。
+   */
   function showPage() {
     const [view, section] = location.hash.slice(1).split('/');
     if (view === 'account') { location.replace('../后台管理/index.html#account-info'); return; }

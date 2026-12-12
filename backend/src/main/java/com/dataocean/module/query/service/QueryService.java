@@ -4,6 +4,8 @@ import static com.dataocean.common.Times.instant;
 import static com.dataocean.module.query.service.QueryProtocol.TERMINAL;
 
 import com.dataocean.common.Ids;
+import com.dataocean.common.PageQuery;
+import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.UserContext;
@@ -19,6 +21,7 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
+import com.dataocean.module.query.entity.po.QueryConversationPO;
 import com.dataocean.module.query.entity.vo.FeedbackQuestionVO;
 import com.dataocean.module.query.entity.vo.QueryAcceptedVO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
@@ -55,6 +58,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
@@ -84,6 +89,12 @@ public class QueryService {
      * 会话与本人同源轮次的真实归属。
      */
     private final QueryConversationMapper conversations;
+
+    /**
+     * 反馈追问只接受复验人自行重建且与原范围相同的前文。
+     */
+    private final QueryContext context;
+
     /**
      * 串行同一用户的防重命令，避免并行新建孤立会话。
      */
@@ -288,9 +299,32 @@ public class QueryService {
         long user = UserContext.getUser();
         access.requireSource(user, source);
         return conversations.history(user, source).stream()
-                .map(row ->
-                        new QueryConversationVO(row.getId(), row.getTitle(), row.getLatestRequestId(), instant(row.getUpdatedAt())))
+                .map(this::conversation)
                 .toList();
+    }
+
+    /**
+     * 按当前身份和实时来源权限检索全部同源对话，计数与取数共享读快照。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageVO<QueryConversationVO> searchConversations(long source, String keyword, PageQuery page) {
+        permissions.require("query.view");
+        long user = UserContext.getUser();
+        access.requireSource(user, source);
+        String term = keyword.strip();
+        if (term.isEmpty()) {
+            // 空输入使用最近列表，不把空白当作全量搜索。
+            throw BizIllegalException.invalid("请输入对话关键词");
+        }
+        return PageVO.from(conversations.search(page.toFixedOrderMpPage(), user, source, term), this::conversation);
+    }
+
+    /**
+     * 对话列表和搜索只给出导航所需的标题及最新轮次，不携带回答数据。
+     */
+    private QueryConversationVO conversation(QueryConversationPO row) {
+        return new QueryConversationVO(
+                row.getId(), row.getTitle(), row.getLatestRequestId(), instant(row.getUpdatedAt()));
     }
 
     /**
@@ -317,12 +351,59 @@ public class QueryService {
     }
 
     /**
-     * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。
+     * 只按当前账号和原命令核实回执。首问以自身编号建立会话，追问必须匹配原会话。
      */
-    public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public QueryAcceptedVO receipt(long source, String conversation, String header) {
+        permissions.require("query.view");
+        permissions.require("query.ask");
+        long user = UserContext.getUser();
+        access.requireSource(user, source);
+        String expected = conversation == null ? null : uuid(conversation);
+        var request = requests.byCommand(user, uuid(header));
+        if (request == null) {
+            // 仅表示当前未读到提交，重试仍须携带同一命令，由原提交事务串行防重。
+            return null;
+        }
+        if (request.userId() != user
+                || request.sourceId() != source
+                || request.recheckOriginId() != null
+                || !Objects.equals(request.conversationId(), expected == null ? request.id() : expected)) {
+            // 不披露其他来源、会话或反馈复验命令的轮次。
+            throw BizIllegalException.missing();
+        }
+        return new QueryAcceptedVO(request.id());
+    }
+
+    /**
+     * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。追问要求本人重建前轮。
+     */
+    public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command, String previousId) {
         var original = requests.get(uuid(id));
-        if (original == null || !canReplayFeedback(id, scope)) {
+        if (!visibleFeedbackInput(original, scope)) {
+            // 不能披露的正文不能作为重跑输入。
             throw BizIllegalException.state("原问题的条件无法完整、安全地用于复验");
+        }
+        if (original.previousId() != null && original.inheritContext()) {
+            // 先核对原主体当前来源和规则，再以办理人本人的前轮作为新请求的会话位置。
+            if (previousId == null || !canRebuildFeedback(id, scope)) {
+                // 没有完整、可比的前轮时不派发独立问题。
+                throw BizIllegalException.state("原问依赖会话前文，请先在本人同源会话中重建原范围");
+            }
+            var parent = owned(previousId, UserContext.getUser());
+            return submit(
+                    new AskQueryDTO(
+                            Ids.text(original.sourceId()),
+                            original.question(),
+                            parent.id(),
+                            parent.conversationId(),
+                            true),
+                    command,
+                    original);
+        }
+        if (previousId != null) {
+            // 单轮原问不接纳额外条件。
+            throw BizIllegalException.invalid("该原问无需重建前文");
         }
         return submit(
                 new AskQueryDTO(Ids.text(original.sourceId()), original.question(), null, null, false),
@@ -335,12 +416,37 @@ public class QueryService {
      */
     public boolean canReplayFeedback(String id, AccessScopeVO scope) {
         var row = requests.get(uuid(id));
+        return visibleFeedbackInput(row, scope) && (row.previousId() == null || !row.inheritContext());
+    }
+
+    /**
+     * 允许按本人会话重建追问，原提问人及复验人均须仍可用同一来源与规则。
+     */
+    public boolean canRebuildFeedback(String id, AccessScopeVO scope) {
+        var row = requests.get(uuid(id));
+        if (!visibleFeedbackInput(row, scope)
+                || row.previousId() == null
+                || !row.inheritContext()
+                || row.runInput() == null
+                || !runAccess.mayRebuild(row, scope)) {
+            // 没有权威前文或原账号已失权时，不提供重建入口。
+            return false;
+        }
+        var frozen = json.read(row.runInput(), RunInput.class);
+        return frozen.memory() != null
+                && !frozen.memory().recent().isEmpty()
+                && Objects.equals(frozen.signature(), feedbackRuleSignature(scope));
+    }
+
+    /**
+     * 原问与补充都需要通过同一来源下的当前披露检查。
+     */
+    private boolean visibleFeedbackInput(Request row, AccessScopeVO scope) {
         return row != null
                 && Ids.text(row.sourceId()).equals(scope.getSource().getId())
                 && Objects.equals(evidenceRuleSignature(row), feedbackRuleSignature(scope))
                 && feedbackText(scope, row.question()) != null
-                && (row.supplement() == null || feedbackText(scope, row.supplement()) != null)
-                && (row.previousId() == null || !row.inheritContext());
+                && (row.supplement() == null || feedbackText(scope, row.supplement()) != null);
     }
 
     /**
@@ -489,6 +595,12 @@ public class QueryService {
             String parentId = requestedParent;
             if (parent != null && (parent.sourceId() != source || !conversationId.equals(parent.conversationId()))) {
                 throw BizIllegalException.missing();
+            }
+            if (original != null
+                    && inherit
+                    && context.rebuild(original, parent, feedbackRuleSignature(scope)) == null) {
+                // 防重回执优先，首次受理必须具备完整且仍然可用的同范围前文。
+                throw BizIllegalException.state("前轮已失效或与原范围不一致，请核对同一会话中的指标、筛选和日期");
             }
             if (!id.equals(conversationId)) {
                 // 先完成会话归属核验，再向合法请求反馈配置状态。
@@ -644,7 +756,7 @@ public class QueryService {
                     case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
                     case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
                     case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
-                    case "MODEL_RESULT_UNKNOWN" -> "模型服务的返回结果未能确认。";
+                    case "MODEL_RESULT_UNKNOWN" -> "未能确认模型服务的返回结果，请联系管理员核对模型连接和调用记录。";
                     case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";
                     case "QUERY_STEP_FAILED" -> "此步骤的服务未返回可用结果。";
                     case "QUERY_LEASE_EXPIRED" -> "执行中断，无法恢复。";

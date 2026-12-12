@@ -1,4 +1,6 @@
-"""用 Redis 持久化问数节点的外发动作与实际回执。"""
+"""
+用 Redis 持久化问数节点的外发动作与实际回执。
+"""
 
 import asyncio
 import hashlib
@@ -84,7 +86,9 @@ class QueryRedisSaver(AsyncRedisSaver):
 
 
 class Saved(TypedDict):
-    """结果或失败分类关联同一份授权输入摘要。"""
+    """
+    结果或失败分类关联同一份授权输入摘要。
+    """
 
     digest: str
     value: Any
@@ -92,7 +96,9 @@ class Saved(TypedDict):
 
 
 class JournalState(TypedDict, total=False):
-    """每个请求的 thread 保留已收到的有限节点回执。"""
+    """
+    每个请求的 thread 保留已收到的有限节点回执。
+    """
 
     step: str
     digest: str
@@ -100,18 +106,24 @@ class JournalState(TypedDict, total=False):
 
 
 class Invocation(TypedDict):
-    """模型响应在提交前只保留于当前进程。"""
+    """
+    模型响应在提交前只保留于当前进程。
+    """
 
     saved: Saved
 
 
 async def complete(state: JournalState, runtime: Runtime[Invocation]) -> JournalState:
-    """将本次实际回包合并到当前线程上一份检查点。"""
+    """
+    将本次实际回包合并到当前线程上一份检查点。
+    """
     return {"receipts": {state["step"]: runtime.context["saved"]}}
 
 
 async def invoke_step(invoke: Callable[[], Awaitable[Any]], digest: str) -> Saved:
-    """已持久登记的外部调用独立完成，等待上游期间不占用写锁。"""
+    """
+    已持久登记的外部调用独立完成，等待上游期间不占用写锁。
+    """
     try:
         async with asyncio.timeout(_NODE_SECONDS):
             # 节点内部仍使用自己较短的提供方预算。
@@ -126,7 +138,9 @@ async def invoke_step(invoke: Callable[[], Awaitable[Any]], digest: str) -> Save
 
 
 def build(saver: AsyncRedisSaver):
-    """用固定节点封装外发回执的持久化边界。"""
+    """
+    用固定节点封装外发回执的持久化边界。
+    """
     graph = StateGraph(JournalState, context_schema=Invocation)
     graph.add_node("complete", complete)
     graph.add_edge(START, "complete")
@@ -261,7 +275,9 @@ async def checkpoint_connection(
 
 
 def stable(value: Any) -> Any:
-    """指纹排除运行时超时与秘密，其余语义输入必须完全一致。"""
+    """
+    指纹排除运行时超时与秘密，其余语义输入必须完全一致。
+    """
     if isinstance(value, dict):
         return {
             key: stable(item)
@@ -274,7 +290,9 @@ def stable(value: Any) -> Any:
 
 
 def receipt(saved: Saved, digest: str) -> Any:
-    """恢复只读取同一输入的回执，外发未知不能模拟成功。"""
+    """
+    恢复只读取同一输入的回执，外发未知不能模拟成功。
+    """
     if digest != saved["digest"]:
         # 只披露指纹不一致的结果。
         raise QueryStepError(status_code=409, detail="QUERY_STEP_CONFLICT")
@@ -287,7 +305,9 @@ def receipt(saved: Saved, digest: str) -> Any:
 
 
 async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
-    """先查同一节点回执，只有 Java 首次提交可登记并启动外发。"""
+    """
+    先查同一节点回执，只有 Java 首次提交可登记并启动外发。
+    """
     try:
         raw_id = request.headers.get("x-query-id", "")
         query_id = str(UUID(raw_id))

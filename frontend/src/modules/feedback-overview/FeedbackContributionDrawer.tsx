@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { ApiError, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadAccessDenied } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { useOverviewRead } from '../overview/useOverviewRead';
 import { valueText } from '../overview/types';
 import { metrics } from './types';
@@ -28,7 +28,14 @@ export function FeedbackContributionDrawer({
   /** 维持明细与概览的浏览位置。 */
   params: URLSearchParams;
   /** 概览选择的数据源、开始日和结束日。 */
-  range: { sourceId: string; fromDate: string; toDate: string };
+  range: {
+    /** 下钻沿用的业务来源。 */
+    sourceId: string;
+    /** 统计区间首日。 */
+    fromDate: string;
+    /** 统计区间末日。 */
+    toDate: string;
+  };
   /** 当前实际统计的数据源名称。 */
   sourceName: string;
   /** 回到同一筛选的图表。 */

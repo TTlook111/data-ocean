@@ -44,25 +44,45 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class QueryExplanations {
 
-    /** 查询快照始终以原请求为权威。 */
+    /**
+     * 查询快照始终以原请求为权威。
+     */
     private final QueryRequestMapper queries;
-    /** 每次手动操作形成自己的不可覆盖修订。 */
+    /**
+     * 每次手动操作形成自己的不可覆盖修订。
+     */
     private final QueryExplanationMapper revisions;
-    /** 出入阶段都按当前身份与源访问检查。 */
+    /**
+     * 出入阶段都按当前身份与源访问检查。
+     */
     private final ServiceActorPermission actors;
-    /** 解释仍遵循同一发布许可与实际输出限制。 */
+    /**
+     * 解释仍遵循同一发布许可与实际输出限制。
+     */
     private final KnowledgeVersionService knowledge;
-    /** 当前输出限制来源。 */
+    /**
+     * 当前输出限制来源。
+     */
     private final AccessScopeService access;
-    /** 短小的权限、预算及接收事务。 */
+    /**
+     * 短小的权限、预算及接收事务。
+     */
     private final TransactionTemplate tx;
-    /** 与现行授权修改串行。 */
+    /**
+     * 与现行授权修改串行。
+     */
     private final AuthorizationGuard guard;
-    /** 仅对已获准有限结果外发。 */
+    /**
+     * 仅对已获准有限结果外发。
+     */
     private final QueryModels models;
-    /** 持久化结果与业务模型转换。 */
+    /**
+     * 持久化结果与业务模型转换。
+     */
     private final JsonCodec json;
-    /** 强制保持原查询输出限制。 */
+    /**
+     * 强制保持原查询输出限制。
+     */
     private final QueryOutput output = new QueryOutput();
     /**
      * 一次说明向模型提供的结果行数上限。
@@ -239,7 +259,9 @@ public class QueryExplanations {
         return generationBlock(query, data, latest == null ? 1 : latest.revision() + 1);
     }
 
-    /** 重试按实际请求、最新修订和剩余预算受控。 */
+    /**
+     * 重试按实际请求、最新修订和剩余预算受控。
+     */
     public QueryExplanationVO retry(String id, String command) {
         String request = uuid(id);
         String key = uuid(command);
@@ -269,17 +291,23 @@ public class QueryExplanations {
         });
     }
 
-    /** 停止尚未完整交付的解释。 */
+    /**
+     * 停止尚未完整交付的解释。
+     */
     void stop(String request) {
         revisions.stop(request);
     }
 
-    /** 未收到回执的过期解释允许明确重试，查询结果仍可读。 */
+    /**
+     * 未收到回执的过期解释允许明确重试，查询结果仍可读。
+     */
     void expire() {
         revisions.expire();
     }
 
-    /** 在专用消费线程上生成一份已领取的说明。 */
+    /**
+     * 在专用消费线程上生成一份已领取的说明。
+     */
     void work() {
         var task = tx.execute(this::claimNext);
         if (task == null) {
@@ -400,7 +428,9 @@ public class QueryExplanations {
                 "query.ask");
     }
 
-    /** 比较说明使用已核验计划和同轮结果，其他日序列仍由范围说明处理。 */
+    /**
+     * 比较说明使用已核验计划和同轮结果，其他日序列仍由范围说明处理。
+     */
     private String computedSummary(Request query, QueryDataVO data) {
         var columns = data.getColumns();
         if (columns != null
@@ -498,7 +528,9 @@ public class QueryExplanations {
         return displayValue(extreme.display(), unit) + "（" + dates + "）";
     }
 
-    /** 已核验快照中的日期、原显示值及其精确比较值。 */
+    /**
+     * 已核验快照中的日期、原显示值及其精确比较值。
+     */
     private record DatedValue(LocalDate day, String display, BigDecimal amount) {}
 
     /**
@@ -575,7 +607,9 @@ public class QueryExplanations {
         return text.toString();
     }
 
-    /** 解析命令编号时不回显无效内容。 */
+    /**
+     * 解析命令编号时不回显无效内容。
+     */
     private String uuid(String value) {
         try {
             if (value != null && value.length() == 36) {
@@ -587,6 +621,8 @@ public class QueryExplanations {
         throw BizIllegalException.invalid("请求编号格式不正确");
     }
 
-    /** 本次领取到的独立修订与额度。 */
+    /**
+     * 本次领取到的独立修订与额度。
+     */
     private record Work(Request query, int revision, long model, int seconds, QueryDataVO data) {}
 }

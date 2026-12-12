@@ -167,7 +167,9 @@ it('改选更早失败的版本时核对它自己的历史并拦截重复依据'
   );
 });
 
-/** 为每次实际表单打开独立缓存和可观察父级回调。 */
+/**
+ * 为每次实际表单打开独立缓存和可观察父级回调。
+ */
 async function mount(
   kind: ResolutionAction,
   issue = detail,
@@ -317,7 +319,9 @@ it('等待澄清到期时无需关闭弹窗即可读到新状态', async () => {
   expect(dialog.getByRole('radio', { name: '未通过' })).toBeEnabled();
 }, 8000);
 
-/** 通过实际下拉操作选择当前字段的选项。 */
+/**
+ * 通过实际下拉操作选择当前字段的选项。
+ */
 async function select(label: string, value: string) {
   fireEvent.mouseDown(await screen.findByRole('combobox', { name: label }));
   const dropdown = await screen.findByText(value, { selector: '.ant-select-item-option-content' });
@@ -325,7 +329,9 @@ async function select(label: string, value: string) {
   fireEvent.click(dropdown);
 }
 
-/** 使用标签填写实名表单，避免依赖私有 DOM 结构。 */
+/**
+ * 使用标签填写实名表单，避免依赖私有 DOM 结构。
+ */
 function fill(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
@@ -541,6 +547,67 @@ it('治理复验关联原问题的实际查询并核对结果', async () => {
     '/feedback/issues/8/verifications',
     'POST',
     expect.objectContaining({ decision: 'PASSED', recheckRequestId: 'recheck-1' }),
+    'feedback.verify',
+    expect.any(String),
+  );
+});
+
+/**
+ * 多轮反馈只传自己的同源前轮编号，不能裸跑追问或用未交付的请求登记通过。
+ */
+it('重建同源会话后关联真实复验请求', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ id: 'recheck-2' })
+    .mockResolvedValue({ state: 'RESULT_DELIVERED' });
+  const previous = 'eba61bd3-d0fd-4bbb-9507-51482b404307';
+  const { dialog, close } = await mount('verify', {
+    ...detail,
+    resolution: {
+      ...detail.resolution!,
+      canReplayQuestion: false,
+      canRebuildQuestion: true,
+      result: {
+        version: 3,
+        impact: 'KNOWLEDGE',
+        knowledgeBindingId: '61',
+        summary: '新确认口径',
+        checkMethod: null,
+        reference: null,
+        regression: null,
+        submittedAt: '2026-11-22T10:00:00Z',
+      },
+    },
+  });
+  const start = dialog.getByRole('button', { name: '接续原追问' });
+  expect(start).toBeDisabled();
+  expect(dialog.getByRole('link', { name: '重建前文' })).toHaveAttribute('href', '/query?source=1');
+  fill('本人前轮问数链接', '/query?source=2&request=' + previous);
+  expect(start).toBeDisabled();
+  // 来源正确也不能接续缺失或截断的轮次编号。
+  fill('本人前轮问数链接', '/query?source=1');
+  expect(start).toBeDisabled();
+  fill('本人前轮问数链接', '/query?source=1&request=' + previous.slice(1));
+  expect(start).toBeDisabled();
+  expect(api).not.toHaveBeenCalled();
+  fill('本人前轮问数链接', '/query?source=1&request=' + previous);
+  fireEvent.click(start);
+  await dialog.findByText('已返回结果');
+  expect(api).toHaveBeenCalledWith('/feedback/issues/8/rechecks?previousId=' + previous, {
+    method: 'POST',
+    command: expect.any(String),
+  });
+  fireEvent.click(screen.getByRole('radio', { name: '通过' }));
+  await dialog.findByLabelText('复验场景');
+  fill('复验场景', '在同一会话重建门店范围');
+  fill('期望结果', '上月销售额');
+  fill('实际结果', '与门店汇总一致');
+  fill('数据与复验依据', '同源授权下的实际问数与门店报表');
+  fireEvent.click(dialog.getByRole('button', { name: '登记复验结论' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(mutation).toHaveBeenCalledWith(
+    '/feedback/issues/8/verifications',
+    'POST',
+    expect.objectContaining({ decision: 'PASSED', recheckRequestId: 'recheck-2' }),
     'feedback.verify',
     expect.any(String),
   );

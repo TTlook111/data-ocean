@@ -29,15 +29,38 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 自动事项只能来自白名单终态，重放使用同一原问及证据。 */
+/**
+ * 自动事项只能来自白名单终态，重放使用同一原问及证据。
+ */
 class FeedbackQueryIssueIntakeTest {
-    /** 每个用例使用有界的查询和实际事务模板。 */
+    /**
+     * 每个用例使用有界的查询和实际事务模板。
+     */
     private final QueryRequestMapper requests = mock(QueryRequestMapper.class);
 
+    /**
+     * 模拟问数自动线索的查重和入队记录。
+     */
     private final FeedbackQueryIssueMapper issues = mock(FeedbackQueryIssueMapper.class);
+
+    /**
+     * 模拟主事项及关联反馈的持久化结果。
+     */
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
+
+    /**
+     * 核对入队事件的消费和防重回执。
+     */
     private final OutboxMapper outbox = mock(OutboxMapper.class);
+
+    /**
+     * 固定线索指纹，分离重复投递和不同问题。
+     */
     private final Fingerprints fingerprints = mock(Fingerprints.class);
+
+    /**
+     * 控制入队事务的提交及回滚。
+     */
     private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
     /**
      * 问数生产与反馈消费通过真实服务协作，存储和事务管理器由测试替代。
@@ -50,16 +73,23 @@ class FeedbackQueryIssueIntakeTest {
             fingerprints,
             mock(DataOceanProperties.class));
 
+    /**
+     * 使用模拟存储验证真实的问数线索接收流程。
+     */
     private final FeedbackQueryIssueIntake intake =
             new FeedbackQueryIssueIntake(failures, issues, feedback, outbox, new TransactionTemplate(manager));
 
-    /** 执行事务模板实际回调，隔离存储并不替换业务分支。 */
+    /**
+     * 执行事务模板实际回调，隔离存储并不替换业务分支。
+     */
     @BeforeEach
     void transaction() {
         when(manager.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
     }
 
-    /** 确认生效知识缺失才使用同一授权上下文的开放事项。 */
+    /**
+     * 确认生效知识缺失才使用同一授权上下文的开放事项。
+     */
     @Test
     void durableEvidenceAndReceiptPreventRepeatedIntake() {
         var request = request("KNOWLEDGE_INSUFFICIENT", "NO_PUBLISHED_KNOWLEDGE");
@@ -131,7 +161,9 @@ class FeedbackQueryIssueIntakeTest {
         return lease;
     }
 
-    /** 原问 fixture 含最小真实状态，不复制模型及源端异常。 */
+    /**
+     * 原问 fixture 含最小真实状态，不复制模型及源端异常。
+     */
     private Request request(String state, String code) {
         var row = mock(Request.class);
         when(row.id()).thenReturn(UUID.randomUUID().toString());

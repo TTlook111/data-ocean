@@ -5,9 +5,19 @@ import { api, mutation, queryString } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { GovernanceSourceDrawer, type SourcePeek } from './GovernanceSources';
 import type { ColumnRow, GovernanceRow, Impact, Target } from './types';
+
+/**
+ * 资料影响定位过程中临时保留的表或治理目标。
+ */
+type MappingOption = {
+  /** 选择器回传的稳定标识。 */
+  value: string;
+  /** 重新搜索时仍需显示的目标名称。 */
+  label: string;
+};
 
 /**
  * 工作台可读的未定位资料变化。
@@ -28,7 +38,12 @@ type NoteChange = {
   /**
    * 仅有原文权限才返回资料编号和修订。
    */
-  origin?: (NonNullable<Impact['origin']> & { noteTitle?: string }) | null;
+  origin?:
+    | (NonNullable<Impact['origin']> & {
+        /** 需要定位治理目标的原资料名称。 */
+        noteTitle?: string;
+      })
+    | null;
 };
 
 /**
@@ -52,7 +67,9 @@ export function GovernanceNoteMapping({
   source,
   open,
 }: {
+  /** 当前需要处理资料影响的数据源。 */
   source: string;
+  /** 进入选定条目的办理页面。 */
   open: (target: Target) => void;
 }) {
   const session = useSession();
@@ -159,24 +176,29 @@ function MappingDialog({
   close,
   saved,
 }: {
+  /** 当前来源的治理接口前缀。 */
   base: string;
+  /** 待定位的资料变更。 */
   change: NoteChange;
+  /** 放弃本轮定位并回到列表。 */
   close: () => void;
+  /** 保存定位后刷新受影响范围。 */
   saved: (target: Target) => void;
 }) {
   useReturnFocus();
   const [tableTerm, setTableTerm] = useState('');
   const [fieldTerm, setFieldTerm] = useState('');
-  const [table, setTable] = useState<{ value: string; label: string }>();
-  const [pending, setPending] = useState<{ value: string; label: string }[]>([]);
+  const [table, setTable] = useState<MappingOption>();
+  const [pending, setPending] = useState<MappingOption[]>([]);
   const [targets, setTargets] = useState<MappingTarget[]>([]);
   const [command, setCommand] = useState(() => crypto.randomUUID());
   const tables = useQuery({
     queryKey: ['governance', base, 'mapping-objects', tableTerm],
     queryFn: () =>
-      api<{ page: Page<GovernanceRow> }>(
-        base + '/objects?' + queryString({ keyword: tableTerm, pageSize: 30 }),
-      ),
+      api<{
+        /** 当前授权范围内的目录分页。 */
+        page: Page<GovernanceRow>;
+      }>(base + '/objects?' + queryString({ keyword: tableTerm, pageSize: 30 })),
   });
   const fields = useQuery({
     queryKey: ['governance', base, 'mapping-columns', table?.value, fieldTerm],

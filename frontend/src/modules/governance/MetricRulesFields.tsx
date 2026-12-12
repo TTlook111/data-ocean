@@ -16,7 +16,14 @@ export type MetricRules = {
   /**
    * 固定筛选的真实列身份和源库取值，空数组表示已核对无条件。
    */
-  fixedFilters?: { fieldId?: string; value?: string }[] | null;
+  fixedFilters?:
+    | {
+        /** 固定过滤所依据的字段。 */
+        fieldId?: string;
+        /** 该字段必须匹配的业务值。 */
+        value?: string;
+      }[]
+    | null;
   /**
    * 执行时需要从用户条件确定单一值的源字段。
    */
@@ -47,7 +54,9 @@ export function MetricRulesFields({
   dependencies,
   disabled,
 }: {
+  /** 当前指标允许使用的治理依赖。 */
   dependencies: DependencyField[];
+  /** 回看定义时是否锁定编辑控件。 */
   disabled: boolean;
 }) {
   const dateMode = Form.useWatch(['metricRules', 'dateMode']);

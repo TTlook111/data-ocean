@@ -16,6 +16,7 @@ node tools/acceptance/deployment.mjs --java-url http://127.0.0.1:18240 `
 
 | 验收选项 | 环境与范围 |
 | --- | --- |
+| `--query-models` | 独立核对问题理解、向量检索、SQL 生成、语义复核和已分配的输出复核。按当前修订调用正式连接测试，会产生合成模型调用及测试记录。不可用时退出非零，未指定时在报告中标记未检查。选用零售问数时自动执行。 |
 | `--data-access rules` | 使用下述 B 批连接参数，只跑授权与输出限制预览。 |
 | `--data-access full` | 执行完整 B 批。附件场景需要可读写的隔离 OSS 前缀。 |
 | `--retail-source`、`--retail-user`、`--retail-oracle` | 三项一起提供，分别使用已发布合成来源的 ID、验收用户名和独立 SQL TSV 路径。通过 `DATAOCEAN_RETAIL_ACCEPTANCE_PASSWORD` 提供验收口令。该项通过可验证 Worker 消费及问数交付。 |

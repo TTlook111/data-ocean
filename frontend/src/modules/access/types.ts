@@ -1,4 +1,5 @@
-import type { Person, Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
+import type { Person } from '../iam/types';
 
 /**
  * 审批与来源仅使用现有人员模型中的公开身份字段。
@@ -231,10 +232,17 @@ export type GrantDirectoryEntry = {
   /** 带来源类型的稳定列表编号。 */
   id: string;
 } & (
-  | { /** 实际申请授权。 */ request: AccessGrant; /** 该行没有部门配置。 */ department: null }
   | {
-      /** 该行没有个人申请。 */ request: null;
-      /** 真实部门派生来源。 */ department: DepartmentGrant;
+      /** 实际申请授权。 */
+      request: AccessGrant;
+      /** 该行没有部门配置。 */
+      department: null;
+    }
+  | {
+      /** 该行没有个人申请。 */
+      request: null;
+      /** 真实部门派生来源。 */
+      department: DepartmentGrant;
     }
 );
 

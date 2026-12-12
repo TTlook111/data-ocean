@@ -21,11 +21,11 @@ import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.dto.ReviewIssueDTO;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Step;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Assignment;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Chapter;
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess;
@@ -68,6 +68,9 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final FeedbackMapper feedback = mock(FeedbackMapper.class);
 
+    /**
+     * 控制知识返工所处步骤以及当前范围版本。
+     */
     private final FeedbackKnowledgeWorkflowMapper workflows = mock(FeedbackKnowledgeWorkflowMapper.class);
 
     /**
@@ -75,9 +78,24 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final FeedbackIssueCommands commands = mock(FeedbackIssueCommands.class);
 
+    /**
+     * 控制经办人可执行的知识返工动作。
+     */
     private final PermissionService permissions = mock(PermissionService.class);
+
+    /**
+     * 提供当前用户获准办理的数据源范围。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 提供返工目标所在的来源和元数据目录。
+     */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 模拟本次返工所绑定的数据源。
+     */
     private final Source source = mock(Source.class);
 
     /**
@@ -85,8 +103,19 @@ class FeedbackKnowledgeWorkflowServiceTest {
      */
     private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
 
+    /**
+     * 控制知识文档及章节的修订状态。
+     */
     private final KnowledgeDocuments documents = mock(KnowledgeDocuments.class);
+
+    /**
+     * 模拟修订章节依赖的治理依据。
+     */
     private final KnowledgeReferences references = mock(KnowledgeReferences.class);
+
+    /**
+     * 能耗记录值对应的字段，用于核对返工前后的引用修订。
+     */
     private final GovernanceTarget amount = new GovernanceTarget(2, 7, "COLUMN", 39);
 
     /**
@@ -143,7 +172,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
                     return new MutationVO("command", "feedback", "9", 9);
                 });
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "GOVERNANCE", "GOVERNANCE", 7L, "COLUMN", 39L, 25L, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, "GOVERNANCE", "GOVERNANCE", 7L, "COLUMN", 39L, 25L, null, null, null));
         when(workflows.handler(9L, "GOVERNANCE")).thenReturn(null);
         when(permissions.has("feedback.evidence")).thenReturn(true);
         when(permissions.has("query.view")).thenReturn(true);
@@ -173,7 +203,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @ValueSource(strings = {"TECHNICAL", "SOURCE_DATA"})
     void externalWaitDisplaysTheDelegatedHandoffHandler(String route) {
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, route, "EXTERNAL_WAIT", null, null, null, null, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, route, "EXTERNAL_WAIT", null, null, null, null, null, null, null));
         when(workflows.assignments(9L))
                 .thenReturn(
                         List.of(new Assignment("HANDOFF", 4L, "协办员"), new Assignment("EXTERNAL_VERIFY", 7L, "复验员")));
@@ -225,7 +256,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     void reopensOnlyTheRequestedUnpublishedChapter() {
         when(workflows.handler(9L, "DOCUMENT")).thenReturn(null);
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
         when(workflows.chapters(9L, 8))
                 .thenReturn(List.of(
                         new Chapter(24L, 0, 41L, 42L, null, "能耗口径", "净能耗"),
@@ -281,7 +313,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
 
         service.advance("9", "command", new FeedbackKnowledgeStepDTO(8));
 
-        verify(workflows).save(argThat(next -> "DOCUMENT".equals(next.getStepCode()) && next.getFactRevisionId() == 74L));
+        verify(workflows)
+                .save(argThat(next -> "DOCUMENT".equals(next.getStepCode()) && next.getFactRevisionId() == 74L));
         verify(workflows).addChapter(9, 8, 30, 0, 31);
         verify(workflows).addChapter(9, 8, 40, 2, 41);
         verify(feedback)
@@ -296,7 +329,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @Test
     void documentStageCannotAdvanceWithoutChapterConfirmation() {
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 25L, 0));
+                .thenReturn(
+                        new FeedbackWorkflowPO(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 25L, 0));
         when(workflows.handler(9L, "DOCUMENT")).thenReturn(1L);
 
         assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8)))

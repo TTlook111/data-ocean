@@ -55,18 +55,59 @@ import tools.jackson.databind.json.JsonMapper;
  * 对工业能耗和物流结果的说明验证数值符号、实际预算、授权、重试及原快照。
  */
 class QueryExplanationsTest {
-    /** 模拟权威平台状态和可控的模型响应。 */
+    /**
+     * 模拟权威平台状态和可控的模型响应。
+     */
     private final String id = UUID.randomUUID().toString();
 
+    /**
+     * 一次结果说明操作的幂等标识。
+     */
     private final String command = UUID.randomUUID().toString();
+
+    /**
+     * 同一用例中用于比较说明时限的 UTC 时间。
+     */
     private final LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+
+    /**
+     * 控制原问数的交付和取消状态。
+     */
     private final QueryRequestMapper queries = mock(QueryRequestMapper.class);
+
+    /**
+     * 模拟结果说明修订的读取与状态变更。
+     */
     private final QueryExplanationMapper revisions = mock(QueryExplanationMapper.class);
+
+    /**
+     * 隔离解释模型的配置和调用结果。
+     */
     private final QueryModels models = mock(QueryModels.class);
+
+    /**
+     * 核对说明修订事务的提交与回滚。
+     */
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+
+    /**
+     * 模拟当前用户对原结果所属来源的权限。
+     */
     private final AccessScopeService access = mock(AccessScopeService.class);
+
+    /**
+     * 提供原问数轮次及执行状态。
+     */
     private final Request row = mock(Request.class);
+
+    /**
+     * 按正式序列化规则构造结果与说明数据。
+     */
     private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
+
+    /**
+     * 使用各场景的原轮次和修订状态验证说明流程。
+     */
     private QueryExplanations service;
 
     /**

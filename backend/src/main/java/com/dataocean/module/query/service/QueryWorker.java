@@ -86,6 +86,11 @@ class QueryWorker {
     private static final String PREVIOUS_WEEK_CLARIFICATION = "请确认上周需要逐日查询的指标。";
 
     /**
+     * 通用业务范围提示也用于识别等待中的旧轮次答复。
+     */
+    private static final String SCOPE_CLARIFICATION = "你想包含或排除哪些业务范围？";
+
+    /**
      * 与权限及配置变更协调执行许可。
      */
     private final AuthorizationGuard guard;
@@ -356,7 +361,11 @@ class QueryWorker {
             waitForAnswer(row, "你说的是哪个月的这一天？");
             return null;
         }
-        var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory));
+        boolean scopedFollowups = Boolean.TRUE.equals(frozen.scopedFollowups());
+        var requestedDay =
+                QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory), scopedFollowups);
+        var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
+        var dates = new QueryDates.DateSelection(requestedDay, explicitRange);
         boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
         boolean clarifiedAdjacentDate = row.supplement() != null
                 && (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
@@ -398,7 +407,7 @@ class QueryWorker {
             updateStage(row, "GENERATING");
             var clarification = "METRIC".equals(retrieval.intent().ambiguity())
                     ? evidenceRetrieval.metricClarification(retrieval.bases())
-                    : "你想包含或排除哪些业务范围？";
+                    : SCOPE_CLARIFICATION;
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }
@@ -411,11 +420,44 @@ class QueryWorker {
             // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
             throw QueryFailure.knowledge();
         }
+        var dimension = retrieval.intent() == null ? null : retrieval.intent().scopeReference();
+        var referencePrompt =
+                dimension == null ? null : output.readableClarification(rules, "请补充要查询的" + dimension + "。");
+        boolean isReferenceReply = referencePrompt != null && referencePrompt.equals(row.clarification());
+        var answered = dimension == null || terms == null
+                ? null
+                : terms.stream()
+                        .filter(term -> QueryRequestedScope.answersReference(
+                                term, row.supplement(), dimension, isReferenceReply))
+                        .findFirst()
+                        .orElse(null);
+        QueryRequestedScope.ReferencedFilter referenced = null;
+        if (dimension != null && answered == null) {
+            // 只有经过本轮权限核验的实际执行记录，才可提供沿用的筛选值。
+            var prior = previous == null ? null : recent.get(recent.size() - 1);
+            var usage =
+                    prior == null ? null : runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
+            referenced = QueryRequestedScope.resolveReference(bases, prior, usage, dimension);
+            if (referenced == null) {
+                updateStage(row, "GENERATING");
+                waitForAnswer(row, referencePrompt);
+                return null;
+            }
+        }
         var evidence = bases.stream().map(QueryCorpus.Basis::snippet).toList();
         updateStage(row, "GENERATING");
         long generation = frozen.generationRevision();
         Long usedRepair = null;
         String planningQuestion = requestedDay == null ? question : withBusinessDate(question, requestedDay.toString());
+        if (explicitRange != null) {
+            // 规划和核对使用同一组已经从原文确定的日期边界。
+            planningQuestion = withBusinessDate(planningQuestion, explicitRange.start() + " 至 " + explicitRange.end());
+        }
+        if (dimension != null) {
+            // 补足实际回指的维度和值，仍保留原问的指标、日期和展示要求。
+            planningQuestion = withScopeValue(
+                    planningQuestion, dimension, answered == null ? referenced.value() : answered.value());
+        }
         var requestedComparison = QueryDates.monthComparison(question, businessDay(memory));
         if (requestedComparison != null) {
             // 模型确定同一指标；实际两个月份、差额和涨跌由服务端绑定。
@@ -503,7 +545,18 @@ class QueryWorker {
         QueryCandidate checked;
         try {
             // 先尝试按当前观测结构核验生成参数。
-            checked = compile(scope, proposed, historicalFollowup, memory, question, row, terms, signature);
+            checked = compile(
+                    scope,
+                    proposed,
+                    historicalFollowup,
+                    memory,
+                    question,
+                    row,
+                    terms,
+                    dates,
+                    referenced,
+                    answered == null ? null : dimension,
+                    signature);
         } catch (QueryFailure invalid) {
             // 仅明确的参数类型不合适才允许在原轮次修订。
             if (!generated || !invalid.parameterMismatch()) {
@@ -536,6 +589,9 @@ class QueryWorker {
                     question,
                     row,
                     terms,
+                    dates,
+                    referenced,
+                    answered == null ? null : dimension,
                     signature);
         }
         if (checked == null) {
@@ -577,6 +633,12 @@ class QueryWorker {
         } else if (requestedDay != null) {
             // 复核使用独立解析的用户日期，错填的草案值不会成为确认提示。
             question = withBusinessDate(question, requestedDay.toString());
+        } else if (explicitRange != null
+                && plan.time() != null
+                && explicitRange.start().toString().equals(plan.time().start())
+                && explicitRange.end().toString().equals(plan.time().end())) {
+            // 仅当实际计划采用完整区间时，才给独立审核标记为已确认。
+            question = withBusinessDate(question, explicitRange.start() + " 至 " + explicitRange.end());
         } else if (month != null
                 && (plan.time() != null
                                 && month.atDay(1).toString().equals(plan.time().start())
@@ -586,6 +648,10 @@ class QueryWorker {
                         || confirmedMonthFilter != null && plan.filters().contains(confirmedMonthFilter))) {
             // 复核沿用服务端已绑定的自然月，不从示例日期重新解释相对月份。
             question = withBusinessDate(question, month.atDay(1) + " 至 " + month.atEndOfMonth());
+        }
+        if (dimension != null) {
+            // 同一范围依据也进入独立语义核对。
+            question = withScopeValue(question, dimension, answered == null ? referenced.value() : answered.value());
         }
         output.checkProjection(rules, basis, compiled.projection());
         output.checkDisclosure(rules, basis.binding().title(), compiled.scope());
@@ -709,13 +775,17 @@ class QueryWorker {
             // 实际沿用上轮计划或日期时登记确切轮次。
             contextIds.add(recent.get(recent.size() - 1).requestId());
         }
+        if (referenced != null && !contextIds.contains(referenced.previous().requestId())) {
+            // 授权和审计仍能定位实际提供筛选参数的历史轮次。
+            contextIds.add(referenced.previous().requestId());
+        }
         var parameterBases = new ArrayList<QueryCorpus.Basis>();
         if (checked.parameterUse().published()) {
             // 编译时以正式片段核验了实际使用的参数。
             parameterBases.add(basis);
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
-        return new PreparedPlan(basis, compiled, reasoning, usage);
+        return new PreparedPlan(basis, compiled, reasoning, usage, referenced == null ? null : referenced.previous());
     }
 
     /**
@@ -743,6 +813,14 @@ class QueryWorker {
                         users.lockAccount(row.userId());
                         runAccess.verifyBinding(
                                 row, binding, signature, basis.source().configurationId());
+                        if (prepared.referencedTurn() != null) {
+                            // 使用历史条件的资格在派发锁内再次确认。
+                            var proof = runAccess.asActor(
+                                    row, () -> context.executionUsage(row, signature, prepared.referencedTurn()));
+                            if (proof == null) {
+                                throw QueryFailure.knowledge();
+                            }
+                        }
                         var equivalent = requests.unresolvedEquivalentExecution(
                                 row.userId(),
                                 row.sourceId(),
@@ -914,6 +992,14 @@ class QueryWorker {
     }
 
     /**
+     * 为模型补充实际回指的业务维度和取值，保留原话及接口长度限制。
+     */
+    private String withScopeValue(String question, String dimension, String value) {
+        var clarified = question + "\n本轮筛选维度和取值：" + dimension + "为" + value + "。";
+        return clarified.length() <= 1210 ? clarified : question;
+    }
+
+    /**
      * 只在同一发布中查找候选。计划指定的指标存在时，只匹配其确切依据。
      */
     private List<QueryCorpus.Basis> matchingBases(Scope scope, QueryProtocol.Plan plan) {
@@ -982,9 +1068,12 @@ class QueryWorker {
             String question,
             Request row,
             List<QueryProtocol.RequestedTerm> terms,
+            QueryDates.DateSelection dates,
+            QueryRequestedScope.ReferencedFilter referenced,
+            String answeredDimension,
             String signature) {
         var compiler = new QuerySql();
-        var comparison = terms == null ? null : textComparison(row, signature);
+        var comparison = terms == null && referenced == null ? null : textComparison(row, signature);
         if (followup != null
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
@@ -993,7 +1082,7 @@ class QueryWorker {
         plan = compiler.completeMetricFields(plan, scope.bases());
         var candidates = matchingBases(scope, plan);
         var day = businessDay(memory);
-        var requestedDay = QueryDates.requestedDay(row.question(), row.supplement(), day);
+        var requestedDay = dates.day();
         QueryRequestedScope requested = null;
         var exclusions = new ArrayList<QueryProtocol.CandidateExclusion>();
         if (terms != null) {
@@ -1007,11 +1096,21 @@ class QueryWorker {
                     .filter(term -> !QueryRequestedScope.repeatsVerifiedDay(term, requestedDay))
                     .toList();
             requested = QueryRequestedScope.resolve(
-                    relevant, plan, businessTerms, row.question(), row.supplement(), comparison);
+                    relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);
             if (requested == null) {
-                waitForAnswer(row, "你想包含或排除哪些业务范围？");
+                waitForAnswer(row, SCOPE_CLARIFICATION);
                 return null;
             }
+        }
+        if (referenced != null) {
+            // 历史参数也参加发布筛选冲突和物理字段核对。
+            requested = referenced.merge(requested);
+            if (requested == null) {
+                waitForAnswer(row, SCOPE_CLARIFICATION);
+                return null;
+            }
+        }
+        if (requested != null) {
             // 用户原话所绑定的列由服务端负责。未覆盖的模型排除仍须拒绝。
             plan = QuerySql.normalize(requested.comparisonPlan(compiler, plan));
         }
@@ -1050,8 +1149,8 @@ class QueryWorker {
                     continue;
                 }
                 var resolved = followup == null
-                        ? compiler.resolveTime(basis, basisPlan, day, question, hasHistory, requestedDay)
-                        : resolveHistoricalFollowup(compiler, basis, basisPlan, followup, day, question, requestedDay);
+                        ? compiler.resolveTimeWithDates(basis, basisPlan, day, question, hasHistory, dates)
+                        : resolveHistoricalFollowup(compiler, basis, basisPlan, followup, day, question, dates);
                 if (resolved == null) {
                     // 只有原对象和关联已经核实，才把历史计划缺失归到日期澄清。
                     needsHistoricalInput |= followup != null;
@@ -1120,7 +1219,7 @@ class QueryWorker {
                         .allMatch(item -> anchor.plan().equals(item.plan())
                                 && QueryCandidate.sameInputs(anchor.basis(), item.basis(), anchor.plan()))) {
                     var alternatives = compileOtherBindings(
-                            scope, anchor, requestedDay, question, memory, requested, exclusions, comparison);
+                            scope, anchor, dates, question, memory, requested, exclusions, comparison);
                     if (!alternatives.isEmpty()) {
                         // 多份等价证据可以复用，实际路径或结果口径不同则停止派发。
                         var fallback = alternatives.get(0);
@@ -1201,8 +1300,8 @@ class QueryWorker {
                     .orElse(null);
             if (anchor != null) {
                 // 同一模型输入不带入首选发布的固定值，防止漏判支付条件等冲突。
-                var alternatives = compileOtherBindings(
-                        scope, anchor, requestedDay, question, memory, requested, exclusions, comparison);
+                var alternatives =
+                        compileOtherBindings(scope, anchor, dates, question, memory, requested, exclusions, comparison);
                 if (alternatives.stream().anyMatch(other -> !chosen.sameOutcome(other, comparison))) {
                     if (requested != null) {
                         waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
@@ -1222,7 +1321,7 @@ class QueryWorker {
     private List<QueryCandidate> compileOtherBindings(
             Scope scope,
             PlanAnchor anchor,
-            LocalDate requestedDay,
+            QueryDates.DateSelection dates,
             String question,
             QueryProtocol.Memory memory,
             QueryRequestedScope requested,
@@ -1232,6 +1331,7 @@ class QueryWorker {
         var compiler = new QuerySql();
         var alternatives = new ArrayList<QueryCandidate>();
         var day = businessDay(memory);
+        var requestedDay = dates.day();
         boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
         var label = "VALUES".equals(plan.operation()) ? null : comparisonMetric(compiler, anchor);
         for (var basis : scope.bases()) {
@@ -1266,7 +1366,7 @@ class QueryWorker {
                 if (excluded(compiler, requested, basis, sibling, exclusions, comparison)) {
                     continue;
                 }
-                var timed = compiler.resolveTime(basis, sibling, day, question, hasHistory, requestedDay);
+                var timed = compiler.resolveTimeWithDates(basis, sibling, day, question, hasHistory, dates);
                 var resolved = compiler.applyMetricFilters(
                         basis, requested == null ? timed : requested.apply(compiler, basis, timed));
                 var other = jdbc.compile(basis, resolved);
@@ -1495,8 +1595,9 @@ class QueryWorker {
             HistoricalFollowup followup,
             LocalDate day,
             String question,
-            LocalDate requestedDay) {
+            QueryDates.DateSelection dates) {
         var previous = followup.previous();
+        var requestedDay = dates.day();
         if (followup.replacement() != null) {
             // 只应用唯一确认的值映射，直接保留上轮完整时间计划。
             return QueryRequestedScope.replacePreviousValue(compiler, basis, previous, followup.replacement());
@@ -1526,7 +1627,7 @@ class QueryWorker {
         if (followup.changesConfirmedDate()) {
             // 模型只提供新条件候选，Java 复核要替换的日期列。
             var proposed = followup.adjacentDay() == null && requestedDay == null
-                    ? compiler.resolveTime(basis, plan, day, question, true, null)
+                    ? compiler.resolveTimeWithDates(basis, plan, day, question, true, dates)
                     : plan;
             var changed = compiler.changedHistoricalDate(
                     basis, previous, proposed, question, followup.adjacentDay(), requestedDay);
@@ -1639,7 +1740,8 @@ class QueryWorker {
                     null,
                     models.rerankRevision(),
                     null,
-                    null);
+                    null,
+                    true);
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();
@@ -1648,7 +1750,9 @@ class QueryWorker {
         });
     }
 
-    /** 摘要先落盘再进入理解和规划，恢复及补充沿用同一份上下文。 */
+    /**
+     * 摘要先落盘再进入理解和规划，恢复及补充沿用同一份上下文。
+     */
     private PreparedHistory history(Request row, String signature, RunInput frozen, QueryModels.Run run) {
         var memory = frozen.memory();
         var revision = frozen.historySummaryRevision();
@@ -1701,7 +1805,9 @@ class QueryWorker {
         return selected;
     }
 
-    /** 长对话的发布依赖在后续使用摘要前仍须保持可用。 */
+    /**
+     * 长对话的发布依赖在后续使用摘要前仍须保持可用。
+     */
     private void verifyEarlier(Request row, String signature, QueryProtocol.Memory memory) {
         if (!memory.earlier().isEmpty()) {
             // 短对话继续沿用现有的检索与权限核对路径。
@@ -1709,11 +1815,13 @@ class QueryWorker {
         }
     }
 
-    /** 本轮供后续节点使用的上下文和实际采用的摘要模型修订。 */
+    /**
+     * 本轮供后续节点使用的上下文和实际采用的摘要模型修订。
+     */
     private record PreparedHistory(QueryProtocol.Memory memory, Long modelRevision) {}
 
     /**
-     * 复验只沿用原问题接受日，继续使用当前发布的知识与当前权限。
+     * 复验沿用原问题接受日，追问另核复验人自己的同源前文，使用当前发布与当前权限。
      */
     private QueryProtocol.Memory memory(Request row, String signature) {
         if (row.recheckOriginId() == null) {
@@ -1721,6 +1829,23 @@ class QueryWorker {
             return context.capture(row, signature);
         }
         var original = requests.get(row.recheckOriginId());
+        if (row.inheritContext()) {
+            // 受理至实际派发之间可能撤权或过期，重新取得复验人自己的同会话输入。
+            var previous = row.previousId() == null ? null : requests.get(row.previousId());
+            if (previous == null
+                    || previous.userId() != row.userId()
+                    || previous.sourceId() != row.sourceId()
+                    || !Objects.equals(previous.conversationId(), row.conversationId())) {
+                // 拒绝串用其他账号或会话。
+                throw QueryFailure.denied();
+            }
+            var rebuilt = context.rebuild(original, previous, signature);
+            if (rebuilt == null) {
+                // 不能安全重建时绝不以裸追问降级执行。
+                throw QueryFailure.knowledge();
+            }
+            return rebuilt;
+        }
         return new QueryProtocol.Memory(
                 original.createdAt().toInstant(ZoneOffset.UTC).toString(), List.of(), List.of());
     }
@@ -1804,7 +1929,11 @@ class QueryWorker {
      * 核验完成的计划以及须与执行许可同事务留下的证据。
      */
     private record PreparedPlan(
-            QueryCorpus.Basis basis, QuerySql.Compiled compiled, Reasoning reasoning, QueryUsage usage) {}
+            QueryCorpus.Basis basis,
+            QuerySql.Compiled compiled,
+            Reasoning reasoning,
+            QueryUsage usage,
+            QueryProtocol.MemoryTurn referencedTurn) {}
 
     /**
      * 独立心跳复核在途许可所用的请求、发布与输出签名。

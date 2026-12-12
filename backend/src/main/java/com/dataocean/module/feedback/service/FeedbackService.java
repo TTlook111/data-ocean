@@ -44,46 +44,74 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class FeedbackService {
 
-    /** 原命令及审计共用的操作编号。 */
+    /**
+     * 原命令及审计共用的操作编号。
+     */
     private static final String OPERATION = "feedback.rating.submit";
 
-    /** 与浏览器输入采用相同的首尾空白识别。 */
+    /**
+     * 与浏览器输入采用相同的首尾空白识别。
+     */
     private static final Pattern OUTER_SPACES = Pattern.compile("(?U)^[\\s\\uFEFF]+|[\\s\\uFEFF]+$");
 
-    /** 已确认的评价操作集合。 */
+    /**
+     * 已确认的评价操作集合。
+     */
     private static final Set<String> ACTIONS = Set.of("LIKE", "DISLIKE", "REVOKE");
 
-    /** 答复与当前用户资格由问数模块核验。 */
+    /**
+     * 答复与当前用户资格由问数模块核验。
+     */
     private final QueryService query;
 
-    /** 评价和队列使用各自权威台账。 */
+    /**
+     * 评价和队列使用各自权威台账。
+     */
     private final FeedbackMapper feedback;
 
-    /** 复用统一命令表。 */
+    /**
+     * 复用统一命令表。
+     */
     private final CommandMapper commands;
 
-    /** 固定本次安全修订和后台功能。 */
+    /**
+     * 固定本次安全修订和后台功能。
+     */
     private final AuthorizationGuard guard;
 
-    /** 将可靠派发与评价一同提交。 */
+    /**
+     * 将可靠派发与评价一同提交。
+     */
     private final FeedbackIntake intake;
 
-    /** 查阅原回答时复用已交付提示及本人资格。 */
+    /**
+     * 查阅原回答时复用已交付提示及本人资格。
+     */
     private final FeedbackNoticeService notices;
 
-    /** 写入最小成功审计。 */
+    /**
+     * 写入最小成功审计。
+     */
     private final AuditService audit;
 
-    /** 命令指纹覆盖规范化参数。 */
+    /**
+     * 命令指纹覆盖规范化参数。
+     */
     private final Fingerprints fingerprints;
 
-    /** 使用受控密钥的恒定时间比较。 */
+    /**
+     * 使用受控密钥的恒定时间比较。
+     */
     private final SecretKeyProvider secrets;
 
-    /** 按明确回执类型编解码。 */
+    /**
+     * 按明确回执类型编解码。
+     */
     private final JsonCodec json;
 
-    /** 本机明确设置的原因保留配置。 */
+    /**
+     * 本机明确设置的原因保留配置。
+     */
     private final DataOceanProperties properties;
 
     /**
@@ -91,7 +119,9 @@ public class FeedbackService {
      */
     private final FeedbackLifecycleMapper lifecycle;
 
-    /** 原提问人只读取本人当前评价及关联事项。 */
+    /**
+     * 原提问人只读取本人当前评价及关联事项。
+     */
     @Transactional
     public Rating rating(String id, int revision) {
         var answer = query.ratingAnswer(id, revision, false);
@@ -111,7 +141,9 @@ public class FeedbackService {
                 notices.answer(answer.userId(), ref.getAnswerId()));
     }
 
-    /** 当前核权后在原回答锁下原子追加、推进摘要和登记待派发。 */
+    /**
+     * 当前核权后在原回答锁下原子追加、推进摘要和登记待派发。
+     */
     @Transactional
     public Receipt submit(String id, int revision, String key, RatingCommand input) {
         var answer = query.ratingAnswer(id, revision, true);
@@ -185,7 +217,9 @@ public class FeedbackService {
         return receipt;
     }
 
-    /** 网络超时后按原键查找，仍需通过当前回答核验。 */
+    /**
+     * 网络超时后按原键查找，仍需通过当前回答核验。
+     */
     @Transactional
     public Receipt receipt(String id, int revision, String key) {
         var answer = query.ratingAnswer(id, revision, false);
@@ -202,7 +236,9 @@ public class FeedbackService {
         return receipt;
     }
 
-    /** 单独清理到期原因，已受理待入队记录保留到派发完成。 */
+    /**
+     * 单独清理到期原因，已受理待入队记录保留到派发完成。
+     */
     @Scheduled(fixedDelay = 60000)
     public void purgeReasons() {
         if (retentionConfigured()) {
@@ -213,13 +249,17 @@ public class FeedbackService {
         }
     }
 
-    /** 明确的正期限表示已经完成本机保留配置。 */
+    /**
+     * 明确的正期限表示已经完成本机保留配置。
+     */
     private boolean retentionConfigured() {
         var duration = properties.getFeedbackReasonRetention();
         return duration != null && !duration.isZero() && !duration.isNegative();
     }
 
-    /** 防止未提交记录被解释为成功回执。 */
+    /**
+     * 防止未提交记录被解释为成功回执。
+     */
     private Receipt committed(String state, String result) {
         if (!"COMMITTED".equals(state) || result == null) {
             // 仅持久成功后返回原回执。
@@ -228,7 +268,9 @@ public class FeedbackService {
         return json.read(result, Receipt.class);
     }
 
-    /** 校验证据正文并产生命令防重所用的规范参数。 */
+    /**
+     * 校验证据正文并产生命令防重所用的规范参数。
+     */
     private RatingCommand normalize(RatingCommand input) {
         if (input.action() == null
                 || !ACTIONS.contains(input.action())
@@ -251,7 +293,9 @@ public class FeedbackService {
         return new RatingCommand(input.action(), reason, input.expectedVersion());
     }
 
-    /** 原命令键必须是完整且规范化的 UUID。 */
+    /**
+     * 原命令键必须是完整且规范化的 UUID。
+     */
     private String commandId(String value) {
         try {
             if (value != null && UUID.fromString(value).toString().equals(value)) {
@@ -264,7 +308,9 @@ public class FeedbackService {
         throw BizIllegalException.invalid("操作编号须为 UUID");
     }
 
-    /** 平台 DATETIME 按 UTC 对外返回。 */
+    /**
+     * 平台 DATETIME 按 UTC 对外返回。
+     */
     private Instant instant(LocalDateTime time) {
         return time.toInstant(ZoneOffset.UTC);
     }

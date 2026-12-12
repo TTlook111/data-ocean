@@ -91,22 +91,34 @@ public class OverviewRefresh {
      */
     static final class Check {
 
-        /** 生成应用签名。 */
+        /**
+         * 生成应用签名。
+         */
         private final Fingerprints fingerprints;
 
-        /** 唯一区分汇总和对应下钻的接口用途。 */
+        /**
+         * 唯一区分汇总和对应下钻的接口用途。
+         */
         private final String view;
 
-        /** 与当前认证主体绑定。 */
+        /**
+         * 与当前认证主体绑定。
+         */
         private final long user;
 
-        /** 发起者已读取结果的凭据，或首次读取标记。 */
+        /**
+         * 发起者已读取结果的凭据，或首次读取标记。
+         */
         private final String known;
 
-        /** 本次条件检查的服务器时间。 */
+        /**
+         * 本次条件检查的服务器时间。
+         */
         private final long now;
 
-        /** 本次返回的凭据，短路时沿用原时间。 */
+        /**
+         * 本次返回的凭据，短路时沿用原时间。
+         */
         private String issued;
 
         /**

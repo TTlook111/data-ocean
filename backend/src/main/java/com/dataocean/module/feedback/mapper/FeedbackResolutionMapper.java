@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
 
-
 /**
  * 处理结果与复验保存各自的不可变版本。
  */

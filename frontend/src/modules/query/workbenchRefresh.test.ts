@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
-import { refreshWorkbench, turnKey, type ReadWindow } from './workbenchRefresh';
+import { refreshWorkbench, TURN_UNVERIFIED, turnKey, type ReadWindow } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (original) => ({
   ...(await original<typeof import('../../shared/api')>()),
@@ -13,7 +13,10 @@ vi.mock('../../shared/api', async (original) => ({
  */
 function setup() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const windowRef: { current: ReadWindow | null } = {
+  const windowRef: {
+    /** 测试当前可见的轮次窗口。 */
+    current: ReadWindow | null;
+  } = {
     current: { source: '1', conversation: 'conv', ids: ['a', 'b'], explaining: false },
   };
   const body = {
@@ -25,12 +28,18 @@ function setup() {
     readVersion: 'v1',
   };
   for (const id of ['a', 'b']) cache.setQueryData(turnKey('1', id), { ...body, id });
+  /**
+   * 按轮次指定回读版本、结果有效性和 SQL 可见性。
+   */
   const check = (id: string, readVersion = 'v1', liveResult = true, sqlVisible = true) => ({
     id,
     readVersion,
     liveResult,
     sqlVisible,
   });
+  /**
+   * 以当前可见轮次执行一次刷新，保留上一次请求写入的缓存。
+   */
   const run = () => refreshWorkbench(cache, windowRef, new AbortController().signal);
   return { cache, windowRef, body, check, run };
 }
@@ -106,7 +115,7 @@ it('隔离迟到的旧窗口回包，当前校验失败后重新取数', async (
   expect(cache.getQueryData(turnKey('1', 'b'))).not.toBeNull();
   vi.mocked(api).mockResolvedValueOnce({ sources: [] });
   await expect(run()).rejects.toThrow('无法核对');
-  expect(cache.getQueryData(turnKey('1', 'b'))).toBeNull();
+  expect(cache.getQueryData(turnKey('1', 'b'))).toBe(TURN_UNVERIFIED);
   vi.mocked(api).mockResolvedValueOnce({
     sources: [{ id: '1', name: '库存' }],
     turns: [check('b')],

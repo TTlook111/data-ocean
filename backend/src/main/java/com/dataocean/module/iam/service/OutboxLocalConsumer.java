@@ -7,9 +7,13 @@ import com.dataocean.infrastructure.persistence.OutboxPO;
  */
 public interface OutboxLocalConsumer {
 
-    /** 按固定类型路由到业务模块。 */
+    /**
+     * 按固定类型路由到业务模块。
+     */
     String eventType();
 
-    /** 返回是否仍持有可派发的租约，失败通过既有队列恢复。 */
+    /**
+     * 返回是否仍持有可派发的租约，失败通过既有队列恢复。
+     */
     boolean consume(OutboxPO event);
 }

@@ -5,8 +5,7 @@ import { api, mutation, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
-/** 文档选择器的确切确认标识。 */
-type DocumentChoice = { id: string; title: string; revisionId: string };
+import type { DocumentChoice } from './types';
 
 /** 标准题建议按本轮实际候选及采纳结果展示。 */
 type Task = {
@@ -42,7 +41,9 @@ const failureReasons: Record<string, string> = {
   QUEUE_EXPIRED: '排队已超时，请重新生成。',
 };
 
-/** 与原题单共用文档范围和草稿办理入口。 */
+/**
+ * 与原题单共用文档范围和草稿办理入口。
+ */
 export function KnowledgeTestSuggestions({
   source,
   documents,
@@ -63,10 +64,22 @@ export function KnowledgeTestSuggestions({
   const document = documents.find((item) => item.id === selected);
   const path = '/knowledge/sources/' + source + '/test-cases/suggestions';
   const queryKey = ['knowledge-test-suggestions', source, document?.id, document?.revisionId];
-  const generateCommand = useRef<{ documentId: string; revisionId: string; key: string }>(
-    undefined,
-  );
-  const adoptCommand = useRef<{ taskId: string; index: number; key: string }>(undefined);
+  const generateCommand = useRef<{
+    /** 本次生成所依据的文档编号。 */
+    documentId: string;
+    /** 生成建议时固定的确认修订。 */
+    revisionId: string;
+    /** 重复发起同一建议任务时使用的命令。 */
+    key: string;
+  }>(undefined);
+  const adoptCommand = useRef<{
+    /** 原标准题建议任务编号。 */
+    taskId: string;
+    /** 待采纳建议的零起始序号。 */
+    index: number;
+    /** 同一建议重复采纳时使用的命令。 */
+    key: string;
+  }>(undefined);
   const task = useQuery({
     queryKey,
     enabled: Boolean(document),
@@ -114,7 +127,15 @@ export function KnowledgeTestSuggestions({
     },
   });
   const adopt = useMutation({
-    mutationFn: ({ taskId, index }: { taskId: string; index: number }) => {
+    mutationFn: ({
+      taskId,
+      index,
+    }: {
+      /** 产生本题建议的任务编号。 */
+      taskId: string;
+      /** 需要保存为草稿的建议位置。 */
+      index: number;
+    }) => {
       if (adoptCommand.current?.taskId !== taskId || adoptCommand.current.index !== index) {
         // 精确回查同一题的采纳命令。
         adoptCommand.current = { taskId, index, key: crypto.randomUUID() };

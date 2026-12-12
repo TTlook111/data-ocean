@@ -45,9 +45,13 @@ class QueryJdbc {
      */
     static final int MAX_RESULT_ROWS = 2000;
 
-    /** 已核对的真实连接及其查询限制。 */
+    /**
+     * 已核对的真实连接及其查询限制。
+     */
     private final QuerySourceConnections connections;
-    /** 采集与问数共用的只读检查和会话核验。 */
+    /**
+     * 采集与问数共用的只读检查和会话核验。
+     */
     private final SourceJdbc jdbc;
 
     /**
@@ -60,7 +64,9 @@ class QueryJdbc {
      */
     private final ConcurrentHashMap<String, PendingCapture> pending = new ConcurrentHashMap<>();
 
-    /** 从已授权目录和固定运算编译读语句。 */
+    /**
+     * 从已授权目录和固定运算编译读语句。
+     */
     Compiled compile(QueryCorpus.Basis basis, Plan plan) {
         var source = basis.source();
         var database = connections.database(source.id(), source.configurationId());

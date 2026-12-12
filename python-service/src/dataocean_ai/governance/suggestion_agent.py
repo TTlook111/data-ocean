@@ -1,4 +1,6 @@
-"""治理建议在当前任务中按需读取结构、业务说明和少量真实值。"""
+"""
+治理建议在当前任务中按需读取结构、业务说明和少量真实值。
+"""
 
 import json
 import time
@@ -43,7 +45,9 @@ MAX_SAMPLE_ROUNDS = 3
 
 
 def _sample_fields(payload: dict) -> set[str]:
-    """让模型在当前表呈现的真实字段内选择，实际权限仍由 Java 决定。"""
+    """
+    让模型在当前表呈现的真实字段内选择，实际权限仍由 Java 决定。
+    """
     if "targetColumn" in payload:
         # 字段解释只能补充它正在解释的目标。
         return {payload["targetColumn"]["name"]}
@@ -68,7 +72,9 @@ async def generate_with_evidence[Answer: BaseModel](
     system_prompt: str = FIELD_SYSTEM_PROMPT,
     native_final: bool = False,
 ) -> tuple[Answer, CallReceipt, bool]:
-    """只在需要时让模型选择取证，并在同一模型修订下产出结构化候选。"""
+    """
+    只在需要时让模型选择取证，并在同一模型修订下产出结构化候选。
+    """
     prepared = json.loads(prompt)
     field_task = "targetColumn" in prepared
     allowed_samples = _sample_fields(prepared) if sample is not None else set()
@@ -81,12 +87,16 @@ async def generate_with_evidence[Answer: BaseModel](
 
     @tool
     def read_table_structure() -> list[dict]:
-        """读取当前表的已准入字段名、类型和注释，辅助识别目标字段的业务含义。"""
+        """
+        读取当前表的已准入字段名、类型和注释，辅助识别目标字段的业务含义。
+        """
         return columns
 
     @tool
     def read_business_notes() -> list[dict[str, str]]:
-        """读取当前任务已获准的业务说明片段及其引用编号。"""
+        """
+        读取当前任务已获准的业务说明片段及其引用编号。
+        """
         nonlocal used_notes
         used_notes = True
         return fragments
@@ -95,7 +105,9 @@ async def generate_with_evidence[Answer: BaseModel](
     async def read_field_values(
         reason: Literal["MEANING", "VALUE_FORMAT"], field: str | None = None
     ) -> dict:
-        """依据有缺口时读取少量字段值。请填写当前表的原始字段名。"""
+        """
+        依据有缺口时读取少量字段值。请填写当前表的原始字段名。
+        """
         nonlocal sample_round
         async with samples_lock:
             # 代理可能同时发出多个工具调用，轮次需按实际读取串行占用。
@@ -124,7 +136,9 @@ async def generate_with_evidence[Answer: BaseModel](
 
     @wrap_model_call
     async def current_permission(request, handler):
-        """每次给模型发送新消息前核对任务及配置当前资格。"""
+        """
+        每次给模型发送新消息前核对任务及配置当前资格。
+        """
         await recheck()
         if sample_round >= MAX_SAMPLE_ROUNDS:
             # 样本工具已停止，下一轮让模型直接提交结构化候选。
@@ -215,5 +229,7 @@ async def generate_with_evidence[Answer: BaseModel](
 
 
 def _total_tokens(previous: int | None, current: int | None) -> int | None:
-    """只有两段调用均提供用量时才报告真实合计。"""
+    """
+    只有两段调用均提供用量时才报告真实合计。
+    """
     return None if previous is None or current is None else previous + current

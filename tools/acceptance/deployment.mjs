@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkQueryModels } from './query-models.mjs';
 
 // 复用已有验收入口，所有写入只面向调用者明确指定的本机隔离 Java 服务。
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -14,6 +15,8 @@ const { values } = parseArgs({
     'web-url': { type: 'string' },
     'report-dir': { type: 'string' },
     'data-access': { type: 'string', default: 'none' },
+    // 可脱离业务样例单独核对部署机至提供方的实际模型连接。
+    'query-models': { type: 'boolean' },
     'retail-source': { type: 'string' },
     'retail-user': { type: 'string' },
     'retail-oracle': { type: 'string' },
@@ -162,16 +165,26 @@ if (values['data-access'] === 'none') {
 }
 
 const retail = [values['retail-source'], values['retail-user'], values['retail-oracle']];
+const modelCheck = '问数关键模型连接';
+let modelsReady = false;
+if (!values['query-models'] && !retail.some(Boolean)) {
+  // 存活检查不代表模型可用，未选择问数验收时明确留空。
+  await record(modelCheck, 'not_run', { reason: '未选择模型连接或真实问数验收' });
+} else if (!javaReady || !pythonReady) {
+  // 避免在服务未启动时将故障误报成提供方连接失败。
+  await record(modelCheck, 'blocked', { reason: 'Java 或 Python 未就绪' });
+} else {
+  modelsReady = await check(modelCheck, () => checkQueryModels(java));
+}
 if (!retail.some(Boolean)) {
   await record('零售真实问数', 'not_run', { reason: '未提供已发布的零售合成来源' });
 } else if (
-  !javaReady ||
-  !pythonReady ||
+  !modelsReady ||
   !retail.every(Boolean) ||
   !process.env.DATAOCEAN_RETAIL_ACCEPTANCE_PASSWORD
 ) {
   await record('零售真实问数', 'blocked', {
-    reason: '缺少健康 Java 或 Python、已发布零售来源、独立 SQL 真值或验收口令',
+    reason: '问数模型连接未通过，或缺少已发布零售来源、独立 SQL 真值或验收口令',
   });
 } else {
   // 已发布零售题通过真实检索、模型、只读源和 Java 交付。

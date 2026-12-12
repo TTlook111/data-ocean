@@ -24,10 +24,14 @@ import org.junit.jupiter.api.Test;
  */
 class OverviewRefreshTest {
 
-    /** 测试中的数据库时点和业务日固定，避免跨日影响条件。 */
+    /**
+     * 测试中的数据库时点和业务日固定，避免跨日影响条件。
+     */
     private static final Instant NOW = Instant.parse("2026-12-04T12:00:00Z");
 
-    /** 测试使用可重复的摘要，实际核验仍走应用的 HMAC 服务。 */
+    /**
+     * 测试使用可重复的摘要，实际核验仍走应用的 HMAC 服务。
+     */
     private final Fingerprints fingerprints = fingerprintService();
 
     /**

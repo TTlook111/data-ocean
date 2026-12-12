@@ -1,4 +1,6 @@
-"""消费表说明生成任务，持久保存结果后确认队列消息。"""
+"""
+消费表说明生成任务，持久保存结果后确认队列消息。
+"""
 
 import asyncio
 import logging
@@ -31,7 +33,9 @@ LEASE_SECONDS = 30
 
 
 async def execute_task(workflow, task: str, run: int, base: str) -> GenerationResult:
-    """为本次图执行提供已配置的内部服务依赖。"""
+    """
+    为本次图执行提供已配置的内部服务依赖。
+    """
     async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
         # 客户端和任务标识放在 Runtime，业务图状态只保存临时处理所需内容。
         with tracing_context(enabled=False):
@@ -49,7 +53,9 @@ async def execute_task(workflow, task: str, run: int, base: str) -> GenerationRe
 
 
 def process(entry: dict[str, str], workflow, base: str) -> QueueState:
-    """把工作流结果转换成 Java 可可靠回读的队列状态。"""
+    """
+    把工作流结果转换成 Java 可可靠回读的队列状态。
+    """
     task = entry["task"]
     run = int(entry["run"])
     try:
@@ -157,7 +163,9 @@ def consume(
 
 
 def main() -> None:
-    """以独立进程消费队列，先持久保存实际结果再确认消费。"""
+    """
+    以独立进程消费队列，先持久保存实际结果再确认消费。
+    """
     logging_settings = Settings.from_environment()
     configure_logging(logging_settings.log_level, logging_settings.log_output)
     settings = GovernanceSettings.from_environment()

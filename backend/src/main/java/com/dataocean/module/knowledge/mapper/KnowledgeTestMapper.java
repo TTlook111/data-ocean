@@ -24,6 +24,8 @@ public interface KnowledgeTestMapper {
             int number,
             long documentRevisionId,
             Long confirmedRevisionId,
+            // 同源当前确认修订的标题，独立于筛选选项所在页。
+            String confirmedTitle,
             String content) {}
 
     /**
@@ -40,6 +42,12 @@ public interface KnowledgeTestMapper {
      * 发布准备只使用同一文档确认下本题的当前审核内容。
      */
     List<ReviewedTest> reviewed(
+            @Param("source") long source, @Param("document") long document, @Param("revision") long revision);
+
+    /**
+     * 仅供整批回退核对目标文档修订上仍有效的最后一版审核证据。
+     */
+    List<ReviewedTest> rollbackReviewed(
             @Param("source") long source, @Param("document") long document, @Param("revision") long revision);
 
     /**

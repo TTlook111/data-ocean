@@ -1,4 +1,4 @@
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 
 /**
  * 列表中可披露的数据源概要。
@@ -303,7 +303,10 @@ export interface CollectionTask {
   /**
    * 已冻结的发起人。
    */
-  actor: { name: string };
+  actor: {
+    /** 采集发起人的快照名称。 */
+    name: string;
+  };
   /**
    * 核对采集范围。
    */
@@ -347,7 +350,10 @@ export interface CollectionTask {
   /**
    * 取消及核实进度。
    */
-  stopProgress?: { message: string };
+  stopProgress?: {
+    /** 源端停止的核实进度或结果。 */
+    message: string;
+  };
   /**
    * 状态对应的结果。
    */
@@ -438,6 +444,10 @@ export interface CatalogRecord {
    * 目录关注项。
    */
   catalogStates: string[];
+  /**
+   * 具备变化阅读权限时，定位访问丢失或身份待核实对应的变化。
+   */
+  changeId?: string | null;
   /**
    * 本次快照。
    */
@@ -611,7 +621,12 @@ export interface StructureChange {
   /**
    * 已有核实结果。
    */
-  latestReview?: { decision: string; evidenceText: string };
+  latestReview?: {
+    /** 结构变化的核实结论。 */
+    decision: string;
+    /** 支持该结论的可回看证据。 */
+    evidenceText: string;
+  };
 }
 
 /**

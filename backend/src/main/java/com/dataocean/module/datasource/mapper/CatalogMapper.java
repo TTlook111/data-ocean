@@ -419,9 +419,17 @@ public class CatalogMapper {
     }
 
     /**
+     * 当前目录额外标识访问丢失的原观察；历史结构和采集比较继续使用原观察本身。
+     *
+     * @param observation 实际成功观察
+     * @param accessChangeId 仍未恢复的访问丢失记录
+     */
+    public record DirectoryEntry(Observation observation, Long accessChangeId) {}
+
+    /**
      * 按可读 Schema、目录快照和过滤条件读取当前目录页。
      */
-    public IPage<Observation> page(
+    public IPage<DirectoryEntry> page(
             long source,
             long snapshot,
             long configuration,
@@ -432,7 +440,7 @@ public class CatalogMapper {
         var page = paging.<CatalogRow>toFixedOrderMpPage();
         page.setCountId("catalogCount");
         var rows = pages.catalogPage(page, source, snapshot, configuration, keyword, type, state);
-        return rows.convert(this::observation);
+        return rows.convert(row -> new DirectoryEntry(observation(row), row.accessChangeId()));
     }
 
     /**

@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { activeState, explaining } from './QueryAnswer';
 import type { Snapshot } from './types';
-import { turnKey } from './workbenchRefresh';
+import { turnKey, turnSnapshot, type TurnRead } from './workbenchRefresh';
 
 /**
  * 服务端进度不包含结构化结果，只有通过当前核权的说明正文可直接交付。
@@ -10,8 +10,11 @@ type QueryUpdate = Pick<
   Snapshot,
   'id' | 'runVersion' | 'state' | 'executionState' | 'cancelRequested' | 'updatedAt'
 > & {
+  /** 结果说明本次推送所属的修订。 */
   explanationRevision: number | null;
+  /** 该修订当前的生成进度。 */
   explanationStatus: string | null;
+  /** 本次推送允许展示的说明正文。 */
   explanationText: string | null;
 };
 
@@ -32,26 +35,34 @@ export function subscribeQueryProgress(
   let delay = 3000;
   let disposed = false;
 
-  /** 停止已离开或已结束的订阅，迟到原事件不能唤起回读。 */
+  /**
+   * 停止已离开或已结束的订阅，迟到原事件不能唤起回读。
+   */
   function close() {
     stream?.close();
     stream = undefined;
     connected(false);
   }
 
-  /** 无法由事件还原的新状态一律走单轮详情，不触发用户命令。 */
+  /**
+   * 无法由事件还原的新状态一律走单轮详情，不触发用户命令。
+   */
   function read(cancelRefetch = true) {
     void cache.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch });
   }
 
-  /** 仅在原生连接已永久关闭时补一次重连，连续失败逐步降低尝试频率。 */
+  /**
+   * 仅在原生连接已永久关闭时补一次重连，连续失败逐步降低尝试频率。
+   */
   function reconnect() {
     close();
     retry = setTimeout(connect, delay);
     delay = Math.min(delay * 2, 30000);
   }
 
-  /** 只有当前窗的这一条实际连接才可标记健康或更新答案。 */
+  /**
+   * 只有当前窗的这一条实际连接才可标记健康或更新答案。
+   */
   function connect() {
     if (disposed || !isCurrent()) return;
     let channel: EventSource;
@@ -63,13 +74,22 @@ export function subscribeQueryProgress(
       return;
     }
     stream = channel;
+    /**
+     * 仅当前轮次最近建立的连接仍可更新页面。
+     */
     const current = () => !disposed && stream === channel && isCurrent();
+    /**
+     * 有效连接恢复后重置重连等待时间，并停止断线期间的轮询。
+     */
     const opened = () => {
       if (current()) {
         delay = 3000;
         connected(true);
       }
     };
+    /**
+     * 过滤其他轮次、过期执行代次和旧解释修订，缺少可信状态时回读详情。
+     */
     const update = (event: Event) => {
       if (!current()) return;
       opened();
@@ -85,8 +105,8 @@ export function subscribeQueryProgress(
         read();
         return;
       }
-      const cached = cache.getQueryState<Snapshot | null>(key);
-      const snapshot = cached?.data;
+      const cached = cache.getQueryState<TurnRead>(key);
+      const snapshot = turnSnapshot(cached?.data);
       if (
         next.id !== id ||
         (snapshot && next.runVersion < snapshot.runVersion) ||

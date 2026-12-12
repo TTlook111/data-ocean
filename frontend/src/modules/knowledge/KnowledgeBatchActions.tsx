@@ -3,11 +3,21 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
 import type { ReleaseTask } from './types';
 import { useReleaseCommand } from './useReleaseCommand';
+
+/**
+ * 回看和核实发布批次都要保留原来源以及实际切换记录。
+ */
+type BatchContext = {
+  /** 本批文档共同所属的数据源。 */
+  source: string;
+  /** 整批发布或回退的实际记录。 */
+  data: PublicationBatch;
+};
 
 /** 一份实际参与本次整批办理的正式文档。 */
 type BatchRow = {
@@ -29,6 +39,7 @@ type BatchRow = {
   paused: boolean;
   /** 回看时保留问题版本的原绑定和修订。 */
   publishedBindingId?: string | null;
+  /** 该批发布当时的修订序号，供回看原问题版本。 */
   publishedRevision?: number | null;
 };
 
@@ -62,12 +73,21 @@ export type PublicationBatch = {
 };
 
 /** 由已审核的分份准备任务组成完整发布。 */
-type Selection = { taskId: string; expectedVersion: number };
+type Selection = {
+  /** 选入本批的准备任务编号。 */
+  taskId: string;
+  /** 预检与提交共同核对的任务版本。 */
+  expectedVersion: number;
+};
 
-/** 同一治理来源的批次路径。 */
+/**
+ * 同一治理来源的批次路径。
+ */
 const batches = (source: string) => '/knowledge/sources/' + source + '/publication-batches';
 
-/** 批次状态和各入口从权威接口同步刷新。 */
+/**
+ * 批次状态和各入口从权威接口同步刷新。
+ */
 async function refreshBatch(cache: QueryClient) {
   await Promise.all(
     [
@@ -83,14 +103,19 @@ async function refreshBatch(cache: QueryClient) {
   );
 }
 
-/** 同一布局让预检、确认和回看逐条比较修订。 */
+/**
+ * 同一布局让预检、确认和回看逐条比较修订。
+ */
 function BatchRange({
   rows,
   previous,
   source,
 }: {
+  /** 本次切换涉及的全部文档及其目标版本。 */
   rows: BatchRow[];
+  /** 是否同时展示回退前的版本。 */
   previous?: boolean;
+  /** 回看相关文档修订时使用的来源。 */
   source?: string;
 }) {
   return (
@@ -174,8 +199,10 @@ function BatchRange({
   );
 }
 
-/** 在发布任务和版本详情回看本批实际状态及回退审计。 */
-function BatchRecord({ source, data }: { source: string; data: PublicationBatch }) {
+/**
+ * 在发布任务和版本详情回看本批实际状态及回退审计。
+ */
+function BatchRecord({ source, data }: BatchContext) {
   const labels = {
     PUBLISHED: '已发布',
     PUBLISH_RECONCILE: '发布结果待核实',
@@ -205,8 +232,10 @@ function BatchRecord({ source, data }: { source: string; data: PublicationBatch 
   );
 }
 
-/** 按原批次核实，不重新请求切换。 */
-function ReconcileBatch({ source, data }: { source: string; data: PublicationBatch }) {
+/**
+ * 按原批次核实，不重新请求切换。
+ */
+function ReconcileBatch({ source, data }: BatchContext) {
   const session = useSession();
   const cache = useQueryClient();
   const rollback = data.status === 'ROLLBACK_RECONCILE';
@@ -239,8 +268,18 @@ function ReconcileBatch({ source, data }: { source: string; data: PublicationBat
   );
 }
 
-/** 正式发布后显示其原批次的当前实际状态。 */
-export function PublicationBatchResult({ source, id }: { source: string; id: string }) {
+/**
+ * 正式发布后显示其原批次的当前实际状态。
+ */
+export function PublicationBatchResult({
+  source,
+  id,
+}: {
+  /** 本批知识所属来源。 */
+  source: string;
+  /** 需要回看的批次编号。 */
+  id: string;
+}) {
   const result = useQuery({
     queryKey: ['knowledge-batch', source, id],
     queryFn: () => api<PublicationBatch>(batches(source) + '/' + id),
@@ -252,8 +291,18 @@ export function PublicationBatchResult({ source, id }: { source: string; id: str
   );
 }
 
-/** 回退历史在问题版本和恢复版本都可回看。 */
-export function RollbackHistory({ path, source }: { path: string; source: string }) {
+/**
+ * 回退历史在问题版本和恢复版本都可回看。
+ */
+export function RollbackHistory({
+  path,
+  source,
+}: {
+  /** 读取批次回退记录的接口地址。 */
+  path: string;
+  /** 回看版本依据时保留的来源编号。 */
+  source: string;
+}) {
   const result = useQuery({
     queryKey: ['knowledge-rollback-history', path],
     queryFn: () => api<PublicationBatch | null>(path + '/rollback-history'),
@@ -270,20 +319,28 @@ export function RollbackHistory({ path, source }: { path: string; source: string
   ) : null;
 }
 
-/** 拥有现行权限的操作者确认回退已核对的完整上一版组合。 */
+/**
+ * 拥有现行权限的操作者确认回退已核对的完整上一版组合。
+ */
 export function BatchRollbackDialog({
   source,
   id,
   close,
 }: {
+  /** 本次回退的来源范围。 */
   source: string;
+  /** 准备回退的原批次编号。 */
   id: string;
+  /** 放弃本次核对并返回原版本。 */
   close: () => void;
 }) {
   const session = useSession();
   const cache = useQueryClient();
   const { modal } = App.useApp();
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 需要整批回退的业务理由。 */
+    reason: string;
+  }>();
   const [open, setOpen] = useState(true);
   const [submitted, setSubmitted] = useState(false);
   const [changed, setChanged] = useState(false);
@@ -312,7 +369,9 @@ export function BatchRollbackDialog({
   const token =
     !changed && !preview.isError && !preview.isFetching ? preview.data?.reviewToken : null;
 
-  /** 重新核对全部范围保留当前填好的原因。 */
+  /**
+   * 重新核对全部范围保留当前填好的原因。
+   */
   async function checkAgain() {
     const result = await preview.refetch();
     if (result.isSuccess) {
@@ -322,7 +381,9 @@ export function BatchRollbackDialog({
     }
   }
 
-  /** 只保护用户实际填写过的依据。 */
+  /**
+   * 只保护用户实际填写过的依据。
+   */
   function cancel() {
     if (command.busy) return;
     if (!submitted && !command.pending && form.getFieldValue('reason')?.trim()) {
@@ -434,41 +495,60 @@ export function BatchRollbackDialog({
   );
 }
 
-/** 原命令恢复时保留确切核对凭据与已确认回退原因。 */
+/**
+ * 原命令恢复时保留确切核对凭据与已确认回退原因。
+ */
 function readConfirmation(body: object) {
-  const value = body as { reviewToken?: unknown; reason?: unknown };
+  const value = body as {
+    /** 绑定整批目标和前置条件的核对凭据。 */
+    reviewToken?: unknown;
+    /** 本次回退预览中确认的理由。 */
+    reason?: unknown;
+  };
   return typeof value.reviewToken === 'string' && typeof value.reason === 'string'
     ? { reviewToken: value.reviewToken, reason: value.reason }
     : undefined;
 }
 
-/** 把各自验证完成的准备任务核对为一次多文档正式发布。 */
+/**
+ * 把各自验证完成的准备任务核对为一次多文档正式发布。
+ */
 export function BatchPublishDialog({
   source,
   task,
   close,
 }: {
+  /** 待发布任务必须属于的来源。 */
   source: string;
+  /** 发起本次批量选择的准备任务。 */
   task: ReleaseTask;
+  /** 退出整批发布并保留当前任务。 */
   close: () => void;
 }) {
   const session = useSession();
   const cache = useQueryClient();
   const [open, setOpen] = useState(true);
-  const [selected, setSelected] = useState<string[]>([]);
+  // 选中的任务保留当时版本，重新搜索或后台刷新不能无声替换发布成员。
+  const [selected, setSelected] = useState<ReleaseTask[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [reviewed, setReviewed] = useState<{ members: Selection[]; preview: BatchPreview }>();
+  const [reviewed, setReviewed] = useState<{
+    /** 本次核对通过的任务及版本集合。 */
+    members: Selection[];
+    /** 该批次的完整范围和确认凭据。 */
+    preview: BatchPreview;
+  }>();
   const [result, setResult] = useState<string>();
   const path = batches(source);
   const eligible = useQuery({
     queryKey: ['release-tasks', source, 'ready-for-batch'],
-    queryFn: () =>
-      api<Page<ReleaseTask>>(
-        '/knowledge/sources/' + source + '/releases?status=READY_TO_PUBLISH&pageSize=100',
+    queryFn: ({ signal }) =>
+      optionPages<ReleaseTask>(
+        '/knowledge/sources/' + source + '/releases?status=READY_TO_PUBLISH',
+        signal,
       ),
     enabled: !result,
   });
-  const others = eligible.data?.items.filter((row) => row.documentId !== task.documentId) ?? [];
+  const others = eligible.data?.filter((row) => row.documentId !== task.documentId) ?? [];
   const preview = useMutation({
     mutationFn: (members: Selection[]) =>
       api<BatchPreview>(path + '/impact-preview', { method: 'POST', body: { members } }),
@@ -486,16 +566,20 @@ export function BatchPublishDialog({
     conflict: () => setReviewed(undefined),
   });
 
-  /** 明确所读到的任务版本，预检和提交共用本次确切选择。 */
+  /**
+   * 明确所读到的任务版本，预检和提交共用本次确切选择。
+   */
   function check() {
-    const members = [task, ...others.filter((row) => selected.includes(row.id))].map((row) => ({
+    const members = [task, ...selected].map((row) => ({
       taskId: row.id,
       expectedVersion: row.version,
     }));
     if (members.length > 1) preview.mutate(members);
   }
 
-  /** 未明确提交结果时仅允许核实原操作。 */
+  /**
+   * 未明确提交结果时仅允许核实原操作。
+   */
   function submit() {
     if (command.pending) command.resolve();
     else if (reviewed?.preview.reviewToken) {
@@ -526,7 +610,9 @@ export function BatchPublishDialog({
             loading={command.busy || preview.isPending}
             disabled={
               !command.pending &&
-              (selected.length === 0 || Boolean(reviewed && !reviewed.preview.reviewToken))
+              (selected.length === 0 ||
+                eligible.isError ||
+                Boolean(reviewed && !reviewed.preview.reviewToken))
             }
             onClick={() => (command.pending || reviewed ? submit() : check())}
           >
@@ -556,16 +642,38 @@ export function BatchPublishDialog({
             placeholder="选择其他已通过验证的任务"
             loading={eligible.isPending}
             disabled={Boolean(command.pending) || preview.isPending}
-            value={selected}
-            options={others.map((row) => ({ value: row.id, label: row.title + ' · ' + row.id }))}
+            value={selected.map((row) => row.id)}
+            options={others.map((row) => ({
+              value: row.id,
+              label: row.title + ' · ' + row.id,
+              // 每份文档只能选择一个任务，仍可移除已选项。
+              disabled: selected.some(
+                (item) => item.documentId === row.documentId && item.id !== row.id,
+              ),
+            }))}
             onChange={(ids) => {
               // 选中后收起浮层，确认区始终可以继续键盘或鼠标操作。
               if (ids.length > selected.length) setPickerOpen(false);
-              setSelected(ids);
+              setSelected(
+                ids.flatMap((id) => {
+                  // 先沿用已选快照，新选项再从同源待发布范围取值。
+                  const row =
+                    selected.find((item) => item.id === id) ??
+                    others.find((item) => item.id === id);
+                  return row ? [row] : [];
+                }),
+              );
               setReviewed(undefined);
             }}
           />
-          {eligible.error && <Alert type="error" showIcon title={eligible.error.message} />}
+          {eligible.error && (
+            <Alert
+              type="error"
+              showIcon
+              title={eligible.error.message}
+              action={<Button onClick={() => void eligible.refetch()}>重新加载</Button>}
+            />
+          )}
           {preview.error && <Alert type="error" showIcon title={preview.error.message} />}
           {reviewed && <BatchRange rows={reviewed.preview.rows} />}
           {reviewed && !reviewed.preview.reviewToken && (
@@ -580,9 +688,16 @@ export function BatchPublishDialog({
   );
 }
 
-/** 只用原批次任务版本和凭据重放未知提交。 */
+/**
+ * 只用原批次任务版本和凭据重放未知提交。
+ */
 function readBatchConfirmation(body: object) {
-  const value = body as { members?: Selection[]; reviewToken?: unknown };
+  const value = body as {
+    /** 核对后冻结的本批任务版本。 */
+    members?: Selection[];
+    /** 对应本次发布范围的核对凭据。 */
+    reviewToken?: unknown;
+  };
   if (
     typeof value.reviewToken !== 'string' ||
     !Array.isArray(value.members) ||

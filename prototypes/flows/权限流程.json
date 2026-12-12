@@ -1,287 +1,750 @@
 {
-  "schema_version": 2,
-  "diagram_type": "workflow",
+  "schema_version": 1,
+  "diagram_type": "architecture",
   "meta": {
-    "title": "数据源授权与输出限制",
+    "title": "访问申请与授权生效",
     "locale": "zh-CN",
+    "output": "output/diagrams/access/graph.html",
     "quality_profile": "showcase",
-    "output": "prototypes/flows/权限流程.html",
-    "legend": {
-      "entries": {
-        "frontend": {
-          "label": "界面操作"
-        },
-        "backend": {
-          "label": "业务处理"
-        },
-        "security": {
-          "label": "授权检查"
-        },
-        "database": {
-          "label": "授权生效"
-        },
-        "messagebus": {
-          "label": "状态变化"
-        }
-      }
+    "feedback_links": false,
+    "repository": {
+      "url": "git@github.com:TTlook111/data-ocean.git",
+      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "link_mode": "local-only"
     },
-    "views": [
-      {
-        "id": "source-policy",
-        "label": "规则与初始授权",
-        "focus": [
-          "ruleEdit",
-          "assign",
-          "use"
-        ],
-        "note": "部门配置选择已有规则，生效后作为每次访问的授权来源。"
-      },
-      {
-        "id": "access-approval",
-        "label": "额外访问审批",
-        "focus": [
-          "request",
-          "map",
-          "approval",
-          "refused"
-        ],
-        "note": "审批通过即生效，批准人与生效结果合并留痕；驳回或本次提交失败就近回告。"
-      },
-      {
-        "id": "scope-boundary",
-        "label": "每次查询与失权处理",
-        "focus": [
-          "query",
-          "use",
-          "result",
-          "revoke",
-          "stop"
-        ],
-        "note": "查询独立发起并核验当前条件；撤权、调岗或停用独立触发失权处理。"
-      }
-    ]
-  },
-  "lanes": [
-    {
-      "id": "policy",
-      "label": "规则与初始授权"
-    },
-    {
-      "id": "employee",
-      "label": "额外访问申请"
-    },
-    {
-      "id": "usage",
-      "label": "每次查询"
-    },
-    {
-      "id": "changes",
-      "label": "未生效与访问中断",
-      "variant": "exception"
+    "translations": {
+      "diagram.description.architecture": "按源分派并审批。独立子项单独生效，联合子项全部批准后同时生效。使用时合并当前来源及输出规则。",
+      "node.context.architecture": "权限流程",
+      "legend.architecture.frontend": "申请与审批",
+      "viewer.kind.frontend": "申请与审批",
+      "legend.architecture.backend": "生效与使用",
+      "viewer.kind.backend": "生效与使用",
+      "legend.architecture.database": "配置与授权",
+      "viewer.kind.database": "配置与授权",
+      "legend.architecture.security": "校验与终止",
+      "viewer.kind.security": "校验与终止",
+      "legend.architecture.messagebus": "等待与补充",
+      "viewer.kind.messagebus": "等待与补充",
+      "legend.architecture.external": "权限变更",
+      "viewer.kind.external": "权限变更",
+      "viewer.passport.eyebrow": "流程节点",
+      "viewer.passport.close": "关闭节点详情",
+      "viewer.passport.reach": "关联范围",
+      "viewer.lens.title": "按节点类型查看",
+      "viewer.lens.instruction": "选一类查看关联环节，选两类比较直接连接。",
+      "viewer.lens.choose": "请选择节点类型",
+      "viewer.guide.lens.hint": "按节点类型查看各处理环节的连线。"
     }
-  ],
-  "mainPath": [
-    "request",
-    "map",
-    "approval"
-  ],
-  "nodes": [
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
     {
-      "id": "ruleEdit",
-      "lane": "policy",
-      "col": 1,
-      "label": "维护输出限制规则",
-      "sublabel": "名称与返回限制内容，统一复用",
-      "type": "frontend"
+      "id": "request",
+      "type": "frontend",
+      "label": "员工提交申请",
+      "sublabel": "说明用途与所需数据",
+      "icon": "person",
+      "pos": [
+        26,
+        214
+      ],
+      "size": [
+        164,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 190,
+          "end_line": 232
+        },
+        {
+          "path": "docs/backend/access/设计与接口.md",
+          "line": 25,
+          "end_line": 31
+        }
+      ]
+    },
+    {
+      "id": "withdraw",
+      "type": "external",
+      "label": "本人撤回",
+      "sublabel": "仅撤回未生效子项",
+      "icon": "stop",
+      "pos": [
+        36,
+        54
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 383,
+          "end_line": 401
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 729,
+          "end_line": 746
+        }
+      ]
     },
     {
       "id": "assign",
-      "lane": "policy",
-      "col": 4,
-      "label": "配置部门初始访问",
-      "sublabel": "选择数据源与规则，校验后保存",
-      "type": "backend"
+      "type": "backend",
+      "label": "匹配审批人",
+      "sublabel": "本人申请转交替代审批人",
+      "icon": "person",
+      "pos": [
+        234,
+        214
+      ],
+      "size": [
+        164,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessFacts.java",
+          "line": 189,
+          "end_line": 207
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 602,
+          "end_line": 622
+        }
+      ]
     },
     {
-      "id": "request",
-      "lane": "employee",
-      "col": 0,
-      "label": "员工提交访问申请",
-      "sublabel": "说明业务用途及需要的数据",
-      "type": "frontend"
-    },
-    {
-      "id": "map",
-      "lane": "employee",
-      "col": 1,
-      "label": "负责人核定数据源及规则",
-      "sublabel": "依据业务用途，查看规则全文",
-      "type": "backend"
-    },
-    {
-      "id": "approval",
-      "lane": "employee",
-      "col": 2,
-      "label": "审批通过即生效",
-      "sublabel": "核验账号、审批修订与授予上限",
-      "type": "security"
-    },
-    {
-      "id": "query",
-      "lane": "usage",
-      "col": 3,
-      "label": "员工发起查询",
-      "sublabel": "输入业务问题",
-      "type": "frontend"
-    },
-    {
-      "id": "use",
-      "lane": "usage",
-      "col": 4,
-      "label": "校验本次查询",
-      "sublabel": "安全、功能、数据源与输出规则",
-      "type": "security"
-    },
-    {
-      "id": "result",
-      "lane": "usage",
-      "col": 5,
-      "label": "执行并交付结果",
-      "sublabel": "仅返回当前权限允许的内容",
-      "type": "backend"
-    },
-    {
-      "id": "refused",
-      "lane": "changes",
-      "col": 2,
-      "label": "回告审批处理结果",
-      "sublabel": "说明驳回理由或本次提交失败",
-      "type": "security"
-    },
-    {
-      "id": "stop",
-      "lane": "changes",
-      "col": 4,
-      "label": "中断受影响访问",
-      "sublabel": "重算剩余来源，阻断失权部分",
-      "type": "security"
-    },
-    {
-      "id": "revoke",
-      "lane": "changes",
-      "col": 5,
-      "label": "撤权、调岗或停用",
-      "sublabel": "复核受影响来源、任务及历史",
-      "type": "messagebus"
-    }
-  ],
-  "edges": [
-    {
-      "id": "select-initial",
-      "from": "ruleEdit",
-      "to": "assign",
-      "label": "选用规则",
-      "variant": "dashed",
-      "role": "branch"
-    },
-    {
-      "id": "select-request",
-      "from": "ruleEdit",
-      "to": "map",
-      "label": "选用规则",
-      "variant": "dashed",
-      "role": "branch"
-    },
-    {
-      "id": "initial-use",
-      "from": "assign",
-      "to": "use",
-      "label": "初始配置生效",
-      "variant": "dashed",
-      "role": "branch"
-    },
-    {
-      "id": "submit",
-      "from": "request",
-      "to": "map",
-      "label": "",
-      "variant": "default",
-      "role": "main"
+      "id": "route",
+      "type": "messagebus",
+      "label": "待分流",
+      "sublabel": "核定来源与审批责任",
+      "icon": "waiting",
+      "pos": [
+        234,
+        374
+      ],
+      "size": [
+        164,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessFacts.java",
+          "line": 189,
+          "end_line": 207
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 590,
+          "end_line": 620
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 635,
+          "end_line": 647
+        }
+      ]
     },
     {
       "id": "review",
-      "from": "map",
-      "to": "approval",
-      "label": "",
-      "variant": "default",
-      "role": "main"
+      "type": "frontend",
+      "label": "逐项审批",
+      "sublabel": "核对用途与输出规则",
+      "icon": "decision",
+      "pos": [
+        456,
+        210
+      ],
+      "size": [
+        168,
+        84
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 626,
+          "end_line": 671
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 688,
+          "end_line": 707
+        }
+      ]
     },
     {
-      "id": "effective",
-      "from": "approval",
-      "to": "use",
-      "label": "审批通过即可用",
-      "variant": "dashed",
-      "role": "branch"
+      "id": "supply",
+      "type": "messagebus",
+      "label": "申请人补充",
+      "sublabel": "独立补本项，联合整组重提",
+      "icon": "person",
+      "pos": [
+        334,
+        54
+      ],
+      "size": [
+        188,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 250,
+          "end_line": 277
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 356,
+          "end_line": 366
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 665,
+          "end_line": 668
+        }
+      ]
     },
     {
-      "id": "query-check",
-      "from": "query",
-      "to": "use",
-      "label": "",
-      "variant": "default",
-      "role": "main"
+      "id": "reject",
+      "type": "security",
+      "label": "驳回申请",
+      "sublabel": "独立结束本项，联合终止",
+      "icon": "stop",
+      "pos": [
+        452,
+        374
+      ],
+      "size": [
+        176,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 656,
+          "end_line": 665
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 750,
+          "end_line": 766
+        }
+      ]
     },
     {
-      "id": "allow",
-      "from": "use",
-      "to": "result",
-      "label": "通过校验",
-      "variant": "emphasis",
-      "role": "main"
+      "id": "joint",
+      "type": "frontend",
+      "label": "核对联合申请",
+      "sublabel": "核对全部必要子项",
+      "icon": "decision",
+      "pos": [
+        688,
+        54
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 688,
+          "end_line": 719
+        }
+      ]
     },
     {
-      "id": "decline",
-      "from": "approval",
-      "to": "refused",
-      "label": "驳回或提交失败",
-      "variant": "security",
-      "role": "error"
+      "id": "wait",
+      "type": "messagebus",
+      "label": "已批准待生效",
+      "sublabel": "其余子项待审批",
+      "icon": "clock",
+      "pos": [
+        904,
+        54
+      ],
+      "size": [
+        152,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 703,
+          "end_line": 718
+        }
+      ]
     },
     {
-      "id": "refuse",
-      "from": "revoke",
-      "to": "stop",
-      "label": "按实际失权处理",
-      "variant": "security",
-      "role": "error"
+      "id": "grant",
+      "type": "backend",
+      "label": "个人授权生效",
+      "sublabel": "独立逐项 · 联合整组",
+      "icon": "success",
+      "pos": [
+        688,
+        214
+      ],
+      "size": [
+        160,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 688,
+          "end_line": 719
+        }
+      ]
+    },
+    {
+      "id": "revoke",
+      "type": "external",
+      "label": "撤销个人授权",
+      "sublabel": "联合授权整组结束",
+      "icon": "stop",
+      "pos": [
+        1104,
+        214
+      ],
+      "size": [
+        152,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 297,
+          "end_line": 316
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 332,
+          "end_line": 375
+        }
+      ]
+    },
+    {
+      "id": "change",
+      "type": "external",
+      "label": "调岗或停用",
+      "sublabel": "核对组织和账号状态",
+      "icon": "person",
+      "pos": [
+        836,
+        374
+      ],
+      "size": [
+        160,
+        68
+      ],
+      "sources": [
+        {
+          "path": "docs/backend/access/设计与接口.md",
+          "line": 35,
+          "end_line": 39
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 126,
+          "end_line": 158
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 378,
+          "end_line": 403
+        }
+      ]
+    },
+    {
+      "id": "rule",
+      "type": "database",
+      "label": "维护输出规则",
+      "sublabel": "按最新修订统一生效",
+      "icon": "active",
+      "pos": [
+        32,
+        526
+      ],
+      "size": [
+        152,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessConfigurationServiceImpl.java",
+          "line": 247,
+          "end_line": 276
+        },
+        {
+          "path": "docs/backend/access/设计与接口.md",
+          "line": 37,
+          "end_line": 42
+        }
+      ]
+    },
+    {
+      "id": "department",
+      "type": "database",
+      "label": "部门初始配置",
+      "sublabel": "直属成员与直属兼任",
+      "icon": "briefcase",
+      "pos": [
+        234,
+        526
+      ],
+      "size": [
+        164,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessConfigurationServiceImpl.java",
+          "line": 470,
+          "end_line": 540
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 126,
+          "end_line": 140
+        }
+      ]
+    },
+    {
+      "id": "scope",
+      "type": "database",
+      "label": "汇总有效授权",
+      "sublabel": "合并同源规则并去重",
+      "icon": "database",
+      "pos": [
+        720,
+        526
+      ],
+      "size": [
+        160,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 126,
+          "end_line": 176
+        },
+        {
+          "path": "docs/backend/access/设计与接口.md",
+          "line": 9,
+          "end_line": 17
+        }
+      ]
+    },
+    {
+      "id": "use",
+      "type": "security",
+      "label": "问数时重新核验",
+      "sublabel": "功能、来源与输出限制",
+      "icon": "security",
+      "pos": [
+        926,
+        526
+      ],
+      "size": [
+        156,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
+          "line": 80,
+          "end_line": 92
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 656,
+          "end_line": 683
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 811,
+          "end_line": 824
+        }
+      ]
+    },
+    {
+      "id": "result",
+      "type": "backend",
+      "label": "交付获准结果",
+      "sublabel": "交付前再次核权",
+      "icon": "success",
+      "pos": [
+        1116,
+        526
+      ],
+      "size": [
+        152,
+        76
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1848,
+          "end_line": 1877
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 865,
+          "end_line": 874
+        }
+      ]
+    },
+    {
+      "id": "stop",
+      "type": "security",
+      "label": "阻断受限操作",
+      "sublabel": "保留其他有效来源",
+      "icon": "stop",
+      "pos": [
+        1116,
+        374
+      ],
+      "size": [
+        152,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
+          "line": 61,
+          "end_line": 92
+        },
+        {
+          "path": "docs/backend/access/设计与接口.md",
+          "line": 37,
+          "end_line": 42
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
+          "line": 297,
+          "end_line": 316
+        }
+      ]
+    },
+    {
+      "id": "failed",
+      "type": "security",
+      "label": "保留原状态",
+      "sublabel": "核对后再提交",
+      "icon": "stop",
+      "pos": [
+        36,
+        374
+      ],
+      "size": [
+        144,
+        68
+      ],
+      "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessRequestServiceImpl.java",
+          "line": 193,
+          "end_line": 226
+        },
+        {
+          "path": "docs/frontend/pages/people-access.md",
+          "line": 12,
+          "end_line": 13
+        }
+      ]
     }
   ],
-  "cards": [
+  "connections": [
     {
-      "title": "每次访问分别核验",
-      "items": [
-        "角色控制页面、按钮和功能；部门只分配初始数据源及输出规则，查询不按所属部门或组织层级过滤业务记录。",
-        "数据源与输出限制按当前有效来源核验；分配时不逐项勾选表字段、不设置期限，输出按实际含义匹配规则。"
-      ],
-      "dot": "cyan"
+      "id": "request-assign",
+      "from": "request",
+      "to": "assign",
+      "variant": "emphasis",
+      "label": "受理"
     },
     {
-      "title": "规则用中文维护与选择",
-      "items": [
-        "规则示例：用户信息限制，不允许返回身份证和电话；产品成本限制，不允许返回产品成本。",
-        "有权限人员维护规则，授权时可多选。规则约束输出，相关字段仍可用于 WHERE 等合法条件。"
-      ],
-      "dot": "emerald"
+      "id": "request-withdraw",
+      "from": "request",
+      "to": "withdraw",
+      "label": "生效前",
+      "variant": "default"
     },
     {
-      "title": "授权生效与失权处理",
-      "items": [
-        "部门初始配置仅关联直属及直属兼任成员，下级成员不继承；额外申请审批通过即生效，联合申请全部必要审批通过时整组生效。",
-        "撤权仅阻断实际失权部分并重算其他来源；账号停用中断全部访问，保留历史。",
-        "同一数据源的有效来源限制全部适用，内容相同去重；共享规则保存后，所有有效引用立即采用最新内容，历史审批与查询保留当次快照。"
-      ],
-      "dot": "amber"
+      "id": "assign-route",
+      "from": "assign",
+      "to": "route",
+      "label": "无法分派",
+      "variant": "dashed"
+    },
+    {
+      "id": "route-assign",
+      "from": "route",
+      "to": "assign",
+      "label": "重新匹配",
+      "variant": "dashed"
+    },
+    {
+      "id": "assign-review",
+      "from": "assign",
+      "to": "review",
+      "label": "已分派",
+      "variant": "emphasis"
+    },
+    {
+      "id": "review-supply",
+      "from": "review",
+      "to": "supply",
+      "label": "要求补充",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "supply-assign",
+      "from": "supply",
+      "to": "assign",
+      "label": "重提",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "review-reject",
+      "from": "review",
+      "to": "reject",
+      "label": "驳回",
+      "variant": "security"
+    },
+    {
+      "id": "review-grant",
+      "from": "review",
+      "to": "grant",
+      "label": "独立获批",
+      "variant": "emphasis"
+    },
+    {
+      "id": "review-joint",
+      "from": "review",
+      "to": "joint",
+      "label": "联合子项获批",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "joint-wait",
+      "from": "joint",
+      "to": "wait",
+      "label": "未齐",
+      "variant": "dashed"
+    },
+    {
+      "id": "wait-joint",
+      "from": "wait",
+      "to": "joint",
+      "label": "续审",
+      "variant": "dashed"
+    },
+    {
+      "id": "joint-grant",
+      "from": "joint",
+      "to": "grant",
+      "label": "齐备且复核通过",
+      "variant": "emphasis"
+    },
+    {
+      "id": "grant-revoke",
+      "from": "grant",
+      "to": "revoke",
+      "label": "需要撤销",
+      "variant": "dashed"
+    },
+    {
+      "id": "grant-scope",
+      "from": "grant",
+      "to": "scope",
+      "label": "有效个人来源",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rule-department",
+      "from": "rule",
+      "to": "department",
+      "label": "选用",
+      "variant": "dashed"
+    },
+    {
+      "id": "department-scope",
+      "from": "department",
+      "to": "scope",
+      "label": "当前部门来源",
+      "variant": "emphasis"
+    },
+    {
+      "id": "revoke-scope",
+      "from": "revoke",
+      "to": "scope",
+      "label": "重算剩余来源",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          1180,
+          336
+        ],
+        [
+          800,
+          336
+        ]
+      ]
+    },
+    {
+      "id": "scope-use",
+      "from": "scope",
+      "to": "use",
+      "variant": "emphasis"
+    },
+    {
+      "id": "use-result",
+      "from": "use",
+      "to": "result",
+      "label": "通过",
+      "variant": "emphasis"
+    },
+    {
+      "id": "change-scope",
+      "from": "change",
+      "to": "scope",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "use-stop",
+      "from": "use",
+      "to": "stop",
+      "label": "失权或规则不允许",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "request-failed",
+      "from": "request",
+      "to": "failed",
+      "label": "提交失败",
+      "variant": "security"
     }
   ]
 }

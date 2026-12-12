@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Test;
  */
 class QueryMonthComparisonTest {
 
-    /** 两个月金额、差额和百分比从对应月的实际返回值计算。 */
+    /**
+     * 两个月金额、差额和百分比从对应月的实际返回值计算。
+     */
     @Test
     void statesBothAmountsAndExactChangeFromBaseline() {
         var pair = new QueryMonthComparison(YearMonth.of(2026, 10), YearMonth.of(2026, 11));
@@ -29,7 +31,9 @@ class QueryMonthComparisonTest {
                         + "以 2026-10 为基准，2026-11 增加 353.26 元。涨跌幅为 +0.5012%。");
     }
 
-    /** 无记录的月与实际为零的月给出不同提示，均不生成虚假的比例。 */
+    /**
+     * 无记录的月与实际为零的月给出不同提示，均不生成虚假的比例。
+     */
     @Test
     void distinguishesMissingFromZeroBaseline() {
         var pair = new QueryMonthComparison(YearMonth.of(2026, 11), YearMonth.of(2026, 10));
@@ -43,7 +47,9 @@ class QueryMonthComparisonTest {
         assertThat(pair.summarize(zero)).contains("以 2026-11 为基准，2026-10 增加 9.20 元", "基准月为零");
     }
 
-    /** 构造与正式执行一致、单位已经核验的分月结果。 */
+    /**
+     * 构造与正式执行一致、单位已经核验的分月结果。
+     */
     private QueryDataVO result(List<List<String>> rows) {
         return new QueryDataVO(
                 List.of(new QueryColumnVO(QueryMonthComparison.COLUMN, "业务月份"), new QueryColumnVO("value", "净实收")),

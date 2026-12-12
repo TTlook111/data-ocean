@@ -3,7 +3,6 @@ package com.dataocean.module.query.mapper;
 import java.time.LocalDateTime;
 import java.util.List;
 
-
 /**
  * 解释可失败和再次生成，查询结果事实由原请求独立维护。
  */

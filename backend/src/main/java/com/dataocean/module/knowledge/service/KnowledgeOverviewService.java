@@ -10,9 +10,13 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeOverviewVO.Detail;
  */
 public interface KnowledgeOverviewService {
 
-    /** 读取正式可用性及期间发生量。 */
+    /**
+     * 读取正式可用性及期间发生量。
+     */
     KnowledgeOverviewVO overview(OverviewQuery query);
 
-    /** 以相同日期和截止时间返回贡献记录。 */
+    /**
+     * 以相同日期和截止时间返回贡献记录。
+     */
     PageVO<Detail> details(OverviewQuery query);
 }

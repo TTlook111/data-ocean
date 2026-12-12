@@ -15,7 +15,7 @@ import {
 } from 'antd';
 import type { TableProps } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, queryString } from '../../shared/api';
+import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { RecordTable } from '../../shared/RecordTable';
@@ -23,7 +23,7 @@ import { displayTime, readErrorMessage, Status } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { useFormClose } from '../../shared/useFormClose';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import {
   modelFailureLabels,
   modelCapabilities,
@@ -37,21 +37,6 @@ import {
 } from './types';
 
 /**
- * 旧接口省略接通状态时，只为旧版已有独立调用的节点保留分配入口。
- */
-const legacyConnectedNodes = new Set([
-  'table-description',
-  'field-explanation',
-  'relation-discovery',
-  'metric-discovery',
-  'sql-generate',
-  'sql-semantic-check',
-  'output-meaning',
-  'result-explanation',
-  'rag-embedding',
-]);
-
-/**
  * 固定本次确认的节点、原分配及准备保存的目标。
  */
 interface ModelAssignment {
@@ -63,6 +48,8 @@ interface ModelAssignment {
    * 目标模型，空值表示解除当前分配。
    */
   modelId: string | null;
+  /** 并发分配改变了本次核对的原值，需要再次明确确认。 */
+  changed?: boolean;
 }
 
 /**
@@ -172,10 +159,39 @@ export function ModelPage() {
       setAssignmentDraft(null);
       void message.success('模型分配已更新');
     },
-    onError: (error) => {
-      // 并发修改或模型停用后刷新可读状态，确认框仍保留本次选择。
-      void message.error(readErrorMessage(error));
-      void client.invalidateQueries({ queryKey: ['models'] });
+    onError: async (error, draft) => {
+      // 核对期间保持确认按钮忙碌，不能在新版本到达前重复写入。
+      const [latest, available] = await Promise.all([nodes.refetch(), options.refetch()]);
+      const node = latest.data?.find((item) => item.code === draft.node.code);
+      const target = available.data?.find((item) => item.id === draft.modelId);
+      if (
+        latest.isError ||
+        available.isError ||
+        !node ||
+        (error instanceof ApiError && error.code === 409001 && node.version === draft.node.version)
+      ) {
+        // 查询失败时缓存中可能仍有旧记录，不能退回过期快照。
+        setAssignmentDraft(null);
+        void message.error('未取得最新分配，请刷新后重新核对');
+      } else if (node.modelId === draft.modelId) {
+        // 他人已分配到同一模型或本次写入仅回执丢失。
+        setAssignmentDraft(null);
+        void message.info('当前分配已与所选一致');
+      } else if (
+        !node.connected ||
+        (draft.modelId !== null &&
+          (!target?.enabled || protocolCapability[target.protocol] !== node.capability))
+      ) {
+        // 节点不再独立调用、目标已停用或能力不匹配时，结束本次分配。
+        setAssignmentDraft(null);
+        void message.warning('当前节点或所选模型已不可用，请重新选择');
+      } else if (node.version !== draft.node.version) {
+        // 只更新原值和版本，保留选择，不自动重试。
+        setAssignmentDraft({ ...draft, node, changed: true });
+      } else {
+        // 其他失败仍保留本次提案并提示实际原因。
+        void message.error(readErrorMessage(error));
+      }
     },
   });
 
@@ -250,8 +266,7 @@ export function ModelPage() {
       width: 228,
       className: 'model-node-assignment',
       render: (_, node) => {
-        const connected = node.connected ?? legacyConnectedNodes.has(node.code);
-        if (!connected) {
+        if (!node.connected) {
           // 追问仍在查询规划中共用模型，其他未接入节点只展示状态。
           return (
             <span className="table-secondary">
@@ -259,8 +274,7 @@ export function ModelPage() {
             </span>
           );
         }
-        // 早期治理节点省略能力字段，沿用原有生成模型类型。
-        const capability = node.capability ?? 'GENERATION';
+        // 仅列出符合当前节点能力的模型。
         return (
           <Select<string>
             aria-label={`为${modelNodeInfo[node.code]?.name ?? node.code}分配模型`}
@@ -270,7 +284,7 @@ export function ModelPage() {
             allowClear
             showSearch
             optionFilterProp="label"
-            value={node.modelId ?? null}
+            value={node.modelId}
             disabled={
               !allowed(session, 'models.assign') ||
               assignment.isPending ||
@@ -279,7 +293,7 @@ export function ModelPage() {
             }
             loading={options.isPending}
             options={options.data
-              ?.filter((row) => protocolCapability[row.protocol] === capability)
+              ?.filter((row) => protocolCapability[row.protocol] === node.capability)
               .map((row) => ({
                 value: row.id,
                 label: row.enabled ? row.name : `${row.name}（已停用）`,
@@ -451,7 +465,7 @@ export function ModelPage() {
           },
         ]}
       />
-      {/* 保留待确认的节点快照，提交成功才关闭弹窗。 */}
+      {/* 并发修改后只保留仍可办理的分配。 */}
       {assignmentDraft && (
         <ModelAssignmentDialog
           draft={assignmentDraft}
@@ -608,6 +622,12 @@ function ModelAssignmentDialog({
       onCancel={onClose}
       onOk={onConfirm}
     >
+      {/* 新原值与用户上一次确认的不同，明确要求再次核对。 */}
+      {draft.changed && (
+        <p role="alert" className="model-assignment-warning">
+          当前分配已变化，请重新核对后确认。
+        </p>
+      )}
       {/* 在同一个浅底区域横向核对已保存模型和变更目标。 */}
       <div className="model-assignment-comparison">
         <dl>
@@ -637,9 +657,13 @@ function ModelConnectionStatus({
   error,
   result,
 }: {
+  /** 是否正在发起连接测试。 */
   testing: boolean;
+  /** 是否正在读取最近的连接结果。 */
   pending: boolean;
+  /** 是否未能取得上次连接结果。 */
   error: boolean;
+  /** 本次合成输入的连接测试回执。 */
   result?: ModelConnectionTest | null;
 }) {
   if (testing || pending) {
@@ -676,8 +700,11 @@ function ModelEditor({
   close,
   mayReplace,
 }: {
+  /** 待修改的模型配置，新建时为空。 */
   row?: ModelConfig;
+  /** 关闭编辑器并保留目录定位。 */
   close: () => void;
+  /** 当前账号是否获准替换凭据。 */
   mayReplace: boolean;
 }) {
   useReturnFocus();

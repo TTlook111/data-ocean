@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, mutation, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { modelFailureLabels } from '../models/types';
 import { GenerationNotes, generationTarget, type GenerationPreview } from './GovernanceGeneration';
 import { playGovernanceCue } from './governanceMotion';
@@ -32,7 +32,15 @@ const discoveryNames = { RELATION: '发现关联候选', METRIC: '发现指标�
 /**
  * 每个批内目标只显示实际执行状态。
  */
-const states: Record<string, { label: string; color?: string }> = {
+const states: Record<
+  string,
+  {
+    /** 任务状态的显示名称。 */
+    label: string;
+    /** 区分处理阶段的状态颜色。 */
+    color?: string;
+  }
+> = {
   PENDING_DISPATCH: { label: '等待派发' },
   QUEUED: { label: '已排队' },
   RUNNING: { label: '生成中', color: 'processing' },
@@ -53,18 +61,33 @@ export function GovernanceBatch({
   onView,
   close,
 }: {
+  /** 发起批量治理的数据源。 */
   source: string;
+  /** 核对时显示的来源名称。 */
   sourceName: string;
+  /** 当前来源的治理接口前缀。 */
   base: string;
+  /** 本批字段所属的表定义。 */
   table: Item;
+  /** 继续查看的既有批量任务。 */
   run?: BatchRun;
+  /** 受理后将实际任务交回页面。 */
   accepted: (run?: BatchRun) => void;
+  /** 打开某个生成目标的结果。 */
   onView: (result: GenerationTarget) => void;
+  /** 退出批量生成窗口。 */
   close: () => void;
 }) {
   useReturnFocus();
   const [keyword, setKeyword] = useState('');
-  const [fields, setFields] = useState<{ value: string; label: string }[]>([]);
+  const [fields, setFields] = useState<
+    {
+      /** 已选字段的稳定标识。 */
+      value: string;
+      /** 字段的业务显示名称。 */
+      label: string;
+    }[]
+  >([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const selectionSummary = useRef<HTMLParagraphElement>(null);

@@ -7,7 +7,7 @@ import { api, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { displayTime, Status } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { feedbackQueueReturnKey, type FeedbackQueueChange } from './feedbackQueueReturn';
 import { originLabels, statusLabels, type Issue } from './types';
 import './feedback.css';
@@ -37,10 +37,15 @@ function detailActionLabel(status: Issue['status']) {
 
 /** 常用条件与收起的条件统一保存在队列地址中。 */
 type Criteria = {
+  /** 在事项可见信息中查询的关键词。 */
   keyword?: string;
+  /** 仅查看指定业务来源。 */
   sourceId?: string;
+  /** 限定事项所处阶段。 */
   status?: string;
+  /** 按点踩或问数自动线索筛选。 */
   origin?: string;
+  /** 用于限定当前负责人。 */
   assignee?: string;
 };
 
@@ -54,14 +59,21 @@ type ReturnFeedback = {
   notice?: string;
 };
 
-/** 查找已受理并持久入队的待分派事项。 */
+/**
+ * 查找已受理并持久入队的待分派事项。
+ */
 export function FeedbackQueue() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const navigationType = useNavigationType();
   const cache = useQueryClient();
-  const origin = location.state as { feedbackFocus?: string; feedbackDetailKey?: string } | null;
+  const origin = location.state as {
+    /** 从详情返回后恢复焦点的行。 */
+    feedbackFocus?: string;
+    /** 原详情入口对应的导航记录。 */
+    feedbackDetailKey?: string;
+  } | null;
   const focus = origin?.feedbackFocus;
   const detailKey = origin?.feedbackDetailKey;
   // 只有同一登录会话内从详情主动返回时，才读取已确认的办理结果。
@@ -87,7 +99,15 @@ export function FeedbackQueue() {
   const query = queryString({ issueId, ...filters, scope, pageNum, pageSize });
   const sources = useQuery({
     queryKey: ['feedback-sources'],
-    queryFn: () => api<{ id: string; name: string }[]>('/feedback/sources'),
+    queryFn: () =>
+      api<
+        {
+          /** 允许筛选的来源编号。 */
+          id: string;
+          /** 来源在反馈队列中的显示名称。 */
+          name: string;
+        }[]
+      >('/feedback/sources'),
     retry: false,
   });
   const listing = useQuery({
@@ -146,7 +166,9 @@ export function FeedbackQueue() {
     trigger?.scrollIntoView?.({ block: 'nearest' });
   }, [completed, focus, listing.data, listing.isFetching, location.key]);
 
-  /** 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。 */
+  /**
+   * 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。
+   */
   function openIssue(row: Issue) {
     navigate('/feedback/' + row.id + location.search, {
       state: {
@@ -156,7 +178,9 @@ export function FeedbackQueue() {
     });
   }
 
-  /** 重置实际筛选条件，保留当前分组和分页大小。 */
+  /**
+   * 重置实际筛选条件，保留当前分组和分页大小。
+   */
   function reset() {
     setMoreOpen(false);
     setParams(queryString({ pageSize, scope }));

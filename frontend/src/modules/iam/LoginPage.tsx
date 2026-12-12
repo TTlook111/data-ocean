@@ -2,9 +2,10 @@ import { EyeInvisibleOutlined, EyeOutlined, KeyOutlined } from '@ant-design/icon
 import { Alert, App, Button, Form, Input, Modal } from 'antd';
 import { useRef, useState } from 'react';
 import { api, resetCsrf } from '../../shared/api';
+import type { Session } from '../../shared/contracts';
+import { confirmPasswordRules, passwordFormat } from './passwordRules';
 import styles from './LoginPage.module.css';
 import { LoginSchool } from './LoginSchool';
-import type { Session } from './types';
 
 /** 登录接口使用的凭据字段。 */
 type Credentials = {
@@ -17,7 +18,12 @@ type Credentials = {
 /**
  * 登录只收集凭据，不读取或选择角色来模拟身份。
  */
-export function LoginPage({ done }: { done: () => Promise<unknown> }) {
+export function LoginPage({
+  done,
+}: {
+  /** 登录成功后重新获取本人资料和可用功能。 */
+  done: () => Promise<unknown>;
+}) {
   const [form] = Form.useForm<Credentials>();
   const submitting = useRef(false);
 
@@ -193,8 +199,11 @@ export function InitialPasswordPage({
   done,
   logout,
 }: {
+  /** 仅获准完成必要改密的会话。 */
   session: Session;
+  /** 改密成功后重新读取身份。 */
   done: () => Promise<unknown>;
+  /** 放弃本次改密并返回登录页。 */
   logout: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -206,7 +215,12 @@ export function InitialPasswordPage({
   /**
    * 受限会话带当前人员版本提交，成功后清除旧认证显示。
    */
-  async function submit(values: { newPassword: string; confirmPassword: string }) {
+  async function submit(values: {
+    /** 本次设置的新密码，仅提交至改密接口。 */
+    newPassword: string;
+    /** 用于核对两次输入的一致性。 */
+    confirmPassword: string;
+  }) {
     setBusy(true);
     try {
       await api('/auth/password/initial', {
@@ -248,13 +262,7 @@ export function InitialPasswordPage({
             <Form.Item
               name="newPassword"
               label="新密码"
-              rules={[
-                { required: true, message: '请输入新密码' },
-                {
-                  pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                  message: '密码需为 8–32 位，包含字母和数字',
-                },
-              ]}
+              rules={[{ required: true, message: '请输入新密码' }, passwordFormat]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>
@@ -262,16 +270,7 @@ export function InitialPasswordPage({
               name="confirmPassword"
               label="确认新密码"
               dependencies={['newPassword']}
-              rules={[
-                { required: true, message: '请再次输入新密码' },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    return value === getFieldValue('newPassword')
-                      ? Promise.resolve()
-                      : Promise.reject(new Error('两次新密码不一致'));
-                  },
-                }),
-              ]}
+              rules={confirmPasswordRules}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>

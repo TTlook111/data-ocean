@@ -1,4 +1,6 @@
-"""用固定合成请求验证已保存的模型配置。"""
+"""
+用固定合成请求验证已保存的模型配置。
+"""
 
 from typing import Literal
 
@@ -15,14 +17,18 @@ router = APIRouter(prefix="/internal/v1/models", dependencies=[Depends(verify_ja
 
 
 class ProbeAnswer(BaseModel):
-    """证明服务能够按结构返回固定的合成内容。"""
+    """
+    证明服务能够按结构返回固定的合成内容。
+    """
 
     # 固定值用来核对服务确实执行了测试请求。
     check: Literal["ok"]
 
 
 class ProbeResult(BaseModel):
-    """连接测试的受控诊断结果。"""
+    """
+    连接测试的受控诊断结果。
+    """
 
     # 测试成功与否独立于模型的启停状态。
     passed: bool
@@ -33,7 +39,9 @@ class ProbeResult(BaseModel):
 
 @router.post("/connection-test", response_model=ProbeResult)
 async def test_connection(request: Request) -> ProbeResult:
-    """复用业务模型调用所用的协议、结构化解析和传输约束。"""
+    """
+    复用业务模型调用所用的协议、结构化解析和传输约束。
+    """
     try:
         # 验证失败时不将含凭据的原始请求体放入错误响应。
         config = ModelConfiguration.model_validate(await request.json())
@@ -55,7 +63,9 @@ async def test_connection(request: Request) -> ProbeResult:
 
 
 async def _check_non_chat(config: ModelConfiguration) -> None:
-    """以合成文本验证模型返回确实符合所选能力。"""
+    """
+    以合成文本验证模型返回确实符合所选能力。
+    """
     if config.protocol == "OPENAI_EMBEDDINGS":
         # 测试与实际候选构建共享同一向量发送和校验逻辑。
         await embed(config, ["DataOcean connection test"])

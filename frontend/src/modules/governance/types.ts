@@ -52,7 +52,14 @@ export type Definition = {
   /** 字段可供问数识别的确认别名。 */
   queryAliases?: string;
   /** 编码、含义及其同义业务表达。 */
-  valueMappings?: { code: string; meaning: string; queryAliases?: string }[];
+  valueMappings?: {
+    /** 业务源中的实际编码。 */
+    code: string;
+    /** 该编码对应的业务含义。 */
+    meaning: string;
+    /** 自然语言问数可匹配的别称。 */
+    queryAliases?: string;
+  }[];
   /**
    * 金额或数量单位。
    */
@@ -107,7 +114,9 @@ export interface Target {
   targetId: string;
 }
 
-/** 同一表内的表说明与字段可能同号，按目标种类和编号定位。 */
+/**
+ * 同一表内的表说明与字段可能同号，按目标种类和编号定位。
+ */
 export function sameGovernanceTarget(left: Target | undefined, right: Target) {
   return left?.targetId === right.targetId && left.kind === right.kind;
 }
@@ -350,7 +359,14 @@ export interface Item {
   /**
    * 实际确认摘要，保留旧版本审核。
    */
-  latestConfirmation: { confirmedAt: string; id: string; action: string } | null;
+  latestConfirmation: {
+    /** 该次治理确认的时间。 */
+    confirmedAt: string;
+    /** 用于核对历史确认记录的编号。 */
+    id: string;
+    /** 确认时执行的治理动作。 */
+    action: string;
+  } | null;
   /**
    * 待补充及已核清事项。
    */
@@ -547,24 +563,6 @@ export interface ColumnRow {
 }
 
 /**
- * 一次安全写入对应的版本和确认。
- */
-export interface WriteResult {
-  /**
-   * 本次写入后的版本。
-   */
-  version: number | null;
-  /**
-   * 本命令关联的实际内容修订。
-   */
-  currentRevision: Revision | null;
-  /**
-   * 本命令关联的实际确认。
-   */
-  confirmationId: string | null;
-}
-
-/**
  * B 批资料选择和原文回看所需的最小格式。
  */
 export interface BusinessNoteExcerpt {
@@ -587,7 +585,12 @@ export interface BusinessNoteExcerpt {
     /**
      * 当版用于人工引用的原件。
      */
-    attachments: { id: string; name: string }[];
+    attachments: {
+      /** 文档修订引用的原件编号。 */
+      id: string;
+      /** 原件的显示文件名。 */
+      name: string;
+    }[];
     /**
      * 返回历史仍准确定位修订。
      */

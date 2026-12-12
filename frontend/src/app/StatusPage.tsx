@@ -45,7 +45,12 @@ function StatusPage({
 /**
  * 未知路由独占整个视口，首页由当前登录账号的实际权限决定。
  */
-export function NotFoundPage({ onHome }: { onHome: () => void }) {
+export function NotFoundPage({
+  onHome,
+}: {
+  /** 离开失效地址并返回可用首页。 */
+  onHome: () => void;
+}) {
   return (
     <StatusPage
       variant="not-found"
@@ -63,7 +68,12 @@ export function NotFoundPage({ onHome }: { onHome: () => void }) {
 /**
  * 重新核验时独占视口，原生顶层让已打开的业务浮层也暂停接受输入。
  */
-function ConnectionCurtain({ children }: { children: ReactNode }) {
+function ConnectionCurtain({
+  children,
+}: {
+  /** 连接恢复期间需要覆盖的页面内容。 */
+  children: ReactNode;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {

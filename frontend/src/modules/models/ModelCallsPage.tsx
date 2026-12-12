@@ -8,7 +8,7 @@ import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, Status } from '../../shared/Records';
 import { useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { modelFailureLabels, modelNodeInfo, modelProtocols, type ModelConfig } from './types';
 
 /**

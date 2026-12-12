@@ -1,4 +1,6 @@
-"""按任务配置的协议调用 LangChain，规范化模型结果与诊断信息。"""
+"""
+按任务配置的协议调用 LangChain，规范化模型结果与诊断信息。
+"""
 
 import asyncio
 import logging
@@ -31,7 +33,9 @@ RerankProtocol = Literal["COHERE_RERANK", "JSON_RERANK"]
 
 
 class ModelConfiguration(BaseModel):
-    """Java 在外发前签发的单次模型配置。"""
+    """
+    Java 在外发前签发的单次模型配置。
+    """
 
     # 内部接口字段使用 Java 端同名别名。
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -53,14 +57,18 @@ class ModelConfiguration(BaseModel):
 
 
 class ChatConfiguration(ModelConfiguration):
-    """治理执行上下文只接受已支持的生成协议。"""
+    """
+    治理执行上下文只接受已支持的生成协议。
+    """
 
     # 向量和重排测试不能进入生成适配器。
     protocol: Literal["OPENAI_CHAT_COMPLETIONS", "ANTHROPIC_MESSAGES"]
 
 
 class CallReceipt(BaseModel):
-    """只记录可审计诊断值，输入与原始响应不进入回执。"""
+    """
+    只记录可审计诊断值，输入与原始响应不进入回执。
+    """
 
     # 实际使用的不可变配置修订。
     revision_id: str = Field(serialization_alias="revisionId")
@@ -77,7 +85,9 @@ class CallReceipt(BaseModel):
 
 
 class ModelFailure(Exception):
-    """跨 LangChain 和两个 SDK 的稳定诊断状态。"""
+    """
+    跨 LangChain 和两个 SDK 的稳定诊断状态。
+    """
 
 
 class StructuredOutputError(ModelFailure):
@@ -86,13 +96,17 @@ class StructuredOutputError(ModelFailure):
     """
 
     def __init__(self, code: str, issues: tuple[str, ...] = ()) -> None:
-        """额外保留 Schema 字段名和错误类型，异常消息本身仍只有稳定代码。"""
+        """
+        额外保留 Schema 字段名和错误类型，异常消息本身仍只有稳定代码。
+        """
         super().__init__(code)
         self.issues = issues
 
 
 def structured_issues(schema: type[BaseModel], error: object) -> tuple[str, ...]:
-    """只读 Schema 声明的顶层字段及校验类型，排除业务原文、未知键和原始异常。"""
+    """
+    只读 Schema 声明的顶层字段及校验类型，排除业务原文、未知键和原始异常。
+    """
     invalid = error if isinstance(error, ValidationError) else getattr(error, "__cause__", None)
     if not isinstance(invalid, ValidationError):
         # JSON 未能解析时没有可信的字段位置。
@@ -107,7 +121,9 @@ def structured_issues(schema: type[BaseModel], error: object) -> tuple[str, ...]
 
 
 class _ControlledAnthropic(ChatAnthropic):
-    """使当前锁定的 Anthropic 集成使用受控 HTTP 连接。"""
+    """
+    使当前锁定的 Anthropic 集成使用受控 HTTP 连接。
+    """
 
     # 与 OpenAI 适配器共享同一出站安全约束和连接生命周期。
     _transport: httpx2.AsyncClient = PrivateAttr()
@@ -115,7 +131,9 @@ class _ControlledAnthropic(ChatAnthropic):
     @cached_property
     @override
     def _async_client(self) -> AsyncAnthropic:
-        """沿用 LangChain 的消息及结构化处理，固定 SDK 出站传输。"""
+        """
+        沿用 LangChain 的消息及结构化处理，固定 SDK 出站传输。
+        """
         return AsyncAnthropic(
             api_key=self.anthropic_api_key.get_secret_value(),
             base_url=self.anthropic_api_url,
@@ -127,7 +145,9 @@ class _ControlledAnthropic(ChatAnthropic):
 
 @asynccontextmanager
 async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatModel]:
-    """按同一配置打开受控模型，模型与工具循环共享总时限。"""
+    """
+    按同一配置打开受控模型，模型与工具循环共享总时限。
+    """
     settings = {
         "model": config.model_name,
         "base_url": config.endpoint,
@@ -142,13 +162,14 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
     try:
         # 私有业务原文只送达当次准入服务，禁止外部追踪和 HTTP 重定向。
         async with (
+            model_call_hooks(config) as hooks,
             asyncio.timeout(config.timeout),
             client_type(
                 follow_redirects=False,
                 trust_env=False,
                 # 同一 API 生命周期的底层连接可以复用，鉴权和回执仍属于本次调用。
                 transport=model_transport() if openai else None,
-                event_hooks=model_call_hooks(config),
+                event_hooks=hooks,
             ) as transport,
             AsyncExitStack() as clients,
         ):
@@ -205,7 +226,9 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
 async def generate[Answer: BaseModel](
     config: ChatConfiguration, system: str, prompt: str, schema: type[Answer]
 ) -> tuple[Answer, CallReceipt]:
-    """进行一次结构化非 Agent 调用。"""
+    """
+    进行一次结构化非 Agent 调用。
+    """
     started = time.monotonic()
     async with model_session(config) as model:
         # 两种已验收协议各用自己的结构化模式。
@@ -235,13 +258,17 @@ async def generate[Answer: BaseModel](
 def call_receipt(
     config: ChatConfiguration, replies: list[AIMessage], started: float
 ) -> CallReceipt:
-    """一轮或多轮响应均以当次固定修订生成诊断，累计已知用量。"""
+    """
+    一轮或多轮响应均以当次固定修订生成诊断，累计已知用量。
+    """
     metadata = replies[-1].response_metadata if replies else {}
     model_name = metadata.get("model_name") or metadata.get("model")
     provider_id = metadata.get("id")
 
     def total(key: str) -> int | None:
-        """只在各轮都提供计数时返回完整用量。"""
+        """
+        只在各轮都提供计数时返回完整用量。
+        """
         values = [(message.usage_metadata or {}).get(key) for message in replies]
         if not values or any(value is None for value in values):
             # 避免把缺失轮次当作零用量。

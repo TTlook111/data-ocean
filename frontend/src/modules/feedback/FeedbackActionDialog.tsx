@@ -4,7 +4,7 @@ import { useDeferredValue, useEffect, useRef, useState, type ComponentRef } from
 import { ApiError, api, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { directions, type FeedbackTask, type IssueDetail } from './types';
 import { useFeedbackCommand } from './useFeedbackCommand';
 
@@ -14,14 +14,26 @@ import { useFeedbackCommand } from './useFeedbackCommand';
 export type FeedbackAction = 'assign' | 'review' | 'add-task' | 'assign-task' | 'task-status';
 
 /** 候选只包含空闲筛选和分派所需的公开身份。 */
-type Candidate = { id: string; displayName: string; username: string };
+type Candidate = {
+  /** 目标办理人编号。 */
+  id: string;
+  /** 人员选择器显示的姓名。 */
+  displayName: string;
+  /** 用于区分同名人员的登录名。 */
+  username: string;
+};
 
 /** 表单草稿的归属由打开时的事项与版本固定。 */
 type Fields = {
+  /** 拟指派的办理人编号。 */
   assigneeId?: string;
+  /** 首次分派时记录的判断方向。 */
   direction?: keyof typeof directions;
+  /** 本次分派或调整的原因。 */
   reason?: string;
+  /** 核实问题归因的业务依据。 */
   basis?: string;
+  /** 办理人核实的实际成因。 */
   rootCause?: string;
   /** 退出类型或恢复后的在办状态。 */
   status?: FeedbackTask['status'];
@@ -31,7 +43,9 @@ type Fields = {
   remainingImpactCovered?: boolean;
 };
 
-/** 分派先核对所选人员和依据，核查记录可直接保存。 */
+/**
+ * 分派先核对所选人员和依据，核查记录可直接保存。
+ */
 export function FeedbackActionDialog({
   kind,
   detail,
@@ -39,11 +53,15 @@ export function FeedbackActionDialog({
   refresh,
   close,
 }: {
+  /** 区分分派、核查和相关办理动作。 */
   kind: FeedbackAction;
+  /** 当前事项及其可见办理资格。 */
   detail: IssueDetail;
+  /** 指定独立任务时只操作该任务。 */
   task?: FeedbackTask;
   /** 保存完成时标记已确认的写入，普通重读不产生队列返回反馈。 */
   refresh: (reason?: 'saved') => Promise<IssueDetail | undefined>;
+  /** 取消办理并回到原事项。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -53,7 +71,12 @@ export function FeedbackActionDialog({
   const [keyword, setKeyword] = useState('');
   const search = useDeferredValue(keyword.trim());
   const [preview, setPreview] = useState<Fields>();
-  const [assignee, setAssignee] = useState<{ value: string; label: string }>();
+  const [assignee, setAssignee] = useState<{
+    /** 当前选定的人员编号。 */
+    value: string;
+    /** 回显选定人员时使用的名称。 */
+    label: string;
+  }>();
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const { uncertain, send, reset } = useFeedbackCommand(refresh);
@@ -146,7 +169,9 @@ export function FeedbackActionDialog({
     if (preview) confirmButton.current?.focus({ preventScroll: true });
   }, [preview]);
 
-  /** 当前失败可修正，回包丢失复用原编号和原命令。 */
+  /**
+   * 当前失败可修正，回包丢失复用原编号和原命令。
+   */
   async function submit(fields: Fields) {
     if (inFlight.current || conflict || !canSave) return;
     const body = disposition
@@ -212,7 +237,9 @@ export function FeedbackActionDialog({
     }
   }
 
-  /** 用户主动核对新版本后才能把原草稿用于新的提交。 */
+  /**
+   * 用户主动核对新版本后才能把原草稿用于新的提交。
+   */
   async function rebase() {
     setBusy(true);
     setError(null);
@@ -230,7 +257,9 @@ export function FeedbackActionDialog({
     }
   }
 
-  /** 返回修改保留草稿和字段焦点，普通取消关闭当前操作。 */
+  /**
+   * 返回修改保留草稿和字段焦点，普通取消关闭当前操作。
+   */
   function cancel() {
     if (busy) return;
     if (preview && !uncertain) {
@@ -241,7 +270,9 @@ export function FeedbackActionDialog({
     }
   }
 
-  /** 已核对的草稿和待确认回执沿用原输入，编辑阶段先通过表单校验。 */
+  /**
+   * 已核对的草稿和待确认回执沿用原输入，编辑阶段先通过表单校验。
+   */
   function confirm() {
     if (uncertain) void submit({});
     else if (preview) void submit(preview);

@@ -14,7 +14,7 @@ import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { GovernanceBatch, type BatchRun } from './GovernanceBatch';
 import { GovernanceEditor } from './GovernanceEditor';
 import { playGovernanceCue } from './governanceMotion';
@@ -39,6 +39,7 @@ export function GovernanceDetailPage() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const { governanceReviewPath, ...state } = (location.state ?? {}) as {
+    /** 从复核入口进入时保存的返回地址。 */
     governanceReviewPath?: string;
     [key: string]: unknown;
   };
@@ -75,7 +76,12 @@ export function GovernanceDetailPage() {
   const editorContent = useRef<HTMLDivElement>(null);
   const handledReview = useRef<string | undefined>(undefined);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [batch, setBatch] = useState<{ base: string; run: BatchRun }>();
+  const [batch, setBatch] = useState<{
+    /** 本批目标所属的治理接口。 */
+    base: string;
+    /** 受理后可继续读取的批量任务。 */
+    run: BatchRun;
+  }>();
   const [batchSuggestion, setBatchSuggestion] = useState<GenerationTarget>();
   const currentBatch = batch?.base === base ? batch.run : undefined;
   const columns = useQuery({
@@ -532,9 +538,13 @@ function GovernanceHistory({
   name,
   item,
 }: {
+  /** 当前条目所属的数据源。 */
   source: string;
+  /** 读取历史修订的条目地址。 */
   path: string;
+  /** 展示的治理对象名称。 */
   name: string;
+  /** 当前定义与历史版本的对照基准。 */
   item: Item;
 }) {
   const [page, setPage] = useState(1);
@@ -609,8 +619,11 @@ function HistoryDrawer({
   revision,
   close,
 }: {
+  /** 当前条目的历史接口。 */
   path: string;
+  /** 正在回看的确切修订。 */
   revision: number;
+  /** 关闭修订并返回原历史列表。 */
   close: () => void;
 }) {
   useReturnFocus();

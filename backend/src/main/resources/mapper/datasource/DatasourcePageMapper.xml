@@ -9,14 +9,48 @@
         LEFT JOIN ds_change_review r ON r.change_id=o.identity_change_id AND r.resolved_object_id IS NOT NULL
     </sql>
 
+    <!-- 采集比较与当前目录共用同源、同范围且未恢复或确认移除的访问丢失条件。 -->
+    <sql id="lostAccessFrom">
+        FROM ds_change c
+        JOIN ds_snapshot p ON p.id=c.before_snapshot_id AND p.source_id=c.source_id AND p.status='SUCCEEDED'
+        JOIN ds_snapshot n ON n.id=#{snapshot} AND n.source_id=c.source_id
+            AND n.scope_key=p.scope_key AND n.comparison_contract_key=p.comparison_contract_key
+        WHERE c.source_id=#{source} AND c.change_type='ACCESS_LOST' AND c.before_observation_id IS NOT NULL
+          AND c.visibility_restored_snapshot_id IS NULL AND c.successor_change_id IS NULL
+          AND (c.fact_state='PENDING' OR EXISTS
+            (SELECT 1 FROM ds_change_review review WHERE review.change_id=c.id AND review.decision='STILL_EXISTS'))
+    </sql>
+
+    <!-- 只在目录投影中补入原成功观察，不改变成功快照成员和采集比较依据。 -->
     <sql id="catalogFilter">
-        <include refid="observationJoins" />
-        WHERE s.source_id=#{source} AND s.id=#{snapshot} AND s.status='SUCCEEDED'
+        FROM (
+            SELECT id AS observation_id, NULL AS access_change_id
+            FROM ds_snapshot_object WHERE snapshot_id=#{snapshot} AND read_status='COMPLETE'
+            <if test="state == '' or state == 'ACCESS_LOST'">
+                UNION ALL
+                SELECT c.before_observation_id, MAX(c.id)
+                <include refid="lostAccessFrom" />
+                  AND n.status='SUCCEEDED'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ds_snapshot_object old_observation
+                    JOIN ds_snapshot_object visible ON visible.snapshot_id=n.id
+                      AND visible.object_path_key=old_observation.object_path_key
+                    WHERE old_observation.id=c.before_observation_id
+                  )
+                GROUP BY c.before_observation_id
+            </if>
+        ) members
+        JOIN ds_snapshot_object o ON o.id=members.observation_id
+        JOIN ds_snapshot s ON s.id=o.snapshot_id
+        LEFT JOIN ds_change_review r ON r.change_id=o.identity_change_id AND r.resolved_object_id IS NOT NULL
+        WHERE s.source_id=#{source} AND s.status='SUCCEEDED' AND o.read_status='COMPLETE'
           AND (LOCATE(#{keyword},o.source_name)&gt;0
                OR LOCATE(#{keyword},COALESCE(JSON_UNQUOTE(JSON_EXTRACT(o.candidate_structure,'$.object.comment')),''))&gt;0)
           AND (#{type}='' OR o.object_type=#{type})
-          AND (#{state}='' OR #{state}=
-               IF(o.identity_change_id IS NOT NULL AND r.resolved_object_id IS NULL,'IDENTITY_UNCERTAIN','COLLECTED'))
+          AND (#{state}='' OR #{state}=CASE
+              WHEN members.access_change_id IS NOT NULL THEN 'ACCESS_LOST'
+              WHEN COALESCE(r.resolved_object_id,o.object_id) IS NULL THEN 'IDENTITY_UNCERTAIN'
+              ELSE 'COLLECTED' END)
           AND (o.namespace='' OR EXISTS
                (SELECT 1 FROM ds_connection_schema c WHERE c.connection_revision_id=#{configuration}
                 AND BINARY c.schema_name=BINARY o.namespace))
@@ -29,7 +63,9 @@
     </sql>
 
     <sql id="changeFilter">
-        WHERE c.source_id=#{source} AND (LOCATE(#{word},CONCAT_WS('.',NULLIF(COALESCE(b.namespace,a.namespace),''),COALESCE(b.source_name,a.source_name)))&gt;0 OR LOCATE(#{word},c.attribute_kind)&gt;0
+        <!-- 变化项为 ASCII 编码，按 Unicode 比较，防止对象名中的中文被强制转为 ASCII。 -->
+        WHERE c.source_id=#{source} AND (LOCATE(#{word},CONCAT_WS('.',NULLIF(COALESCE(b.namespace,a.namespace),''),COALESCE(b.source_name,a.source_name)))&gt;0
+            OR LOCATE(#{word},CONVERT(c.attribute_kind USING utf8mb4))&gt;0
             OR LOCATE(#{word},COALESCE(JSON_UNQUOTE(JSON_EXTRACT(c.after_value,'$.name')),''))&gt;0)
           AND (#{type}='' OR c.change_type=#{type}) AND (#{stage}='' OR c.stage=#{stage})
           AND (#{from} IS NULL OR c.discovered_at&gt;=#{from}) AND (#{until} IS NULL OR c.discovered_at&lt;#{until})
@@ -94,7 +130,7 @@
 
     <!-- 读取成功目录中的可披露观测，按限定名称和观察编号稳定排序。 -->
     <select id="catalogPage" resultType="com.dataocean.module.datasource.mapper.DatasourcePageMapper$CatalogRow">
-        <include refid="catalogSelection" />
+        <include refid="catalogSelection" />,members.access_change_id
         <include refid="catalogFilter" />
         ORDER BY o.namespace,o.source_name,o.id
     </select>
@@ -109,14 +145,14 @@
         id="catalogMembers"
         resultType="com.dataocean.module.datasource.mapper.DatasourcePageMapper$CatalogRow"
         parameterType="_long">
-        <include refid="catalogSelection" />
+        <include refid="catalogSelection" />,NULL AS access_change_id
         <include refid="observationJoins" />
         WHERE s.id=#{snapshot} AND o.read_status='COMPLETE' ORDER BY o.id
     </select>
 
     <!-- 仅在源和成功快照范围内查成员，按调用语义使用观察或稳定对象编号。 -->
     <select id="catalogObject" resultType="com.dataocean.module.datasource.mapper.DatasourcePageMapper$CatalogRow">
-        <include refid="catalogSelection" />
+        <include refid="catalogSelection" />,NULL AS access_change_id
         <include refid="observationJoins" />
         WHERE s.source_id=#{source} AND (#{snapshot} IS NULL OR s.id=#{snapshot}) AND s.status='SUCCEEDED'
         <choose>
@@ -138,14 +174,8 @@
 
     <!-- 读取同一可比较范围仍未证实删除的原访问丢失记录。 -->
     <select id="unresolvedAccess" resultType="com.dataocean.module.datasource.mapper.CatalogMapper$LostAccess">
-        SELECT c.id AS change_id,c.before_observation_id AS observation_id,c.fact_state,c.version FROM ds_change c
-        JOIN ds_snapshot p ON p.id=c.before_snapshot_id
-        JOIN ds_snapshot n ON n.id=#{candidate}
-            AND n.scope_key=p.scope_key AND n.comparison_contract_key=p.comparison_contract_key
-        WHERE c.source_id=#{source} AND c.change_type='ACCESS_LOST' AND c.before_observation_id IS NOT NULL
-          AND c.visibility_restored_snapshot_id IS NULL AND c.successor_change_id IS NULL
-          AND (c.fact_state='PENDING' OR EXISTS
-            (SELECT 1 FROM ds_change_review r WHERE r.change_id=c.id AND r.decision='STILL_EXISTS'))
+        SELECT c.id AS change_id,c.before_observation_id AS observation_id,c.fact_state,c.version
+        <include refid="lostAccessFrom" />
         ORDER BY c.id
     </select>
 

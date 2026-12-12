@@ -5,15 +5,19 @@ import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { FeedbackNotice } from '../feedback/types';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import styles from './query.module.css';
 
-/** 展示受控回告，明确阅读动作后请求服务端核对当前可见信息。 */
+/**
+ * 展示受控回告，明确阅读动作后请求服务端核对当前可见信息。
+ */
 export function FeedbackNoticeLine({
   notice,
   open,
 }: {
+  /** 当前用户可见的一条回告。 */
   notice: FeedbackNotice;
+  /** 按当前权限打开关联原问。 */
   open?: (source: string, request: string) => void;
 }) {
   const cache = useQueryClient();
@@ -22,7 +26,9 @@ export function FeedbackNoticeLine({
   const { message } = App.useApp();
   const targets = notice.requestIds ?? (notice.requestId ? [notice.requestId] : []);
 
-  /** 用已核权的最新响应选择原回答，不用屏幕上的旧链接导航。 */
+  /**
+   * 用已核权的最新响应选择原回答，不用屏幕上的旧链接导航。
+   */
   async function read(request?: string) {
     setBusy(true);
     setError(null);
@@ -76,12 +82,16 @@ export function FeedbackNoticeLine({
   );
 }
 
-/** 本人的产品内回告独立于当前数据源，所以失权时仍可读取通用提示。 */
+/**
+ * 本人的产品内回告独立于当前数据源，所以失权时仍可读取通用提示。
+ */
 export function FeedbackInbox({
   close,
   open,
 }: {
+  /** 收起站内回告列表。 */
   close: () => void;
+  /** 进入选中通知关联的问数轮次。 */
   open: (source: string, request: string) => void;
 }) {
   useReturnFocus();

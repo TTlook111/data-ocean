@@ -26,7 +26,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type {
   FactOption,
   KnowledgeDocument,
@@ -43,28 +43,47 @@ import { FeedbackWorkPanel, workState, type FeedbackTaskEntry } from './Feedback
 
 /** 弹窗提交只带当前操作需要的对象。 */
 type Fields = {
+  /** 按实际成因选择的处理路线。 */
   route?: KnowledgeWorkflow['route'] | 'UNLOCATED';
+  /** 确定本次路线的事实依据。 */
   basis?: string;
+  /** 当前治理候选的稳定选择键。 */
   factKey?: string;
+  /** 返工针对的知识文档。 */
   documentId?: string;
+  /** 目标章节在文档中的位置。 */
   chapterIndex?: number;
+  /** 准备分配或重新办理的环节。 */
   step?: StepCode;
+  /** 该环节的目标办理人。 */
   handlerId?: string;
+  /** 需要补充核查的具体内容。 */
   scope?: string;
+  /** 完成此项核查后才能继续的环节。 */
   requiredStep?: StepCode;
+  /** 转派、退回或调整路线的原因。 */
   reason?: string;
+  /** 换路线后仍需继续的补充核查。 */
   carryCheckIds?: number[];
+  /** 本轮保留的独立修复任务。 */
   carryTaskIds?: number[];
+  /** 是否已覆盖上一轮的剩余影响。 */
   remainingImpactCovered?: boolean;
+  /** 接收移交的团队。 */
   team?: string;
+  /** 用于追踪外部处理的记录编号。 */
   reference?: string;
+  /** 接收方是否确认接手。 */
   accepted?: boolean;
 };
 
 /** 推荐对象仍沿用同源选择器的稳定身份，并携带可向办理人展示的依据。 */
 type GovernanceCandidate = KnowledgeFact & {
+  /** 候选来自实际执行、引用、回答匹配或人工选择。 */
   basis: 'EXECUTED' | 'CITED' | 'ANSWER_MATCH' | 'SELECTED';
+  /** 回答中命中该对象的可见片段。 */
   matchedText: string | null;
+  /** 原问或文档曾使用的修订。 */
   previousRevisionId: string | null;
 };
 
@@ -91,7 +110,12 @@ const stepLabels: Record<StepCode, string> = {
 };
 
 /** 与交互稿一致的初始归因入口，确认后仅展开适用的路线。 */
-const routes: { value: NonNullable<Fields['route']>; label: string }[] = [
+const routes: {
+  /** 提交的处理路线代码。 */
+  value: NonNullable<Fields['route']>;
+  /** 供办理人选择的路线名称。 */
+  label: string;
+}[] = [
   { value: 'GOVERNANCE', label: '治理定义缺失或有误' },
   { value: 'KNOWLEDGE', label: '治理已明确，知识文档需要修改' },
   { value: 'EXISTING', label: '已有生效版本覆盖原问题' },
@@ -138,14 +162,21 @@ export function FeedbackKnowledgeWorkflow({
   primarySlot?: HTMLElement | null;
   /** 关联修复和反馈记录继续走已有详情入口。 */
   addRepair?: () => void;
+  /** 当前允许查看的原回答内容。 */
   originalResponse?: ReactNode;
+  /** 回看本事项的办理记录。 */
   viewRecords?: () => void;
+  /** 回看有权限的原始证据。 */
   viewEvidence?: () => void;
   /** 关联任务与补充核查在同一表格内，切换后从固定底栏办理。 */
   repairTasks?: FeedbackTaskEntry[];
+  /** 指定当前办理的独立任务。 */
   taskId?: string;
+  /** 切换主线与关联任务。 */
   onSelectTask?: (id?: string) => void;
+  /** 是否优先定位当前账号需要办理的任务。 */
   openMyTask?: boolean;
+  /** 按业务环节嵌入的办理内容。 */
   children?: ReactNode;
 }) {
   const [mode, setMode] = useState<
@@ -239,9 +270,14 @@ export function FeedbackKnowledgeWorkflow({
   const handlers = useQuery({
     queryKey: ['feedback-knowledge-handlers', handlerSearch],
     queryFn: () =>
-      api<Page<{ id: string; displayName: string }>>(
-        '/feedback/assignees?' + queryString({ keyword: handlerSearch, pageSize: 30 }),
-      ),
+      api<
+        Page<{
+          /** 可供选择的环节办理人编号。 */
+          id: string;
+          /** 办理人姓名。 */
+          displayName: string;
+        }>
+      >('/feedback/assignees?' + queryString({ keyword: handlerSearch, pageSize: 30 })),
     enabled: mode === 'assign' || mode === 'check' || mode === 'check-replace',
     retry: false,
   });

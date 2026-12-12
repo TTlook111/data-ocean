@@ -20,28 +20,44 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
  */
 public interface FeedbackKnowledgeWorkflowService {
 
-    /** 读取当前流程及办理资格。 */
+    /**
+     * 读取当前流程及办理资格。
+     */
     FeedbackKnowledgeWorkflowVO detail(String issue);
 
-    /** 确认归因及修订对象，或者按审核后的提案换范围。 */
+    /**
+     * 确认归因及修订对象，或者按审核后的提案换范围。
+     */
     MutationVO confirm(String issue, String command, FeedbackKnowledgeReviewDTO input);
 
-    /** 安排当前及其后可分派的阶段。 */
+    /**
+     * 安排当前及其后可分派的阶段。
+     */
     MutationVO assign(String issue, String command, FeedbackStepAssignmentDTO input);
 
-    /** 按实际治理确认或已确认章节进入下一个环节。 */
+    /**
+     * 按实际治理确认或已确认章节进入下一个环节。
+     */
     MutationVO advance(String issue, String command, FeedbackKnowledgeStepDTO input);
 
-    /** 安排独立补充核查，可指定需要等待结论的环节。 */
+    /**
+     * 安排独立补充核查，可指定需要等待结论的环节。
+     */
     MutationVO addCheck(String issue, String command, FeedbackKnowledgeCheckDTO input);
 
-    /** 由受派者提交实际核查结论。 */
+    /**
+     * 由受派者提交实际核查结论。
+     */
     MutationVO submitCheck(String issue, int check, String command, FeedbackIssueReasonDTO input);
 
-    /** 取消负责人的补充核查并保留待接续的范围。 */
+    /**
+     * 取消负责人的补充核查并保留待接续的范围。
+     */
     MutationVO cancelCheck(String issue, int check, String command, ChangeFeedbackTaskDTO input);
 
-    /** 回读当前环节所选章节的实际正文和版本。 */
+    /**
+     * 回读当前环节所选章节的实际正文和版本。
+     */
     KnowledgeDocumentVO document(String issue, String documentId, Integer chapterIndex);
 
     /**
@@ -49,7 +65,9 @@ public interface FeedbackKnowledgeWorkflowService {
      */
     KnowledgeChapterBasisVO chapterBasis(String issue, String documentId, int chapterIndex);
 
-    /** 为已经核对的章节受理一轮生成。 */
+    /**
+     * 为已经核对的章节受理一轮生成。
+     */
     MutationVO generate(
             String issue, int scopeVersion, String revision, String command, String documentId, Integer chapterIndex);
 
@@ -68,12 +86,18 @@ public interface FeedbackKnowledgeWorkflowService {
      */
     MutationVO handoff(String issue, String command, FeedbackHandoffDTO input);
 
-    /** 回读本人的反馈章节建议任务。 */
+    /**
+     * 回读本人的反馈章节建议任务。
+     */
     KnowledgeDraftGenerationVO generation(String issue, String task);
 
-    /** 人工核对后采纳建议保存草稿。 */
+    /**
+     * 人工核对后采纳建议保存草稿。
+     */
     MutationVO adopt(String issue, String task, String command, FeedbackChapterDraftDTO input);
 
-    /** 对同一确切章节直接保存手工修订。 */
+    /**
+     * 对同一确切章节直接保存手工修订。
+     */
     MutationVO manual(String issue, String command, FeedbackChapterDraftDTO input);
 }

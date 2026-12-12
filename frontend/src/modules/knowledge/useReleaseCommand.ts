@@ -10,7 +10,9 @@ type Attempt<T> = {
   body: T;
 };
 
-/** 创造候选和构建共用提交恢复。每种动作保留自己的目标及类型校验。 */
+/**
+ * 创造候选和构建共用提交恢复。每种动作保留自己的目标及类型校验。
+ */
 export function useReleaseCommand<T extends object>({
   key,
   path,
@@ -38,13 +40,27 @@ export function useReleaseCommand<T extends object>({
   const [pending, setPending] = useState(() => read(key, parse));
   const request = useMutation({
     /** 核实只读取原命令；重试始终沿用原始编号及输入。 */
-    mutationFn: async ({ attempt, verify }: { attempt: Attempt<T>; verify: boolean }) => {
+    mutationFn: async ({
+      attempt,
+      verify,
+    }: {
+      /** 上次发送时保留的命令和输入。 */
+      attempt: Attempt<T>;
+      /** 是否仅查询原命令的处理结果。 */
+      verify: boolean;
+    }) => {
       if (verify) {
         // 未查到记录后仍需凭原始编号由用户显式重试。
         try {
-          const status = await api<{ state: string; target: { id: string } | null }>(
-            `/commands/${attempt.command}?${queryString({ operationCode })}`,
-          );
+          const status = await api<{
+            /** 原发布命令当前的持久化状态。 */
+            state: string;
+            /** 已经完成的操作关联对象。 */
+            target: {
+              /** 用于回到已受理任务的目标编号。 */
+              id: string;
+            } | null;
+          }>(`/commands/${attempt.command}?${queryString({ operationCode })}`);
           return status.state === 'COMMITTED' && status.target?.id
             ? { state: 'COMMITTED', targetId: status.target.id }
             : { state: 'PENDING' };
@@ -73,7 +89,9 @@ export function useReleaseCommand<T extends object>({
     },
   });
 
-  /** 写入前保存恢复资料，以便刷新或返回原任务时继续核实。 */
+  /**
+   * 写入前保存恢复资料，以便刷新或返回原任务时继续核实。
+   */
   function submit(body: T) {
     if (pending || request.isPending) return;
     const attempt = { command: crypto.randomUUID(), body };
@@ -94,7 +112,9 @@ export function useReleaseCommand<T extends object>({
         : (request.error?.message ?? '请核实原提交结果。')
       : request.error?.message;
 
-  /** 先核实，再决定是否以原编号重送。 */
+  /**
+   * 先核实，再决定是否以原编号重送。
+   */
   function resolve() {
     if (!pending || request.isPending) return;
     if (retry) beforeWrite?.();
@@ -104,7 +124,9 @@ export function useReleaseCommand<T extends object>({
   return { pending, busy: request.isPending, sending, action, note, submit, resolve };
 }
 
-/** 读取当前对象的原命令，兼容先前候选准备保存的同名字段。 */
+/**
+ * 读取当前对象的原命令，兼容先前候选准备保存的同名字段。
+ */
 function read<T>(key: string, parse: (body: object) => T | undefined): Attempt<T> | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Record<
@@ -120,7 +142,9 @@ function read<T>(key: string, parse: (body: object) => T | undefined): Attempt<T
   }
 }
 
-/** 仅在本标签页保存非秘密输入，读取服务端结果后删除。 */
+/**
+ * 仅在本标签页保存非秘密输入，读取服务端结果后删除。
+ */
 function save<T>(key: string, attempt?: Attempt<T>) {
   try {
     if (attempt) sessionStorage.setItem(key, JSON.stringify(attempt));

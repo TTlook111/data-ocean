@@ -1,4 +1,6 @@
-"""验证候选发现回写的实际资料与限定的目录。"""
+"""
+验证候选发现回写的实际资料与限定的目录。
+"""
 
 import json
 
@@ -8,7 +10,9 @@ from dataocean_ai.governance.table_description import SourceContext, prepare, va
 
 
 def test_discovery_returns_located_evidence_without_transient_identifiers() -> None:
-    """候选只保存当前发送的资料实际位置，忽略未知标号。"""
+    """
+    候选只保存当前发送的资料实际位置，忽略未知标号。
+    """
     context = SourceContext.model_validate(
         {
             "objectName": "products",

@@ -54,10 +54,14 @@ class QueryModels {
      */
     static final int MODEL_TIMEOUT_SECONDS = 28;
 
-    /** 可选历史节点使用更短的机器调用时限，降低可选调用的等待成本。 */
+    /**
+     * 可选历史节点使用更短的机器调用时限，降低可选调用的等待成本。
+     */
     private static final String HISTORY_PATH = "/history-summary";
 
-    /** 可选重排使用与摘要相同的短机器调用预算。 */
+    /**
+     * 可选重排使用与摘要相同的短机器调用预算。
+     */
     private static final String RERANK_PATH = "/rerank";
 
     /**
@@ -74,19 +78,31 @@ class QueryModels {
     private static final RequiredNode OUTPUT_MEANING =
             new RequiredNode("output-meaning", "输出含义识别", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE);
 
-    /** 保持现有受认证地址、短超时和不跟随重定向。 */
+    /**
+     * 保持现有受认证地址、短超时和不跟随重定向。
+     */
     private final ObjectProvider<RestClient> worker;
-    /** 模型使用平台节点的当前固定修订。 */
+    /**
+     * 模型使用平台节点的当前固定修订。
+     */
     private final ModelRegistry models;
-    /** 已发出的外部动作在正式库留痕，恢复时只查询回执。 */
+    /**
+     * 已发出的外部动作在正式库留痕，恢复时只查询回执。
+     */
     private final QueryAiStepMapper steps;
-    /** 各次内部调用复用本机 HTTP 连接与固定有界预算。 */
+    /**
+     * 各次内部调用复用本机 HTTP 连接与固定有界预算。
+     */
     private final JdkClientHttpRequestFactory factory;
 
-    /** 可选模型不可用时应及时回退。 */
+    /**
+     * 可选模型不可用时应及时回退。
+     */
     private final JdkClientHttpRequestFactory optionalFactory;
 
-    /** 复用内部模型客户端及各类调用的有界预算。 */
+    /**
+     * 复用内部模型客户端及各类调用的有界预算。
+     */
     QueryModels(
             @Qualifier("modelTestPythonClient") ObjectProvider<RestClient> worker,
             ModelRegistry models,
@@ -104,9 +120,13 @@ class QueryModels {
         optionalFactory.setReadTimeout(Duration.ofSeconds(12));
     }
 
-    /** 同一次查询的节点由真实请求、执行代次及是否完成澄清确定。 */
+    /**
+     * 同一次查询的节点由真实请求、执行代次及是否完成澄清确定。
+     */
     record Run(String id, int version, boolean clarified) {
-        /** 恢复新代次保持原外发动作，用户补充才形成新阶段内容。 */
+        /**
+         * 恢复新代次保持原外发动作，用户补充才形成新阶段内容。
+         */
         String key(String step) {
             return clarified ? step + "-clarified" : step;
         }
@@ -203,7 +223,9 @@ class QueryModels {
      */
     private record RequiredNode(String code, String title, ErrorCode blockCode) {}
 
-    /** 取稳定节点快照，任务内不换提供方重试。 */
+    /**
+     * 取稳定节点快照，任务内不换提供方重试。
+     */
     long revision(String node) {
         try {
             return models.requireBinding(node);
@@ -221,19 +243,25 @@ class QueryModels {
         return selected == null ? 0L : selected;
     }
 
-    /** 允许无摘要配置的环境继续使用结构化历史。 */
+    /**
+     * 允许无摘要配置的环境继续使用结构化历史。
+     */
     long historySummaryRevision() {
         Long selected = models.activeBinding(ModelRegistry.HISTORY_SUMMARY);
         return selected == null ? 0L : selected;
     }
 
-    /** 未配置重排时仍可使用已经核验的召回候选。 */
+    /**
+     * 未配置重排时仍可使用已经核验的召回候选。
+     */
     long rerankRevision() {
         Long selected = models.activeBinding(ModelRegistry.RAG_RERANK);
         return selected == null ? 0L : selected;
     }
 
-    /** 澄清前后共用原问题和旧轮次，摘要只发起一次。 */
+    /**
+     * 澄清前后共用原问题和旧轮次，摘要只发起一次。
+     */
     HistorySummary summarize(Run run, long revision, int seconds, String question, Memory memory) {
         return contextStep(
                 run,
@@ -243,6 +271,8 @@ class QueryModels {
                 Math.min(9, seconds),
                 question,
                 memory,
+                null,
+                null,
                 HistorySummary.class);
     }
 
@@ -250,30 +280,83 @@ class QueryModels {
      * 使用问题理解自己的配置整理检索表述，恢复时回读同一阶段的已登记结果。
      */
     Intent understand(Run run, long revision, int seconds, String question, Memory memory) {
-        return understood(run, run.key("intent"), revision, seconds, question, memory);
+        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null);
     }
 
     /**
      * 单独核对澄清原文，使用独立回执避免与拼接式旧请求混用。
      */
     Intent understandSupplement(Run run, long revision, int seconds, String supplement, Memory memory) {
-        return understood(run, run.key("supplement-scope"), revision, seconds, supplement, memory);
+        return understandSupplement(run, revision, seconds, supplement, memory, null, null);
+    }
+
+    /**
+     * 允许补充理解读取实际澄清问题，已登记的旧版节点仍用原输入。
+     */
+    Intent understandSupplement(
+            Run run,
+            long revision,
+            int seconds,
+            String supplement,
+            Memory memory,
+            String clarification,
+            String originalQuestion) {
+        return understood(
+                run,
+                run.key("supplement-scope"),
+                revision,
+                seconds,
+                supplement,
+                memory,
+                clarification,
+                originalQuestion);
     }
 
     /**
      * 原问和补充使用同一配置及范围协议。
      */
-    private Intent understood(Run run, String step, long revision, int seconds, String text, Memory memory) {
-        var intent = contextStep(run, step, "/intent", revision, Math.min(28, seconds), text, memory, Intent.class);
+    private Intent understood(
+            Run run,
+            String step,
+            long revision,
+            int seconds,
+            String text,
+            Memory memory,
+            String clarification,
+            String originalQuestion) {
+        var intent = contextStep(
+                run,
+                step,
+                "/intent",
+                revision,
+                Math.min(28, seconds),
+                text,
+                memory,
+                clarification,
+                originalQuestion,
+                Intent.class);
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
             // 旧版或异常响应不能作为下一步检索输入。
             throw QueryFailure.technical();
         }
-        return new Intent(query.strip(), intent.conditions(), intent.ambiguous(), intent.ambiguity());
+        var dimension = intent.scopeReference();
+        if (dimension != null && (dimension.isBlank() || dimension.length() > 80 || !text.contains(dimension))) {
+            // 模型只能回指用户实际提到的维度。
+            throw QueryFailure.technical();
+        }
+        return new Intent(
+                query.strip(),
+                intent.conditions(),
+                intent.ambiguous(),
+                intent.ambiguity(),
+                dimension,
+                clarification == null || originalQuestion == null ? null : intent.resolvesClarification());
     }
 
-    /** 上下文节点恢复只读取冻结修订及原输入的回执，无需传递模型凭据。 */
+    /**
+     * 上下文节点恢复只读取冻结修订及原输入的回执，无需传递模型凭据。
+     */
     private <T> T contextStep(
             Run run,
             String step,
@@ -282,14 +365,18 @@ class QueryModels {
             int seconds,
             String question,
             Memory memory,
+            String clarification,
+            String originalQuestion,
             Class<T> type) {
         boolean lookup = lookupIssuedStep(run, step);
-        var reference = new QueryContextInputDTO<>(models.revisionReference(revision), question, memory);
+        var reference = new QueryContextInputDTO<>(
+                models.revisionReference(revision), question, memory, clarification, originalQuestion);
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
-        var input = new QueryContextInputDTO<>(invocation(revision, seconds, path), question, memory);
+        var input = new QueryContextInputDTO<>(
+                invocation(revision, seconds, path), question, memory, clarification, originalQuestion);
         return callFirst(run, step, path, input, reference, type);
     }
 
@@ -325,7 +412,9 @@ class QueryModels {
         return List.of(callFirst(run, step, "/retrieve", input, receipt, Hit[].class));
     }
 
-    /** 每个召回阶段只发一次真实排序请求，凭据不进入回执查询。 */
+    /**
+     * 每个召回阶段只发一次真实排序请求，凭据不进入回执查询。
+     */
     RerankOrder rerank(Run run, long revision, int seconds, String query, List<String> texts) {
         var step = run.key(ModelRegistry.RAG_RERANK);
         boolean lookup = lookupIssuedStep(run, step);
@@ -338,7 +427,9 @@ class QueryModels {
         return callFirst(run, step, RERANK_PATH, input, receipt, RerankOrder.class);
     }
 
-    /** 生成受控运算与业务条件。 */
+    /**
+     * 生成受控运算与业务条件。
+     */
     Plan plan(
             Run run,
             long revision,
@@ -365,7 +456,9 @@ class QueryModels {
         return step(run, "plan", revision, seconds, question, evidence, rules, null, memory, terms, null, Plan.class);
     }
 
-    /** 提交一次确定因类型不匹配被拒绝的提议，同一动作恢复时仍用原回执。 */
+    /**
+     * 提交一次确定因类型不匹配被拒绝的提议，同一动作恢复时仍用原回执。
+     */
     Plan repairParameter(
             Run run,
             long revision,
@@ -390,7 +483,9 @@ class QueryModels {
                 Plan.class);
     }
 
-    /** 从独立节点取得语义与当前输出条件的明确判断。 */
+    /**
+     * 从独立节点取得语义与当前输出条件的明确判断。
+     */
     String check(
             Run run,
             String kind,
@@ -478,7 +573,9 @@ class QueryModels {
                 .getFactIds();
     }
 
-    /** 当前部署、固定版本和单次时限约束实际调用。 */
+    /**
+     * 当前部署、固定版本和单次时限约束实际调用。
+     */
     private <T> T step(
             Run run,
             String kind,
@@ -560,7 +657,9 @@ class QueryModels {
         }
     }
 
-    /** 机器间 HTTP 断连后仅核对已有回执，避免未知窗口重复外发。 */
+    /**
+     * 机器间 HTTP 断连后仅核对已有回执，避免未知窗口重复外发。
+     */
     private <T> T call(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
         return call(id, step, lookup, path, input, input, type);
     }
@@ -660,7 +759,9 @@ class QueryModels {
         };
     }
 
-    /** 私有内容、凭据与响应正文不进入日志。 */
+    /**
+     * 私有内容、凭据与响应正文不进入日志。
+     */
     private <T> T send(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
         var result = worker.getObject()
                 .mutate()

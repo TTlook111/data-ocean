@@ -10,17 +10,25 @@ import java.time.Instant;
  */
 public final class FeedbackProtocol {
 
-    /** 协议类型不持有业务状态。 */
+    /**
+     * 协议类型不持有业务状态。
+     */
     private FeedbackProtocol() {}
 
-    /** 评价修改必须明确提交所见版本，首次评价传空。 */
+    /**
+     * 评价修改必须明确提交所见版本，首次评价传空。
+     */
     public record RatingCommand(String action, String reason, @JsonProperty(required = true) Integer expectedVersion) {}
 
-    /** 已提交的原命令只返回安全引用，处理进度另行回读。 */
+    /**
+     * 已提交的原命令只返回安全引用，处理进度另行回读。
+     */
     public record Receipt(
             String commandId, String eventId, String answerId, int answerRevision, int version, Instant acceptedAt) {}
 
-    /** 原用户在当前有效回答上可见的评价及事实入队状态。 */
+    /**
+     * 原用户在当前有效回答上可见的评价及事实入队状态。
+     */
     public record Rating(
             String answerId,
             int answerRevision,
@@ -32,7 +40,9 @@ public final class FeedbackProtocol {
             String issueId,
             FeedbackNoticeVO notice) {}
 
-    /** 后台队列的基础投影，不含原问题或用户原因。 */
+    /**
+     * 后台队列的基础投影，不含原问题或用户原因。
+     */
     public record IssueRow(
             String id,
             String sourceId,

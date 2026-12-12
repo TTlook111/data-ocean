@@ -156,23 +156,10 @@
   flex-basis: 100%;
 }
 
-/* 候选记录标题与表头共用阅读轴，避免另起页面标题。 */
-.knowledge-candidates-heading {
-  padding: 16px 24px;
-}
-
-/* 矮桌面先展示候选记录，保持原有查询轴、控件高度和正文间距。 */
+/* 矮桌面缩小发布页的区块间距，留出更多列表空间。 */
 @media (max-height: 680px) {
   .knowledge-release-page {
     gap: 16px;
-  }
-
-  .knowledge-release-page > .knowledge-preflight {
-    padding-block: 16px;
-  }
-
-  .knowledge-candidates-heading {
-    padding-block: 12px;
   }
 }
 

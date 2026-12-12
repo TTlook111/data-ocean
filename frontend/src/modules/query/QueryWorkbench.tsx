@@ -11,7 +11,7 @@ import {
   AppstoreOutlined,
   BellOutlined,
 } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Empty, Input, Select, Spin, type RefSelectProps } from 'antd';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useNavigationType, useSearchParams } from 'react-router';
@@ -19,16 +19,36 @@ import { api, ApiError, queryString } from '../../shared/api';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { allowed } from '../../shared/session';
+import { isUuid } from '../../shared/uuid';
 import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
-import type { Session } from '../iam/types';
+import type { Page, Session } from '../../shared/contracts';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
-import { HistoricalQueryTurn, QueryProgress, QueryTurn, queryTurnOptions } from './QueryTurn';
+import {
+  HistoricalQueryTurn,
+  QueryProgress,
+  QueryTurn,
+  queryTurnHidden,
+  queryTurnOptions,
+} from './QueryTurn';
 import { subscribeQueryProgress } from './workbenchStream';
-import { refreshWorkbench, type ReadWindow } from './workbenchRefresh';
-import type { Conversation, Explanation, Turn } from './types';
+import {
+  readReceipt,
+  receiptKey,
+  saveReceipt,
+  submissionDigest,
+  verifyReceipt,
+  type SubmissionReceipt,
+} from './submissionReceipt';
+import {
+  refreshWorkbench,
+  TURN_UNVERIFIED,
+  turnSnapshot,
+  type ReadWindow,
+} from './workbenchRefresh';
+import type { Conversation, Explanation, QueryAccepted, Turn } from './types';
 import styles from './query.module.css';
 
 /** 轮次正文分批读取，长期会话不会一次加载全部结果表格。 */
@@ -91,9 +111,7 @@ type QuerySubmission = {
 function readExplanationCommand(storageKey: string) {
   try {
     const command = sessionStorage.getItem(storageKey);
-    return command && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(command)
-      ? command
-      : null;
+    return isUuid(command) ? command : null;
   } catch {
     // 浏览器禁用存储时，当前页面仍可从内存恢复。
     return null;
@@ -188,8 +206,30 @@ export function QueryWorkbench({
   const [message, setMessage] = useState<QueryMessage>();
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [historyWindow, setHistoryWindow] = useState({ context: '', before: 0, after: 0 });
-  const pending = useRef<{ signature: string; key: string } | null>(null);
-  const explainCommands = useRef(new Map<string, { key: string; sending: boolean }>());
+  // 记住当前轮次已经核实的会话编号，轮次正文撤下后也能定位原会话。
+  const [lastReadable, setLastReadable] = useState<{
+    /** 核验时选中的来源和轮次。 */
+    context: string;
+    /** 该轮所属的已核实对话。 */
+    conversationId: string;
+  }>();
+  const pending = useRef<{
+    /** 待提交内容的签名。 */
+    signature: string;
+    /** 相同输入重试时沿用的原始命令。 */
+    key: string;
+  } | null>(null);
+  const explainCommands = useRef(
+    new Map<
+      string,
+      {
+        /** 每轮说明独立保留的命令编号。 */
+        key: string;
+        /** 当前命令是否正在发送。 */
+        sending: boolean;
+      }
+    >(),
+  );
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const sourcePickerRef = useRef<RefSelectProps>(null);
   const messageId = useId();
@@ -215,12 +255,21 @@ export function QueryWorkbench({
   const askSources = sources.filter((item) => mayAsk && !item.askBlockedCode);
   const requestedSource = params.get('source') ?? '';
   const id = params.get('request') ?? '';
+  const requestedConversation = params.get('conversation');
   const source =
     requestedSource || (id ? sources[0]?.id : askSources[0]?.id) || sources[0]?.id || '';
   const selectedSource = sources.find((item) => item.id === source);
   const sourceAvailable = mayView && Boolean(selectedSource);
   const canAskSource = mayAsk && sourceAvailable && !selectedSource?.askBlockedCode;
   const context = `${source}/${id}`;
+  // 每个原提问位置独立恢复。刷新只显示核实入口，不自动发送任何问题。
+  const storageKey = receiptKey(session.userId, source, id);
+  const [saved, setSaved] = useState(() => ({ key: storageKey, receipt: readReceipt(storageKey) }));
+  if (saved.key !== storageKey) {
+    // 切源或切换对话时，旧页面的回执只属于原位置。
+    setSaved({ key: storageKey, receipt: readReceipt(storageKey) });
+  }
+  const receipt = saved.key === storageKey && sourceAvailable && mayAsk ? saved.receipt : undefined;
   const blockedCode = mayAsk ? selectedSource?.askBlockedCode : undefined;
   // 只有服务端明确提供提交资格时才标记分组，历史入口仍使用同一个选择器。
   const sourceOptions = sources.every((item) => item.askBlockedCode !== undefined)
@@ -261,29 +310,85 @@ export function QueryWorkbench({
     enabled: sourceAvailable,
     retry: false,
   });
+  // 搜索与最近导航分开，换词后取消旧读取，清空后立即恢复最近列表。
+  const keyword = showSearch ? search.trim() : '';
+  const matches = useInfiniteQuery({
+    queryKey: ['workbench-history', source, 'search', keyword],
+    enabled: sourceAvailable && Boolean(keyword),
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      api<Page<Conversation>>(
+        '/query/conversations/search?' +
+          queryString({ sourceId: source, keyword, pageNum: pageParam, pageSize: 40 }),
+        { signal },
+      ),
+    getNextPageParam: ({ pageNum, pageSize, total }) =>
+      pageNum * pageSize < total ? pageNum + 1 : undefined,
+    gcTime: 0,
+    retry: false,
+  });
+  // 同一会话在翻页期间可能被更新；导航只保留一份最新定位。
+  const found = matches.isSuccess
+    ? [
+        ...new Map(
+          matches.data.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const)),
+        ).values(),
+      ]
+    : [];
+  const recent = history.isSuccess ? history.data : [];
+  const navigation = keyword ? [...found, ...recent] : recent;
   const detail = useQuery({
     ...queryTurnOptions(source, id),
     enabled: sourceAvailable && Boolean(id),
     // SSE 尚未就绪或断线时才按原轮次轮询，收回资格的轮次等待工作台统一核对。
-    refetchInterval: ({ state }) =>
-      connectedStream !== context &&
-      state.data &&
-      (activeState(state.data.state) || explaining(state.data))
+    refetchInterval: ({ state }) => {
+      // 未核实的缓存没有执行状态，待正式快照恢复后再决定是否轮询进度。
+      const snapshot = turnSnapshot(state.data);
+      return connectedStream !== context && (activeState(snapshot?.state) || explaining(snapshot))
         ? 1800
-        : false,
+        : false;
+    },
   });
+  const snapshot = turnSnapshot(detail.data);
   const row =
-    sourceAvailable && !detail.isError && detail.data?.sourceId === source
-      ? detail.data
+    sourceAvailable && !detail.isError && snapshot?.sourceId === source ? snapshot : undefined;
+  const unverifiedTurn = detail.data === TURN_UNVERIFIED;
+  const readingTurn = detail.isPending || (unverifiedTurn && detail.isFetching);
+  const hiddenTurn = queryTurnHidden(detail.error, detail.data);
+  if (
+    row?.conversationId &&
+    (lastReadable?.context !== context || lastReadable.conversationId !== row.conversationId)
+  ) {
+    // 只保留本轮已核实的归属，快照内的条件和答案仍由核权流程清理。
+    setLastReadable({ context, conversationId: row.conversationId });
+  }
+  const previousConversationId =
+    lastReadable?.context === context ? lastReadable.conversationId : undefined;
+  const historyConversationId = navigation.find((item) => item.latestRequestId === id)?.id;
+  const knownConversationId =
+    row?.conversationId ??
+    (hiddenTurn && sourceAvailable ? (previousConversationId ?? historyConversationId) : undefined);
+  // 地址里的编号需要先出现在当前来源的会话列表中，再用它读取轮次。
+  const linkedConversationId =
+    hiddenTurn && sourceAvailable && !knownConversationId
+      ? navigation.find((item) => item.id === requestedConversation)?.id
       : undefined;
-  const conversationId = row?.conversationId;
-  const contextReady = !id || Boolean(row);
+  const turnsConversationId = knownConversationId ?? linkedConversationId;
   const turns = useQuery({
-    queryKey: ['workbench-turns', conversationId],
-    queryFn: () => api<Turn[]>('/query/conversations/' + conversationId + '/requests'),
-    enabled: sourceAvailable && Boolean(conversationId),
+    queryKey: ['workbench-turns', turnsConversationId],
+    queryFn: () => api<Turn[]>('/query/conversations/' + turnsConversationId + '/requests'),
+    enabled: sourceAvailable && Boolean(turnsConversationId),
     retry: false,
   });
+  // 刷新后只有轮次列表确认了归属，才将地址里的编号用于提交或联合核对。
+  const conversationId =
+    knownConversationId ??
+    (turns.isSuccess && turns.data.some((turn) => turn.id === id)
+      ? linkedConversationId
+      : undefined);
+  const startFreshInConversation =
+    hiddenTurn && Boolean(conversationId) && canAskSource && selectedSource?.askBlockedCode === 0;
+  const contextReady = !id || Boolean(row) || startFreshInConversation;
   const isActive = activeState(row?.state);
   const streamEligible = sourceAvailable && !detail.isError && (isActive || explaining(row));
   const streamRevision = row?.explanation?.revision ?? 1;
@@ -339,7 +444,12 @@ export function QueryWorkbench({
     isModelConfigurationBlock(blockedCode) && !waiting && !isActive
       ? { text: selectedSource?.askBlockedReason || '问数服务暂不可用', code: blockedCode }
       : undefined;
-  const visibleMessage = message?.context === context ? message : sourceMessage;
+  const visibleMessage =
+    message?.context === context
+      ? message
+      : receipt && !sending
+        ? { text: '上次提交结果尚未核实', code: undefined }
+        : sourceMessage;
   const modelConfigurationBlocked = isModelConfigurationBlock(visibleMessage?.code);
   const canSwitchSource =
     visibleMessage?.code === QUERY_REQUIRED_NODE_UNAVAILABLE &&
@@ -402,18 +512,19 @@ export function QueryWorkbench({
   }, [cache, context, id, source, streamEligible, streamRevision, waiting]);
 
   /**
-   * 切换源或轮次，保留独立 URL 以便刷新回看。
+   * 切换源或轮次，保留已核实的会话编号以便刷新回看。
    */
   function open(
     nextSource: string,
     request?: string,
+    conversation?: string,
     accepted?: Pick<QuerySubmission, 'context' | 'question' | 'clarification'>,
   ) {
     const nextContext = `${nextSource}/${request ?? ''}`;
     visibleContext.current = nextContext;
     setMessage(undefined);
     setSubmission(accepted && { ...accepted, acceptedContext: nextContext });
-    setParams(queryString({ source: nextSource, request }));
+    setParams(queryString({ source: nextSource, request, conversation }));
   }
 
   /**
@@ -427,6 +538,56 @@ export function QueryWorkbench({
         text: error instanceof Error ? error.message : fallback,
         code: error instanceof ApiError ? error.code : undefined,
       });
+    }
+  }
+
+  /**
+   * 只清理收到明确回执的命令，不能覆盖其他窗口或晚到请求的新编号。
+   */
+  function forgetReceipt(command: string) {
+    saveReceipt(storageKey, undefined, command);
+    setSaved((current) =>
+      current.key === storageKey && current.receipt?.command === command
+        ? { key: storageKey, receipt: undefined }
+        : current,
+    );
+  }
+
+  /**
+   * 用户主动核实只会打开原轮次，未查到时由本人决定是否重试。
+   */
+  async function checkSubmission() {
+    if (!receipt || sending) return;
+    setSending(true);
+    try {
+      // 复用原会话并重新核验权限，切走后不将用户带回旧对话。
+      const accepted = await verifyReceipt(source, receipt);
+      if (!accepted) {
+        // 不能凭查询未命中自动创建新命令。
+        if (visibleContext.current === context) {
+          // 仅有历史查看能力时不提示当前无法操作的重试。
+          setMessage({
+            context,
+            text: canAskSource
+              ? '未查到原提交，可输入相同问题重试'
+              : '未查到原提交，当前数据源暂不能提问',
+          });
+        }
+        return;
+      }
+      forgetReceipt(receipt.command);
+      if (visibleContext.current === context) {
+        // 原轮次不论仍在执行还是已结束，后续都走正常详情读取。
+        setInput({ context: '', text: '' });
+        open(source, accepted.id, receipt.conversationId ?? accepted.id);
+      }
+      await cache.invalidateQueries({ queryKey: ['workbench-history', source] });
+    } catch (error) {
+      // 授权或连接错误不会被解释成提交不存在。
+      showFailure(error, '暂时无法核实原提交，请重试');
+    } finally {
+      // 恢复当前工作台的交互。
+      setSending(false);
     }
   }
 
@@ -445,29 +606,57 @@ export function QueryWorkbench({
           question,
           previousId: row?.id,
           conversationId,
-          inheritContext: !forceNew,
+          inheritContext: !forceNew && !startFreshInConversation,
         };
     const path = clarification ? '/query/requests/' + id + '/clarifications' : '/query/requests';
     const signature = path + JSON.stringify(body);
-    if (pending.current?.signature !== signature) {
-      pending.current = { signature, key: crypto.randomUUID() };
-    }
     setMessage(undefined);
     setSending(true);
     const localSubmission = { context, question, clarification };
     setSubmission(localSubmission);
     let followedReceipt = false;
+    let attempt: SubmissionReceipt | undefined;
     try {
-      const accepted = await api<{ id: string }>(path, {
+      // 原轮澄清仍按同一轮次防重。新问、追问和明确重查使用独立的提交回执。
+      let accepted: QueryAccepted | null = null;
+      if (clarification) {
+        // 澄清接口只允许原轮补充一次。
+        if (pending.current?.signature !== signature)
+          pending.current = { signature, key: crypto.randomUUID() };
+      } else {
+        // 新问依赖原来源和会话，重查则明确开始另一轮。
+        const previous = !forceNew ? receipt : undefined;
+        const command = previous?.command ?? crypto.randomUUID();
+        const digest = await submissionDigest(command, signature);
+        if (previous && previous.digest === digest) {
+          // 相同输入先查原收据。只有明确未查到才按同一编号重试。
+          accepted = await verifyReceipt(source, previous);
+          attempt = previous;
+        } else {
+          // 用户修改内容或主动重查形成独立操作，不按问题文本全局去重。
+          const next = previous ? crypto.randomUUID() : command;
+          attempt = {
+            command: next,
+            conversationId,
+            digest: previous ? await submissionDigest(next, signature) : digest,
+          };
+          saveReceipt(storageKey, attempt);
+          setSaved({ key: storageKey, receipt: attempt });
+        }
+      }
+      accepted ??= await api<QueryAccepted>(path, {
         method: 'POST',
-        command: pending.current.key,
+        command: attempt?.command ?? pending.current!.key,
         body,
       });
+      if (attempt) forgetReceipt(attempt.command);
       pending.current = null;
       // 已提交仍要刷新列表，只有发送方仍在原轮次时才跟随回执。
       if (visibleContext.current === context) {
+        // 只清除原页面的草稿，避免迟到回执干扰新对话。
         setInput({ context: '', text: '' });
-        open(source, accepted.id, localSubmission);
+        // 新会话以首轮请求编号建立，已有会话沿用提交时核实的编号。
+        open(source, accepted.id, conversationId ?? accepted.id, localSubmission);
         followedReceipt = true;
       }
       await cache.invalidateQueries({ queryKey: ['workbench-history', source] });
@@ -476,9 +665,12 @@ export function QueryWorkbench({
     } catch (error) {
       showFailure(error, '暂时无法提交，请重试。');
       if (error instanceof ApiError && error.code >= 400000 && error.code < 500000) {
+        // 仅写入被明确拒绝时放弃本次编号，核实失败仍保留原命令。
+        if (attempt) forgetReceipt(attempt.command);
         pending.current = null;
       }
     } finally {
+      // 写入和核实完成后才能再次操作。
       setSending(false);
       // 提交失败或回包时已离开当前轮次，只撤下尚未跟随回执的本地预览。
       if (!followedReceipt) {
@@ -584,10 +776,7 @@ export function QueryWorkbench({
     }
   }, [cache, source, state]);
 
-  const visibleConversations = (history.isError ? [] : (history.data ?? [])).filter(
-    (conversation) =>
-      conversation.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
-  );
+  const visibleConversations = keyword ? found : recent;
   const day = new Date().toDateString();
   const conversationGroups = [
     {
@@ -599,9 +788,7 @@ export function QueryWorkbench({
       items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() !== day),
     },
   ];
-  const title = row
-    ? history.data?.find((item) => item.id === conversationId)?.title || row.question
-    : '';
+  const title = navigation.find((item) => item.id === conversationId)?.title || row?.question || '';
   // 轮次接口按倒序返回，从选中轮次的两侧分批读取，再按时间正序呈现。
   const conversationTurns = !turns.isError && sourceAvailable ? (turns.data ?? []) : [];
   const currentTurnIndex = conversationTurns.findIndex((turn) => turn.id === id);
@@ -633,7 +820,9 @@ export function QueryWorkbench({
     };
   }, [source, sourceAvailable, id, conversationId, visibleIds, pendingExplanation]);
 
-  /** 历史问答使用自己的原轮次编号查看、跳转和导出。 */
+  /**
+   * 历史问答使用自己的原轮次编号查看、跳转和导出。
+   */
   function renderHistory(items: Turn[]) {
     if (!conversationId) return null;
     return items.map(({ id: request }) => (
@@ -642,14 +831,16 @@ export function QueryWorkbench({
         id={request}
         source={source}
         conversationId={conversationId}
-        onSelect={() => open(source, request)}
+        onSelect={() => open(source, request, conversationId)}
         onDownload={() => void exportAnswer(request)}
         onDownloadChart={() => void exportAnswer(request, true)}
       />
     ));
   }
 
-  /** 同一选中轮次内追加历史，切换会话后从附近轮次开始。 */
+  /**
+   * 同一选中轮次内追加历史，切换会话后从附近轮次开始。
+   */
   function moreHistory(side: 'before' | 'after') {
     setHistoryWindow({ ...loadedWindow, [side]: loadedWindow[side] + HISTORY_BATCH });
   }
@@ -658,8 +849,7 @@ export function QueryWorkbench({
   const noSources = noAccess && access.data?.length === 0;
   const unavailableApi = access.error instanceof ApiError && access.error.code === 404001;
   const inaccessible =
-    detail.data === null ||
-    (detail.error instanceof ApiError && detail.error.code >= 403000 && detail.error.code < 404000);
+    detail.error instanceof ApiError && detail.error.code >= 403000 && detail.error.code < 404000;
 
   return (
     <div className={styles.workspace}>
@@ -675,6 +865,11 @@ export function QueryWorkbench({
           icon={<EditOutlined aria-hidden />}
           disabled={!canAskSource || isActive || sending}
           onClick={() => {
+            // 主动开启空白问数，即使再次输入相同内容也应分配新命令。
+            const key = receiptKey(session.userId, source, '');
+            saveReceipt(key, undefined);
+            setSaved({ key, receipt: undefined });
+            setInput({ context: '', text: '' });
             open(source);
             draftRef.current?.focus();
           }}
@@ -687,7 +882,11 @@ export function QueryWorkbench({
           className={styles.finder}
           icon={<SearchOutlined aria-hidden />}
           aria-expanded={showSearch}
-          onClick={() => setShowSearch(!showSearch)}
+          onClick={() => {
+            // 收起搜索后不保留隐藏的筛选词。
+            setShowSearch(!showSearch);
+            setSearch('');
+          }}
         >
           搜索对话
         </Button>
@@ -701,7 +900,19 @@ export function QueryWorkbench({
             autoFocus
           />
         )}
-        <nav className={styles.history} aria-label="最近的问数">
+        <nav className={styles.history} aria-label={keyword ? '对话搜索结果' : '最近的问数'}>
+          {/* 搜索异常不能冒充无匹配，也不显示上一组结果。 */}
+          {sourceAvailable && keyword && matches.isPending && <Spin size="small" />}
+          {sourceAvailable && keyword && matches.isError && (
+            <Button type="text" onClick={() => void matches.refetch()}>
+              搜索失败，重试
+            </Button>
+          )}
+          {sourceAvailable && keyword && matches.isSuccess && !found.length && (
+            <span role="status" className={styles.historyHeading}>
+              未找到匹配的对话
+            </span>
+          )}
           {sourceAvailable &&
             conversationGroups.map(
               ({ label, items }) =>
@@ -715,7 +926,7 @@ export function QueryWorkbench({
                         key={conversation.id}
                         aria-current={conversationId === conversation.id ? 'page' : undefined}
                         title={conversation.title}
-                        onClick={() => open(source, conversation.latestRequestId)}
+                        onClick={() => open(source, conversation.latestRequestId, conversation.id)}
                       >
                         {conversation.title}
                       </button>
@@ -723,6 +934,15 @@ export function QueryWorkbench({
                   </div>
                 ),
             )}
+          {sourceAvailable && keyword && matches.isSuccess && matches.hasNextPage && (
+            <Button
+              type="text"
+              loading={matches.isFetchingNextPage}
+              onClick={() => void matches.fetchNextPage()}
+            >
+              加载更多对话
+            </Button>
+          )}
         </nav>
         <div className={styles.profile}>
           <ActionMenuButton
@@ -793,6 +1013,7 @@ export function QueryWorkbench({
               onChange={(value) => {
                 // 用户明确选择后才切换来源和对话上下文。
                 setSourcePickerOpen(false);
+                setSearch('');
                 open(value);
               }}
             />
@@ -815,7 +1036,7 @@ export function QueryWorkbench({
           <div className={styles.thread}>
             {/* 首次读取时在正文可用空间内提示，侧栏与输入区继续由原布局承接。 */}
             {((mayView && access.isPending) ||
-              (sourceAvailable && id && detail.isPending && !pendingQuestion)) && (
+              (sourceAvailable && id && readingTurn && !pendingQuestion)) && (
               <div className={styles.threadLoading} role="status">
                 <div className={styles.threadLoadingIcon} aria-hidden="true">
                   <Spin size="medium" />
@@ -946,20 +1167,33 @@ export function QueryWorkbench({
                 <QueryProgress animate>{pendingProgress}</QueryProgress>
               </div>
             )}
-            {sourceAvailable && (detail.isError || detail.data === null) && (
-              <Alert
-                showIcon
-                type={inaccessible ? 'warning' : 'error'}
-                title={inaccessible ? '当前权限不足，无法读取该轮问数。' : '暂时无法读取该轮问数。'}
-                action={
-                  inaccessible ? undefined : (
-                    <Button size="small" onClick={() => void detail.refetch()}>
-                      重试
-                    </Button>
-                  )
-                }
-              />
-            )}
+            {sourceAvailable &&
+              !readingTurn &&
+              (detail.isError || hiddenTurn || unverifiedTurn) && (
+                <Alert
+                  showIcon
+                  type={hiddenTurn || inaccessible ? 'warning' : 'error'}
+                  title={
+                    hiddenTurn
+                      ? '该轮问答已不可回看。'
+                      : inaccessible
+                        ? '当前权限不足，无法读取该轮问数。'
+                        : '暂时无法读取该轮问数。'
+                  }
+                  description={
+                    startFreshInConversation
+                      ? '可在当前会话按当前口径提问，新问题不会继承旧条件。'
+                      : undefined
+                  }
+                  action={
+                    hiddenTurn || inaccessible ? undefined : (
+                      <Button size="small" onClick={() => void detail.refetch()}>
+                        重试
+                      </Button>
+                    )
+                  }
+                />
+              )}
           </div>
         </section>
         <footer className={styles.footer} hidden={noSources}>
@@ -975,7 +1209,11 @@ export function QueryWorkbench({
                 modelConfigurationBlocked ? '请联系管理员检查问数服务与模型配置。' : undefined
               }
               action={
-                canSwitchSource && !sending && !isActive ? (
+                receipt && !sending ? (
+                  <Button size="small" onClick={() => void checkSubmission()}>
+                    核实原提交
+                  </Button>
+                ) : canSwitchSource && !sending && !isActive ? (
                   <Button
                     size="small"
                     onClick={() => {

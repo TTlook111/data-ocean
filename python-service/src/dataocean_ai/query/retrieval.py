@@ -27,7 +27,9 @@ logger = logging.getLogger(__name__)
 
 
 def search(index: Index, vector: list[float]) -> list[tuple[float, Hit]]:
-    """强一致读取指定的真实代次，并核对每条命中的完整身份。"""
+    """
+    强一致读取指定的真实代次，并核对每条命中的完整身份。
+    """
     from pymilvus.exceptions import MilvusException
 
     identity = {
@@ -74,7 +76,9 @@ def search(index: Index, vector: list[float]) -> list[tuple[float, Hit]]:
 
 
 async def recall(job: Retrieval) -> list[Hit]:
-    """一个向量模型修订只编码一次，每个代次独立核验实际命中。"""
+    """
+    一个向量模型修订只编码一次，每个代次独立核验实际命中。
+    """
     try:
         with tracing_context(enabled=False):
             async with asyncio.timeout(min(19, job.remainingSeconds)):

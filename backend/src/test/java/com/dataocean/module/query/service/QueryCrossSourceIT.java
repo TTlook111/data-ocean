@@ -55,7 +55,9 @@ import tools.jackson.databind.json.JsonMapper;
 @EnabledIfEnvironmentVariable(named = "DO_QUERY_BUSINESS_FIXTURE", matches = ".+")
 class QueryCrossSourceIT {
 
-    /** 使用服务端相同的 JSON 类型读取外部只读验收配置。 */
+    /**
+     * 使用服务端相同的 JSON 类型读取外部只读验收配置。
+     */
     private final JsonMapper json = JsonMapper.builder().build();
 
     /**
@@ -359,7 +361,9 @@ class QueryCrossSourceIT {
                 new GovernanceTargetVO("1", kind, id), "1", 1, id, label, json.readTree(body), fields);
     }
 
-    /** 实际驱动及其对应的合成源配置。 */
+    /**
+     * 实际驱动及其对应的合成源配置。
+     */
     private record Runtime(
             Source source, SourceConnection destination, SourceJdbc sourceJdbc, QueryJdbc jdbc, String password) {
 

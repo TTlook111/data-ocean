@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import static com.dataocean.module.query.service.QueryProtocol.TERMINAL;
 
+import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.AccessScopeService;
@@ -80,7 +81,39 @@ class QueryRunAccess {
      */
     AccessScopeVO actorScope(Request row) {
         actors.require(row.userId(), row.authenticationVersion(), "query.view", "query.ask");
-        return access.requireSource(row.userId(), row.sourceId());
+        var scope = access.requireSource(row.userId(), row.sourceId());
+        if (row.recheckOriginId() != null
+                && row.inheritContext()
+                && !mayRebuild(requests.get(row.recheckOriginId()), scope)) {
+            // 复验运行期间也要响应原提问人的撤权、停用和输出规则变更。
+            throw BizIllegalException.denied();
+        }
+        return scope;
+    }
+
+    /**
+     * 复验人的同源权限不替代原提问人当前仍有效的身份、来源与输出范围。
+     */
+    boolean mayRebuild(Request original, AccessScopeVO verifier) {
+        if (original == null
+                || !Long.toString(original.sourceId())
+                        .equals(verifier.getSource().getId())) {
+            // 缺少可核验的原请求或原来源时不能重建。
+            return false;
+        }
+        try {
+            // 只核对账号，不安装原用户的身份执行复验。
+            actors.require(original.userId(), original.authenticationVersion(), "query.view");
+            var signature = output.signature(verifier.getRules());
+            var stored = original.ruleSignature() != null ? original.ruleSignature() : original.failureRuleSignature();
+            return signature.equals(stored)
+                    && access.findSource(original.userId(), original.sourceId())
+                            .filter(current -> signature.equals(output.signature(current.getRules())))
+                            .isPresent();
+        } catch (BizIllegalException denied) {
+            // 账号已不可用时关闭入口，避免泄露主体状态。
+            return false;
+        }
     }
 
     /**

@@ -1,4 +1,6 @@
-"""核对问数回执的输入约束和同一请求的并发写入。"""
+"""
+核对问数回执的输入约束和同一请求的并发写入。
+"""
 
 import asyncio
 import os
@@ -18,7 +20,9 @@ from dataocean_ai.query import journal
 
 
 def envelope(request_id: str, step: str, lookup: bool = False) -> Request:
-    """构造不携带业务原文的内部节点调用标记。"""
+    """
+    构造不携带业务原文的内部节点调用标记。
+    """
     return Request(
         {
             "type": "http",
@@ -430,7 +434,9 @@ def test_query_http_preserves_only_known_diagnostics(monkeypatch, digest, error,
 
 
 def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
-    """真实 Redis 保留已确认的失败，拒绝为未知动作生成新回执。"""
+    """
+    真实 Redis 保留已确认的失败，拒绝为未知动作生成新回执。
+    """
     url = os.getenv("DO_QUERY_TEST_REDIS_URL")
     if not url:
         pytest.skip("需要本机独立 Redis 检查点实例")
@@ -440,13 +446,17 @@ def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
     calls = 0
 
     async def failure():
-        """模拟外部服务实际返回失败。"""
+        """
+        模拟外部服务实际返回失败。
+        """
         nonlocal calls
         calls += 1
         raise ModelFailure("TIMEOUT")
 
     async def run():
-        """首次失败落盘后再次读取，调用次数必须保持不变。"""
+        """
+        首次失败落盘后再次读取，调用次数必须保持不变。
+        """
         with pytest.raises(HTTPException) as missing:
             await journal.journal(envelope(request_id, "semantic", True), {}, failure)
         assert missing.value.status_code == 410
@@ -467,7 +477,9 @@ def test_replays_failure_and_rejects_read_of_unissued_step(monkeypatch):
 
 
 def test_step_digest_excludes_credentials_and_budget() -> None:
-    """原任务重启后预算可缩减，秘密和剩余时间都不参与输入摘要。"""
+    """
+    原任务重启后预算可缩减，秘密和剩余时间都不参与输入摘要。
+    """
     original = {"model": {"apiKey": "private", "timeoutSeconds": 22, "revisionId": "4"}}
     resumed = {"model": {"apiKey": "new-secret", "timeoutSeconds": 6, "revisionId": "4"}}
     assert (
@@ -480,7 +492,9 @@ def test_step_digest_excludes_credentials_and_budget() -> None:
 
 
 def test_confirmed_receipt_cannot_be_used_for_a_changed_payload() -> None:
-    """回执属于实际提交的输入，其他条件不能读取旧结果。"""
+    """
+    回执属于实际提交的输入，其他条件不能读取旧结果。
+    """
     with pytest.raises(HTTPException) as rejected:
         journal.receipt({"digest": "original", "value": 85, "error": None}, "changed")
     assert rejected.value.status_code == 409
@@ -566,7 +580,9 @@ def test_slow_checkpoint_write_keeps_concurrent_receipts(monkeypatch: pytest.Mon
 
 
 def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """两个独立调用写同一个 LangGraph 线程时，保留两份实际回执。"""
+    """
+    两个独立调用写同一个 LangGraph 线程时，保留两份实际回执。
+    """
     url = os.getenv("DO_QUERY_TEST_REDIS_URL")
     if not url:
         pytest.skip("需要本机独立 Redis 检查点实例")
@@ -575,7 +591,9 @@ def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPa
     request_id = str(uuid4())
 
     def request(step: str, lookup: bool = False) -> Request:
-        """生成纯测试任务的内部标识。"""
+        """
+        生成纯测试任务的内部标识。
+        """
         return Request(
             {
                 "type": "http",
@@ -588,22 +606,30 @@ def test_concurrent_steps_keep_independent_receipts(monkeypatch: pytest.MonkeyPa
         )
 
     async def run() -> None:
-        """保持首节点尚未提交回执，同时启动第二个不同节点。"""
+        """
+        保持首节点尚未提交回执，同时启动第二个不同节点。
+        """
         first_started = asyncio.Event()
         release_first = asyncio.Event()
 
         async def first() -> str:
-            """模拟已发起且尚未收妥的说明请求。"""
+            """
+            模拟已发起且尚未收妥的说明请求。
+            """
             first_started.set()
             await release_first.wait()
             return "first"
 
         async def second() -> str:
-            """不同解释修订独立留存，但写入同一线程。"""
+            """
+            不同解释修订独立留存，但写入同一线程。
+            """
             return "second"
 
         async def must_not_invoke() -> None:
-            """回查只读取旧回执。"""
+            """
+            回查只读取旧回执。
+            """
             pytest.fail("回查不应重新执行节点")
 
         task_a = asyncio.create_task(journal.journal(request("explanation-1"), {"id": 1}, first))

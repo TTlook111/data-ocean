@@ -57,7 +57,9 @@ export const recoveryStateLabels = {
   EXPIRED: '已失效',
 } as const;
 
-/** 版本详情和验证页共用实际使用限制。 */
+/**
+ * 版本详情和验证页共用实际使用限制。
+ */
 export function useVersionUse(path: string, enabled: boolean) {
   return useQuery({
     queryKey: ['release-binding-controls', path],
@@ -68,8 +70,18 @@ export function useVersionUse(path: string, enabled: boolean) {
   });
 }
 
-/** 版本条目就地呈现暂停范围及原因，正文仍可只读回看。 */
-export function VersionPauseSummary({ title, data }: { title: string; data: VersionUse }) {
+/**
+ * 版本条目就地呈现暂停范围及原因，正文仍可只读回看。
+ */
+export function VersionPauseSummary({
+  title,
+  data,
+}: {
+  /** 受暂停影响的知识版本名称。 */
+  title: string;
+  /** 当前版本的暂停依据和使用状态。 */
+  data: VersionUse;
+}) {
   return (
     data.active && (
       <section className="knowledge-build-section" aria-label="暂停范围与原因">
@@ -81,15 +93,19 @@ export function VersionPauseSummary({ title, data }: { title: string; data: Vers
   );
 }
 
-/** 恢复验证和处理记录承接上一版下方的原型区块。 */
+/**
+ * 恢复验证和处理记录承接上一版下方的原型区块。
+ */
 export function VersionRecoverySummary({
   data,
   bindingId,
   openRun,
 }: {
+  /** 恢复使用所需的最新验证结果。 */
   data: VersionUse;
   /** 只链接适用于本页绑定的历史验证。 */
   bindingId: string;
+  /** 回看指定的恢复验证运行。 */
   openRun: (id: string) => void;
 }) {
   const recovery = data.recovery;
@@ -150,14 +166,19 @@ export function VersionRecoverySummary({
   );
 }
 
-/** 发起当前暂停的隔离验证，完成接收再打开真实任务。 */
+/**
+ * 发起当前暂停的隔离验证，完成接收再打开真实任务。
+ */
 export function RecoveryStartButton({
   data,
   path,
   openRun,
 }: {
+  /** 版本当前的恢复前置条件。 */
   data: VersionUse;
+  /** 提交本次恢复验证的接口。 */
   path: string;
+  /** 受理后进入对应验证运行。 */
   openRun: (run: string) => void;
 }) {
   const session = useSession();
@@ -202,7 +223,9 @@ export function RecoveryStartButton({
   );
 }
 
-/** 版本底栏保留更多操作和本阶段的主按钮。 */
+/**
+ * 版本底栏保留更多操作和本阶段的主按钮。
+ */
 export function VersionControlActions({
   title,
   path,
@@ -213,14 +236,19 @@ export function VersionControlActions({
   openRun,
   children,
 }: {
+  /** 操作目标的显示名称。 */
   title: string;
+  /** 当前版本的使用控制入口。 */
   path: string;
   /** 当前绑定所在的实际发布批次。 */
   batch?: string;
   /** 正式版本所属源。 */
   source?: string;
+  /** 当前暂停、恢复和验证事实。 */
   data?: VersionUse;
+  /** 版本当前是否可以使用。 */
   available: boolean;
+  /** 进入关联的恢复验证详情。 */
   openRun: (id: string) => void;
   /** 查阅文档与任务的原有次级动作。 */
   children: ReactNode;
@@ -241,7 +269,9 @@ export function VersionControlActions({
       ? (data?.recovery?.runId ?? null)
       : null;
 
-  /** 弹窗关完后优先归还原入口，阶段变化后接到新动作或页头。 */
+  /**
+   * 弹窗关完后优先归还原入口，阶段变化后接到新动作或页头。
+   */
   function closeDialog() {
     const original = dialog === 'restore' ? 'restore-version' : 'version-more';
     setDialog(undefined);
@@ -301,7 +331,9 @@ export function VersionControlActions({
   );
 }
 
-/** 原型确认弹窗显示操作范围、后果及必填的人工依据。 */
+/**
+ * 原型确认弹窗显示操作范围、后果及必填的人工依据。
+ */
 function VersionControlDialog({
   title,
   path,
@@ -310,14 +342,23 @@ function VersionControlDialog({
   mode,
   close,
 }: {
+  /** 本次操作所涉及的版本标题。 */
   title: string;
+  /** 版本使用控制的请求入口。 */
   path: string;
+  /** 开始核对时读取的暂停记录。 */
   pause: Pause | null;
+  /** 当前拟采用的恢复验证运行。 */
   run: string | null;
+  /** 本次是暂停还是恢复使用。 */
   mode: 'pause' | 'restore';
+  /** 退出本次操作并回到版本详情。 */
   close: () => void;
 }) {
-  const [form] = Form.useForm<{ reason: string }>();
+  const [form] = Form.useForm<{
+    /** 暂停或恢复使用的实际业务原因。 */
+    reason: string;
+  }>();
   const cache = useQueryClient();
   const session = useSession();
   const { modal } = App.useApp();
@@ -339,7 +380,12 @@ function VersionControlDialog({
     operationCode: restoring ? 'governance.allow' : 'versions.pause',
     parse: (body) => {
       // 只恢复原命令的原因和确切验证编号。
-      const input = body as { reason?: unknown; runId?: unknown };
+      const input = body as {
+        /** 确认提交的操作依据。 */
+        reason?: unknown;
+        /** 恢复动作所绑定的验证运行。 */
+        runId?: unknown;
+      };
       return typeof input.reason === 'string' && (!restoring || typeof input.runId === 'string')
         ? { reason: input.reason, runId: typeof input.runId === 'string' ? input.runId : undefined }
         : undefined;
@@ -351,7 +397,9 @@ function VersionControlDialog({
     conflict: () => void refresh(),
   });
 
-  /** 取消和 Esc 走同一出口，已填写的说明可以继续编辑。 */
+  /**
+   * 取消和 Esc 走同一出口，已填写的说明可以继续编辑。
+   */
   function discard() {
     if (command.busy) return;
     if (form.getFieldValue('reason')?.trim() && !command.pending) {
@@ -367,7 +415,9 @@ function VersionControlDialog({
     setOpen(false);
   }
 
-  /** 写入后让列表、版本和发布结果同时更新真实状态。 */
+  /**
+   * 写入后让列表、版本和发布结果同时更新真实状态。
+   */
   async function refresh() {
     await Promise.all([
       cache.invalidateQueries({ queryKey: ['release-binding-controls', path] }),

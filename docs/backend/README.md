@@ -1,6 +1,6 @@
 # 后端设计
 
-正式后端采用 Java 与 Python，基础技术栈、[应用职责](../architecture/服务职责与数据流.md)、[存储分工与身份层级](../architecture/存储与会话状态.md)、[调用与任务协议](../architecture/调用与任务协议.md)及[工程组织](../engineering/工程组织与版本基线.md)已确定。当前采用[本地运行方式](../engineering/工程组织与版本基线.md#本地运行与依赖环境)，基础依赖和独立验证程序已可运行；[详细设计首版](详细设计与验收.md)已覆盖全局数据归属、公共契约及首批身份模块的物理表、接口和验收条件。后续模块字段级设计、正式业务配置、容量与保留参数继续落实。整体阶段见[文档导航](../README.md#当前阶段)。
+正式后端采用 Java 与 Python。[详细设计与验收](详细设计与验收.md)按身份、接入与授权、治理、发布、问数、反馈和看板组织。跨端约定见[应用职责](../architecture/服务职责与数据流.md)、[存储分工与身份层级](../architecture/存储与会话状态.md)和[调用与任务协议](../architecture/调用与任务协议.md)。[工程组织](../engineering/工程组织与版本基线.md)维护目录与构建约定，实际模块和验收范围见[当前阶段](../README.md#当前阶段)。
 
 ## 已确认的技术栈
 
@@ -13,7 +13,7 @@
 
 Java 基线已确定为 JDK 17，平台数据库使用 MySQL 8 系列，不预先锁定 8.4；MySQL 的具体小版本与补丁在部署基线中固定。接入业务源的数据库类型及版本按适配器能力单独核验，不由平台库版本推定。
 
-前端选择维护在[前端技术选型](../frontend/README.md#前端技术选型)，各端不默认沿用现有业务代码中的依赖。
+前端选择维护在[前端技术选型](../frontend/README.md#前端技术选型)。
 
 Hutool 是 Java 通用工具库，包含字符串、日期、集合、文件与 IO 等工具。优先复用 JDK、现有框架及 Hutool 已有的适用能力，不为已有能力重复封装。它不替代业务服务、安全框架或持久化分层。用途参考 [Hutool 官方仓库](https://github.com/chinabugotech/hutool)；框架职责参考 [LangGraph 官方概述](https://docs.langchain.com/oss/python/langgraph/overview)及 [FastAPI 官方文档](https://fastapi.tiangolo.com/)。
 
@@ -34,7 +34,7 @@ Hutool 是 Java 通用工具库，包含字符串、日期、集合、文件与 
 
 独立合成程序已验证 Windows 下的 Java 编译启动、Python 依赖安装与 API / Worker、会话及服务认证、分页、SSE、幂等、协作取消、检查点续作和最小索引切换。Redis / Milvus 采用上述基线，检查点使用独立 Redis 与数据卷，进程强制中断、隔离备份还原和索引恢复已验证。持久化设计见[存储边界](../architecture/存储与会话状态.md#redis-检查点的持久化与恢复边界)，具体场景见[验证说明](../../tools/technical-validation/README.md)，本机运行依据见[环境说明](../../.dataocean/local-environment.md#验证入口与依据)。
 
-正式 Java 应用已接入身份权限、审计和 Outbox，后续模块的实际范围按[当前阶段](../README.md#当前阶段)维护。正式 Python 包提供内部 API 与 AI Worker，服务间身份和凭据注入见[认证与身份上下文](../architecture/认证与身份上下文.md)，启动及检查见[运行与验收](运行与验收.md)。问数的真实模型、SSE、只读 SQL 及恢复覆盖见[问数验收](query/设计与验收.md)，构建和发布门槛见[知识验收](knowledge/验收.md)。整机断电、磁盘故障和跨机恢复仍待专项验收。
+[Java 应用](../../backend/README.md)负责业务事实、权限、审计和受控查询，[Python 服务](../../python-service/README.md)提供内部 API 与 AI Worker。服务间身份和凭据注入见[认证与身份上下文](../architecture/认证与身份上下文.md)，启动及检查见[运行与验收](运行与验收.md)。问数的真实模型、SSE、只读 SQL 及恢复覆盖见[问数验收](query/设计与验收.md)，构建和发布门槛见[知识验收](knowledge/验收.md)。整机断电、磁盘故障和跨机恢复仍待专项验收。
 
 B 批数据源与访问授权已具备正式验收条件。源库版本和对象类型见[采集验收](datasource/验收.md#本次支持的源对象)，真实接口、依赖故障及浏览器的整体覆盖见[B 批验收](access/验收.md#验收结论)。
 
@@ -48,7 +48,7 @@ Java 与 Python 的通用命名、目录、复用、依赖、配置、注释及�
 
 跨 Java 与 Python 的职责见[服务职责与数据流](../architecture/服务职责与数据流.md)，用户、会话、请求归属及检查点要求见[存储与会话状态](../architecture/存储与会话状态.md)，命令、流式输出、取消、超时及恢复见[调用与任务协议](../architecture/调用与任务协议.md)，接口和部署细化见[架构待定事项](../architecture/README.md#需要继续讨论的架构问题)。
 
-登录会话、退出与失效、Java／Python 服务 JWT 及凭据文件注入已按[认证方案](../architecture/认证与身份上下文.md)确定；`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。首批会话过滤链、Redis 序列化和本机配置已有实现与验证，准确范围见[首批验收](iam/验收.md#当前验证范围)；跨服务 JWT、任务身份及 SSE 认证仍随对应批次接入。
+登录会话、退出失效、Java／Python 服务 JWT 和凭据文件注入见[认证方案](../architecture/认证与身份上下文.md)。`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。会话过滤链和 Redis 序列化的验证范围见[首批验收](iam/验收.md#当前验证范围)，问数订阅的会话与权限复核见 [QueryStream](../../backend/src/main/java/com/dataocean/module/query/service/QueryStream.java)。
 
 知识内容、索引代次、Embedding 生效配置、暂停禁止及回退的跨端约束统一见[知识版本与索引一致性](../architecture/知识版本与索引一致性.md)，不在 Java 与 Python 各维护一套生效判断。
 

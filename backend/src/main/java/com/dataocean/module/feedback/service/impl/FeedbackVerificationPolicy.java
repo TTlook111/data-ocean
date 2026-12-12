@@ -252,7 +252,10 @@ class FeedbackVerificationPolicy {
     boolean matchesRecheck(
             Issue row, Task task, ResultRecord result, long verifier, String request, boolean passed, boolean lock) {
         var scope = replayScope(verifier, row.sourceId());
-        if (request == null || scope == null || !queries.canReplayFeedback(row.requestId(), scope)) {
+        if (request == null
+                || scope == null
+                || (!queries.canReplayFeedback(row.requestId(), scope)
+                        && !queries.canRebuildFeedback(row.requestId(), scope))) {
             // 原问及实际复验必须受同一当前范围约束。
             return false;
         }

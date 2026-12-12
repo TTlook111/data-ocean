@@ -1,4 +1,6 @@
-"""验证治理执行租约保护任务以及终态回写。"""
+"""
+验证治理执行租约保护任务以及终态回写。
+"""
 
 from unittest.mock import MagicMock
 

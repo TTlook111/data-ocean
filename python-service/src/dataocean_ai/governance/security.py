@@ -1,4 +1,6 @@
-"""校验 Java 服务身份及注入本服务的短期调用凭据。"""
+"""
+校验 Java 服务身份及注入本服务的短期调用凭据。
+"""
 
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -12,7 +14,9 @@ from dataocean_ai.core.config import GovernanceSettings
 
 
 def verify_java(authorization: str | None = Header(default=None)) -> None:
-    """只接受固定签发者、接收方和签名算法的内部任务请求。"""
+    """
+    只接受固定签发者、接收方和签名算法的内部任务请求。
+    """
     public_file = GovernanceSettings.from_environment().java_public_key
     if not public_file:
         # 未配置可信身份时关闭内部能力。
@@ -52,7 +56,9 @@ def _worker_signing_key(pem: bytes) -> RSAPrivateKey:
 
 
 def worker_token() -> str:
-    """按固定受众签发短期令牌，仅用于取用本次已登记任务的上下文。"""
+    """
+    按固定受众签发短期令牌，仅用于取用本次已登记任务的上下文。
+    """
     now = datetime.now(UTC)
     private_file = GovernanceSettings.from_environment().worker_private_key
     if private_file is None:

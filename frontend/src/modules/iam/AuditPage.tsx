@@ -13,7 +13,7 @@ import { allowed, useSession } from '../../shared/session';
 import { accessList, accessPath, accessState, AccessStatus } from '../access/AccessControls';
 import { RequestDrawer } from '../access/RequestsPage';
 import type { AccessRequest, GrantDirectoryEntry } from '../access/types';
-import type { Change, Page } from './types';
+import type { Change, Page } from '../../shared/contracts';
 
 /**
  * 审计操作以业务名称展示和选择，内部代码只用于接口匹配。
@@ -112,7 +112,14 @@ interface AuditRecord {
   /**
    * 当时的操作主体快照。
    */
-  actor: { kind: string; displayName: string | null; username: string | null };
+  actor: {
+    /** 区分系统与人员操作。 */
+    kind: string;
+    /** 操作人在审计时的显示名称。 */
+    displayName: string | null;
+    /** 可用于定位操作账号的登录名。 */
+    username: string | null;
+  };
   /**
    * 实际发生的业务动作。
    */
@@ -580,7 +587,12 @@ export function AuditPage() {
             {changes.length > 0 && (
               <section aria-label="变更明细" className="audit-change-section">
                 <h3>变更明细</h3>
-                <RecordTable<Change & { rowKey: string }>
+                <RecordTable<
+                  Change & {
+                    /** 区分同一事件中不同的字段变更行。 */
+                    rowKey: string;
+                  }
+                >
                   className="full-text-table"
                   rowKey="rowKey"
                   dataSource={changes}

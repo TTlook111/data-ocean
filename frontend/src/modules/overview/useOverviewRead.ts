@@ -11,7 +11,9 @@ const validationHeader = 'X-Overview-Validation';
  * 报告与确认凭据共用同一个用户、筛选和分页缓存键。
  */
 type Read<T> = {
+  /** 当前统计范围内可展示的数据。 */
   data: T;
+  /** 标识本次读取结果的可见版本。 */
   token: string | null;
 };
 

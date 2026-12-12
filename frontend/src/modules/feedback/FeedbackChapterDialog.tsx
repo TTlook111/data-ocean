@@ -11,24 +11,46 @@ import { useFeedbackCommand } from './useFeedbackCommand';
 
 /** 仅回读知识生成当次返回的真实单节建议。 */
 type ChapterSuggestion = {
+  /** 章节建议任务的当前状态。 */
   state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
-  changes: { proposed: { title: string; body: string } }[];
+  /** 本轮生成的候选章节内容。 */
+  changes: {
+    /** 建议采纳后的章节。 */
+    proposed: {
+      /** 建议的章节标题。 */
+      title: string;
+      /** 建议替换的正文。 */
+      body: string;
+    };
+  }[];
 };
 
 /** 章节核对绑定原文版本与用户实际看到的治理版本。 */
 type ChapterBasis = {
   /** 已核对的正文和可提交的依据指纹。 */
   documentRevisionId: string;
+  /** 当前章节依据的指纹，用于识别生成后的变化。 */
   fingerprint: string | null;
   /** 引用新增、更新或移除时展示实际版本。 */
   changes: {
+    /** 需要同步的治理目标。 */
     target: KnowledgeFact['target'];
+    /** 办理人可见的治理对象名称。 */
     label: string;
+    /** 章节原来使用的治理修订。 */
     previousRevisionId: string | null;
+    /** 本次准备引用的最新修订。 */
     currentRevisionId: string | null;
   }[];
   /** 无法采用的具体治理条目与原因。 */
-  blocker: { target: KnowledgeFact['target']; label: string; reason: string } | null;
+  blocker: {
+    /** 尚不能用作章节依据的治理对象。 */
+    target: KnowledgeFact['target'];
+    /** 当前可展示的目标名称。 */
+    label: string;
+    /** 阻止继续生成或采纳的原因。 */
+    reason: string;
+  } | null;
 };
 
 /**

@@ -22,7 +22,8 @@ import { useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { allowed, useSession } from '../../shared/session';
 import { readErrorMessage, ReadState, Status, statuses } from '../../shared/Records';
-import type { Department, Membership, Page, Person } from './types';
+import type { Page } from '../../shared/contracts';
+import type { Department, DepartmentMember, Person } from './types';
 import { DepartmentAction, DepartmentEditor, flattenDepartments } from './DepartmentDialogs';
 import { UserActionDialog } from './UserDialogs';
 import { PersonDetailsDrawer } from './UsersPage';
@@ -51,13 +52,18 @@ export function DepartmentsPage() {
     memberForm.setFieldsValue({ displayName, username, displayStatus });
   }, [memberForm, displayName, username, displayStatus]);
 
-  const [editor, setEditor] = useState<{ department: Department | null; parentId?: string } | null>(
-    null,
-  );
+  const [editor, setEditor] = useState<{
+    /** 当前编辑的部门，创建时为空。 */
+    department: Department | null;
+    /** 新建部门时的默认上级。 */
+    parentId?: string;
+  } | null>(null);
 
   const [action, setAction] = useState<{
+    /** 待执行的组织操作。 */
     name: string;
-    member?: { person: Person; relation: Membership };
+    /** 操作涉及的具体成员及其任职关系。 */
+    member?: DepartmentMember;
   } | null>(null);
 
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -137,9 +143,14 @@ export function DepartmentsPage() {
   /**
    * 树节点展示真实去重人数，停用或归档以状态代替正常人数。
    */
-  function treeNodes(
-    nodes: Department[],
-  ): { key: string; title: React.ReactNode; children: ReturnType<typeof treeNodes> }[] {
+  function treeNodes(nodes: Department[]): {
+    /** 用于定位和展开的部门标识。 */
+    key: string;
+    /** 树节点显示的部门信息。 */
+    title: React.ReactNode;
+    /** 直属下级部门节点。 */
+    children: ReturnType<typeof treeNodes>;
+  }[] {
     return nodes.map((node) => ({
       key: node.id,
       title: (

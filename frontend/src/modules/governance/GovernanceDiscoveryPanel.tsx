@@ -22,7 +22,7 @@ import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { modelFailureLabels } from '../models/types';
 import {
   GovernanceDependencyDialog,
@@ -71,6 +71,7 @@ type Definition = {
      * 开放端点留空。
      */
     validFrom?: string | null;
+    /** 关联有效期的最后一个业务日，留空表示无上限。 */
     validThrough?: string | null;
   } | null;
 };
@@ -78,7 +79,10 @@ type Definition = {
 /**
  * 固定筛选选择状态只用于区分未审核和确认无条件，不进入后端定义。
  */
-type FormDefinition = Definition & { fixedFilterMode?: FixedFilterMode };
+type FormDefinition = Definition & {
+  /** 区分待核实、无条件和有固定筛选的编辑状态。 */
+  fixedFilterMode?: FixedFilterMode;
+};
 
 /**
  * 只提交当前选定模式使用的可执行字段，未确认的固定条件保留为空。
@@ -189,13 +193,32 @@ export type Candidate = {
   /** 固定结构快照。 */
   snapshotId: string;
   /** 可见范围内的当前业务内容和关联配对。 */
-  definition: (Definition & { pairs: { left: string; right: string }[] }) | null;
+  definition:
+    | (Definition & {
+        /** 复合关联的字段配对顺序。 */
+        pairs: {
+          /** 连接左侧的字段引用。 */
+          left: string;
+          /** 连接右侧的字段引用。 */
+          right: string;
+        }[];
+      })
+    | null;
   /** 原候选采用的确切结构和资料。 */
   basis: {
     /** 用到的同源字段。 */
     structures: Structure[];
     /** 原文仍从资料查看入口取用。 */
-    notes: { noteId: string; revisionId: string; revision: number; title: string }[];
+    notes: {
+      /** 生成依据对应的业务资料。 */
+      noteId: string;
+      /** 本次读取的资料修订编号。 */
+      revisionId: string;
+      /** 资料历史中的修订序号。 */
+      revision: number;
+      /** 办理人可识别的资料标题。 */
+      title: string;
+    }[];
     /** 是否来自采集外键。 */
     foreignKey: boolean;
   };
@@ -213,12 +236,19 @@ export function GovernanceDiscoveryPanel({
   initialCandidate,
   initialPage = 1,
 }: {
+  /** 区分关联发现与指标发现。 */
   kind: DiscoveryKind;
+  /** 当前治理对象的请求入口。 */
   path: string;
+  /** 只允许该来源下的候选。 */
   source: string;
+  /** 是否允许直接新建定义。 */
   canCreate?: boolean;
+  /** 当前不可生成建议时的原因。 */
   suggestReason?: string | null;
+  /** 从其他入口定位的候选编号。 */
   initialCandidate?: string;
+  /** 返回列表时应恢复的页码。 */
   initialPage?: number;
 }) {
   const session = useSession();
@@ -421,19 +451,33 @@ function CandidateEditor({
   created,
   update,
 }: {
+  /** 当前选择或正在创建的候选。 */
   candidate: Candidate;
+  /** 本页内可切换的候选。 */
   items: Candidate[];
+  /** 当前编辑关联或指标。 */
   kind: DiscoveryKind;
+  /** 本候选所属的接口范围。 */
   path: string;
+  /** 治理依赖必须归属的数据源。 */
   source: string;
+  /** 当前定义类型的可读名称。 */
   label: string;
+  /** 是否存在未保存的本地编辑。 */
   dirty: boolean;
+  /** 编辑期间当前记录是否发生变化。 */
   changed: boolean;
+  /** 在页面内保留或清除草稿。 */
   onDraftChange: (draft?: Candidate) => void;
+  /** 标识同一候选的保存操作。 */
   saveKey: string[];
+  /** 切换到指定候选。 */
   choose: (id: string) => void;
+  /** 重新读取当前权威记录。 */
   reload: () => void;
+  /** 创建成功后定位到新候选。 */
   created: (id: string) => Promise<void>;
+  /** 用本次成功提交的修订更新页面。 */
   update: (saved: Candidate) => Promise<void>;
 }) {
   const session = useSession();
@@ -445,7 +489,12 @@ function CandidateEditor({
   const [dependenciesOpen, setDependenciesOpen] = useState(false);
   const [dependencyEdit, setDependencyEdit] = useState<Dependencies>();
   const [error, setError] = useState('');
-  const createCommand = useRef<{ payload: string; id: string }>(undefined);
+  const createCommand = useRef<{
+    /** 用于识别内容变化的创建请求快照。 */
+    payload: string;
+    /** 创建同一候选时重试使用的命令。 */
+    id: string;
+  }>(undefined);
   const creating = !candidate.id;
   const edit = allowed(session, 'governance.edit');
   const confirm = allowed(session, 'governance.confirm');
@@ -455,7 +504,9 @@ function CandidateEditor({
       action,
       values,
     }: {
+      /** 本次保存、确认或拒绝操作。 */
       action: 'SAVE' | 'CONFIRM' | 'REJECT';
+      /** 本次动作实际使用的表单定义。 */
       values?: FormDefinition;
     }) => {
       // 只有明确修改才提交新的技术依赖，拒绝只保存审核结论。

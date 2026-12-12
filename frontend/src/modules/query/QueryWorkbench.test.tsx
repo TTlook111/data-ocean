@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../shared/api';
 import { QueryWorkbench } from './QueryWorkbench';
 import { QueryAnswer } from './QueryAnswer';
 import { downloadChart, downloadResult } from './download';
-import type { Explanation, QueryResult, Snapshot } from './types';
+import type { Explanation, QueryAccepted, QueryResult, Snapshot } from './types';
 import { turnKey } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (importOriginal) => ({
@@ -14,7 +14,9 @@ vi.mock('../../shared/api', async (importOriginal) => ({
   api: vi.fn(),
 }));
 
-/** 已结束、允许发起追问的测试轮次。 */
+/**
+ * 已结束、允许发起追问的测试轮次。
+ */
 function ended(id: string): Snapshot {
   return {
     id,
@@ -38,7 +40,9 @@ function ended(id: string): Snapshot {
   };
 }
 
-/** 会话、路由及缓存是页面正常入口，每个测试拥有自己的缓存和身份。 */
+/**
+ * 会话、路由及缓存是页面正常入口，每个测试拥有自己的缓存和身份。
+ */
 function mount(
   url = '/query?source=1&request=answer',
   permissionCodes = ['query.view', 'query.ask'],
@@ -99,7 +103,9 @@ const series: QueryResult = {
   truncated: false,
 };
 
-/** 抽掉 JSDOM 缺少的画布和浏览器下载，保留图表、文件内容和页面行为。 */
+/**
+ * 抽掉 JSDOM 缺少的画布和浏览器下载，保留图表、文件内容和页面行为。
+ */
 function downloadBrowser() {
   const context = {
     fillRect: vi.fn(),
@@ -131,7 +137,9 @@ function downloadBrowser() {
   return { context, objectUrl, click, toBlob };
 }
 
-/** 将浏览器 Blob 按输出编码读取，校验真实下载载荷。 */
+/**
+ * 将浏览器 Blob 按输出编码读取，校验真实下载载荷。
+ */
 function readBlob(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -140,6 +148,18 @@ function readBlob(blob: Blob) {
     reader.readAsText(blob);
   });
 }
+
+/**
+ * 模拟浏览器缺少摘要 API，使用 Node 的 Web Crypto 实现覆盖真实异步计算。
+ */
+beforeEach(async () => {
+  // 在测试运行时加载实现，应用编译仍按浏览器类型检查。
+  const { webcrypto } = await vi.importActual<{
+    /** 为测试提供浏览器兼容的摘要计算能力。 */
+    webcrypto: Crypto;
+  }>('node:crypto');
+  vi.stubGlobal('crypto', webcrypto);
+});
 
 afterEach(() => {
   sessionStorage.clear();
@@ -406,6 +426,112 @@ it.each([
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
+/**
+ * 近期窗口之外的会话按来源检索，下一页和无匹配不能混用上一组搜索结果。
+ */
+it('对话搜索找到第 40、41 条并能清空无匹配的搜索', async () => {
+  const rows = Array.from({ length: 41 }, (_, index) => ({
+    id: 'c' + index,
+    latestRequestId: 'q' + index,
+    title: index === 40 ? '旧仓盘点唯一词' : '盘点第' + (index + 1) + '条',
+    updatedAt: '2026-11-10',
+  }));
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '物流' }];
+    if (path.startsWith('/query/conversations?')) return rows.slice(0, 40);
+    if (path.startsWith('/query/conversations/search?')) {
+      // 服务端先按标题匹配，再返回实际分页。
+      const query = new URLSearchParams(path.split('?')[1]);
+      const pageNum = Number(query.get('pageNum'));
+      const matches = rows.filter((row) => row.title.includes(query.get('keyword')!));
+      return {
+        items: matches.slice((pageNum - 1) * 40, pageNum * 40),
+        total: matches.length,
+        pageNum,
+        pageSize: 40,
+      };
+    }
+    throw new Error(path);
+  });
+  mount('/query?source=1');
+  expect(await screen.findByText('盘点第40条')).toBeVisible();
+  expect(screen.queryByText('旧仓盘点唯一词')).toBeNull();
+  fireEvent.click(screen.getByText('搜索对话'));
+  const input = screen.getByLabelText('按问题搜索');
+  fireEvent.change(input, { target: { value: '旧仓' } });
+  expect(await screen.findByText('旧仓盘点唯一词')).toBeVisible();
+  expect(screen.queryByText('盘点第40条')).toBeNull();
+  fireEvent.change(input, { target: { value: '盘点' } });
+  fireEvent.click(await screen.findByText('加载更多对话'));
+  expect(await screen.findByText('旧仓盘点唯一词')).toBeVisible();
+  expect(screen.getByText('盘点第40条')).toBeVisible();
+  fireEvent.change(input, { target: { value: '找不到' } });
+  expect(await screen.findByText('未找到匹配的对话')).toBeVisible();
+  expect(screen.queryByText('旧仓盘点唯一词')).toBeNull();
+  fireEvent.click(screen.getByText('搜索对话'));
+  expect(screen.getByText('盘点第40条')).toBeVisible();
+});
+
+/**
+ * 分类排行在原表格与柱图间切换时重新核权，保留原排序、精度、零与缺值。
+ */
+it('分类柱状图只用同轮交付的数据并在切换与导出时重新核权', async () => {
+  const { objectUrl, context } = downloadBrowser();
+  const result: QueryResult = {
+    ...series,
+    series: null,
+    columns: [
+      { name: 'dimension', label: '类目' },
+      { name: 'value', label: '销量' },
+    ],
+    unit: '件',
+    rows: [
+      ['茶饮', '20.2500'],
+      ['咖啡', '0'],
+      ['乳品', null],
+      ['果汁', '-2'],
+    ],
+  };
+  let reads = 0;
+  let revoked = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '零售' }];
+    if (path === '/query/requests/answer') {
+      // 每次回看或导出按当前读取权限返回同一份快照。
+      reads++;
+      if (revoked) throw new ApiError(403003, '不可读取');
+      return { ...ended('answer'), state: 'RESULT_DELIVERED', result };
+    }
+    return [];
+  });
+  mount();
+  expect(await screen.findByRole('cell', { name: '20.2500' })).toBeVisible();
+  const before = reads;
+  fireEvent.click(screen.getByText('柱状图'));
+  const chart = await screen.findByRole('list', { name: '类目 · 销量（件）' });
+  expect(reads).toBeGreaterThan(before);
+  expect(
+    within(chart)
+      .getAllByRole('listitem')
+      .map((item) => item.textContent),
+  ).toEqual(['茶饮20.2500', '咖啡0', '乳品空值', '果汁-2']);
+  fireEvent.click(screen.getByRole('button', { name: '导出图表' }));
+  await waitFor(() => expect(objectUrl).toHaveBeenCalledTimes(1));
+  expect(context.fillText).toHaveBeenCalledWith(
+    '20.2500',
+    expect.any(Number),
+    expect.any(Number),
+    expect.any(Number),
+  );
+  expect(objectUrl.mock.calls[0][0].type).toBe('image/png');
+  fireEvent.click(screen.getByText('表格'));
+  expect(await screen.findByRole('cell', { name: '空值' })).toBeVisible();
+  revoked = true;
+  fireEvent.click(screen.getByText('柱状图'));
+  await waitFor(() => expect(screen.queryByRole('cell', { name: '20.2500' })).toBeNull());
+  expect(screen.queryByText('柱状图')).toBeNull();
+});
+
 /** 问数工作台能浏览相邻轮次，并以不同业务单位切换和下载结果。 */
 it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async () => {
   const { objectUrl, context } = downloadBrowser();
@@ -420,6 +546,22 @@ it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async ()
         { id: '1', name: '能耗' },
         { id: '2', name: '物流' },
       ];
+    if (path.startsWith('/query/conversations/search?')) {
+      // 搜索复用服务端匹配的会话摘要。
+      return {
+        items: [
+          {
+            id: 'answer-conversation',
+            title: '能耗历史',
+            latestRequestId: 'answer',
+            updatedAt: '2026-11-11',
+          },
+        ],
+        total: 1,
+        pageNum: 1,
+        pageSize: 40,
+      };
+    }
     if (path.startsWith('/query/conversations?')) {
       return [
         {
@@ -493,7 +635,9 @@ it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async ()
   });
   expect(screen.queryByRole('button', { name: '其他历史' })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '下一轮' }));
-  expect(router.state.location.search).toContain('request=next');
+  expect(router.state.location.search).toBe(
+    '?source=1&request=next&conversation=answer-conversation',
+  );
   fireEvent.click(screen.getByRole('button', { name: '新建问数' }));
   expect(router.state.location.search).toBe('?source=1');
 });
@@ -604,6 +748,72 @@ it('保留结果导出和输入框，CSV 公式文本安全写入文件', async 
   await screen.findByText('无法生成图表图片。');
 });
 
+/**
+ * 真正卸载工作台与缓存，刷新只恢复核实入口，不能重新发起已接收的问数。
+ */
+it.each(['已结束', '执行中', '未接收', '主动新建'])('回执丢失后刷新，原问%s', async (scenario) => {
+  const question = '本周净销量是多少？';
+  const posted: string[] = [];
+  const verified: string[] = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === '/query/sources')
+      return [
+        { id: '1', name: '物流' },
+        { id: '2', name: '其他来源' },
+      ];
+    if (path.startsWith('/query/conversations')) return [];
+    if (path === '/query/requests') {
+      // 只有首次请求丢失回执。
+      posted.push(options!.command!);
+      if (posted.length === 1) throw new Error('提交回执丢失');
+      return { id: 'retry' };
+    }
+    if (path === '/query/requests/receipt?sourceId=1') {
+      // 已接收的轮次只返回原编号，未知提交返回空回执。
+      verified.push(options!.command!);
+      return scenario === '未接收' ? null : { id: 'original' };
+    }
+    return { ...ended('original'), state: scenario === '执行中' ? 'EXECUTING' : 'WAIT_EXPIRED' };
+  });
+  const first = mount('/query?source=1');
+  const input = await screen.findByRole('textbox', { name: '输入问题' });
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('提交回执丢失');
+  expect(JSON.stringify(sessionStorage)).not.toContain(question);
+  first.unmount();
+  const other = mount('/query?source=2');
+  await screen.findByText('想查什么数据？');
+  expect(screen.queryByText('核实原提交')).toBeNull();
+  other.unmount();
+  const fresh = mount('/query?source=1');
+  const verify = await screen.findByRole('button', { name: '核实原提交' });
+  expect(posted).toHaveLength(1);
+  expect(verified).toHaveLength(0);
+  if (scenario === '主动新建') {
+    // 即使同一文本，主动新建也产生独立命令。
+    fireEvent.click(screen.getByText('新建问数'));
+  } else {
+    // 只在用户明确核实后回查。
+    fireEvent.click(verify);
+    await waitFor(() => expect(verified).toEqual([posted[0]]));
+    if (scenario !== '未接收') {
+      // 无论在途还是结束，定位原轮次且绝不重发。
+      await waitFor(() => expect(fresh.router.state.location.search).toContain('request=original'));
+      expect(posted).toHaveLength(1);
+      return;
+    }
+    await screen.findByText(/未查到原提交/);
+    expect(posted).toHaveLength(1);
+  }
+  const next = screen.getByRole('textbox', { name: '输入问题' });
+  fireEvent.change(next, { target: { value: question } });
+  fireEvent.keyDown(next, { key: 'Enter' });
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[1] === posted[0]).toBe(scenario === '未接收');
+});
+
 /** 澄清和正常重查命令分别绑定当前轮次，不重发已确认的旧执行。 */
 it('断线后的澄清重试复用命令，重新查询清除原上下文继承', async () => {
   let waiting = true;
@@ -661,6 +871,9 @@ it('核实原执行时可以停止问数并关闭事件订阅', async () => {
     'EventSource',
     vi.fn(
       class {
+        /**
+         * 将本轮流连接绑定到用例可控的事件目标。
+         */
         constructor() {
           return event;
         }
@@ -707,6 +920,9 @@ it('先交付单值和明细，再原位接收当前修订的 SSE 说明', async
     'EventSource',
     vi.fn(
       class extends EventTarget {
+        /**
+         * 记录每次重连的独立通道，供用例核对切换前后的事件。
+         */
         constructor() {
           super();
           connections.push(this);
@@ -832,7 +1048,12 @@ it.each([true, false])('恢复丢失的说明重试回执，旧命令已受理 %
  * 切换往返多个轮次时，只使用该轮仍未核实的重试编号。
  */
 it('切到其他轮次重试后仍能核实原轮次的重试回执', async () => {
-  const submitted: { id: string; key?: string }[] = [];
+  const submitted: {
+    /** 实际发起说明重试的问数轮次。 */
+    id: string;
+    /** 该次说明重试的幂等编号。 */
+    key?: string;
+  }[] = [];
   const replies = new Map<string, Explanation>();
   const failed: Explanation = { revision: 1, status: 'FAILED', text: null };
   vi.mocked(api).mockImplementation(async (path, options) => {
@@ -1007,11 +1228,217 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
 });
 
+/** 同一会话的轮次失效后，按独立确认的来源资格决定是否允许无上下文的新问题。 */
+it.each([
+  '首次回看',
+  '定时核对',
+  '随后撤权',
+  '刷新较早轮次',
+  '刷新时轮次不属该会话',
+  '刷新时会话不属该来源',
+  '刷新时已撤权',
+])('%s时分开处理旧答案和新提问权限', async (scenario) => {
+  const conversationId = 'energy';
+  const oldQuestion = '原来的能耗问答';
+  const newQuestion = '按当前口径查询昨日净用电量';
+  const sources = [{ id: '1', name: '能耗', askBlockedCode: 0 }];
+  const otherSources = [{ id: '2', name: '其他来源', askBlockedCode: 0 }];
+  const restoring = scenario.startsWith('刷新');
+  const wrongTurn = scenario === '刷新时轮次不属该会话';
+  const wrongSource = scenario === '刷新时会话不属该来源';
+  const linkedConversation = wrongSource ? 'other-source-conversation' : conversationId;
+  const newAnswer = {
+    ...ended('current'),
+    conversationId,
+    question: newQuestion,
+    state: 'RESULT_DELIVERED',
+    result: {
+      ...series,
+      columns: [{ name: 'value', label: '净用电量' }],
+      rows: [['13.500']],
+      series: null,
+    },
+  };
+  let stale = scenario === '首次回看' || restoring;
+  let revoked = scenario === '刷新时已撤权';
+  let accepted = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    // 对话导航通过独立接口确认，不依赖旧答案是否还可读。
+    if (path === '/query/sources') return revoked ? otherSources : sources;
+    if (path === '/query/conversations?sourceId=1') {
+      return [
+        {
+          id: conversationId,
+          title: '能耗对话',
+          latestRequestId: accepted ? 'current' : scenario === '首次回看' ? 'answer' : 'later',
+          updatedAt: newAnswer.updatedAt,
+        },
+      ];
+    }
+    if (path === `/query/conversations/${conversationId}/requests`) {
+      return [
+        ...(accepted ? [newAnswer] : []),
+        { id: 'later' },
+        ...(wrongTurn ? [] : [{ id: 'answer' }]),
+      ];
+    }
+    if (path.startsWith('/query/workbench/refresh?')) {
+      return {
+        sources: revoked ? otherSources : sources,
+        turns: [],
+      };
+    }
+    if (path === '/query/requests' && options?.method === 'POST') {
+      accepted = true;
+      return { id: 'current' };
+    }
+    if (path === '/query/requests/current') return newAnswer;
+    if (path === '/query/requests/answer' || path === '/query/requests/later') {
+      if (stale) throw new ApiError(409301, '查询使用的知识依据已失效');
+      return {
+        ...newAnswer,
+        id: path.endsWith('/answer') ? 'answer' : 'later',
+        question: oldQuestion,
+        result: { ...newAnswer.result, rows: [['9.250']] },
+      };
+    }
+    return [];
+  });
+  // 刷新从既有的历史轮次地址进入，组件没有已读快照或旧会话状态。
+  const { client, router } = mount(
+    restoring ? `/query?source=1&request=answer&conversation=${linkedConversation}` : undefined,
+  );
+  if (wrongTurn || wrongSource || revoked) {
+    // 只有当前来源下的会话轮次匹配时，地址里的编号才能用于继续提问。
+    await screen.findByText(
+      revoked ? '当前数据源已不可访问，请选择其他数据源。' : '该轮问答已不可回看。',
+    );
+    if (wrongTurn) {
+      await waitFor(() =>
+        expect(client.getQueryData(['workbench-turns', conversationId])).toEqual([{ id: 'later' }]),
+      );
+    }
+    if (wrongSource) {
+      await screen.findByRole('button', { name: '能耗对话' });
+      expect(vi.mocked(api).mock.calls.some(([path]) => path.includes(linkedConversation))).toBe(
+        false,
+      );
+    }
+    expect(screen.getByRole('textbox', { name: '输入问题' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+    expect(screen.queryByText(/新问题不会继承旧条件/)).not.toBeInTheDocument();
+    return;
+  }
+  if (!stale) {
+    // 在非最新轮次先读到旧答案，再由联合核对收起它。
+    expect(await screen.findByRole('heading', { name: /9\.250/ })).toBeVisible();
+    stale = true;
+    await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+    expect(client.getQueryData(turnKey('1', 'answer'))).toBeNull();
+  }
+  const input = screen.getByRole('textbox', { name: '输入问题' });
+  expect(await screen.findByText(/新问题不会继承旧条件/)).toBeVisible();
+  expect(screen.queryByText(oldQuestion)).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /9\.250/ })).not.toBeInTheDocument();
+  expect(screen.queryByText('当前权限不足，无法读取该轮问数。')).not.toBeInTheDocument();
+  expect(input).toBeEnabled();
+  fireEvent.change(input, { target: { value: newQuestion } });
+
+  if (scenario === '随后撤权') {
+    // 来源实际撤销后立即禁用，草稿和任何发送事件都无法发起新请求。
+    revoked = true;
+    await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+    expect(await screen.findByText('当前数据源已不可访问，请选择其他数据源。')).toBeVisible();
+    expect(input).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+    return;
+  }
+
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(await screen.findByRole('heading', { name: /13\.500/ })).toBeVisible();
+  expect(router.state.location.search).toContain('request=current');
+  const submissions = vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'POST');
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0][0]).toBe('/query/requests');
+  expect(submissions[0][1]?.body).toEqual({
+    sourceId: '1',
+    question: newQuestion,
+    conversationId,
+    inheritContext: false,
+  });
+  expect(screen.queryByText(oldQuestion)).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /9\.250/ })).not.toBeInTheDocument();
+});
+
+/** 来源先恢复时保留原补充草稿，核实轮次状态后才向原轮次提交。 */
+it('联合核对故障恢复期间不把补充条件当作新问题提交', async () => {
+  const snapshot = {
+    ...ended('answer'),
+    state: 'WAITING',
+    clarification: '请补充要查询的仓库。',
+  };
+  const draft = '华东仓';
+  let phase = 'waiting';
+  let resume!: (row: Snapshot) => void;
+  const pendingDetail = new Promise<Snapshot>((resolve) => {
+    // 让来源先恢复，原轮次详情由测试稍后释放。
+    resume = resolve;
+  });
+  const apiMock = vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存', askBlockedCode: 0 }];
+    if (path.startsWith('/query/workbench/refresh?')) {
+      // 这次是连接故障，原轮次在服务端仍等待补充。
+      throw new ApiError(503001, '暂时无法核对');
+    }
+    if (path === '/query/requests/answer') return phase === 'recovering' ? pendingDetail : snapshot;
+    if (path === '/query/requests/answer/clarifications') return { id: 'answer' };
+    return [];
+  });
+  const { client } = mount();
+  /**
+   * 单独统计原轮次详情回读，排除来源核验与补充条件的请求。
+   */
+  const detailReads = () =>
+    apiMock.mock.calls.filter(([path]) => path === '/query/requests/answer');
+  fireEvent.change(await screen.findByRole('textbox', { name: '补充条件' }), {
+    target: { value: draft },
+  });
+  await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+  expect(await screen.findByText('暂时无法核对数据源')).toBeVisible();
+
+  const countBeforeRecovery = detailReads().length;
+  phase = 'recovering';
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await waitFor(() => expect(detailReads().length).toBeGreaterThan(countBeforeRecovery));
+  const verifyingInput = screen.getByRole('textbox', { name: '输入问题' });
+  expect(verifyingInput).toHaveValue(draft);
+  expect(verifyingInput).toBeDisabled();
+  expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+  expect(screen.queryByText(/新问题不会继承旧条件/)).not.toBeInTheDocument();
+  fireEvent.submit(verifyingInput.closest('form')!);
+  expect(apiMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+
+  await act(async () => resume(snapshot));
+  const restoredInput = await screen.findByRole('textbox', { name: '补充条件' });
+  expect(restoredInput).toHaveValue(draft);
+  expect(restoredInput).toBeEnabled();
+  fireEvent.keyDown(restoredInput, { key: 'Enter' });
+  await waitFor(() => {
+    // 仅允许向原轮次补充，不能创建独立问数请求。
+    const posts = apiMock.mock.calls.filter(([, options]) => options?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe('/query/requests/answer/clarifications');
+    expect(posts[0][1]?.body).toEqual({ answer: draft });
+  });
+});
+
 /** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
 it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
-  let accept!: (receipt: { id: string }) => void;
+  let accept!: (receipt: QueryAccepted) => void;
   let read!: (snapshot: Snapshot) => void;
-  const pendingReceipt = new Promise<{ id: string }>((resolve) => {
+  const pendingReceipt = new Promise<QueryAccepted>((resolve) => {
     // 暂停正式提交回执，单独检查发送中的预览。
     accept = resolve;
   });
@@ -1066,8 +1493,8 @@ it('新问题跟随实际进度交付结果，浏览器返回历史时不重放'
 
 /** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */
 it('旧会话的迟到提交回执不会切走当前对话', async () => {
-  let accept!: (value: { id: string }) => void;
-  const pending = new Promise<{ id: string }>((resolve) => {
+  let accept!: (value: QueryAccepted) => void;
+  const pending = new Promise<QueryAccepted>((resolve) => {
     accept = resolve;
   });
   vi.mocked(api).mockImplementation(async (path, options) => {

@@ -3,12 +3,24 @@ import type { QueryResult } from './types';
 /**
  * 图表保留原值用于导出，缺测和零分开。
  */
-export type TrendPoint = { day: string; value: string | null };
+export type TrendPoint = {
+  /** 该点对应的业务日期。 */
+  day: string;
+  /** 保留源端精度的数值，缺测时为空。 */
+  value: string | null;
+};
 
 /**
  * 来源查询的图表与导出共用同一日序列形状。
  */
-export type Trend = { title: string; unit: string; points: TrendPoint[] };
+export type Trend = {
+  /** 由实际统计口径得到的图表标题。 */
+  title: string;
+  /** 各日数值共同使用的单位。 */
+  unit: string;
+  /** 按日期排列并保留缺测日的序列。 */
+  points: TrendPoint[];
+};
 
 const dayMs = 86_400_000;
 const maxDays = 366;

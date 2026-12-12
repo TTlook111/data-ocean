@@ -17,7 +17,7 @@ import {
 } from './CollectionPage';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import { StructureChanges } from './StructureChangePage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type {
   CatalogDetail,
   CatalogField,
@@ -33,7 +33,12 @@ export function CatalogPage() {
   const session = useSession();
   const navigate = useNavigate();
   const { state } = useLocation();
-  const returnTo = (state as { catalogReturnTo?: string } | null)?.catalogReturnTo;
+  const returnTo = (
+    state as {
+      /** 从结构详情返回后需要恢复焦点的目录观察编号。 */
+      catalogReturnTo?: string;
+    } | null
+  )?.catalogReturnTo;
   const restoredFocus = useRef(false);
   const { message } = App.useApp();
   const { params, setParams, sources, selected } = useSourceSelection('CATALOG');
@@ -42,6 +47,10 @@ export function CatalogPage() {
   const page = Number(params.get('pageNum') ?? 1);
   const size = Number(params.get('pageSize') ?? 10);
   const hasFilters = ['objectKeyword', 'objectType', 'catalogState'].some((key) => params.has(key));
+  const sourceId = selected?.id;
+  const objectKeyword = params.get('objectKeyword') ?? '';
+  const objectType = params.get('objectType') ?? undefined;
+  const catalogState = params.get('catalogState') ?? undefined;
   const tab =
     params.get('tab') === 'changes' && allowed(session, 'collections.view') ? 'changes' : 'objects';
   const catalog = useQuery({
@@ -52,6 +61,14 @@ export function CatalogPage() {
       ),
     enabled: Boolean(selected) && tab === 'objects',
   });
+
+  useEffect(() => {
+    // 切回目录或还原同源历史时只同步已应用条件，不监听页码。
+    if (sourceId && tab === 'objects') {
+      // 变化页签有独立的筛选表单。
+      form.setFieldsValue({ objectKeyword, objectType, catalogState });
+    }
+  }, [form, sourceId, tab, objectKeyword, objectType, catalogState]);
 
   useEffect(() => {
     // 详情返回后将焦点交还所在行，随后的刷新不重复移动焦点。
@@ -87,7 +104,11 @@ export function CatalogPage() {
     detailParams.set('snapshotId', item.snapshotId);
     if (!item.objectId) detailParams.set('observation', '1');
     navigate('/catalog/' + (item.objectId ?? item.observationId) + '?' + detailParams.toString(), {
-      state: { catalogRow: item.observationId },
+      // 原快照保留当次采集事实，在结构页另行说明当前读取状态。
+      state: {
+        catalogRow: item.observationId,
+        accessLost: item.catalogStates.includes('ACCESS_LOST'),
+      },
     });
   }
 
@@ -128,14 +149,7 @@ export function CatalogPage() {
           sources={sources.data}
           selected={selected}
           choose={(source) => {
-            // 来源变更后表单与新来源的结果同步。
-            if (tab === 'objects') {
-              form.setFieldsValue({
-                objectKeyword: undefined,
-                objectType: undefined,
-                catalogState: undefined,
-              });
-            }
+            // 只保留当前页签，由新来源的查询条件还原表单。
             setParams({ source, ...(tab === 'changes' ? { tab } : {}) });
           }}
         />
@@ -169,7 +183,6 @@ export function CatalogPage() {
                 name="catalog-query"
                 form={form}
                 layout="inline"
-                initialValues={Object.fromEntries(params)}
                 onFinish={(values) => {
                   // 查询留在当前来源，并把键盘位置交回关键词。
                   setParams(
@@ -210,7 +223,7 @@ export function CatalogPage() {
                     aria-label="目录状态"
                     placeholder="目录状态"
                     allowClear
-                    options={datasourceOptions(['COLLECTED', 'IDENTITY_UNCERTAIN'])}
+                    options={datasourceOptions(['COLLECTED', 'ACCESS_LOST', 'IDENTITY_UNCERTAIN'])}
                   />
                 </Form.Item>
                 <div className="query-tail-actions">
@@ -298,40 +311,63 @@ export function CatalogPage() {
                   },
                   {
                     title: '操作',
-                    width: allowed(session, 'governance.view') ? 158 : 115,
+                    width: allowed(session, 'collections.view')
+                      ? 182
+                      : allowed(session, 'governance.view')
+                        ? 158
+                        : 115,
                     fixed: 'right',
                     className: 'record-actions-cell',
                     render: (_, item) => (
                       <Space size={8}>
                         <Button type="link" onClick={() => openObject(item)}>
-                          查看结构
+                          {item.catalogStates.includes('ACCESS_LOST') ? '查看原结构' : '查看结构'}
                         </Button>
-                        {item.objectId && allowed(session, 'governance.view') && (
+                        {/* 读取异常与身份疑点回到对应事实，核实权仍由变化详情单独检查。 */}
+                        {item.changeId && allowed(session, 'collections.view') && (
                           <Button
                             type="link"
                             onClick={() =>
-                              navigate(
-                                '/governance/' +
-                                  item.objectId +
-                                  '?' +
-                                  queryString({ source: selected.id }),
-                                {
-                                  state: {
-                                    catalogSearch:
-                                      '?' +
-                                      queryString({
-                                        ...Object.fromEntries(params),
-                                        source: selected.id,
-                                      }),
-                                    catalogRow: item.observationId,
-                                  },
-                                },
+                              setParams(
+                                queryString({
+                                  source: selected.id,
+                                  tab: 'changes',
+                                  change: item.changeId,
+                                }),
                               )
                             }
                           >
-                            治理
+                            查看变化
                           </Button>
                         )}
+                        {item.catalogStates.includes('COLLECTED') &&
+                          item.objectId &&
+                          allowed(session, 'governance.view') && (
+                            <Button
+                              type="link"
+                              onClick={() =>
+                                navigate(
+                                  '/governance/' +
+                                    item.objectId +
+                                    '?' +
+                                    queryString({ source: selected.id }),
+                                  {
+                                    state: {
+                                      catalogSearch:
+                                        '?' +
+                                        queryString({
+                                          ...Object.fromEntries(params),
+                                          source: selected.id,
+                                        }),
+                                      catalogRow: item.observationId,
+                                    },
+                                  },
+                                )
+                              }
+                            >
+                              治理
+                            </Button>
+                          )}
                       </Space>
                     ),
                   },
@@ -356,6 +392,13 @@ export function CatalogObjectPage() {
   const [params] = useSearchParams();
   const source = params.get('source');
   const snapshot = params.get('snapshotId');
+  const { state } = useLocation();
+  const accessLost = (
+    state as {
+      /** 仅控制原结构的访问丢失提示，详情由接口核权。 */
+      accessLost?: boolean;
+    } | null
+  )?.accessLost;
   const observation = params.get('observation') === '1';
   const detail = useQuery({
     queryKey: ['catalog-object', source, id, snapshot, observation],
@@ -409,9 +452,17 @@ export function CatalogObjectPage() {
                   <h1>{detail.data.object.qualifiedName}</h1>
                   <Space className="ds-object-meta" size={8} wrap>
                     <span>{datasourceLabel(detail.data.object.objectType)}</span>
-                    {detail.data.object.catalogStates.map((value) => (
-                      <DatasourceStatus key={value} value={value} />
-                    ))}
+                    {/* 从访问丢失项回看时标明原快照，不将历史结构误作当前可读。 */}
+                    {accessLost ? (
+                      <>
+                        <DatasourceStatus value="ACCESS_LOST" />
+                        <span>原成功快照 {detail.data.object.snapshotId}</span>
+                      </>
+                    ) : (
+                      detail.data.object.catalogStates.map((value) => (
+                        <DatasourceStatus key={value} value={value} />
+                      ))
+                    )}
                   </Space>
                 </div>
               </div>

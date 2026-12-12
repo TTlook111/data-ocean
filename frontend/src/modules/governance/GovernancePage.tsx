@@ -9,7 +9,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { GovernanceRow, Target } from './types';
 import { GovernanceNoteMapping } from './GovernanceNoteMapping';
 import './governance.css';
@@ -29,7 +29,12 @@ type TablePage = {
   /**
    * 当前范围是否需要新的成功采集。
    */
-  freshness: { scopePending: boolean; stale: boolean };
+  freshness: {
+    /** 配置范围是否仍需完整采集。 */
+    scopePending: boolean;
+    /** 目录是否已超过适用的新鲜度期限。 */
+    stale: boolean;
+  };
 };
 
 /**
@@ -48,7 +53,12 @@ export function GovernancePage() {
   const navigate = useNavigate();
   const session = useSession();
   const location = useLocation();
-  const returnId = (location.state as { returnObject?: string } | null)?.returnObject;
+  const returnId = (
+    location.state as {
+      /** 从治理详情返回后重新定位的对象编号。 */
+      returnObject?: string;
+    } | null
+  )?.returnObject;
   const focusRestored = useRef(false);
   const { params, setParams, sources, selected } = useSourceSelection('GOVERNANCE');
   const [form] = Form.useForm();

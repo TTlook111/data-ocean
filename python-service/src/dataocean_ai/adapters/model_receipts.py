@@ -1,9 +1,12 @@
-"""把实际提供方 HTTP 请求记入平台库，不记录输入、响应正文或凭据。"""
+"""
+把实际提供方 HTTP 请求记入平台库，不记录输入、响应正文或凭据。
+"""
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -26,7 +29,9 @@ _COUNTER_MAX = 2**31 - 1
 
 @dataclass(frozen=True)
 class CallScope:
-    """在当前异步业务流程内固定诊断归属。"""
+    """
+    在当前异步业务流程内固定诊断归属。
+    """
 
     # 发起调用的模块。
     module: str
@@ -43,12 +48,16 @@ _transport: ContextVar[httpx.AsyncHTTPTransport | None] = ContextVar(
 
 
 class ModelRecordingError(Exception):
-    """尚未确认写入开始回执，提供方请求未发送。"""
+    """
+    尚未确认写入开始回执，提供方请求未发送。
+    """
 
 
 @contextmanager
 def model_call_scope(module: str, node: str, origin: str) -> Iterator[None]:
-    """让单轮、多轮及并行批次的实际请求继承同一业务身份。"""
+    """
+    让单轮、多轮及并行批次的实际请求继承同一业务身份。
+    """
     token = _scope.set(CallScope(module, node, origin))
     try:
         yield
@@ -82,7 +91,9 @@ def receipt_transport_scope(pool: httpx.AsyncHTTPTransport | None) -> Iterator[N
 
 
 async def _write(call: str, action: str, payload: dict) -> bool:
-    """在固定内部服务上有界重试同一幂等动作。"""
+    """
+    在固定内部服务上有界重试同一幂等动作。
+    """
     base = GovernanceSettings.from_environment().java_url
     if not base:
         return False
@@ -116,12 +127,16 @@ async def _write(call: str, action: str, payload: dict) -> bool:
 
 
 def _counter(value: object) -> int | None:
-    """只采纳提供方报告的合法用量计数。"""
+    """
+    只采纳提供方报告的合法用量计数。
+    """
     return value if type(value) is int and 0 <= value <= _COUNTER_MAX else None
 
 
 def _usage(payload: dict, protocol: str) -> tuple[int | None, int | None]:
-    """按不同能力的实际回执字段读取已报告的 Token。"""
+    """
+    按不同能力的实际回执字段读取已报告的 Token。
+    """
     if protocol == "COHERE_RERANK":
         # 计费搜索次数不能换算成 Token，仅采纳提供方实际报告的 Token 数。
         meta = payload.get("meta")
@@ -153,15 +168,26 @@ def _usage(payload: dict, protocol: str) -> tuple[int | None, int | None]:
     return input_tokens, _counter(usage.get("completion_tokens"))
 
 
-def model_call_hooks(config: "ModelConfiguration", validate: Callable[[dict], bool] | None = None):
-    """在提供方客户端登记真实请求，同一 Agent 的多次外发分别计数。"""
+@asynccontextmanager
+async def model_call_hooks(
+    config: "ModelConfiguration", validate: Callable[[dict], bool] | None = None
+):
+    """
+    以一次客户端调用为边界核对已登记的请求，传输中断或超时也结算原编号。
+    """
     scope = _scope.get()
     if scope is None:
         # 合成连接测试以及独立的适配器探针没有业务节点归属。
-        return None
+        yield None
+        return
+
+    # 每次调用独立追踪。网络异常不会触发响应钩子，不能只靠响应写回。
+    pending: dict[str, float] = {}
 
     async def start(request) -> None:
-        """开始回执确认后才允许模型请求进入网络。"""
+        """
+        开始回执确认后才允许模型请求进入网络。
+        """
         identity = str(uuid4())
         written = await _write(
             identity,
@@ -175,11 +201,15 @@ def model_call_hooks(config: "ModelConfiguration", validate: Callable[[dict], bo
         )
         if not written:
             raise ModelRecordingError()
-        request.extensions[_EXTENSION] = (identity, time.monotonic())
+        pending[identity] = time.monotonic()
+        request.extensions[_EXTENSION] = identity
 
     async def finish(response) -> None:
-        """已返回的提供方响应只提取状态、型号、用量和耗时。"""
-        identity, started = response.request.extensions[_EXTENSION]
+        """
+        已返回的提供方响应只提取状态、型号、用量和耗时。
+        """
+        identity = response.request.extensions[_EXTENSION]
+        started = pending[identity]
         codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
         failure = (
             None if response.is_success else codes.get(response.status_code, "MODEL_RESULT_UNKNOWN")
@@ -217,5 +247,34 @@ def model_call_hooks(config: "ModelConfiguration", validate: Callable[[dict], bo
         ):
             # 已经登记的请求会在截止后列入待核查。结果记录失败不覆盖真实业务回包。
             logger.warning("模型结果记录未确认，call=%s", identity)
+        # 已按真实结果写回的请求不能在退出时被改判为未知。
+        pending.pop(identity)
 
-    return {"request": [start], "response": [finish]}
+    try:
+        # 客户端及 SDK 在此范围内使用同一对钩子，不改变请求和重试策略。
+        yield {"request": [start], "response": [finish]}
+    finally:
+        # 缺少完整响应时不能猜测调用是否计费，也不能重发提供方请求。
+        for identity, started in pending.items():
+            # 仅重传原台账事件，保留原网络异常及任务取消语义。
+            confirmed = False
+            try:
+                async with asyncio.timeout(2):
+                    # 失败路径单独限制收尾等待时间，未知用量留空。
+                    confirmed = await _write(
+                        identity,
+                        "finish",
+                        {
+                            "modelName": None,
+                            "failureCode": "MODEL_RESULT_UNKNOWN",
+                            "elapsedMs": max(0, int((time.monotonic() - started) * 1000)),
+                            "inputTokens": None,
+                            "outputTokens": None,
+                        },
+                    )
+            except TimeoutError:
+                # 平台未确认时仍由原台账的截止时间收口。
+                confirmed = False
+            if not confirmed:
+                # 不输出地址、凭据、业务输入和异常原文。
+                logger.warning("模型未知结果记录未确认，call=%s", identity)

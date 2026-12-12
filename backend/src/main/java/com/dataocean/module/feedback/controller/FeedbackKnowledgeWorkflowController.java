@@ -135,7 +135,9 @@ public class FeedbackKnowledgeWorkflowController {
         return Result.success(workflow.submitCheck(id, check, command, input));
     }
 
-    /** 取消本轮核查并核对剩余影响。 */
+    /**
+     * 取消本轮核查并核对剩余影响。
+     */
     @PostMapping("/checks/{check}/cancellations")
     @RequirePermission("feedback.process")
     public Result<MutationVO> cancelCheck(

@@ -118,6 +118,9 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
         }
     }
 
+    /**
+     * 从当前来源读取已确认且仍有效的治理依据，供知识文档绑定目标。
+     */
     @Override
     public GovernanceFactVO require(Source source, GovernanceTarget target) {
         return confirmed(source, target, false, entries.reader(source));

@@ -1,4 +1,6 @@
-"""验证反馈相似入口的范围输入、向量排序和故障边界。"""
+"""
+验证反馈相似入口的范围输入、向量排序和故障边界。
+"""
 
 from unittest.mock import AsyncMock
 
@@ -10,7 +12,9 @@ from dataocean_ai.feedback import similarity
 
 
 def test_similarity_ranks_only_provided_candidates_and_hides_inputs(monkeypatch):
-    """语义排序仅返回本轮候选位置，无权限和异常不披露原文。"""
+    """
+    语义排序仅返回本轮候选位置，无权限和异常不披露原文。
+    """
     app = create_app()
     client = TestClient(app)
     request = {
@@ -34,7 +38,9 @@ def test_similarity_ranks_only_provided_candidates_and_hides_inputs(monkeypatch)
     embed.assert_not_awaited()
 
     def authorized_service():
-        """后续分支模拟已经通过内部服务 JWT 核验的 Java 请求。"""
+        """
+        后续分支模拟已经通过内部服务 JWT 核验的 Java 请求。
+        """
 
     app.dependency_overrides[similarity.verify_java] = authorized_service
     response = client.post(route, json=request)

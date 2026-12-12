@@ -1,5 +1,6 @@
 import { DetailDialog } from '../../shared/DetailDialog';
 import {
+  Alert,
   App,
   Button,
   Descriptions,
@@ -23,14 +24,14 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
-import { displayTime, ReadState } from '../../shared/Records';
+import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { QueryDateRange } from '../../shared/QueryDateRange';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import type { CollectionTask, SourceOption } from './types';
 
@@ -72,8 +73,11 @@ export function SourcePicker({
   choose,
   withLabel = false,
 }: {
+  /** 有权查看采集记录的数据源。 */
   sources?: SourceOption[];
+  /** 当前列表对应的来源。 */
   selected?: SourceOption;
+  /** 切换来源并更新采集查询。 */
   choose: (id: string) => void;
   /** 有独立来源栏的页面沿用原型的明示来源标签。 */
   withLabel?: boolean;
@@ -162,6 +166,9 @@ export function CollectionPage() {
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const [cancelling, setCancelling] = useState<CollectionTask | null>(null);
   const [reason, setReason] = useState('');
+  // 版本与影响须按同一个原因串行核对，失败不清空输入。
+  const [checkingCancel, setCheckingCancel] = useState(false);
+  const [cancelError, setCancelError] = useState<string>();
   const page = Number(params.get('pageNum') ?? 1);
   const size = Number(params.get('pageSize') ?? 10);
   const list = useQuery({
@@ -186,13 +193,30 @@ export function CollectionPage() {
   const active = ['QUEUED', 'RUNNING'].includes(detail.data?.state ?? '') && !detail.error;
   // 读回失败时不在底栏保留旧状态计算出的动作。
   const task = detail.error ? undefined : detail.data;
+  const sourceId = selected?.id;
+  const taskNoKeyword = params.get('taskNoKeyword') ?? '';
+  const triggerKind = params.get('triggerKind') ?? undefined;
+  const taskState = params.get('state') ?? undefined;
   const from = params.get('fromDate');
   const to = params.get('toDate');
   const hasFilters = ['taskNoKeyword', 'triggerKind', 'fromDate', 'toDate', 'state'].some((key) =>
     params.has(key),
   );
 
-  /** 关闭由采集回执打开的详情时，刷新后也停留在原列表。 */
+  useEffect(() => {
+    // 来源或已应用条件变化时恢复表单，不因任务推送、翻页或关闭详情丢弃输入。
+    if (!sourceId) return;
+    form.setFieldsValue({
+      taskNoKeyword,
+      triggerKind,
+      state: taskState,
+      dates: from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
+    });
+  }, [form, sourceId, taskNoKeyword, triggerKind, taskState, from, to]);
+
+  /**
+   * 关闭由采集回执打开的详情时，刷新后也停留在原列表。
+   */
   function closeTask() {
     setOpened(null);
     if (params.has('task')) {
@@ -221,6 +245,9 @@ export function CollectionPage() {
     // 订阅真实任务版本，事件只触发读取，同步失败时仍由查询回读原任务。
     if (!opened || !active) return;
     const stream = new EventSource('/api/v1/collection-tasks/' + opened + '/events');
+    /**
+     * 任务事件到达后同时刷新详情与列表，统一以服务端的最新状态为准。
+     */
     const updated = () => {
       void cache.invalidateQueries({ queryKey: ['collection', opened] });
       void cache.invalidateQueries({ queryKey: ['collection-list'] });
@@ -269,11 +296,13 @@ export function CollectionPage() {
    * 取消使用实际任务版本，读进度后再说明后果。
    */
   async function cancel() {
-    if (!cancelling) return;
-    const task = await api<CollectionTask>('/collection-tasks/' + cancelling.taskId);
-    const path = '/collection-tasks/' + task.taskId;
-    const expectedVersion = task.version;
+    if (!cancelling || checkingCancel) return;
+    setCheckingCancel(true);
+    setCancelError(undefined);
     try {
+      // 重试也从原任务读取当前版本，不沿用上一次的预览。
+      const path = '/collection-tasks/' + cancelling.taskId;
+      const { version: expectedVersion } = await api<CollectionTask>(path);
       const preview = await api<Preview>(path + '/impact-preview', {
         method: 'POST',
         body: { action: 'CANCEL_COLLECTION', expectedVersion, proposal: { reason } },
@@ -289,13 +318,18 @@ export function CollectionPage() {
         danger: true,
         confirmText: '确认取消采集',
         done: () => {
+          // 服务端接收取消后再回读任务，不能在预览时改写运行状态。
           setReview(null);
           void list.refetch();
           void detail.refetch();
         },
       });
     } catch (error) {
-      message.error((error as Error).message);
+      // 读任务与读影响共用弹窗内的恢复入口。
+      setCancelError(error instanceof Error ? readErrorMessage(error) : '无法核对取消影响，请重试');
+    } finally {
+      // 失败时允许修改原因和重新核对。
+      setCheckingCancel(false);
     }
   }
 
@@ -310,12 +344,6 @@ export function CollectionPage() {
           choose={(source) => {
             // 切换来源时清理原任务及未应用的筛选输入。
             setOpened(null);
-            form.setFieldsValue({
-              taskNoKeyword: undefined,
-              triggerKind: undefined,
-              dates: undefined,
-              state: undefined,
-            });
             setParams({ source });
           }}
         />
@@ -338,11 +366,6 @@ export function CollectionPage() {
                 name="collection-query"
                 layout="inline"
                 form={form}
-                initialValues={{
-                  ...Object.fromEntries(params),
-                  dates:
-                    from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : undefined,
-                }}
                 onFinish={() => {
                   // 保留未展开的日期条件，只有查询或重置才应用。
                   const values = form.getFieldsValue(true);
@@ -561,6 +584,7 @@ export function CollectionPage() {
                       onClick={() => {
                         // 取消核对基于当前详情任务，更新时拉取最新版本。
                         setCancelling(task);
+                        setCancelError(undefined);
                         setReason('');
                       }}
                     >
@@ -580,17 +604,25 @@ export function CollectionPage() {
           </ReadState>
         </DetailDialog>
       )}
+      {/* 两次读取都成功后才能进入危险操作确认。 */}
       {cancelling && (
         <Modal
           centered
           open
           title="取消采集"
-          onCancel={() => setCancelling(null)}
+          onCancel={checkingCancel ? undefined : () => setCancelling(null)}
+          closable={!checkingCancel}
+          cancelButtonProps={{ disabled: checkingCancel }}
+          confirmLoading={checkingCancel}
           okText="核对"
           okButtonProps={{ disabled: !reason.trim() }}
           onOk={() => void cancel()}
         >
+          {cancelError && (
+            <Alert type="error" showIcon title={cancelError} className="form-alert" />
+          )}
           <Input.TextArea
+            disabled={checkingCancel}
             aria-label="取消原因"
             placeholder="填写取消原因"
             value={reason}
@@ -607,7 +639,12 @@ export function CollectionPage() {
 /**
  * 保留成功、失败、排队、读取和等待停止之间的事实差异。
  */
-function TaskInformation({ task }: { task: CollectionTask }) {
+function TaskInformation({
+  task,
+}: {
+  /** 要展示执行阶段和结果的采集任务。 */
+  task: CollectionTask;
+}) {
   const content = task.content;
   const counts = content?.counts;
   return (
