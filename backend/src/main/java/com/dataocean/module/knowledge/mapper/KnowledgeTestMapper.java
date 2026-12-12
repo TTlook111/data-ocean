@@ -24,6 +24,8 @@ public interface KnowledgeTestMapper {
             int number,
             long documentRevisionId,
             Long confirmedRevisionId,
+            // 同源当前确认修订的标题，独立于筛选选项所在页。
+            String confirmedTitle,
             String content) {}
 
     /**

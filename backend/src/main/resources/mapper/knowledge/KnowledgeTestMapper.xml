@@ -5,9 +5,11 @@
 <mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper">
     <sql id="current">
         SELECT t.id,t.document_id,t.question,t.version,t.head_revision_id,t.reviewed_revision_id,
-               r.revision AS number,r.document_revision_id,d.confirmed_revision_id,r.content
+               r.revision AS number,r.document_revision_id,d.confirmed_revision_id,
+               JSON_UNQUOTE(JSON_EXTRACT(doc.content,'$.title')) AS confirmed_title,r.content
         FROM kn_test_case t JOIN kn_test_case_revision r ON r.id=t.head_revision_id
-          JOIN kn_document d ON d.id=t.document_id
+          JOIN kn_document d ON d.id=t.document_id AND d.source_id=t.source_id
+          LEFT JOIN kn_document_revision doc ON doc.id=d.confirmed_revision_id AND doc.document_id=d.id
     </sql>
 
     <!-- 同源内分页，另一来源的数据不可混入。 -->

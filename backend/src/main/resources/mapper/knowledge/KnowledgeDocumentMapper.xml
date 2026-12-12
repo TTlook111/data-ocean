@@ -51,13 +51,7 @@
             AND r.target_id=#{target} AND r.fact_revision_id&lt;&gt;#{factRevision})
     </select>
 
-    <!-- 标准题维护者只需要同源已确认文档作为选项。 -->
-    <select id="confirmed" resultType="com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper$Document">
-        <include refid="document" />
-         WHERE source_id=#{source} AND confirmed_revision_id IS NOT NULL ORDER BY id DESC
-    </select>
-
-    <!-- 发布选择器查找确认标题，按来源及稳定编号分页。 -->
+    <!-- 题单和发布选择器仅取同源确认标题，按稳定编号分页。 -->
     <select id="releaseOptions" resultType="com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper$ReleaseOption">
         SELECT d.id AS document_id,r.id AS revision_id,JSON_UNQUOTE(JSON_EXTRACT(r.content,'$.title')) AS title
         FROM kn_document d JOIN kn_document_revision r ON r.id=d.confirmed_revision_id AND r.document_id=d.id

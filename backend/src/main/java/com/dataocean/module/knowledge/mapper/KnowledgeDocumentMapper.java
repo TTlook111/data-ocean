@@ -64,12 +64,7 @@ public interface KnowledgeDocumentMapper {
     boolean stalePublishedFact(long source, long object, String kind, long target, long factRevision);
 
     /**
-     * 标准题维护者只需要同源已确认文档作为选项。
-     */
-    Page<Document> confirmed(Page<Document> page, @Param("source") long source);
-
-    /**
-     * 发布选择器查找确认标题，按来源及稳定编号分页。
+     * 题单和发布选择器查找确认标题，按来源及稳定编号分页。
      */
     Page<ReleaseOption> releaseOptions(
             Page<ReleaseOption> page, @Param("source") long source, @Param("keyword") String keyword);

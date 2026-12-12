@@ -5,8 +5,7 @@ import { api, mutation, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
-/** 文档选择器的确切确认标识。 */
-type DocumentChoice = { id: string; title: string; revisionId: string };
+import type { DocumentChoice } from './types';
 
 /** 标准题建议按本轮实际候选及采纳结果展示。 */
 type Task = {

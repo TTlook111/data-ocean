@@ -63,6 +63,18 @@ export const versionAvailabilityLabels = {
 } as const;
 
 /**
+ * 题单、候选建议及任务补题共用文档确认身份，不包含文档正文。
+ */
+export type DocumentChoice = {
+  /** 同源文档编号。 */
+  id: string;
+  /** 确认时的文档标题。 */
+  title: string;
+  /** 绑定治理依据的确切确认修订。 */
+  revisionId: string;
+};
+
+/**
  * 补题后返回原发布任务，并保留进入任务前的发布列表查询。
  */
 export type ReleaseTestReturn = {
@@ -71,7 +83,7 @@ export type ReleaseTestReturn = {
   /** 任务原有的来源、查询和分页参数。 */
   search: string;
   /** 该任务当前要补题的文档与确认修订。 */
-  document: { id: string; title: string; revisionId: string };
+  document: DocumentChoice;
 };
 
 /**

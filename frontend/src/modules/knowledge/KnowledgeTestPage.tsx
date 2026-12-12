@@ -16,12 +16,13 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tan
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
+import { optionPages } from '../../shared/optionPages';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../iam/types';
-import type { ReleaseTestReturn } from './types';
+import type { DocumentChoice, ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
 import { MetricTestFields } from './MetricTestFields';
 import { metricExpected, metricNeeds, type MetricRule, type MetricValues } from './metricTest';
@@ -58,6 +59,8 @@ type TestRow = {
   /** 题目稳定身份及归属。 */
   id: string;
   documentId: string;
+  /** 本次题目读取时的确认修订，与原题依据分开保留。 */
+  confirmedDocument: DocumentChoice | null;
   /** 可审核题干、版本和实际状态。 */
   question: string;
   version: number;
@@ -121,14 +124,12 @@ export function KnowledgeTestPage() {
   });
   const documents = useQuery({
     queryKey: ['knowledge-test-documents', source],
-    enabled: Boolean(source) && !taskReturn,
-    queryFn: () =>
-      api<Page<{ id: string; title: string; revisionId: string }>>(
-        path + '/document-options?pageSize=100',
-      ),
+    enabled: Boolean(source) && !taskReturn && !reviewingQueue,
+    queryFn: ({ signal }) => optionPages<DocumentChoice>(path + '/document-options', signal),
   });
-  // 任务自带明确的目标修订，关联题不用在通用文档选项的第一页查找。
-  const docChoices = taskReturn ? [taskReturn.document] : (documents.data?.items ?? []);
+  // 发布任务指定修订优先，已有题目独立使用详情中的同源文档，只有选题和新建需要完整选项。
+  const bound = taskReturn?.document ?? detail.data?.test.confirmedDocument;
+  const docChoices = taskReturn || reviewingQueue ? (bound ? [bound] : []) : (documents.data ?? []);
   const suggestionDocuments = documentFilter
     ? docChoices.filter((doc) => doc.id === documentFilter)
     : docChoices;
@@ -317,10 +318,10 @@ export function KnowledgeTestPage() {
                   </aside>
                 )}
                 <div className="knowledge-test-editor">
-                  {/* 文档选项到齐后再挂载题目表单，读取期间不显示内部编号。 */}
+                  {/* 新建需要选择文档，已有题目不等待下拉框读取。 */}
                   <ReadState
-                    loading={!taskReturn && documents.isPending}
-                    error={taskReturn ? null : documents.error}
+                    loading={!taskReturn && !reviewingQueue && documents.isPending}
+                    error={taskReturn || reviewingQueue ? null : documents.error}
                     retry={() => void documents.refetch()}
                   >
                     <TestEditor
@@ -375,7 +376,9 @@ export function KnowledgeTestPage() {
                       title: '关联文档',
                       width: 192,
                       render: (_, row) =>
-                        docChoices.find((doc) => doc.id === row.documentId)?.title ?? '—',
+                        (taskReturn?.document.id === row.documentId
+                          ? taskReturn.document.title
+                          : row.confirmedDocument?.title) ?? '—',
                     },
                     {
                       title: '状态',
@@ -442,7 +445,7 @@ function TestEditor({
   /** 当前题目详细读取与队列共用。 */
   detail: UseQueryResult<TestDetail>;
   preferredDocument?: string;
-  documents: { id: string; title: string; revisionId: string }[];
+  documents: DocumentChoice[];
   opened: (id: string) => void;
 }) {
   const path = '/knowledge/sources/' + source + '/test-cases';
@@ -490,7 +493,7 @@ function TestForm({
   path: string;
   preferredDocument?: string;
   current?: { test: TestRow; content: Omit<TestInput, 'documentId'> };
-  documents: { id: string; title: string; revisionId: string }[];
+  documents: DocumentChoice[];
   opened: (id: string) => void;
 }) {
   const session = useSession();

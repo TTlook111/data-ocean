@@ -17,7 +17,6 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeRevisionConfirmDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestUpdateDTO;
-import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
@@ -100,12 +99,11 @@ public class KnowledgeTests {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageVO<KnowledgeTestVO.DocumentOption> documentOptions(long source, PageQuery query) {
         catalog.source(source, false);
-        return PageVO.from(documents.confirmed(query.toFixedOrderMpPage(), source), row -> {
-            var confirmed = documents.revision(row.id(), row.confirmedRevisionId());
-            var content = json.read(confirmed.content(), KnowledgeDocumentVO.Content.class);
-            return new KnowledgeTestVO.DocumentOption(
-                    Long.toString(row.id()), content.getTitle(), Long.toString(row.confirmedRevisionId()));
-        });
+        // 与发布选择器共用确认标题投影，按页取出，避免逐篇读取完整正文。
+        return PageVO.from(
+                documents.releaseOptions(query.toFixedOrderMpPage(), source, ""),
+                option -> new KnowledgeTestVO.DocumentOption(
+                        Long.toString(option.documentId()), option.title(), Long.toString(option.revisionId())));
     }
 
     /**
@@ -285,12 +283,20 @@ public class KnowledgeTests {
     private KnowledgeTestVO.Row row(Test current) {
         String status = "DRAFT";
         if (Objects.equals(current.reviewedRevisionId(), current.headRevisionId())) {
+            // 题目审核与文档确认不再一致时，必须先显式重新绑定依据。
             status =
                     Objects.equals(current.confirmedRevisionId(), current.documentRevisionId()) ? "REVIEWED" : "REVIEW";
         }
+        // 列表与独立详情都从本次题目查询回读确认身份，不披露正文或草稿标题。
+        String documentId = Long.toString(current.documentId());
+        var confirmed = current.confirmedRevisionId() == null || current.confirmedTitle() == null
+                ? null
+                : new KnowledgeTestVO.DocumentOption(
+                        documentId, current.confirmedTitle(), Long.toString(current.confirmedRevisionId()));
         return new KnowledgeTestVO.Row(
                 Long.toString(current.id()),
-                Long.toString(current.documentId()),
+                documentId,
+                confirmed,
                 current.question(),
                 current.version(),
                 Long.toString(current.headRevisionId()),
