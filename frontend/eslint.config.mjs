@@ -39,4 +39,22 @@ export default tseslint.config(
       ],
     },
   },
+  // 共用代码从共享契约读取类型，避免把具体业务模块变成所有调用方的依赖。
+  {
+    files: ['src/shared/**/*.{ts,tsx}'],
+    rules: {
+      // 嵌套目录中的相对导入和转出也要检查，包括只使用类型的情况。
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^(?:\\.{1,2}/)+modules/',
+              message: '共享层不能反向引用业务模块。请将共用契约放在 shared，或由业务入口传入。',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

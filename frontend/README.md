@@ -83,7 +83,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | [api.ts](src/shared/api.ts)、[session.tsx](src/shared/session.tsx) | 封装 JSON 请求、CSRF 和错误处理，提供前端会话及操作权限判断 |
-| [contracts.ts](src/shared/contracts.ts) | 跨模块共用的分页、登录会话、字段差异与操作影响预览类型 |
+| [contracts.ts](src/shared/contracts.ts) | 跨模块共用的分页、登录会话、字段差异与操作影响预览类型。[ESLint](eslint.config.mjs) 检查共享层对业务模块的相对导入和转出，包含类型引用 |
 | [optionPages.ts](src/shared/optionPages.ts) | 按服务端页码、条数和总数读取本地多选所需的完整候选，供受保护角色、整批发布和标准题文档使用 |
 | [RecordTable.tsx](src/shared/RecordTable.tsx)、[Records.tsx](src/shared/Records.tsx) | 共用表格、分页、结果状态、详情底栏及状态与时间显示 |
 | [ActionMenuButton.tsx](src/shared/ActionMenuButton.tsx) | 共用「更多」菜单及其键盘操作 |
