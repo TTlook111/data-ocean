@@ -45,6 +45,12 @@ public interface KnowledgeTestMapper {
             @Param("source") long source, @Param("document") long document, @Param("revision") long revision);
 
     /**
+     * 仅供整批回退核对目标文档修订上仍有效的最后一版审核证据。
+     */
+    List<ReviewedTest> rollbackReviewed(
+            @Param("source") long source, @Param("document") long document, @Param("revision") long revision);
+
+    /**
      * 获取当前实际待审修订。
      */
     Test get(@Param("source") long source, @Param("id") long id);

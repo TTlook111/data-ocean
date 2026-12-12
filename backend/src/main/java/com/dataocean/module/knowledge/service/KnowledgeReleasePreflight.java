@@ -172,7 +172,7 @@ public class KnowledgeReleasePreflight {
         boolean documentReady = issues.isEmpty();
         var testRevisions = doc.confirmedRevisionId() == null
                 ? List.<Long>of()
-                : relatedTests(origin.id(), doc.id(), doc.confirmedRevisionId(), issues);
+                : relatedTests(tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId()), issues);
         Long embedding = null;
         try {
             // 只核对当前配置选择，模型调用和取用由后续构建任务执行。
@@ -221,19 +221,37 @@ public class KnowledgeReleasePreflight {
      * 恢复验证沿用已审核题覆盖要求，明确针对正式绑定的确切正文。
      */
     public List<Long> requireRelatedTests(long source, long document, long revision) {
+        return requireCoverage(tests.reviewed(source, document, revision));
+    }
+
+    /**
+     * 回退只接受目标文档修订的完整审核题单，且必须与原候选及真实逐题运行完全一致。
+     */
+    public void requireRollbackTests(long source, long document, long revision, List<Long> frozen, List<Long> passed) {
+        var applicable = requireCoverage(tests.rollbackReviewed(source, document, revision));
+        if (!applicable.equals(frozen) || !applicable.equals(passed)) {
+            // 任一新增、替换或缺失题目都不能靠其他版本的通过成绩补足。
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "直接上一版的相关已审核题单已变化");
+        }
+    }
+
+    /**
+     * 普通验证和回退共用题目覆盖要求，只区分各自允许取用的审核记录。
+     */
+    private List<Long> requireCoverage(List<ReviewedTest> reviewed) {
         var issues = new ArrayList<String>();
-        var ids = relatedTests(source, document, revision, issues);
+        var ids = relatedTests(reviewed, issues);
         if (!issues.isEmpty()) {
+            // 缺少任一类关键题都不得放行。
             throw new BizIllegalException(ErrorCode.KNOWLEDGE_NOT_READY, String.join("；", issues));
         }
         return ids;
     }
 
     /**
-     * 仅采纳适用于固定文档修订的当前已审核标准题。
+     * 核对关键能力与使用边界，并按修订编号生成稳定的题单。
      */
-    private List<Long> relatedTests(long source, long document, long revision, List<String> issues) {
-        var reviewed = tests.reviewed(source, document, revision);
+    private List<Long> relatedTests(List<ReviewedTest> reviewed, List<String> issues) {
         var content = reviewed.stream()
                 .map(test -> json.read(test.content(), KnowledgeTestVO.Content.class))
                 .toList();

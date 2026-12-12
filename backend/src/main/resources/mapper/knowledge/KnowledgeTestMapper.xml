@@ -28,6 +28,24 @@
         ORDER BY t.id
     </select>
 
+    <!-- 换绑其他文档修订不抹去原审核。相同依据上出现更新的草稿或审核则不得沿用旧成绩。 -->
+    <select id="rollbackReviewed" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$ReviewedTest">
+        SELECT r.id AS revision_id,r.content
+        FROM kn_test_case t
+        JOIN kn_test_case_revision r ON r.test_case_id=t.id AND r.document_revision_id=#{revision}
+        JOIN kn_test_review a ON a.test_case_id=t.id AND a.revision_id=r.id
+        JOIN kn_test_case_revision h ON h.test_case_id=t.id AND h.id=t.head_revision_id
+        WHERE t.source_id=#{source} AND t.document_id=#{document}
+          AND ((h.id=r.id AND t.reviewed_revision_id=r.id)
+               OR (h.document_revision_id&lt;&gt;r.document_revision_id AND h.revision&gt;r.revision))
+          AND NOT EXISTS (
+            SELECT 1 FROM kn_test_case_revision newer
+            WHERE newer.test_case_id=t.id AND newer.document_revision_id=r.document_revision_id
+              AND newer.revision&gt;r.revision
+          )
+        ORDER BY t.id
+    </select>
+
     <!-- 获取当前实际待审修订。 -->
     <select id="get" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$Test">
         <include refid="current" />

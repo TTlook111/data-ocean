@@ -2,6 +2,7 @@ package com.dataocean.module.knowledge.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -27,6 +28,46 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class KnowledgeReleasePreflightTest {
+
+    /**
+     * 换绑仅允许回退使用目标旧修订的审核证据，缺题、换题或原运行不完整均须拒绝。
+     */
+    @Test
+    void matchesRollbackReviewsWithFrozenAndPassedRevisions() {
+        var tests = mock(KnowledgeTestMapper.class);
+        var json = mock(JsonCodec.class);
+        var preflight = new KnowledgeReleasePreflight(
+                mock(GovernanceCatalog.class),
+                mock(KnowledgeDocumentMapper.class),
+                tests,
+                mock(KnowledgeReferences.class),
+                mock(ModelRegistry.class),
+                json,
+                mock(KnowledgeReleaseCandidateMapper.class),
+                mock(Fingerprints.class));
+        // 原题已有新依据，当前指针不再属于第 19 号修订。
+        var numeric = new ReviewedTest(31, "number");
+        var boundary = new ReviewedTest(32, "judgment");
+        when(tests.reviewed(1, 2, 19)).thenReturn(List.of());
+        when(tests.rollbackReviewed(1, 2, 19)).thenReturn(List.of(boundary, numeric));
+        when(json.read("number", KnowledgeTestVO.Content.class))
+                .thenReturn(new KnowledgeTestVO.Content(
+                        "NUMERIC", "CAPABILITY", null, 2L, null, null, null, "19", null, null));
+        when(json.read("judgment", KnowledgeTestVO.Content.class))
+                .thenReturn(new KnowledgeTestVO.Content(
+                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null));
+        var original = List.of(31L, 32L);
+        preflight.requireRollbackTests(1, 2, 19, original, original);
+        assertThrows(BizIllegalException.class, () -> preflight.requireRelatedTests(1, 2, 19));
+        assertThrows(
+                BizIllegalException.class, () -> preflight.requireRollbackTests(1, 2, 19, List.of(31L, 33L), original));
+        assertThrows(BizIllegalException.class, () -> preflight.requireRollbackTests(1, 2, 19, original, List.of(31L)));
+
+        // 即使两边编号一致，也不得省略覆盖要求。
+        when(tests.rollbackReviewed(1, 2, 19)).thenReturn(List.of(numeric));
+        assertThrows(
+                BizIllegalException.class, () -> preflight.requireRollbackTests(1, 2, 19, List.of(31L), List.of(31L)));
+    }
 
     /**
      * 新草稿保留原确认，发布准备只核对原确认的题单，并披露实际模型阻断。
