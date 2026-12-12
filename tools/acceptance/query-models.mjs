@@ -29,6 +29,7 @@ export async function probeAssignments(client) {
     nodes = await client.ok('/models/nodes');
     models = await client.ok('/models/options');
   } catch {
+    // 缺少配置读取结果时不能将空目录视作已通过检查。
     throw new Error('无法读取问数节点或模型目录');
   }
   if (nodes.some(node => node.code === 'output-meaning' && node.modelId)) {
@@ -40,6 +41,7 @@ export async function probeAssignments(client) {
     const node = nodes.find(item => item.code === code);
     const model = models.find(item => item.id === node?.modelId);
     if (!node?.connected || !model?.enabled || !model.revisionId) {
+      // 在发送第一条连接测试前先核齐所有必要节点。
       throw new Error(`问数节点 ${code} 缺少可用模型`);
     }
     const key = `${model.id}/connection-tests/${model.revisionId}`;
@@ -51,8 +53,10 @@ export async function probeAssignments(client) {
     // 只向同一个平台 API 发送指令，实际外发由部署环境内的 Python 适配器执行。
     let result;
     try {
+      // 只测试从已保存配置中读取的确切修订。
       result = await client.ok('/models/' + target, { method: 'POST' });
     } catch {
+      // 不向组合验收报告转发底层请求异常。
       throw new Error(`问数节点 ${codes.join('、')} 的连接测试未完成`);
     }
     if (result?.passed !== true || result.failureCode) {
