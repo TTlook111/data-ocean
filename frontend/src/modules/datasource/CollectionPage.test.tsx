@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CollectionPage } from './CollectionPage';
 import { api, mutation } from '../../shared/api';
@@ -75,7 +75,8 @@ it('取消采集失败后保留原因并重新核对最新任务', async () => {
     // 失败仍停留在原弹窗，任务不变且没有提交。
     step++;
     fireEvent.click(dialog.getByRole('button', { name: '核对' }));
-    expect(await dialog.findByText(error)).toBeVisible();
+    // 嵌套弹窗的节点可能先于可见状态挂载，等到用户确实能看到错误才继续核对。
+    await waitFor(() => expect(dialog.getByText(error)).toBeVisible());
     expect(dialog.getByLabelText('取消原因')).toHaveValue(reason);
     expect(mutation).not.toHaveBeenCalled();
   }
