@@ -561,6 +561,29 @@ class QueryServiceTest {
     }
 
     /**
+     * 在途和结束的原问只返回收据。串源、串会话、串账号或撤权不能借核实读取请求。
+     */
+    @Test
+    void checksOriginalSubmissionWithoutStartingAnotherRun() {
+        assertThat(service.receipt(SOURCE, null, command)).isNull();
+        when(requests.byCommand(USER, command)).thenReturn(row);
+        String conversation = row.conversationId();
+        assertThat(service.receipt(SOURCE, conversation, command).getId()).isEqualTo(id);
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.receipt(SOURCE + 1, conversation, command))
+                .isInstanceOf(BizIllegalException.class);
+        when(row.state()).thenReturn("RESULT_DELIVERED");
+        when(row.conversationId()).thenReturn(id);
+        assertThat(service.receipt(SOURCE, null, command).getId()).isEqualTo(id);
+        when(row.userId()).thenReturn(USER + 1);
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        when(row.userId()).thenReturn(USER);
+        when(access.requireSource(USER, SOURCE)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> service.receipt(SOURCE, null, command)).isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).insert(any());
+    }
+
+    /**
      * 新命令开启会话，重放只返回原回执，未知执行不能再派发。
      */
     @Test

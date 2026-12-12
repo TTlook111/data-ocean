@@ -116,6 +116,18 @@ public class QueryController {
         return Result.success(queries.ask(input, command));
     }
 
+    /**
+     * 仅核实本人的问数提交回执，不创建轮次或重新执行查询。
+     */
+    @GetMapping("/requests/receipt")
+    @RequirePermission("query.ask")
+    public Result<QueryAcceptedVO> receipt(
+            @RequestParam String sourceId,
+            @RequestParam(required = false) String conversationId,
+            @RequestHeader("Idempotency-Key") String command) {
+        return Result.success(queries.receipt(Ids.parse(sourceId), conversationId, command));
+    }
+
     /** 回读状态及可披露结果和依据。 */
     @GetMapping("/requests/{id}")
     @RequirePermission("query.view")

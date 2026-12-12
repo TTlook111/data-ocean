@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../shared/api';
 import { QueryWorkbench } from './QueryWorkbench';
 import { QueryAnswer } from './QueryAnswer';
@@ -140,6 +140,15 @@ function readBlob(blob: Blob) {
     reader.readAsText(blob);
   });
 }
+
+/**
+ * 模拟浏览器缺少摘要 API，使用 Node 的 Web Crypto 实现覆盖真实异步计算。
+ */
+beforeEach(async () => {
+  // 在测试运行时加载实现，应用编译仍按浏览器类型检查。
+  const { webcrypto } = await vi.importActual<{ webcrypto: Crypto }>('node:crypto');
+  vi.stubGlobal('crypto', webcrypto);
+});
 
 afterEach(() => {
   sessionStorage.clear();
@@ -666,6 +675,72 @@ it('保留结果导出和输入框，CSV 公式文本安全写入文件', async 
   toBlob.mockImplementationOnce((callback) => callback(null));
   fireEvent.click(within(result).getByRole('button', { name: '导出图表' }));
   await screen.findByText('无法生成图表图片。');
+});
+
+/**
+ * 真正卸载工作台与缓存，刷新只恢复核实入口，不能重新发起已接收的问数。
+ */
+it.each(['已结束', '执行中', '未接收', '主动新建'])('回执丢失后刷新，原问%s', async (scenario) => {
+  const question = '本周净销量是多少？';
+  const posted: string[] = [];
+  const verified: string[] = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === '/query/sources')
+      return [
+        { id: '1', name: '物流' },
+        { id: '2', name: '其他来源' },
+      ];
+    if (path.startsWith('/query/conversations')) return [];
+    if (path === '/query/requests') {
+      // 只有首次请求丢失回执。
+      posted.push(options!.command!);
+      if (posted.length === 1) throw new Error('提交回执丢失');
+      return { id: 'retry' };
+    }
+    if (path === '/query/requests/receipt?sourceId=1') {
+      // 已接收的轮次只返回原编号，未知提交返回空回执。
+      verified.push(options!.command!);
+      return scenario === '未接收' ? null : { id: 'original' };
+    }
+    return { ...ended('original'), state: scenario === '执行中' ? 'EXECUTING' : 'WAIT_EXPIRED' };
+  });
+  const first = mount('/query?source=1');
+  const input = await screen.findByRole('textbox', { name: '输入问题' });
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('提交回执丢失');
+  expect(JSON.stringify(sessionStorage)).not.toContain(question);
+  first.unmount();
+  const other = mount('/query?source=2');
+  await screen.findByText('想查什么数据？');
+  expect(screen.queryByText('核实原提交')).toBeNull();
+  other.unmount();
+  const fresh = mount('/query?source=1');
+  const verify = await screen.findByRole('button', { name: '核实原提交' });
+  expect(posted).toHaveLength(1);
+  expect(verified).toHaveLength(0);
+  if (scenario === '主动新建') {
+    // 即使同一文本，主动新建也产生独立命令。
+    fireEvent.click(screen.getByText('新建问数'));
+  } else {
+    // 只在用户明确核实后回查。
+    fireEvent.click(verify);
+    await waitFor(() => expect(verified).toEqual([posted[0]]));
+    if (scenario !== '未接收') {
+      // 无论在途还是结束，定位原轮次且绝不重发。
+      await waitFor(() => expect(fresh.router.state.location.search).toContain('request=original'));
+      expect(posted).toHaveLength(1);
+      return;
+    }
+    await screen.findByText(/未查到原提交/);
+    expect(posted).toHaveLength(1);
+  }
+  const next = screen.getByRole('textbox', { name: '输入问题' });
+  fireEvent.change(next, { target: { value: question } });
+  fireEvent.keyDown(next, { key: 'Enter' });
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[1] === posted[0]).toBe(scenario === '未接收');
 });
 
 /** 澄清和正常重查命令分别绑定当前轮次，不重发已确认的旧执行。 */

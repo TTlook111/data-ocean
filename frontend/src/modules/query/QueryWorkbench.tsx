@@ -34,6 +34,14 @@ import {
 } from './QueryTurn';
 import { subscribeQueryProgress } from './workbenchStream';
 import {
+  readReceipt,
+  receiptKey,
+  saveReceipt,
+  submissionDigest,
+  verifyReceipt,
+  type SubmissionReceipt,
+} from './submissionReceipt';
+import {
   refreshWorkbench,
   TURN_UNVERIFIED,
   turnSnapshot,
@@ -235,6 +243,14 @@ export function QueryWorkbench({
   const sourceAvailable = mayView && Boolean(selectedSource);
   const canAskSource = mayAsk && sourceAvailable && !selectedSource?.askBlockedCode;
   const context = `${source}/${id}`;
+  // 每个原提问位置独立恢复。刷新只显示核实入口，不自动发送任何问题。
+  const storageKey = receiptKey(session.userId, source, id);
+  const [saved, setSaved] = useState(() => ({ key: storageKey, receipt: readReceipt(storageKey) }));
+  if (saved.key !== storageKey) {
+    // 切源或切换对话时，旧页面的回执只属于原位置。
+    setSaved({ key: storageKey, receipt: readReceipt(storageKey) });
+  }
+  const receipt = saved.key === storageKey && sourceAvailable && mayAsk ? saved.receipt : undefined;
   const blockedCode = mayAsk ? selectedSource?.askBlockedCode : undefined;
   // 只有服务端明确提供提交资格时才标记分组，历史入口仍使用同一个选择器。
   const sourceOptions = sources.every((item) => item.askBlockedCode !== undefined)
@@ -409,7 +425,12 @@ export function QueryWorkbench({
     isModelConfigurationBlock(blockedCode) && !waiting && !isActive
       ? { text: selectedSource?.askBlockedReason || '问数服务暂不可用', code: blockedCode }
       : undefined;
-  const visibleMessage = message?.context === context ? message : sourceMessage;
+  const visibleMessage =
+    message?.context === context
+      ? message
+      : receipt && !sending
+        ? { text: '上次提交结果尚未核实', code: undefined }
+        : sourceMessage;
   const modelConfigurationBlocked = isModelConfigurationBlock(visibleMessage?.code);
   const canSwitchSource =
     visibleMessage?.code === QUERY_REQUIRED_NODE_UNAVAILABLE &&
@@ -502,6 +523,56 @@ export function QueryWorkbench({
   }
 
   /**
+   * 只清理收到明确回执的命令，不能覆盖其他窗口或晚到请求的新编号。
+   */
+  function forgetReceipt(command: string) {
+    saveReceipt(storageKey, undefined, command);
+    setSaved((current) =>
+      current.key === storageKey && current.receipt?.command === command
+        ? { key: storageKey, receipt: undefined }
+        : current,
+    );
+  }
+
+  /**
+   * 用户主动核实只会打开原轮次，未查到时由本人决定是否重试。
+   */
+  async function checkSubmission() {
+    if (!receipt || sending) return;
+    setSending(true);
+    try {
+      // 复用原会话并重新核验权限，切走后不将用户带回旧对话。
+      const accepted = await verifyReceipt(source, receipt);
+      if (!accepted) {
+        // 不能凭查询未命中自动创建新命令。
+        if (visibleContext.current === context) {
+          // 仅有历史查看能力时不提示当前无法操作的重试。
+          setMessage({
+            context,
+            text: canAskSource
+              ? '未查到原提交，可输入相同问题重试'
+              : '未查到原提交，当前数据源暂不能提问',
+          });
+        }
+        return;
+      }
+      forgetReceipt(receipt.command);
+      if (visibleContext.current === context) {
+        // 原轮次不论仍在执行还是已结束，后续都走正常详情读取。
+        setInput({ context: '', text: '' });
+        open(source, accepted.id, receipt.conversationId ?? accepted.id);
+      }
+      await cache.invalidateQueries({ queryKey: ['workbench-history', source] });
+    } catch (error) {
+      // 授权或连接错误不会被解释成提交不存在。
+      showFailure(error, '暂时无法核实原提交，请重试');
+    } finally {
+      // 恢复当前工作台的交互。
+      setSending(false);
+    }
+  }
+
+  /**
    * 原命令回包不明时，当前相同内容再次提交仍使用同一业务编号。
    */
   async function send(forceNew = false) {
@@ -520,23 +591,50 @@ export function QueryWorkbench({
         };
     const path = clarification ? '/query/requests/' + id + '/clarifications' : '/query/requests';
     const signature = path + JSON.stringify(body);
-    if (pending.current?.signature !== signature) {
-      pending.current = { signature, key: crypto.randomUUID() };
-    }
     setMessage(undefined);
     setSending(true);
     const localSubmission = { context, question, clarification };
     setSubmission(localSubmission);
     let followedReceipt = false;
+    let attempt: SubmissionReceipt | undefined;
     try {
-      const accepted = await api<{ id: string }>(path, {
+      // 原轮澄清仍按同一轮次防重。新问、追问和明确重查使用独立的提交回执。
+      let accepted: { id: string } | null = null;
+      if (clarification) {
+        // 澄清接口只允许原轮补充一次。
+        if (pending.current?.signature !== signature)
+          pending.current = { signature, key: crypto.randomUUID() };
+      } else {
+        // 新问依赖原来源和会话，重查则明确开始另一轮。
+        const previous = !forceNew ? receipt : undefined;
+        const command = previous?.command ?? crypto.randomUUID();
+        const digest = await submissionDigest(command, signature);
+        if (previous && previous.digest === digest) {
+          // 相同输入先查原收据。只有明确未查到才按同一编号重试。
+          accepted = await verifyReceipt(source, previous);
+          attempt = previous;
+        } else {
+          // 用户修改内容或主动重查形成独立操作，不按问题文本全局去重。
+          const next = previous ? crypto.randomUUID() : command;
+          attempt = {
+            command: next,
+            conversationId,
+            digest: previous ? await submissionDigest(next, signature) : digest,
+          };
+          saveReceipt(storageKey, attempt);
+          setSaved({ key: storageKey, receipt: attempt });
+        }
+      }
+      accepted ??= await api<{ id: string }>(path, {
         method: 'POST',
-        command: pending.current.key,
+        command: attempt?.command ?? pending.current!.key,
         body,
       });
+      if (attempt) forgetReceipt(attempt.command);
       pending.current = null;
       // 已提交仍要刷新列表，只有发送方仍在原轮次时才跟随回执。
       if (visibleContext.current === context) {
+        // 只清除原页面的草稿，避免迟到回执干扰新对话。
         setInput({ context: '', text: '' });
         // 新会话以首轮请求编号建立，已有会话沿用提交时核实的编号。
         open(source, accepted.id, conversationId ?? accepted.id, localSubmission);
@@ -548,9 +646,12 @@ export function QueryWorkbench({
     } catch (error) {
       showFailure(error, '暂时无法提交，请重试。');
       if (error instanceof ApiError && error.code >= 400000 && error.code < 500000) {
+        // 仅写入被明确拒绝时放弃本次编号，核实失败仍保留原命令。
+        if (attempt) forgetReceipt(attempt.command);
         pending.current = null;
       }
     } finally {
+      // 写入和核实完成后才能再次操作。
       setSending(false);
       // 提交失败或回包时已离开当前轮次，只撤下尚未跟随回执的本地预览。
       if (!followedReceipt) {
@@ -741,6 +842,11 @@ export function QueryWorkbench({
           icon={<EditOutlined aria-hidden />}
           disabled={!canAskSource || isActive || sending}
           onClick={() => {
+            // 主动开启空白问数，即使再次输入相同内容也应分配新命令。
+            const key = receiptKey(session.userId, source, '');
+            saveReceipt(key, undefined);
+            setSaved({ key, receipt: undefined });
+            setInput({ context: '', text: '' });
             open(source);
             draftRef.current?.focus();
           }}
@@ -1080,7 +1186,11 @@ export function QueryWorkbench({
                 modelConfigurationBlocked ? '请联系管理员检查问数服务与模型配置。' : undefined
               }
               action={
-                canSwitchSource && !sending && !isActive ? (
+                receipt && !sending ? (
+                  <Button size="small" onClick={() => void checkSubmission()}>
+                    核实原提交
+                  </Button>
+                ) : canSwitchSource && !sending && !isActive ? (
                   <Button
                     size="small"
                     onClick={() => {

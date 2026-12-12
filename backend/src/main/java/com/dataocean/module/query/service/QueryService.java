@@ -345,6 +345,31 @@ public class QueryService {
     }
 
     /**
+     * 只按当前账号和原命令核实回执。首问以自身编号建立会话，追问必须匹配原会话。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public QueryAcceptedVO receipt(long source, String conversation, String header) {
+        permissions.require("query.view");
+        permissions.require("query.ask");
+        long user = UserContext.getUser();
+        access.requireSource(user, source);
+        String expected = conversation == null ? null : uuid(conversation);
+        var request = requests.byCommand(user, uuid(header));
+        if (request == null) {
+            // 仅表示当前未读到提交，重试仍须携带同一命令，由原提交事务串行防重。
+            return null;
+        }
+        if (request.userId() != user
+                || request.sourceId() != source
+                || request.recheckOriginId() != null
+                || !Objects.equals(request.conversationId(), expected == null ? request.id() : expected)) {
+            // 不披露其他来源、会话或反馈复验命令的轮次。
+            throw BizIllegalException.missing();
+        }
+        return new QueryAcceptedVO(request.id());
+    }
+
+    /**
      * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。
      */
     public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command) {
