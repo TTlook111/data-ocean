@@ -1,4 +1,6 @@
 import { api, queryString } from '../../shared/api';
+import { isUuid } from '../../shared/uuid';
+import type { QueryAccepted } from './types';
 
 /**
  * 标签页只保留不明提交的原命令、会话和内容摘要，不存问题或结果。
@@ -36,13 +38,14 @@ export function readReceipt(key: string): SubmissionReceipt | undefined {
     // 标签页状态可能不存在、损坏或被浏览器禁用。
     const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (
-      typeof value?.command === 'string' &&
-      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.command) &&
+      isUuid(value?.command) &&
       typeof value.digest === 'string' &&
       /^[a-f0-9]{64}$/.test(value.digest) &&
       (value.conversationId === undefined || typeof value.conversationId === 'string')
-    )
+    ) {
+      // 命令、问题摘要与所属会话必须同时满足回执契约。
       return value as SubmissionReceipt;
+    }
   } catch {
     // 存储不可用时仍可在当前页面核实。
     return undefined;
@@ -74,7 +77,7 @@ export function saveReceipt(
  * 只回查原始提交，不向服务端重发正文。当前未查到也须沿用原命令重试。
  */
 export async function verifyReceipt(source: string, receipt: SubmissionReceipt) {
-  const result = await api<{ id: string } | null>(
+  const result = await api<QueryAccepted | null>(
     '/query/requests/receipt?' +
       queryString({ sourceId: source, conversationId: receipt.conversationId }),
     { command: receipt.command },

@@ -5,7 +5,7 @@ import { api } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import { DatasourceStatus } from './Presentation';
 import type { ConnectionCheck, CredentialChange, SourceDetail } from './types';
 

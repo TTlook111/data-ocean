@@ -7,7 +7,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { ReleasePreparation } from './ReleasePreparation';
 import { KnowledgeEffectiveVersions } from './KnowledgeEffectiveVersions';
 import { ReleaseDocumentPicker, ReleaseScopeSummary } from './ReleaseScopeFields';

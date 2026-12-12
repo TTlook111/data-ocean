@@ -1,4 +1,4 @@
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 
 /**
  * 列表中可披露的数据源概要。

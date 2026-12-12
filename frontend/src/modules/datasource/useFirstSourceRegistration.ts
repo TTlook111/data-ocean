@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../shared/api';
 import { allowed } from '../../shared/session';
-import type { Page, Session } from '../iam/types';
+import type { Page, Session } from '../../shared/contracts';
 import type { SourceSummary } from './types';
 
 /**

@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, mutation, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { modelFailureLabels } from '../models/types';
 import { GenerationNotes, generationTarget, type GenerationPreview } from './GovernanceGeneration';
 import { playGovernanceCue } from './governanceMotion';

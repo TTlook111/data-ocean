@@ -2,9 +2,10 @@ import { EyeInvisibleOutlined, EyeOutlined, KeyOutlined } from '@ant-design/icon
 import { Alert, App, Button, Form, Input, Modal } from 'antd';
 import { useRef, useState } from 'react';
 import { api, resetCsrf } from '../../shared/api';
+import type { Session } from '../../shared/contracts';
+import { confirmPasswordRules, passwordFormat } from './passwordRules';
 import styles from './LoginPage.module.css';
 import { LoginSchool } from './LoginSchool';
-import type { Session } from './types';
 
 /** 登录接口使用的凭据字段。 */
 type Credentials = {
@@ -248,13 +249,7 @@ export function InitialPasswordPage({
             <Form.Item
               name="newPassword"
               label="新密码"
-              rules={[
-                { required: true, message: '请输入新密码' },
-                {
-                  pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                  message: '密码需为 8–32 位，包含字母和数字',
-                },
-              ]}
+              rules={[{ required: true, message: '请输入新密码' }, passwordFormat]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>
@@ -262,16 +257,7 @@ export function InitialPasswordPage({
               name="confirmPassword"
               label="确认新密码"
               dependencies={['newPassword']}
-              rules={[
-                { required: true, message: '请再次输入新密码' },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    return value === getFieldValue('newPassword')
-                      ? Promise.resolve()
-                      : Promise.reject(new Error('两次新密码不一致'));
-                  },
-                }),
-              ]}
+              rules={confirmPasswordRules}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>

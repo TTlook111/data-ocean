@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { ApiError, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadAccessDenied } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { useOverviewRead } from '../overview/useOverviewRead';
 import { valueText } from '../overview/types';
 import { metrics } from './types';

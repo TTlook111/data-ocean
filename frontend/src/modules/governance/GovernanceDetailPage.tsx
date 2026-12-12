@@ -14,7 +14,7 @@ import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { GovernanceBatch, type BatchRun } from './GovernanceBatch';
 import { GovernanceEditor } from './GovernanceEditor';
 import { playGovernanceCue } from './governanceMotion';

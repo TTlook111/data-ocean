@@ -12,7 +12,9 @@ import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Department, Person, PersonForm, Preview, Role } from './types';
+import type { Preview } from '../../shared/contracts';
+import { passwordFormat } from './passwordRules';
+import type { Department, Person, PersonForm, Role } from './types';
 
 /**
  * 人员资料表单只传稳定 ID，主兼任在同一次保存中完成。
@@ -191,13 +193,7 @@ export function PersonEditor({
                 name="initialPassword"
                 label="初始密码"
                 extra="首次登录需修改初始密码。"
-                rules={[
-                  { required: true, message: '请输入初始密码' },
-                  {
-                    pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                    message: '密码需为 8–32 位，包含字母和数字',
-                  },
-                ]}
+                rules={[{ required: true, message: '请输入初始密码' }, passwordFormat]}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>
@@ -760,13 +756,7 @@ export function UserActionDialog({
             <Form.Item
               name="initialPassword"
               label="新初始密码"
-              rules={[
-                { required: true, message: '请输入新初始密码' },
-                {
-                  pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                  message: '密码需为 8–32 位，包含字母和数字',
-                },
-              ]}
+              rules={[{ required: true, message: '请输入新初始密码' }, passwordFormat]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>

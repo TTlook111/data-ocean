@@ -10,7 +10,8 @@ import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Department, DepartmentForm, Membership, Page, Person, Preview } from './types';
+import type { Page, Preview } from '../../shared/contracts';
+import type { Department, DepartmentForm, Membership, Person } from './types';
 
 /**
  * 为父节点和迁移目标展开现有组织树，保留稳定 ID 和实际版本。

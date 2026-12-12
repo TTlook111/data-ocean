@@ -9,7 +9,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { ReadState, displayTime, readErrorMessage } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import {
   documentStates,
   factKindNames,

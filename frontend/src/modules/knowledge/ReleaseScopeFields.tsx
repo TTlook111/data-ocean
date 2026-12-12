@@ -2,7 +2,7 @@ import { Select } from 'antd';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, queryString } from '../../shared/api';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { ReleaseCheck } from './useReleaseScopeCheck';
 
 /**

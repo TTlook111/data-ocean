@@ -17,7 +17,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api } from '../../shared/api';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import { displayTime, ReadAccessDenied, ReadFailure, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { RecordPagination } from '../../shared/RecordTable';

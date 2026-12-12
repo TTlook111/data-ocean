@@ -21,7 +21,7 @@ import { ReadState, readErrorMessage } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { DocumentChoice, ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
 import { MetricTestFields } from './MetricTestFields';

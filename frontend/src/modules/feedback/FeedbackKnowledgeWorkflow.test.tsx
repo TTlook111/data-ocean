@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
-import type { Session } from '../iam/types';
+import type { Session } from '../../shared/contracts';
 import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
 import type { IssueDetail, KnowledgeWorkflow } from './types';
 

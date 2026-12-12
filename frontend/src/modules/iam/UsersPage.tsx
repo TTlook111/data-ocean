@@ -18,7 +18,8 @@ import {
 import { allowed, useSession } from '../../shared/session';
 import { PersonEditor, RoleAssignmentDialog, UserActionDialog } from './UserDialogs';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Department, Page, Person } from './types';
+import type { Page } from '../../shared/contracts';
+import type { Department, Person } from './types';
 import { AccessScopes } from '../access/ScopePages';
 
 /**

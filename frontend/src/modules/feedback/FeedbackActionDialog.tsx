@@ -4,7 +4,7 @@ import { useDeferredValue, useEffect, useRef, useState, type ComponentRef } from
 import { ApiError, api, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { directions, type FeedbackTask, type IssueDetail } from './types';
 import { useFeedbackCommand } from './useFeedbackCommand';
 

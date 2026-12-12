@@ -31,7 +31,7 @@ import { QueryDateRange } from '../../shared/QueryDateRange';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import type { CollectionTask, SourceOption } from './types';
 

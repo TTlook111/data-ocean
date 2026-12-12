@@ -19,8 +19,9 @@ import { api, ApiError, queryString } from '../../shared/api';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { allowed } from '../../shared/session';
+import { isUuid } from '../../shared/uuid';
 import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
-import type { Page, Session } from '../iam/types';
+import type { Page, Session } from '../../shared/contracts';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
@@ -47,7 +48,7 @@ import {
   turnSnapshot,
   type ReadWindow,
 } from './workbenchRefresh';
-import type { Conversation, Explanation, Turn } from './types';
+import type { Conversation, Explanation, QueryAccepted, Turn } from './types';
 import styles from './query.module.css';
 
 /** 轮次正文分批读取，长期会话不会一次加载全部结果表格。 */
@@ -110,9 +111,7 @@ type QuerySubmission = {
 function readExplanationCommand(storageKey: string) {
   try {
     const command = sessionStorage.getItem(storageKey);
-    return command && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(command)
-      ? command
-      : null;
+    return isUuid(command) ? command : null;
   } catch {
     // 浏览器禁用存储时，当前页面仍可从内存恢复。
     return null;
@@ -599,7 +598,7 @@ export function QueryWorkbench({
     let attempt: SubmissionReceipt | undefined;
     try {
       // 原轮澄清仍按同一轮次防重。新问、追问和明确重查使用独立的提交回执。
-      let accepted: { id: string } | null = null;
+      let accepted: QueryAccepted | null = null;
       if (clarification) {
         // 澄清接口只允许原轮补充一次。
         if (pending.current?.signature !== signature)
@@ -625,7 +624,7 @@ export function QueryWorkbench({
           setSaved({ key: storageKey, receipt: attempt });
         }
       }
-      accepted ??= await api<{ id: string }>(path, {
+      accepted ??= await api<QueryAccepted>(path, {
         method: 'POST',
         command: attempt?.command ?? pending.current!.key,
         body,

@@ -31,7 +31,7 @@ import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
 import { useFormClose } from '../../shared/useFormClose';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import { CredentialDialog } from './CredentialDialog';
 import type {

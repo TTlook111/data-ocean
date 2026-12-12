@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
 import { ReadState, Status, readErrorMessage } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { PublicationBatch } from '../knowledge/KnowledgeBatchActions';
 import { releaseStates, type KnowledgeDocument, type ReleaseTask } from '../knowledge/types';
 import type { FeedbackChapter } from './types';

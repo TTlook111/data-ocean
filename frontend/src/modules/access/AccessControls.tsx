@@ -5,7 +5,7 @@ import dayjs from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
-import type { Page, Preview } from '../iam/types';
+import type { Page, Preview } from '../../shared/contracts';
 import { api, mutation, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { QueryDateRange } from '../../shared/QueryDateRange';

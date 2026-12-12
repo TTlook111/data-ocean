@@ -17,7 +17,7 @@ import {
 } from './CollectionPage';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
 import { StructureChanges } from './StructureChangePage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type {
   CatalogDetail,
   CatalogField,

@@ -26,7 +26,7 @@ import { allowed, useSession } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { leaveUnsavedChangesOptions } from '../../shared/discardChangesDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from './CollectionPage';
 import { DatasourceStatus } from './Presentation';
 

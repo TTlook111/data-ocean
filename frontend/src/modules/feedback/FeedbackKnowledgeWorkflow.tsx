@@ -26,7 +26,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { api, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type {
   FactOption,
   KnowledgeDocument,

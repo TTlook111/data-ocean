@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { VersionAvailability, type PublishedVersion } from './ReleasePublicationPanel';
 import { versionAvailabilityLabels, type EffectiveVersionListPosition } from './types';
 

@@ -23,7 +23,7 @@ import { displayTime, readErrorMessage, Status } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { useFormClose } from '../../shared/useFormClose';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import {
   modelFailureLabels,
   modelCapabilities,

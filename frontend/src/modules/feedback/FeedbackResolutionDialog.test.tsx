@@ -577,6 +577,11 @@ it('重建同源会话后关联真实复验请求', async () => {
   expect(dialog.getByRole('link', { name: '重建前文' })).toHaveAttribute('href', '/query?source=1');
   fill('本人前轮问数链接', '/query?source=2&request=' + previous);
   expect(start).toBeDisabled();
+  // 来源正确也不能接续缺失或截断的轮次编号。
+  fill('本人前轮问数链接', '/query?source=1');
+  expect(start).toBeDisabled();
+  fill('本人前轮问数链接', '/query?source=1&request=' + previous.slice(1));
+  expect(start).toBeDisabled();
   expect(api).not.toHaveBeenCalled();
   fill('本人前轮问数链接', '/query?source=1&request=' + previous);
   fireEvent.click(start);

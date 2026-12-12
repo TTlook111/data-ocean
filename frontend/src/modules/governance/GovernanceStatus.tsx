@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState } from '../../shared/Records';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { Candidate, DiscoveryKind } from './GovernanceDiscoveryPanel';
 import type { ColumnRow, GovernanceObject, Target } from './types';
 

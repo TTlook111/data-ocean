@@ -1,4 +1,5 @@
-import type { Person, Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
+import type { Person } from '../iam/types';
 
 /**
  * 审批与来源仅使用现有人员模型中的公开身份字段。

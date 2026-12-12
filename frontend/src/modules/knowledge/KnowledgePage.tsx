@@ -8,7 +8,7 @@ import { ReadState, displayTime } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { documentStates, type KnowledgeRow } from './types';
 import './knowledge.css';
 

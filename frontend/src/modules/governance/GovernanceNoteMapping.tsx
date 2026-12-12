@@ -5,7 +5,7 @@ import { api, mutation, queryString } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { GovernanceSourceDrawer, type SourcePeek } from './GovernanceSources';
 import type { ColumnRow, GovernanceRow, Impact, Target } from './types';
 

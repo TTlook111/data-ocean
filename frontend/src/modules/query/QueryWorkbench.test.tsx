@@ -6,7 +6,7 @@ import { api, ApiError } from '../../shared/api';
 import { QueryWorkbench } from './QueryWorkbench';
 import { QueryAnswer } from './QueryAnswer';
 import { downloadChart, downloadResult } from './download';
-import type { Explanation, QueryResult, Snapshot } from './types';
+import type { Explanation, QueryAccepted, QueryResult, Snapshot } from './types';
 import { turnKey } from './workbenchRefresh';
 
 vi.mock('../../shared/api', async (importOriginal) => ({
@@ -1411,9 +1411,9 @@ it('联合核对故障恢复期间不把补充条件当作新问题提交', asyn
 
 /** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
 it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
-  let accept!: (receipt: { id: string }) => void;
+  let accept!: (receipt: QueryAccepted) => void;
   let read!: (snapshot: Snapshot) => void;
-  const pendingReceipt = new Promise<{ id: string }>((resolve) => {
+  const pendingReceipt = new Promise<QueryAccepted>((resolve) => {
     // 暂停正式提交回执，单独检查发送中的预览。
     accept = resolve;
   });
@@ -1468,8 +1468,8 @@ it('新问题跟随实际进度交付结果，浏览器返回历史时不重放'
 
 /** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */
 it('旧会话的迟到提交回执不会切走当前对话', async () => {
-  let accept!: (value: { id: string }) => void;
-  const pending = new Promise<{ id: string }>((resolve) => {
+  let accept!: (value: QueryAccepted) => void;
+  const pending = new Promise<QueryAccepted>((resolve) => {
     accept = resolve;
   });
   vi.mocked(api).mockImplementation(async (path, options) => {

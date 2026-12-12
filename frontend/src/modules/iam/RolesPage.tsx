@@ -31,7 +31,8 @@ import { useReturnFocus } from '../../shared/useReturnFocus';
 import { applyFormError } from '../../shared/formErrors';
 import { OperationContext } from '../../shared/OperationContext';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
-import type { CapabilityPage, Page, Person, Preview, Role, RoleForm } from './types';
+import type { Page, Preview } from '../../shared/contracts';
+import type { CapabilityPage, Person, Role, RoleForm } from './types';
 
 /**
  * 从角色成员打开人员详情时才加载详情及关联的数据访问模块。

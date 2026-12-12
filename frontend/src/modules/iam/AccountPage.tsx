@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { api, ApiError, mutation, resetCsrf } from '../../shared/api';
 import { useFormClose } from '../../shared/useFormClose';
 import { ReadState, Status } from '../../shared/Records';
+import { confirmPasswordRules, passwordFormat } from './passwordRules';
 import type { Person } from './types';
 
 /**
@@ -260,11 +261,11 @@ export function AccountPage({ expired }: { expired: () => Promise<unknown> }) {
                 dependencies={['currentPassword']}
                 rules={[
                   { required: true, message: '请输入新密码' },
-                  {
-                    pattern: /^(?=.*[A-Za-z])(?=.*[0-9]).{8,32}$/u,
-                    message: '密码需为 8–32 位，包含字母和数字',
-                  },
+                  passwordFormat,
                   ({ getFieldValue }) => ({
+                    /**
+                     * 已登录人员修改密码时还需排除原密码，空值交给必填规则。
+                     */
                     validator(_, value) {
                       return !value || value !== getFieldValue('currentPassword')
                         ? Promise.resolve()
@@ -279,16 +280,7 @@ export function AccountPage({ expired }: { expired: () => Promise<unknown> }) {
                 name="confirmPassword"
                 label="确认新密码"
                 dependencies={['newPassword']}
-                rules={[
-                  { required: true, message: '请再次输入新密码' },
-                  ({ getFieldValue }) => ({
-                    validator(_, value) {
-                      return value === getFieldValue('newPassword')
-                        ? Promise.resolve()
-                        : Promise.reject(new Error('两次新密码不一致'));
-                    },
-                  }),
-                ]}
+                rules={confirmPasswordRules}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>

@@ -1,4 +1,4 @@
-import type { Page } from '../modules/iam/types';
+import type { Page } from './contracts';
 import { api } from './api';
 
 /**

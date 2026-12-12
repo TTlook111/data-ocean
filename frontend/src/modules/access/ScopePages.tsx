@@ -22,7 +22,7 @@ import { allowed, useSession } from '../../shared/session';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Preview } from '../iam/types';
+import type { Preview } from '../../shared/contracts';
 import {
   accessPath,
   accessList,

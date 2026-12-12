@@ -13,7 +13,7 @@ import { allowed, useSession } from '../../shared/session';
 import { accessList, accessPath, accessState, AccessStatus } from '../access/AccessControls';
 import { RequestDrawer } from '../access/RequestsPage';
 import type { AccessRequest, GrantDirectoryEntry } from '../access/types';
-import type { Change, Page } from './types';
+import type { Change, Page } from '../../shared/contracts';
 
 /**
  * 审计操作以业务名称展示和选择，内部代码只用于接口匹配。

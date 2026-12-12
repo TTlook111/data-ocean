@@ -5,7 +5,7 @@ import { api, queryString } from '../../shared/api';
 import { ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { StructureChange } from '../datasource/types';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { BusinessNoteExcerpt, Definition, NoteReference } from './types';
 
 /**

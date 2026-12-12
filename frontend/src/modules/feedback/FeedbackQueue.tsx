@@ -7,7 +7,7 @@ import { api, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { displayTime, Status } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { feedbackQueueReturnKey, type FeedbackQueueChange } from './feedbackQueueReturn';
 import { originLabels, statusLabels, type Issue } from './types';
 import './feedback.css';

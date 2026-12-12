@@ -21,6 +21,16 @@ export type Source = {
 };
 
 /**
+ * 提问、澄清、回执核实与反馈复验共用的受理结果。
+ */
+export type QueryAccepted = {
+  /**
+   * 实际受理的问数轮次编号，后续按此回读执行进度和结果。
+   */
+  id: string;
+};
+
+/**
  * 本人在当前源的近期轮次摘要。
  */
 export type Turn = { id: string; question: string; state: string; createdAt: string };

@@ -18,7 +18,9 @@ import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { useReturnFocus } from '../../shared/useReturnFocus';
-import type { Page } from '../iam/types';
+import { isUuid } from '../../shared/uuid';
+import type { Page } from '../../shared/contracts';
+import type { QueryAccepted } from '../query/types';
 import { closeReasons, statusLabels, type FeedbackTask, type IssueDetail } from './types';
 import { useFeedbackCommand } from './useFeedbackCommand';
 
@@ -133,10 +135,11 @@ function previousRequest(link: string, source: string) {
       url.origin === window.location.origin &&
       url.pathname === '/query' &&
       url.searchParams.get('source') === source &&
-      id &&
-      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
-    )
+      isUuid(id)
+    ) {
+      // 只向复验接口提交轮次编号，保留链接的来源和路径约束。
       return id;
+    }
   } catch {
     // 不完整地址不能形成复验命令。
     return undefined;
@@ -430,13 +433,10 @@ export function FeedbackResolutionDialog({
     try {
       // 复验人只提供已完成的前轮，原追问及补充由服务端读取。
       const params = queryString({ task: task?.id, previousId });
-      const accepted = await api<{ id: string }>(
-        path + '/rechecks' + (params ? '?' + params : ''),
-        {
-          method: 'POST',
-          command: replayCommand.current,
-        },
-      );
+      const accepted = await api<QueryAccepted>(path + '/rechecks' + (params ? '?' + params : ''), {
+        method: 'POST',
+        command: replayCommand.current,
+      });
       setLaunched(accepted.id);
       replayCommand.current = undefined;
     } catch (failure) {

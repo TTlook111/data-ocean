@@ -2,7 +2,7 @@ import { Alert, App, Button, Modal, Table } from 'antd';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { Preview } from '../modules/iam/types';
+import type { Preview } from './contracts';
 import { mutation } from './api';
 import { useReturnFocus } from './useReturnFocus';
 import { displayChangeValue } from './Records';

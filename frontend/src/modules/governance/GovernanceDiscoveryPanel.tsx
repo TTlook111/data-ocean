@@ -22,7 +22,7 @@ import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import { modelFailureLabels } from '../models/types';
 import {
   GovernanceDependencyDialog,

@@ -5,7 +5,7 @@ import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { FeedbackNotice } from '../feedback/types';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import styles from './query.module.css';
 
 /** 展示受控回告，明确阅读动作后请求服务端核对当前可见信息。 */

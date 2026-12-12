@@ -9,7 +9,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
-import type { Page } from '../iam/types';
+import type { Page } from '../../shared/contracts';
 import type { GovernanceRow, Target } from './types';
 import { GovernanceNoteMapping } from './GovernanceNoteMapping';
 import './governance.css';
