@@ -26,11 +26,11 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO.Secti
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentUpdateDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDraftAdoptionDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDraftGenerationDTO;
+import com.dataocean.module.knowledge.entity.po.KnowledgePlanPO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDraftGenerationVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO;
 import com.dataocean.module.knowledge.mapper.KnowledgePlanMapper;
-import com.dataocean.module.knowledge.entity.po.KnowledgePlanPO;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Basis;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Brief;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Change;
@@ -278,7 +278,9 @@ public class KnowledgeDraftGenerations {
                     owned(tasks.lock(planId), sourceId, "PLAN");
                     var row = draft(tasks.lock(id), sourceId, planId);
                     var latest = tasks.latestDraft(planId, row.getSuggestionIndex());
-                    if (!"SUCCEEDED".equals(row.getState()) || latest.getId() != id || row.getAppliedDocumentId() != null) {
+                    if (!"SUCCEEDED".equals(row.getState())
+                            || latest.getId() != id
+                            || row.getAppliedDocumentId() != null) {
                         // 已更新或已采纳的建议只能回看，不创建重复草稿。
                         throw BizIllegalException.state("本次正文建议已变更，请刷新后核对");
                     }
@@ -454,7 +456,10 @@ public class KnowledgeDraftGenerations {
      * 固定主动事实、必要依赖、核对后的文档职责及旧正文版本。
      */
     private Snapshot capture(
-            Source source, KnowledgePlanPO plan, KnowledgePlanVO.Suggestion suggestion, KnowledgeDraftGenerationDTO input) {
+            Source source,
+            KnowledgePlanPO plan,
+            KnowledgePlanVO.Suggestion suggestion,
+            KnowledgeDraftGenerationDTO input) {
         var prior = json.read(plan.getSnapshot(), KnowledgePlanningWire.Snapshot.class);
         if (!Objects.equals(source.configurationId(), prior.configuration())) {
             // 原规划连接发生变化时，重新规划并核对来源。

@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.dataocean.module.datasource.entity.po.CatalogObjectPO;
 
-
 /**
  * 保存并查询目录对象的稳定身份。
  */

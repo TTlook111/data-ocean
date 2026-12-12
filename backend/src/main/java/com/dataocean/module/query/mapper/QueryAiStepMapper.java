@@ -1,6 +1,5 @@
 package com.dataocean.module.query.mapper;
 
-
 /**
  * MySQL 记录本次节点的发起事实，Redis 丢失时不会再次启动原调用。
  */

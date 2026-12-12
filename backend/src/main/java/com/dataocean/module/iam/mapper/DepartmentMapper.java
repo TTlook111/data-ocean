@@ -9,7 +9,6 @@ import com.dataocean.module.iam.entity.po.DepartmentPO;
 import java.util.List;
 import java.util.Objects;
 
-
 /**
  * 部门与成员的持久化适配，业务状态和权限由所属服务核验。
  */

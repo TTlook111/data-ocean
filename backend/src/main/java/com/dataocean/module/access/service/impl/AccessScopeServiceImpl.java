@@ -189,7 +189,8 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                 query.getState(),
                 start(query.getDateFrom(), query.getTimeZone()),
                 stop(query.getDateTo(), query.getTimeZone()));
-        var details = grantDetails(page.getRecords().stream().map(AccessGrantPO::getId).toList());
+        var details = grantDetails(
+                page.getRecords().stream().map(AccessGrantPO::getId).toList());
         return PageVO.from(page, row -> grant(details.get(row.getId())));
     }
 
@@ -200,7 +201,8 @@ public class AccessScopeServiceImpl implements AccessScopeService {
     public PageVO<AccessGrantVO> userGrants(long user, AccessListQuery query) {
         var page = reads.userGrants(
                 query.toFixedOrderMpPage(OrderItem.desc("g.id")), user, Ids.nullable(query.getSourceId()));
-        var details = grantDetails(page.getRecords().stream().map(AccessGrantPO::getId).toList());
+        var details = grantDetails(
+                page.getRecords().stream().map(AccessGrantPO::getId).toList());
         return PageVO.from(page, row -> grant(details.get(row.getId())));
     }
 
@@ -231,8 +233,7 @@ public class AccessScopeServiceImpl implements AccessScopeService {
         return PageVO.from(page, entry -> {
             // 按原分页顺序组装两类来源，只载入本页个人授权的详情。
             if ("REQUEST".equals(entry.kind())) {
-                return new GrantDirectoryVO(
-                        "request:" + entry.recordId(), grant(details.get(entry.recordId())), null);
+                return new GrantDirectoryVO("request:" + entry.recordId(), grant(details.get(entry.recordId())), null);
             }
             var department = departmentGrant(new AccessReadMapper.DepartmentGrantRow(
                     entry.recordId(),
@@ -352,7 +353,8 @@ public class AccessScopeServiceImpl implements AccessScopeService {
                     requests.updateById(request);
                     var ids = before.stream().map(AccessGrantPO::getId).toList();
                     var details = grantDetails(ids);
-                    var snapshot = ids.stream().map(key -> grant(details.get(key))).toList();
+                    var snapshot =
+                            ids.stream().map(key -> grant(details.get(key))).toList();
                     reads.revision(
                             request.getId(),
                             request.getVersion(),

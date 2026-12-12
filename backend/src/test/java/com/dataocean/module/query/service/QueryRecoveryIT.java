@@ -15,9 +15,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
-import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.infrastructure.persistence.MapperTestConfiguration;
 import com.dataocean.module.datasource.entity.dto.RuntimePolicyDTO;
 import com.dataocean.module.datasource.entity.dto.SourceConfigurationDTO;
 import com.dataocean.module.datasource.mapper.DatasourceMapper;

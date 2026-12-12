@@ -21,11 +21,11 @@ import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeReviewDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackKnowledgeStepDTO;
 import com.dataocean.module.feedback.entity.dto.FeedbackStepAssignmentDTO;
 import com.dataocean.module.feedback.entity.dto.ReviewIssueDTO;
+import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeWorkflowVO.Step;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Assignment;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Chapter;
-import com.dataocean.module.feedback.entity.po.FeedbackWorkflowPO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess;
@@ -143,7 +143,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
                     return new MutationVO("command", "feedback", "9", 9);
                 });
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "GOVERNANCE", "GOVERNANCE", 7L, "COLUMN", 39L, 25L, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, "GOVERNANCE", "GOVERNANCE", 7L, "COLUMN", 39L, 25L, null, null, null));
         when(workflows.handler(9L, "GOVERNANCE")).thenReturn(null);
         when(permissions.has("feedback.evidence")).thenReturn(true);
         when(permissions.has("query.view")).thenReturn(true);
@@ -173,7 +174,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @ValueSource(strings = {"TECHNICAL", "SOURCE_DATA"})
     void externalWaitDisplaysTheDelegatedHandoffHandler(String route) {
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, route, "EXTERNAL_WAIT", null, null, null, null, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, route, "EXTERNAL_WAIT", null, null, null, null, null, null, null));
         when(workflows.assignments(9L))
                 .thenReturn(
                         List.of(new Assignment("HANDOFF", 4L, "协办员"), new Assignment("EXTERNAL_VERIFY", 7L, "复验员")));
@@ -225,7 +227,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     void reopensOnlyTheRequestedUnpublishedChapter() {
         when(workflows.handler(9L, "DOCUMENT")).thenReturn(null);
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
+                .thenReturn(new FeedbackWorkflowPO(
+                        9L, 8, "GOVERNANCE", "RELEASE", 7L, "COLUMN", 39L, 25L, null, null, null));
         when(workflows.chapters(9L, 8))
                 .thenReturn(List.of(
                         new Chapter(24L, 0, 41L, 42L, null, "能耗口径", "净能耗"),
@@ -281,7 +284,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
 
         service.advance("9", "command", new FeedbackKnowledgeStepDTO(8));
 
-        verify(workflows).save(argThat(next -> "DOCUMENT".equals(next.getStepCode()) && next.getFactRevisionId() == 74L));
+        verify(workflows)
+                .save(argThat(next -> "DOCUMENT".equals(next.getStepCode()) && next.getFactRevisionId() == 74L));
         verify(workflows).addChapter(9, 8, 30, 0, 31);
         verify(workflows).addChapter(9, 8, 40, 2, 41);
         verify(feedback)
@@ -296,7 +300,8 @@ class FeedbackKnowledgeWorkflowServiceTest {
     @Test
     void documentStageCannotAdvanceWithoutChapterConfirmation() {
         when(workflows.selectById(9L))
-                .thenReturn(new FeedbackWorkflowPO(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 25L, 0));
+                .thenReturn(
+                        new FeedbackWorkflowPO(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 25L, 0));
         when(workflows.handler(9L, "DOCUMENT")).thenReturn(1L);
 
         assertThatThrownBy(() -> service.advance("9", "command", new FeedbackKnowledgeStepDTO(8)))
