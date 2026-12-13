@@ -102,6 +102,43 @@ function openColumns(entry = '1') {
 }
 
 /**
+ * 字段分组标题不能代替输入名称，逐项核对可见标签与实际表单控件的关联。
+ */
+it('字段编辑区的单行、多行和下拉控件均能从对应的中文标签定位', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  for (const label of [
+    '业务名称',
+    '字段别名（换行或分号分隔）',
+    '业务含义',
+    '取值说明',
+    '单位要求',
+    '单位',
+    '格式',
+    '空值含义',
+    '空字符串含义',
+    '零值含义',
+    '业务时间',
+    '业务时区',
+    '使用口径',
+    '使用注意事项',
+    '敏感性与限制',
+  ]) {
+    // 直接核对浏览器的标签目标，避免同名的普通文本或占位符掩盖断开的关联。
+    const target = screen.getByText<HTMLLabelElement>(label, { selector: 'label' }).control;
+    expect(target).toHaveAccessibleName(label);
+    expect(target).toHaveRole(label === '单位要求' ? 'combobox' : 'textbox');
+  }
+
+  // 编码行没有常驻标签，按当前行序号标明三个输入的用途。
+  fireEvent.click(screen.getByRole('button', { name: '添加编码' }));
+  for (const name of ['编码 1', '编码含义 1', '取值别名 1，用分号分隔']) {
+    // 含义与别名不能只靠占位符区别。
+    expect(screen.getByRole('textbox', { name })).toBeVisible();
+  }
+});
+
+/**
  * 确认待处理字段后应停在原字段，下一项必须由用户主动打开。
  */
 it.each([

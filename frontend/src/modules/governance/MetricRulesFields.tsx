@@ -106,7 +106,12 @@ export function MetricRulesFields({
                   <Form.Item label={`必须等于 ${name + 1}`} name={[name, 'value']}>
                     <Input maxLength={120} />
                   </Form.Item>
-                  <Button disabled={disabled} onClick={() => remove(name)}>
+                  {/* 与本行字段和值共用序号，删除前一行后同步更新。 */}
+                  <Button
+                    aria-label={`移除筛选条件 ${name + 1}`}
+                    disabled={disabled}
+                    onClick={() => remove(name)}
+                  >
                     移除
                   </Button>
                 </Space>
