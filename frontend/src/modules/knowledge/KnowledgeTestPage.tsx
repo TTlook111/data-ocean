@@ -112,7 +112,7 @@ type TestEditorContext = {
  * 题单通过实际已确认修订准备预期和依据。
  */
 export function KnowledgeTestPage() {
-  const { params, setParams, sources, selected } = useSourceSelection('TEST_CASES');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection('TEST_CASES');
   const location = useLocation();
   const navigate = useNavigate();
   const open = params.get('testId') ?? undefined;
@@ -217,20 +217,25 @@ export function KnowledgeTestPage() {
     );
   }
 
+  /**
+   * 重选来源时退出原题目和任务范围，避免沿用旧文档修订。
+   */
+  function chooseSource(next: string) {
+    setSuggesting(false);
+    setParams(queryString({ source: next, pageSize: size }));
+  }
+
   return (
     <main className="record-page" aria-label="标准题单">
-      {!open && (
+      {!open && source && selected && (
         <>
           {/* 概览页使用原型的来源、主操作和独立文档筛选。 */}
           <div className="panel ds-toolbar knowledge-source-toolbar knowledge-test-toolbar">
             <SourcePicker
               withLabel
-              sources={taskReturn ? (source && selected ? [selected] : []) : sources.data}
-              selected={source ? selected : undefined}
-              choose={(next) => {
-                // 记录及筛选始终属于一个数据源。
-                setParams(queryString({ source: next, pageSize: size }));
-              }}
+              sources={taskReturn ? [selected] : sources.data}
+              selected={selected}
+              choose={chooseSource}
             />
             <Select
               aria-label="关联文档"
@@ -240,7 +245,7 @@ export function KnowledgeTestPage() {
               allowClear={!taskReturn}
               value={documentFilter}
               options={docChoices.map((doc) => ({ value: doc.id, label: doc.title }))}
-              loading={documents.isPending && Boolean(source)}
+              loading={documents.isLoading}
               disabled={!!taskReturn || !docChoices.length}
               onChange={(documentId) =>
                 setParams(queryString({ source, documentId, pageSize: size }), {
@@ -261,21 +266,21 @@ export function KnowledgeTestPage() {
                   返回发布任务
                 </Button>
               )}
-              {source && allowed(session, 'test-cases.edit') && (
+              {allowed(session, 'test-cases.edit') && (
                 <Button
                   id="knowledge-test-open-new"
                   type="primary"
                   icon={<PlusOutlined aria-hidden="true" />}
                   onClick={() => openTest('new')}
-                  disabled={!docChoices.length || selected?.lifecycle !== 'ENABLED'}
+                  disabled={!docChoices.length || selected.lifecycle !== 'ENABLED'}
                 >
                   新增标准题
                 </Button>
               )}
-              {source && maySuggest && (
+              {maySuggest && (
                 <Button
                   onClick={() => setSuggesting(true)}
-                  disabled={!suggestionDocuments.length || selected?.lifecycle !== 'ENABLED'}
+                  disabled={!suggestionDocuments.length || selected.lifecycle !== 'ENABLED'}
                 >
                   生成候选题
                 </Button>
@@ -283,7 +288,7 @@ export function KnowledgeTestPage() {
             </Space>
           </div>
           {/* 标准题建议沿用当前文档筛选，采纳后从原题单打开草稿。 */}
-          {source && maySuggest && suggesting && suggestionDocuments.length > 0 && (
+          {maySuggest && suggesting && suggestionDocuments.length > 0 && (
             <KnowledgeTestSuggestions
               key={`${source}:${documentFilter ?? ''}`}
               source={source}
@@ -464,7 +469,7 @@ export function KnowledgeTestPage() {
             )}
           </>
         ) : (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} choose={chooseSource} />
         )}
       </ReadState>
     </main>

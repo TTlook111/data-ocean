@@ -2,6 +2,22 @@ import { queryString } from '../shared/api';
 import type { EffectiveVersionOrigin, ReleaseRevisionReturn } from '../modules/knowledge/types';
 
 /**
+ * 返回列表时原样保留全部来源参数。空值和多个编号都要交给列表提示重选。
+ */
+export function sourceListSearch(
+  params: URLSearchParams,
+  filters: Record<string, string | null> = {},
+) {
+  const sources = new URLSearchParams();
+  for (const value of params.getAll('source')) {
+    // 来源是操作对象，不能按普通空筛选移除或只取第一个值。
+    sources.append('source', value);
+  }
+  const search = [sources.toString(), queryString(filters)].filter(Boolean).join('&');
+  return search ? '?' + search : '';
+}
+
+/**
  * 详情的上级沿用原入口、筛选和焦点，独立打开时使用可确定的模块列表。
  */
 export function workspaceParent(
@@ -133,8 +149,7 @@ export function workspaceParent(
     return {
       label: '知识文档',
       current: id === 'new' ? '文档规划' : '生成前确认',
-      url:
-        '/knowledge' + (origin?.listSearch ?? '?' + queryString({ source: params.get('source') })),
+      url: '/knowledge' + (origin?.listSearch ?? sourceListSearch(params)),
     };
   }
   if (route === '/knowledge/:id') {
@@ -159,8 +174,7 @@ export function workspaceParent(
     return {
       label: '知识文档',
       current: id === 'new' ? '新增文档' : '文档详情',
-      url:
-        '/knowledge' + (origin?.listSearch ?? '?' + queryString({ source: params.get('source') })),
+      url: '/knowledge' + (origin?.listSearch ?? sourceListSearch(params)),
       state: { focusDocument: id },
     };
   }
@@ -178,9 +192,8 @@ export function workspaceParent(
       label: '发布与版本',
       current: '发布任务',
       url:
-        '/releases?' +
-        queryString({
-          source: params.get('source'),
+        '/releases' +
+        sourceListSearch(params, {
           documentId: params.get('documentId'),
           keyword: params.get('keyword'),
           status: params.get('status'),

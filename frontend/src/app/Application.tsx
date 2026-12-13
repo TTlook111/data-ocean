@@ -1,4 +1,4 @@
-import { workspaceParent } from './workspaceParent';
+import { sourceListSearch, workspaceParent } from './workspaceParent';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
 import { App, Avatar, Breadcrumb, Button, Layout, Spin } from 'antd';
 import {
@@ -25,7 +25,7 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router';
-import { api, ApiError, queryString, resetCsrf } from '../shared/api';
+import { api, ApiError, resetCsrf } from '../shared/api';
 import { SessionContext } from '../shared/session';
 import { ReadAccessDenied, readErrorMessage } from '../shared/Records';
 import { ActionMenuButton } from '../shared/ActionMenuButton';
@@ -526,13 +526,10 @@ export function Application() {
     (activePath === '/catalog' && Boolean(collectionOrigin?.collectionSearch));
   const changeSearch = new URLSearchParams(location.search);
   // 由采集任务进入时，上级仍定位到发现变化的同一任务。
-  const collectionsSearch = queryString({
-    source: changeSearch.get('source'),
-    task: changeSearch.get('taskId'),
-  });
   const collectionsUrl =
     '/collections' +
-    (collectionOrigin?.collectionSearch ?? (collectionsSearch ? '?' + collectionsSearch : ''));
+    (collectionOrigin?.collectionSearch ??
+      sourceListSearch(changeSearch, { task: changeSearch.get('taskId') }));
   const noteMode =
     activePath === '/business-notes' ? new URLSearchParams(location.search).get('edit') : null;
   const noteSource = (

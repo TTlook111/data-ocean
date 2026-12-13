@@ -61,7 +61,8 @@ export function KnowledgeEffectiveVersionPage() {
   const session = useSession();
   const location = useLocation();
   const navigate = useNavigate();
-  const source = params.get('source');
+  // 保留原绑定，不从有歧义的地址选择任一数据源。
+  const source = params.getAll('source').length === 1 ? params.get('source') : null;
   const reading = params.get('read') === 'body';
   const recoveryRun = params.get('recovery');
   const origin = location.state as EffectiveVersionOrigin | null;

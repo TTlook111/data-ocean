@@ -60,7 +60,7 @@ export function GovernancePage() {
     } | null
   )?.returnObject;
   const focusRestored = useRef(false);
-  const { params, setParams, sources, selected } = useSourceSelection('GOVERNANCE');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection('GOVERNANCE');
   const [form] = Form.useForm();
   const [moreOpen, setMoreOpen] = useState(false);
   const size = Number(params.get('pageSize') ?? 10);
@@ -145,17 +145,19 @@ export function GovernancePage() {
           <Form
             name="governance-list-query"
             layout="inline"
+            disabled={!selected}
             form={form}
             initialValues={Object.fromEntries(params)}
             onFinish={(values) => {
               // 查找留在当前源，应用条件和分页保存在 URL。
+              if (!selected) return;
               setMoreOpen(false);
               setParams(
                 queryString({
                   ...values,
                   pendingKind: form.getFieldValue('pendingKind'),
                   hasPendingImpact: form.getFieldValue('hasPendingImpact'),
-                  source: selected?.id,
+                  source: selected.id,
                   pageSize: size,
                 }),
               );
@@ -223,7 +225,7 @@ export function GovernancePage() {
         retry={() => void sources.refetch()}
       >
         {!selected ? (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} />
         ) : (
           <section className="panel records-panel" aria-label="表治理列表">
             <GovernanceNoteMapping

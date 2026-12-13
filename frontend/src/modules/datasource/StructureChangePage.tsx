@@ -23,7 +23,7 @@ import type { StructureChange } from './types';
  * 采集任务可独立打开该源的变化记录。
  */
 export function StandaloneStructureChangePage() {
-  const { setParams, sources, selected } = useSourceSelection('COLLECTIONS');
+  const { setParams, sources, selected, unavailable } = useSourceSelection('COLLECTIONS');
   return (
     <section className="record-page" aria-label="结构变化">
       <div className="panel ds-toolbar">
@@ -42,7 +42,7 @@ export function StandaloneStructureChangePage() {
         {selected ? (
           <StructureChanges key={selected.id} source={selected.id} />
         ) : (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} />
         )}
       </ReadState>
     </section>

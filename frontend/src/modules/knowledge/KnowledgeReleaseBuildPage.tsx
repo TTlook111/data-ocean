@@ -124,7 +124,8 @@ export function KnowledgeReleaseBuildPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const session = useSession();
-  const source = params.get('source');
+  // 任务地址只能绑定唯一来源，多个编号须返回列表重新选择。
+  const source = params.getAll('source').length === 1 ? params.get('source') : null;
   const path = `/knowledge/sources/${source}/releases/${id}`;
   const [connected, setConnected] = useState<string>();
   const detail = useQuery({
@@ -181,24 +182,9 @@ export function KnowledgeReleaseBuildPage() {
    * 返回后恢复原列表范围、页码和触发位置。
    */
   function back() {
+    // 返回按钮和面包屑共用来源、筛选及焦点，概览下钻也回到原入口。
     const parent = workspaceParent('/releases/:id', location, session.permissionCodes);
-    if (parent?.label === '知识概览') {
-      // 从概览打开的任务保留原统计详情。
-      navigate(parent.url);
-      return;
-    }
-    navigate(
-      '/releases?' +
-        queryString({
-          source,
-          documentId: params.get('documentId'),
-          keyword: params.get('keyword'),
-          status: params.get('status'),
-          pageNum: params.get('pageNum'),
-          pageSize: params.get('pageSize'),
-        }),
-      { state: { releaseFocus: 'release-build-' + id } },
-    );
+    if (parent) navigate(parent.url, { state: parent.state });
   }
 
   /**

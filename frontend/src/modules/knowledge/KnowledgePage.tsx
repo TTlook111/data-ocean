@@ -16,7 +16,7 @@ import './knowledge.css';
  * 知识文档列表保留当前源、查询和返回位置。
  */
 export function KnowledgePage() {
-  const { params, setParams, sources, selected } = useSourceSelection('KNOWLEDGE');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection('KNOWLEDGE');
   const [form] = Form.useForm<{
     /** 限定知识文档列表的查询关键词。 */
     keyword?: string;
@@ -35,6 +35,8 @@ export function KnowledgePage() {
   const pageNum = Number(params.get('pageNum') ?? 1);
   const keyword = params.get('keyword') ?? '';
   const source = selected?.id;
+  // 从规划和文档返回时都保留实际选中的来源，包括首次进入的默认项。
+  const listSearch = '?' + queryString({ source, keyword, pageNum, pageSize: size });
   const list = useQuery({
     queryKey: ['knowledge-documents', source, keyword, pageNum, size],
     enabled: Boolean(source),
@@ -68,7 +70,7 @@ export function KnowledgePage() {
   function open(id: string, editVersion?: number) {
     navigate('/knowledge/' + id + '?' + queryString({ source }), {
       state: {
-        listSearch: '?' + queryString({ source, keyword, pageNum, pageSize: size }),
+        listSearch,
         editVersion,
       },
     });
@@ -102,7 +104,7 @@ export function KnowledgePage() {
               onClick={() => {
                 // 规划从当前数据源发起，不依赖任何已有文档身份。
                 navigate('/knowledge/plans/new?' + queryString({ source }), {
-                  state: { listSearch: location.search },
+                  state: { listSearch },
                 });
               }}
             >
@@ -127,9 +129,11 @@ export function KnowledgePage() {
           form={form}
           layout="inline"
           initialValues={{ keyword }}
-          onFinish={(input) =>
-            setParams(queryString({ source, keyword: input.keyword?.trim(), pageSize: size }))
-          }
+          onFinish={(input) => {
+            // 没有选中来源时不能通过提交表单移除失效的地址参数。
+            if (!source) return;
+            setParams(queryString({ source, keyword: input.keyword?.trim(), pageSize: size }));
+          }}
         >
           <Form.Item name="keyword">
             <Input
@@ -229,7 +233,7 @@ export function KnowledgePage() {
             />
           </section>
         ) : (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} />
         )}
       </ReadState>
     </main>

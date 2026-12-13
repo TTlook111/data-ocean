@@ -8,7 +8,7 @@ import { api, mutation, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState, displayTime, readErrorMessage } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import { useSourceSelection } from '../datasource/CollectionPage';
+import { SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
 import {
   documentStates,
@@ -49,12 +49,15 @@ type Draft = {
  */
 export function KnowledgeDocumentPage() {
   const { id } = useParams();
-  const { params, setParams, sources } = useSourceSelection('KNOWLEDGE');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection(
+    'KNOWLEDGE',
+    'detail',
+  );
   const navigate = useNavigate();
   const location = useLocation();
-  const source = params.get('source');
-  // 详情只采用实际路由所属源，直达页面时不会误显示默认来源。
-  const sourceName = sources.data?.find((item) => item.id === source)?.name;
+  // 新增和已有文档都只接受当前可选范围内的确切来源。
+  const source = selected?.id;
+  const sourceName = selected?.name;
   const revisionId = params.get('revisionId');
   const tab = params.get('tab') ?? 'body';
   const path = '/knowledge/sources/' + source + '/documents';
@@ -75,7 +78,8 @@ export function KnowledgeDocumentPage() {
   } | null;
   const listSearch = navigation?.listSearch ?? '?' + queryString({ source });
 
-  if (!source) {
+  if (!params.has('source')) {
+    // 缺少来源的独立地址不创建草稿。
     return (
       <Alert
         title="请从知识文档列表选择数据源"
@@ -85,8 +89,32 @@ export function KnowledgeDocumentPage() {
     );
   }
 
-  if (!existing)
-    return <DocumentEditor source={source} sourceName={sourceName} listSearch={listSearch} />;
+  if (!source) {
+    // 失效时不能把原文档或草稿带到其他源，重选只进入文档列表。
+    return (
+      <ReadState
+        loading={sources.isPending}
+        error={sources.error}
+        retry={() => void sources.refetch()}
+      >
+        <SourceUnavailable
+          {...unavailable}
+          choose={(next) => navigate('/knowledge?' + queryString({ source: next }))}
+        />
+      </ReadState>
+    );
+  }
+  if (!existing) {
+    // 新建表单也按来源隔离，避免跨源保留输入或提交编号。
+    return (
+      <DocumentEditor
+        key={source}
+        source={source}
+        sourceName={sourceName}
+        listSearch={listSearch}
+      />
+    );
+  }
   return (
     <ReadState
       loading={document.isPending}
