@@ -645,6 +645,22 @@
   flex: 1 0 auto;
 }
 
+/* 没有独立的文档队列时，题目错误和返回操作占用整个工作区。 */
+.knowledge-test-failure {
+  display: grid;
+  flex: 1 0 auto;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+}
+
+/* 错误提示和返回题单归为同一组，避免重复的占位高度。 */
+.knowledge-test-failure > :is(.read-failure, .read-access-denied) {
+  min-height: 0;
+  padding: 0;
+}
+
 /* 左侧使用类似表格的标题栏和连续行。 */
 .knowledge-test-queue {
   min-inline-size: 0;
