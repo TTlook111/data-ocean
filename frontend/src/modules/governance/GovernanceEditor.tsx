@@ -192,6 +192,8 @@ export function GovernanceEditor({
   next,
   suggestionRequest,
   onSuggestionClose,
+  onResume,
+  onConfirmed,
 }: {
   /** 当前编辑的表或字段定义。 */
   item: Item;
@@ -211,6 +213,10 @@ export function GovernanceEditor({
   suggestionRequest?: string;
   /** 退出建议后清除任务定位。 */
   onSuggestionClose?: () => void;
+  /** 当前字段被筛选隐藏时，继续编辑要重新显示原草稿。 */
+  onResume?: () => void;
+  /** 确认成功并回读到正式状态后，同步字段导航的筛选条件。 */
+  onConfirmed?: () => void;
 }) {
   const cache = useQueryClient();
   const { message, modal } = App.useApp();
@@ -272,10 +278,14 @@ export function GovernanceEditor({
     const dialog = modal.confirm({
       ...leaveUnsavedChangesOptions,
       onOk: () => blocker.proceed(),
-      onCancel: () => blocker.reset(),
+      onCancel: () => {
+        // 取消离开后仍由原条目持有输入，不把草稿交给刚点选的字段。
+        blocker.reset();
+        onResume?.();
+      },
     });
     return () => dialog.destroy();
-  }, [blocker, busy, message, modal]);
+  }, [blocker, busy, message, modal, onResume]);
 
   useEffect(() => {
     // 只在确认后已重读实际状态时反馈，普通保存、校验失败和历史读取不抢焦点。
@@ -354,7 +364,8 @@ export function GovernanceEditor({
       // 请求补充可与未保存正文并存，其余写入均已处理当前表单。
       const fresh = await reload(action !== 'supplement');
       if (action === 'confirm' && fresh?.state === 'CONFIRMED') {
-        // 确认后的真实版本才触发状态提示和下一步焦点。
+        // 确认后的真实版本才恢复条目可见性并触发下一步焦点。
+        onConfirmed?.();
         setConfirmationCue({ origin });
       }
       void message.success(

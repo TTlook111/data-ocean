@@ -1,0 +1,203 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { App, ConfigProvider } from 'antd';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import { api, mutation } from '../../shared/api';
+import { GovernanceDetailPage } from './GovernanceDetailPage';
+
+/**
+ * 保留字段表单、真实路由和未保存拦截，只替换接口和测试身份。
+ */
+vi.mock('../../shared/api', async (original) => ({
+  ...(await original<typeof import('../../shared/api')>()),
+  api: vi.fn(),
+  mutation: vi.fn(),
+}));
+vi.mock('../../shared/session', () => ({
+  useSession: () => ({}),
+  allowed: () => true,
+}));
+
+/**
+ * 字段导航和条目详情独立读取，确认第一个字段后仍有下一待处理项。
+ */
+function openColumns(entry = '1') {
+  // 确认提交后模拟服务端刷新字段状态和下一项，列表与详情共享同一份事实。
+  let confirmed = false;
+  vi.mocked(mutation).mockImplementation(async (path) => {
+    // 只有实际提交了目标字段的确认才更新模拟待办。
+    expect(path).toBe('/governance/sources/1/objects/1/items/COLUMN/1/confirmations');
+    confirmed = true;
+    return {};
+  });
+  const rows = ['sku_id', 'store_id', 'region_id'].map((name, index) => ({
+    name,
+    target: { kind: 'COLUMN', targetId: String(index + 1) },
+  }));
+  /**
+   * 列表和详情按同一份确认状态回读，区域字段始终待处理。
+   */
+  function isConfirmed(name: string) {
+    return name === 'store_id' || (name === 'sku_id' && confirmed);
+  }
+  vi.mocked(api).mockImplementation(async (path) => {
+    const url = new URL(path, 'http://localhost');
+    if (url.pathname.endsWith('/columns')) {
+      // 筛选范围独立于当前编辑目标。
+      const term = url.searchParams.get('keyword') ?? '';
+      const status = url.searchParams.get('status');
+      const items = rows.filter((row) => {
+        // 已确认的字段从待处理移出。
+        const done = isConfirmed(row.name);
+        return row.name.includes(term) && (status === 'ALL' || done === (status === 'CONFIRMED'));
+      });
+      return { items, total: items.length, pageNum: 1, pageSize: 20 };
+    }
+    if (path.includes('/items/')) {
+      // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
+      const row = rows.find((item) => path.endsWith('/' + item.target.targetId))!;
+      return {
+        target: row.target,
+        displayName: row.name,
+        state: isConfirmed(row.name) ? 'CONFIRMED' : 'DRAFT',
+        version: confirmed ? 2 : 1,
+        structureBasis: { objectRevisionId: '1', columnRevisionId: '2' },
+        availability: 'AVAILABLE',
+        impacts: [],
+        gaps: [],
+        actions: { canEdit: true, canConfirm: true },
+      };
+    }
+    // 移除待办来自表详情，关键字不匹配时不能把它误认为字段搜索的命中项。
+    const removed = {
+      impactId: '4',
+      kind: 'REMOVAL',
+      target: { kind: 'COLUMN', targetId: '4' },
+      targetName: 'original_id',
+    };
+    return {
+      qualifiedName: 'inventory',
+      pendingImpacts: [removed],
+      nextPendingTarget: confirmed ? rows[2].target : rows[0].target,
+      tableEntry: { actions: {} },
+    };
+  });
+  const router = createMemoryRouter(
+    [{ path: '/governance/:id', element: <GovernanceDetailPage /> }],
+    {
+      initialEntries: ['/governance/1?source=1' + (entry ? `&entry=${entry}&field=${entry}` : '')],
+    },
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+}
+
+/**
+ * 确认待处理字段后应停在原字段，下一项必须由用户主动打开。
+ */
+it.each([
+  ['按编号进入', '1'],
+  ['自动定位首项', ''],
+])('%s后确认待处理字段仍由用户决定何时切换', async (_, entry) => {
+  openColumns(entry);
+  await screen.findByRole('heading', { name: 'sku_id' });
+  const search = screen.getByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'sku' } });
+  fireEvent.click(screen.getByText('待处理'));
+  const confirm = await screen.findByRole('button', { name: '确认治理' });
+  fireEvent.click(confirm);
+  await screen.findByText('治理已确认');
+  const next = await screen.findByRole('button', { name: '下一待处理项' });
+  expect(next).toBeVisible();
+  expect(search).toHaveValue('sku');
+  expect(screen.getByRole('heading', { name: 'sku_id' })).toBeVisible();
+  expect(screen.queryByText('请选择字段')).toBeNull();
+  fireEvent.click(next);
+  expect(await screen.findByRole('heading', { name: 'region_id' })).toBeVisible();
+});
+
+/**
+ * 用户主动前往下一项时只解除挡住目标的条件，后续输入仍按普通筛选处理。
+ */
+it.each(['store', 'id'])('下一待处理项按目标是否命中处理原搜索 %s', async (keyword) => {
+  openColumns('2');
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: keyword } });
+  fireEvent.click(await screen.findByRole('button', { name: '下一待处理项' }));
+  await screen.findByRole('heading', { name: 'sku_id' });
+  expect(search).toHaveValue(keyword === 'store' ? '' : keyword);
+  fireEvent.change(search, { target: { value: '无匹配' } });
+  expect(await screen.findByText('没有匹配的字段')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+});
+
+/**
+ * 拦截跳转前不提前修改搜索或状态，继续编辑保留原字段和草稿。
+ */
+it('取消前往下一项保留命中当前字段的搜索和输入', async () => {
+  openColumns('2');
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'store' } });
+  const input = await screen.findByRole('textbox', { name: '业务名称' });
+  fireEvent.change(input, { target: { value: '门店草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '下一待处理项' }));
+  fireEvent.click(await screen.findByText('继续编辑'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(input).toHaveValue('门店草稿');
+  expect(search).toHaveValue('store');
+  expect(screen.getByRole('heading', { name: 'store_id' })).toBeVisible();
+});
+
+/**
+ * 无结果时收起旧字段，清空后保留草稿；过滤期间换字段仍需确认放弃。
+ */
+it('字段搜索不暴露旧编辑器，也不丢失未提交输入', async () => {
+  openColumns();
+  const field = await screen.findByRole('textbox', { name: '业务名称' });
+  fireEvent.change(field, { target: { value: '草稿商品' } });
+  const search = screen.getByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: '不存在字段XYZ' } });
+  await screen.findByText('没有匹配的字段');
+  expect(screen.queryByText('original_id')).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '确认治理' })).toBeNull();
+  expect(field).not.toBeVisible();
+  fireEvent.click(screen.getByText('清空条件'));
+  expect(search).toHaveFocus();
+  expect(await screen.findByText('original_id')).toBeVisible();
+  expect(await screen.findByRole('textbox', { name: '业务名称' })).toHaveValue('草稿商品');
+
+  // 只有显式点击另一个命中字段才发起条目切换。
+  fireEvent.change(search, { target: { value: 'store' } });
+  await screen.findByText('请选择字段');
+  expect(screen.queryByText('original_id')).toBeNull();
+  fireEvent.click(screen.getByText('store_id'));
+  fireEvent.click(await screen.findByText('继续编辑'));
+  await waitFor(() => expect(field).toBeVisible());
+  expect(search).toHaveValue('');
+  expect(field).toHaveValue('草稿商品');
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 状态筛选与搜索使用相同的匹配约束，切换后编辑对象以用户点选为准。
+ */
+it('状态筛选排除原字段后等待手选再开放操作', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  fireEvent.click(screen.getByText('已确认'));
+  await screen.findByText('请选择字段');
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  fireEvent.click(screen.getByText('store_id'));
+  await screen.findByRole('heading', { name: 'store_id' });
+  expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+});

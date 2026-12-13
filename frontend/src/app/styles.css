@@ -1381,6 +1381,13 @@ h3 {
 .muted {
   color: #5b6575;
 }
+/* 左侧筛选未命中当前对象时，右侧统一显示选取或清空条件的入口。 */
+.selection-empty {
+  display: grid;
+  place-items: center;
+  min-height: 192px;
+}
+
 /* 部门组织保留左树与右侧内容，窄窗口给查询区腾出空间。 */
 .departments-workspace {
   flex: 1;
