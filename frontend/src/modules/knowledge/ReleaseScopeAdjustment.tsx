@@ -1,6 +1,7 @@
-import { Alert, App, Button, Modal } from 'antd';
+import { Alert, Button, Modal } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { ReadState } from '../../shared/Records';
 import { useSession } from '../../shared/session';
 import { ReleaseDocumentPicker, ReleaseScopeSummary } from './ReleaseScopeFields';
@@ -35,7 +36,7 @@ export function ReleaseScopeAdjustment({
   /** 重新读取任务阶段，成功时返回最新并发版本。 */
   refresh: () => Promise<number | undefined>;
 }) {
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const session = useSession();
   const cache = useQueryClient();
   const [documentId, setDocumentId] = useState<string | null>(task.documentId);

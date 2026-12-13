@@ -3,7 +3,6 @@ import { RecordTable } from '../../shared/RecordTable';
 import { DepartmentAccessPanel } from '../access/ScopePages';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import {
-  App,
   Button,
   Descriptions,
   Empty,
@@ -15,10 +14,11 @@ import {
   Tabs,
   Tree,
 } from 'antd';
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CaretDownFilled, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { allowed, useSession } from '../../shared/session';
 import { readErrorMessage, ReadState, Status, statuses } from '../../shared/Records';
@@ -34,7 +34,7 @@ import { PersonDetailsDrawer } from './UsersPage';
 export function DepartmentsPage() {
   const session = useSession();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const [params, setParams] = useSearchParams();
 
@@ -374,7 +374,7 @@ export function DepartmentsPage() {
           }}
         >
           <Form.Item name="displayName">
-            <Input aria-label="姓名" placeholder="姓名" allowClear />
+            <Input aria-label="姓名" placeholder="姓名" allowClear={inputClear} />
           </Form.Item>
           {/* 窄成员面板优先保留姓名搜索，登录名与状态收入同一浮层。 */}
           <div className="query-tail-actions">
@@ -385,7 +385,7 @@ export function DepartmentsPage() {
                 count={Number(params.has('username')) + Number(params.has('displayStatus'))}
               >
                 <Form.Item name="username">
-                  <Input aria-label="登录名" placeholder="登录名" allowClear />
+                  <Input aria-label="登录名" placeholder="登录名" allowClear={inputClear} />
                 </Form.Item>
                 <Form.Item name="displayStatus">
                   <Select
@@ -577,7 +577,7 @@ export function DepartmentsPage() {
           {allowed(session, 'departments.create') && (
             <Button
               type="primary"
-              icon={<PlusOutlined />}
+              icon={<PlusOutlined aria-hidden />}
               onClick={() => setEditor({ department: null })}
             >
               新增部门
@@ -589,8 +589,8 @@ export function DepartmentsPage() {
             ref={treeSearch}
             aria-label="搜索部门"
             placeholder="搜索部门"
-            prefix={<SearchOutlined />}
-            allowClear
+            prefix={<SearchOutlined aria-hidden />}
+            allowClear={inputClear}
             value={treeKeyword}
             onChange={(event) => setTreeKeyword(event.target.value)}
           />
@@ -607,6 +607,7 @@ export function DepartmentsPage() {
           {/* 父节点编号不变时，清空搜索也要重新展开刚恢复的下级。 */}
           {Boolean(filteredTree.data?.length) && (
             <Tree
+              switcherIcon={<CaretDownFilled aria-hidden />}
               aria-label="部门组织树"
               blockNode
               defaultExpandAll

@@ -274,7 +274,7 @@ export function DashboardOverview() {
                 footer={
                   drill && (
                     <Link to={drill.workbench + (sourceFilter ? '?' + sourceFilter : '')}>
-                      {drill.label} <ExportOutlined />
+                      {drill.label} <ExportOutlined aria-hidden />
                     </Link>
                   )
                 }

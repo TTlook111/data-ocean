@@ -1,4 +1,5 @@
 import { Button, Form, Input, Select, Space } from 'antd';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import type { DependencyField } from './GovernanceDependencyDialog';
 
 /**
@@ -122,7 +123,7 @@ export function MetricRulesFields({
 
       {/* 必须明确取值的字段由实际问数提供，不预设业务值。 */}
       <Form.Item label="必须指定单值的筛选字段" name={['metricRules', 'requiredFilterFieldIds']}>
-        <Select mode="multiple" options={options} />
+        <Select mode="multiple" showSearch={{ searchIcon: selectSearchIcon }} options={options} />
       </Form.Item>
 
       {/* 固定单位与逐行同币种校验是不同的确认选项。 */}

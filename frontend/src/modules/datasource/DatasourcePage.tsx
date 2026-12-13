@@ -1,16 +1,5 @@
 import { DetailDialog } from '../../shared/DetailDialog';
-import {
-  Alert,
-  App,
-  Button,
-  Descriptions,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Select,
-  Space,
-} from 'antd';
+import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space } from 'antd';
 import {
   DatabaseOutlined,
   DownOutlined,
@@ -21,6 +10,12 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import {
+  inputClear,
+  numberControls,
+  selectSearchIcon,
+  useAppFeedback,
+} from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
@@ -122,7 +117,7 @@ export function DatasourcePage({
 }) {
   const session = useSession();
   const navigate = useNavigate();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [params, setParams] = useSearchParams();
   const [form] = Form.useForm();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -231,8 +226,8 @@ export function DatasourcePage({
             <Input
               aria-label="数据源名称"
               placeholder="数据源名称"
-              prefix={<SearchOutlined />}
-              allowClear
+              prefix={<SearchOutlined aria-hidden />}
+              allowClear={inputClear}
             />
           </Form.Item>
           {/* 常用查询保持一行，低频字段仍可按原规则提交。 */}
@@ -262,7 +257,11 @@ export function DatasourcePage({
                   />
                 </Form.Item>
                 <Form.Item name="technicalContactKeyword">
-                  <Input aria-label="技术联系人" placeholder="技术联系人姓名或登录名" allowClear />
+                  <Input
+                    aria-label="技术联系人"
+                    placeholder="技术联系人姓名或登录名"
+                    allowClear={inputClear}
+                  />
                 </Form.Item>
               </MoreFilters>
               <Button htmlType="submit">查询</Button>
@@ -1108,7 +1107,7 @@ function SourceEditor({
               <Form.Item name={['configuration', 'technicalContactId']} label="技术联系人">
                 <Select
                   allowClear
-                  showSearch
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   filterOption={false}
                   onSearch={setContactKeyword}
                   options={options}
@@ -1117,7 +1116,7 @@ function SourceEditor({
               <Form.Item name={['configuration', 'businessContactId']} label="业务联系人">
                 <Select
                   allowClear
-                  showSearch
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   filterOption={false}
                   onSearch={setContactKeyword}
                   options={options}
@@ -1152,7 +1151,13 @@ function SourceEditor({
                 <Input disabled={immutable} maxLength={253} />
               </Form.Item>
               <Form.Item name={['configuration', 'port']} label="端口">
-                <InputNumber disabled={immutable} min={1} max={65535} precision={0} />
+                <InputNumber
+                  controls={numberControls}
+                  disabled={immutable}
+                  min={1}
+                  max={65535}
+                  precision={0}
+                />
               </Form.Item>
               <Form.Item name={['configuration', 'databaseName']} label="数据库">
                 <Input disabled={immutable} maxLength={160} />
@@ -1165,6 +1170,7 @@ function SourceEditor({
               <Form.Item name={['configuration', 'schemas']} label="Schema 范围">
                 <Select
                   mode="multiple"
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   disabled={!check?.availableSchemas.length}
                   placeholder="测试连接后选择"
                   options={(check?.availableSchemas ?? source?.configuration.schemas ?? []).map(
@@ -1188,7 +1194,7 @@ function SourceEditor({
             <Button
               type="text"
               className="ds-advanced-toggle"
-              icon={showLimits ? <UpOutlined /> : <DownOutlined />}
+              icon={showLimits ? <UpOutlined aria-hidden /> : <DownOutlined aria-hidden />}
               onClick={() => setShowLimits(!showLimits)}
               aria-expanded={showLimits}
               aria-controls="ds-runtime-fields"
@@ -1199,7 +1205,7 @@ function SourceEditor({
             <div id="ds-runtime-fields" className="ds-form-grid" hidden={!showLimits}>
               {numericLimits.map(([key, label, min, max]) => (
                 <Form.Item key={key} name={['runtimePolicy', key]} label={label}>
-                  <InputNumber min={min} max={max} precision={0} />
+                  <InputNumber controls={numberControls} min={min} max={max} precision={0} />
                 </Form.Item>
               ))}
               <Form.Item name={['runtimePolicy', 'windowStart']} label="采集时段开始">

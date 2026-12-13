@@ -1,6 +1,7 @@
 import { Alert, Button, Checkbox, Modal, Progress, Select, Space, Spin, Tag } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../../shared/contracts';
@@ -265,7 +266,11 @@ export function GovernanceBatch({
               maxCount={10 - Number(tableSelected)}
               maxTagCount="responsive"
               placeholder="搜索并选择字段"
-              showSearch={{ filterOption: false, onSearch: setKeyword }}
+              showSearch={{
+                searchIcon: selectSearchIcon,
+                filterOption: false,
+                onSearch: setKeyword,
+              }}
               value={fields}
               onChange={setFields}
               loading={columns.isFetching}

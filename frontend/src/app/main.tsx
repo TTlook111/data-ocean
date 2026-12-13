@@ -5,6 +5,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { LoadingIndicator } from '../shared/LoadingIndicator';
+import { controlAccessibility } from '../shared/controlAccessibility';
 import { Application } from './Application';
 import { appTheme } from './theme';
 import './styles.css';
@@ -36,13 +37,13 @@ const loadingIndicator = <LoadingIndicator />;
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ConfigProvider
+      {...controlAccessibility}
       locale={zhCN}
       theme={appTheme}
       componentSize="large"
       spin={{ indicator: loadingIndicator }}
       button={{ autoInsertSpace: false, loadingIcon: loadingIndicator }}
-      select={{ loadingIcon: loadingIndicator }}
-      modal={{ className: 'app-dialog' }}
+      select={{ ...controlAccessibility.select, loadingIcon: loadingIndicator }}
     >
       <AntApp>
         <QueryClientProvider client={cache}>

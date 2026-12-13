@@ -1,6 +1,7 @@
 import { Alert, Button, Modal, Pagination, Select } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { renderPageItem, selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
@@ -138,6 +139,7 @@ export function GovernanceNoteMapping({
       </ul>
       {Boolean(page > 1 || (changes.data?.total ?? 0) > 5) && (
         <Pagination
+          itemRender={renderPageItem}
           size="small"
           current={page}
           pageSize={5}
@@ -271,7 +273,7 @@ function MappingDialog({
           labelInValue
           value={table}
           placeholder="搜索同源表或视图"
-          showSearch={{ filterOption: false, onSearch: setTableTerm }}
+          showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setTableTerm }}
           loading={tables.isFetching}
           onChange={(value) => {
             // 未加入清单的字段只属于当前表。
@@ -296,7 +298,11 @@ function MappingDialog({
             value={pending}
             disabled={!table}
             placeholder="选择受影响条目"
-            showSearch={{ filterOption: false, onSearch: setFieldTerm }}
+            showSearch={{
+              searchIcon: selectSearchIcon,
+              filterOption: false,
+              onSearch: setFieldTerm,
+            }}
             loading={fields.isFetching}
             onChange={setPending}
             options={[

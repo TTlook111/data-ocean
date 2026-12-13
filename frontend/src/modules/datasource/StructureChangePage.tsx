@@ -1,11 +1,12 @@
 import { DetailDialog } from '../../shared/DetailDialog';
-import { App, Button, Descriptions, Form, Input, Modal, Select, Space } from 'antd';
+import { Button, Descriptions, Form, Input, Modal, Select, Space } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { ReadState, displayTime } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
@@ -162,8 +163,8 @@ export function StructureChanges({
             <Input
               aria-label="变化对象"
               placeholder="对象名或变化项"
-              prefix={<SearchOutlined />}
-              allowClear
+              prefix={<SearchOutlined aria-hidden />}
+              allowClear={inputClear}
             />
           </Form.Item>
           <Form.Item name="changeType">
@@ -448,7 +449,7 @@ function ChangeDecision({
   /** 提交后刷新变化与关联目录。 */
   done: () => void;
 }) {
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [form] = Form.useForm<{
     /** 对象身份或结构变化的核实决定。 */
     decision: string;

@@ -1,6 +1,7 @@
-import { Alert, App, Button, Descriptions, Form, Input, Modal, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Input, Modal, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReviewDialog } from '../../shared/ReviewDialog';
@@ -40,7 +41,7 @@ export function CredentialDialog({
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const [command, setCommand] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const path = '/datasources/' + source.source.id;
   const result = useQuery({
     queryKey: ['credential-change', source.source.id, command],

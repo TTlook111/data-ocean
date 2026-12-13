@@ -17,6 +17,7 @@ import {
   useSearchParams,
 } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
@@ -476,8 +477,8 @@ export function GovernanceDetailPage() {
                         ref={fieldSearch}
                         aria-label="搜索字段名称或原注释"
                         placeholder="搜索字段或注释"
-                        allowClear
-                        prefix={<SearchOutlined />}
+                        allowClear={inputClear}
+                        prefix={<SearchOutlined aria-hidden />}
                         value={fieldTerm}
                         onChange={(event) => {
                           // 新搜索回到第一页，原选择仅在命中时可编辑。

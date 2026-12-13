@@ -1,9 +1,10 @@
-import { Alert, App, Button, Form, Input, Select, Space, Tabs, Tag } from 'antd';
+import { Alert, Button, Form, Input, Select, Space, Tabs, Tag } from 'antd';
 import { ArrowRightOutlined, PlusOutlined } from '@ant-design/icons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState, displayTime, readErrorMessage } from '../../shared/Records';
@@ -181,7 +182,7 @@ function DocumentEditor({
   const location = useLocation();
   const cache = useQueryClient();
   const navigate = useNavigate();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const [form] = Form.useForm<Draft>();
   const [editing, setEditing] = useState(
     !current || (startEditing && allowed(session, 'knowledge.edit')),
@@ -494,7 +495,7 @@ function DocumentEditor({
                         <Button
                           type="text"
                           size="small"
-                          icon={<PlusOutlined />}
+                          icon={<PlusOutlined aria-hidden />}
                           disabled={fields.length >= 12}
                           onClick={() => addSection(add, fields.length)}
                         >
@@ -541,7 +542,7 @@ function DocumentEditor({
                       <Form.Item name={[name, 'referenceKeys']} label="已确认治理依据">
                         <Select
                           mode="multiple"
-                          showSearch
+                          showSearch={{ searchIcon: selectSearchIcon }}
                           optionFilterProp="label"
                           maxCount={24}
                           placeholder="从当前来源选择已确认的治理定义"
@@ -635,7 +636,7 @@ function DocumentEditor({
               <Form.Item name="requiredDocuments" label="必要引用文档">
                 <Select
                   mode="multiple"
-                  showSearch
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   filterOption={false}
                   maxCount={24}
                   placeholder="选择必要引用的同源文档"

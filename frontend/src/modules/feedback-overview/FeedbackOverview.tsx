@@ -78,7 +78,7 @@ export function FeedbackOverview() {
                     (range.sourceId ? '?' + queryString({ sourceId: range.sourceId }) : '')
                   }
                 >
-                  问题队列 <ExportOutlined />
+                  问题队列 <ExportOutlined aria-hidden />
                 </Link>
               )
             }

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Form, Input, Select, Space, Tabs } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
+import { inputClear, selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { displayTime, Status } from '../../shared/Records';
@@ -248,7 +249,7 @@ export function FeedbackQueue() {
               id="feedback-issue-filter"
               aria-label="问题摘要或编号"
               placeholder="问题摘要或编号"
-              allowClear
+              allowClear={inputClear}
               maxLength={80}
             />
           </Form.Item>
@@ -257,7 +258,7 @@ export function FeedbackQueue() {
               aria-label="数据源"
               placeholder="数据源"
               allowClear
-              showSearch={{ optionFilterProp: 'label' }}
+              showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
               options={sources.data?.map(({ id, name }) => ({ value: id, label: name }))}
               status={sources.isError ? 'error' : undefined}
               loading={sources.isPending}
@@ -297,7 +298,7 @@ export function FeedbackQueue() {
                 </Form.Item>
                 <Form.Item name="assignee">
                   <Input
-                    allowClear
+                    allowClear={inputClear}
                     maxLength={80}
                     aria-label="负责人姓名"
                     placeholder="负责人姓名"

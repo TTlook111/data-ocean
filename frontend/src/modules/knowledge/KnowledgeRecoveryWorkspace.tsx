@@ -2,6 +2,7 @@ import { Alert, Button, Steps, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../shared/api';
+import { renderStepIcon } from '../../shared/controlAccessibility';
 import { ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import {
@@ -138,6 +139,7 @@ export function KnowledgeRecoveryWorkspace({
             <>
               {/* 恢复验证沿用条件、隔离执行和结果三阶段。 */}
               <Steps
+                iconRender={renderStepIcon}
                 className="knowledge-build-stages"
                 size="small"
                 current={passed && !expired ? 3 : running && run.state === 'QUEUED' ? 0 : 1}

@@ -1,6 +1,7 @@
-import { Alert, App, Button, Form, Input, Modal, Space, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Space, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, resetCsrf } from '../../shared/api';
 import { useFormClose } from '../../shared/useFormClose';
 import { ReadState, Status } from '../../shared/Records';
@@ -28,7 +29,7 @@ export function AccountPage({
 
   const [command, setCommand] = useState('');
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const cache = useQueryClient();
 

@@ -2,6 +2,7 @@ import { Button, Empty, Form, Input, Modal, Select, Space, Tabs, Tag } from 'ant
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -233,7 +234,7 @@ export function KnowledgeReleasePage() {
                     }
                   >
                     <Form.Item name="keyword">
-                      <Input aria-label="发布编号" placeholder="发布编号" allowClear />
+                      <Input aria-label="发布编号" placeholder="发布编号" allowClear={inputClear} />
                     </Form.Item>
                     <Form.Item>
                       <ReleaseDocumentPicker

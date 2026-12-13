@@ -1,20 +1,15 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { ArrowRightOutlined } from '@ant-design/icons';
-import {
-  App,
-  Button,
-  Descriptions,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Select,
-  Space,
-  Tabs,
-} from 'antd';
+import { Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Tabs } from 'antd';
 import type { TableProps } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  inputClear,
+  numberControls,
+  selectSearchIcon,
+  useAppFeedback,
+} from '../../shared/controlAccessibility';
 import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
@@ -57,7 +52,7 @@ interface ModelAssignment {
  */
 export function ModelPage() {
   const session = useSession();
-  const { modal, message } = App.useApp();
+  const { modal, message } = useAppFeedback();
   const client = useQueryClient();
   const [params] = useSearchParams();
   // 从发布准备进入时直接定位相关节点。
@@ -282,7 +277,7 @@ export function ModelPage() {
             size="middle"
             className="model-node-picker"
             allowClear
-            showSearch
+            showSearch={{ searchIcon: selectSearchIcon }}
             optionFilterProp="label"
             value={node.modelId}
             disabled={
@@ -340,7 +335,7 @@ export function ModelPage() {
                       <Input
                         aria-label="配置名称"
                         placeholder="配置名称"
-                        allowClear
+                        allowClear={inputClear}
                         value={searchInput}
                         onChange={(event) => setSearchInput(event.target.value)}
                       />
@@ -405,7 +400,7 @@ export function ModelPage() {
                       <Input
                         aria-label="节点名称或用途"
                         placeholder="节点名称或用途"
-                        allowClear
+                        allowClear={inputClear}
                         value={draftNode}
                         onChange={(event) => setDraftNode(event.target.value)}
                       />
@@ -714,7 +709,7 @@ function ModelEditor({
   const [capability, setCapability] = useState<keyof typeof modelCapabilities>(
     row ? protocolCapability[row.protocol] : 'GENERATION',
   );
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: (input: ModelInput) =>
@@ -834,7 +829,7 @@ function ModelEditor({
           label="调用超时（秒）"
           rules={[{ required: true, type: 'number', min: 1, max: 120 }]}
         >
-          <InputNumber min={1} max={120} precision={0} />
+          <InputNumber controls={numberControls} min={1} max={120} precision={0} />
         </Form.Item>
       </Form>
     </Modal>

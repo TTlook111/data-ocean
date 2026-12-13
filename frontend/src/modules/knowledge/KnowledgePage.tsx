@@ -3,6 +3,7 @@ import { Button, Form, Input, Space, Tag } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { ReadState, displayTime } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
@@ -141,7 +142,7 @@ export function KnowledgePage() {
               aria-label="文档名称"
               placeholder="搜索文档名称"
               prefix={<SearchOutlined aria-hidden="true" />}
-              allowClear
+              allowClear={inputClear}
               disabled={!source}
             />
           </Form.Item>

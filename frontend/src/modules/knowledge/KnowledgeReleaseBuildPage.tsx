@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api, queryString } from '../../shared/api';
+import { renderStepIcon } from '../../shared/controlAccessibility';
 import { LoadingIndicator } from '../../shared/LoadingIndicator';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
@@ -688,6 +689,7 @@ function BuildWorkspace({
         >
           {/* 原型的阶段顺序保持完整，索引完成后定位到相关验证。 */}
           <Steps
+            iconRender={renderStepIcon}
             className="knowledge-build-stages"
             titlePlacement={viewport.lg ? 'horizontal' : 'vertical'}
             size="small"

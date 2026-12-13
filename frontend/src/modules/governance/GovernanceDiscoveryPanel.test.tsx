@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { api, mutation } from '../../shared/api';
+import { controlAccessibility } from '../../shared/controlAccessibility';
 import { GovernanceDiscoveryPanel } from './GovernanceDiscoveryPanel';
 
 // 组件测试用合成响应覆盖人审操作，避免在网络故障时将模型替身写入平台。
@@ -129,7 +130,7 @@ it.each([
       },
     ]);
     render(
-      <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
+      <ConfigProvider {...controlAccessibility} locale={zhCN} theme={{ token: { motion: false } }}>
         <App>
           <QueryClientProvider client={client}>
             <RouterProvider router={router} />
@@ -156,10 +157,10 @@ it.each([
       expect(summary.queryByText('products.extra_6')).not.toBeInTheDocument();
       expect(snapshot.getByText('products.extra_6')).toBeVisible();
     }
-    fireEvent.click(snapshot.getByRole('button', { name: /关闭|Close/ }));
+    fireEvent.click(snapshot.getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '合成业务资料 · 第 1 版' }));
     expect(await screen.findByText('明确的测试定义')).toBeVisible();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /关闭|Close/ }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
     fireEvent.change(screen.getByLabelText(label + '名称'), { target: { value: '人工核对候选' } });
     if (kind === 'METRIC') {
       // AI 带入的源值可以在原表单中核对和改正。

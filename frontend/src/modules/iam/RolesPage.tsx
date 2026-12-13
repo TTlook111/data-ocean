@@ -21,6 +21,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { useSession, allowed } from '../../shared/session';
 import { displayTime, readErrorMessage, ReadState, Status } from '../../shared/Records';
@@ -152,8 +153,8 @@ function PermissionPicker({
           <Input
             aria-label="搜索页面或操作"
             placeholder="搜索页面或操作"
-            prefix={<SearchOutlined />}
-            allowClear
+            prefix={<SearchOutlined aria-hidden />}
+            allowClear={inputClear}
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
           />
@@ -249,7 +250,7 @@ function PermissionPicker({
 export function RolesPage() {
   const session = useSession();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const [params, setParams] = useSearchParams();
 
@@ -425,8 +426,8 @@ export function RolesPage() {
             <Input
               aria-label="角色名称"
               placeholder="角色名称"
-              prefix={<SearchOutlined />}
-              allowClear
+              prefix={<SearchOutlined aria-hidden />}
+              allowClear={inputClear}
             />
           </Form.Item>
           <Form.Item name="lifecycle" className="status-query">
@@ -1007,7 +1008,7 @@ function RoleMembers({
                       }}
                     >
                       <Form.Item name="displayName">
-                        <Input aria-label="姓名" placeholder="姓名" allowClear />
+                        <Input aria-label="姓名" placeholder="姓名" allowClear={inputClear} />
                       </Form.Item>
                       {/* 抽屉内的成员查询和部门成员共用紧凑入口。 */}
                       <div className="query-tail-actions">
@@ -1020,7 +1021,11 @@ function RoleMembers({
                             }
                           >
                             <Form.Item name="username">
-                              <Input aria-label="登录名" placeholder="登录名" allowClear />
+                              <Input
+                                aria-label="登录名"
+                                placeholder="登录名"
+                                allowClear={inputClear}
+                              />
                             </Form.Item>
                             <Form.Item name="displayStatus">
                               <Select

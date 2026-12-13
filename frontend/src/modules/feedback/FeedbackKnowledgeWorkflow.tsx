@@ -1,6 +1,5 @@
 import {
   Alert,
-  App,
   Button,
   Checkbox,
   Form,
@@ -24,6 +23,11 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
+import {
+  renderPageItem,
+  selectSearchIcon,
+  useAppFeedback,
+} from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import type { Page } from '../../shared/contracts';
@@ -212,7 +216,7 @@ export function FeedbackKnowledgeWorkflow({
   const search = useDeferredValue(keyword.trim());
   const factSearch = useDeferredValue(factKeyword.trim());
   const handlerSearch = useDeferredValue(person);
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const command = useFeedbackCommand(refresh);
   const base = '/feedback/issues/' + detail.issue.id + '/knowledge-workflow';
   const sourcePath = '/knowledge/sources/' + detail.issue.sourceId;
@@ -856,6 +860,7 @@ export function FeedbackKnowledgeWorkflow({
                 )}
                 {searchingFacts && factSearch && (
                   <Pagination
+                    itemRender={renderPageItem}
                     aria-label="同源候选分页"
                     size="small"
                     current={candidatePage}
@@ -937,6 +942,7 @@ export function FeedbackKnowledgeWorkflow({
             </Space>
           )}
           <Pagination
+            itemRender={renderPageItem}
             aria-label="同源候选分页"
             size="small"
             current={candidatePage}
@@ -994,7 +1000,7 @@ export function FeedbackKnowledgeWorkflow({
           </Form.Item>
           <Form.Item name="handlerId" label="办理人" rules={[{ required: true }]}>
             <Select
-              showSearch
+              showSearch={{ searchIcon: selectSearchIcon }}
               filterOption={false}
               onSearch={setPerson}
               loading={handlers.isPending}
@@ -1010,7 +1016,7 @@ export function FeedbackKnowledgeWorkflow({
         <>
           <Form.Item name="handlerId" label="核查办理人" rules={[{ required: true }]}>
             <Select
-              showSearch
+              showSearch={{ searchIcon: selectSearchIcon }}
               filterOption={false}
               onSearch={setPerson}
               loading={handlers.isPending}

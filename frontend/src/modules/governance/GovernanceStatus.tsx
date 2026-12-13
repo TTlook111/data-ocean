@@ -1,6 +1,7 @@
 import { Button, Pagination, Space, Tag } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { renderPageItem } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState } from '../../shared/Records';
@@ -203,6 +204,7 @@ export function GovernanceStatus({
               <div className="gov-status-page" key={name}>
                 <span>{name}</span>
                 <Pagination
+                  itemRender={renderPageItem}
                   current={page}
                   pageSize={size}
                   total={total}

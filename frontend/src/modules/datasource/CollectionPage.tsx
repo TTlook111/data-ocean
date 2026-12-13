@@ -1,7 +1,6 @@
 import { DetailDialog } from '../../shared/DetailDialog';
 import {
   Alert,
-  App,
   Button,
   Descriptions,
   Empty,
@@ -22,6 +21,7 @@ import dayjs from 'dayjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
@@ -105,7 +105,7 @@ export function SourcePicker({
   const picker = (
     <Select
       className="ds-source-picker"
-      showSearch
+      showSearch={{ searchIcon: selectSearchIcon }}
       optionFilterProp="label"
       placeholder="选择数据源"
       prefix={<DatabaseOutlined aria-hidden="true" />}
@@ -204,7 +204,7 @@ export async function prepareCollection(
 export function CollectionPage() {
   const session = useSession();
   const cache = useQueryClient();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const navigate = useNavigate();
   const { params, setParams, sources, selected, unavailable } = useSourceSelection('COLLECTIONS');
   const [form] = Form.useForm();
@@ -404,7 +404,11 @@ export function CollectionPage() {
           }}
         />
         {selected?.lifecycle === 'ENABLED' && allowed(session, 'collections.collect') && (
-          <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void start()}>
+          <Button
+            type="primary"
+            icon={<PlayCircleOutlined aria-hidden />}
+            onClick={() => void start()}
+          >
             发起采集
           </Button>
         )}
@@ -448,8 +452,8 @@ export function CollectionPage() {
                   <Input
                     aria-label="采集编号"
                     placeholder="采集编号"
-                    prefix={<SearchOutlined />}
-                    allowClear
+                    prefix={<SearchOutlined aria-hidden />}
+                    allowClear={inputClear}
                   />
                 </Form.Item>
                 <Form.Item name="triggerKind">

@@ -1,6 +1,7 @@
 import { Checkbox, Descriptions, Drawer, Form, Modal, Select, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
@@ -275,7 +276,7 @@ export function GovernanceNotePicker({
         <Form.Item label="企业业务说明">
           <Select
             aria-label="企业业务说明"
-            showSearch
+            showSearch={{ searchIcon: selectSearchIcon }}
             filterOption={false}
             value={selected}
             loading={list.isPending}

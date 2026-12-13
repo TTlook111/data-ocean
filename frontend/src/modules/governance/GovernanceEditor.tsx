@@ -1,9 +1,10 @@
-import { Alert, App, Button, Form, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Tag } from 'antd';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { ReviewDialog } from '../../shared/ReviewDialog';
@@ -219,7 +220,7 @@ export function GovernanceEditor({
   onConfirmed?: () => void;
 }) {
   const cache = useQueryClient();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const session = useSession();
   const [form] = Form.useForm<Definition>();
   const [base, setBase] = useState(item);
@@ -707,7 +708,7 @@ export function GovernanceEditor({
                             </Form.Item>
                             {base.actions.canEdit && (
                               <Button
-                                icon={<MinusCircleOutlined />}
+                                icon={<MinusCircleOutlined aria-hidden />}
                                 aria-label={'移除编码 ' + (index + 1)}
                                 onClick={() => remove(mapping.name)}
                               />
@@ -715,7 +716,7 @@ export function GovernanceEditor({
                           </div>
                         ))}
                         {base.actions.canEdit && (
-                          <Button icon={<PlusOutlined />} onClick={() => add()}>
+                          <Button icon={<PlusOutlined aria-hidden />} onClick={() => add()}>
                             添加编码
                           </Button>
                         )}

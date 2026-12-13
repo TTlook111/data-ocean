@@ -3,6 +3,7 @@ import { SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
@@ -168,8 +169,8 @@ export function GovernancePage() {
               <Input
                 aria-label="表名、业务名称或原注释"
                 placeholder="表名或说明"
-                prefix={<SearchOutlined />}
-                allowClear
+                prefix={<SearchOutlined aria-hidden />}
+                allowClear={inputClear}
               />
             </Form.Item>
             {/* 常用查询保持一行，低频字段仍可按原规则提交。 */}

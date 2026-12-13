@@ -1,7 +1,6 @@
 import { PlusOutlined } from '@ant-design/icons';
 import {
   Alert,
-  App,
   Button,
   Form,
   Input,
@@ -16,6 +15,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
+import {
+  numberControls,
+  renderPageItem,
+  selectSearchIcon,
+  useAppFeedback,
+} from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { ReadAccessDenied, ReadState, readErrorMessage } from '../../shared/Records';
@@ -273,7 +278,7 @@ export function KnowledgeTestPage() {
             <Select
               aria-label="关联文档"
               className="knowledge-document-select"
-              showSearch={{ optionFilterProp: 'label' }}
+              showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
               placeholder="全部文档"
               allowClear={!taskReturn}
               value={documentFilter}
@@ -380,6 +385,7 @@ export function KnowledgeTestPage() {
                       </nav>
                       {(list.data?.total ?? 0) > size && (
                         <Pagination
+                          itemRender={renderPageItem}
                           current={queuePage}
                           pageSize={size}
                           total={list.data?.total}
@@ -527,7 +533,7 @@ function TestForm({
   opened,
 }: TestFormProps) {
   const session = useSession();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const cache = useQueryClient();
   const [form] = Form.useForm<TestInput>();
   const draft = useKnowledgeDraft();
@@ -805,7 +811,12 @@ function TestForm({
                       ) : mode === 'NUMERIC' ? (
                         <>
                           <Form.Item name="expectedCount" label="期望去重数">
-                            <InputNumber min={0} precision={0} disabled={!editing} />
+                            <InputNumber
+                              controls={numberControls}
+                              min={0}
+                              precision={0}
+                              disabled={!editing}
+                            />
                           </Form.Item>
                           {/* 指标与关联共同决定计数口径，筛选字段和取值并排核对。 */}
                           <div className="knowledge-test-options">

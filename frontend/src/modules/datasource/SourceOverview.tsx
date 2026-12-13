@@ -114,7 +114,7 @@ export function SourceOverview() {
             footer={
               canDrill && (
                 <Link to={'/collections' + sourceSearch}>
-                  采集记录 <ExportOutlined />
+                  采集记录 <ExportOutlined aria-hidden />
                 </Link>
               )
             }
@@ -155,7 +155,7 @@ export function SourceOverview() {
             footer={
               allowed(session, 'catalog.view') && (
                 <Link to={'/catalog' + sourceSearch}>
-                  元数据目录 <ExportOutlined />
+                  元数据目录 <ExportOutlined aria-hidden />
                 </Link>
               )
             }

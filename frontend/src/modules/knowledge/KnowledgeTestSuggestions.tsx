@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Form, Modal, Select, Space, Tag } from 'antd';
 import { useRef, useState } from 'react';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
@@ -193,7 +194,7 @@ export function KnowledgeTestSuggestions({
             id="knowledge-test-suggestion-document"
             value={document?.id}
             disabled={writing || documents.length < 2}
-            showSearch={{ optionFilterProp: 'label' }}
+            showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
             options={documents.map(({ id, title }) => ({ value: id, label: title }))}
             onChange={(id) => {
               // 切换依据后恢复该文档的独立候选任务。

@@ -1,4 +1,4 @@
-import { Alert, App, Button, Drawer, Form, Grid, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, Button, Drawer, Form, Grid, Input, Modal, Select, Space, Tag } from 'antd';
 import type { FormInstance, SelectProps, TableProps } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import type { Page, Preview } from '../../shared/contracts';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { QueryDateRange } from '../../shared/QueryDateRange';
@@ -334,7 +335,7 @@ export function AccessToolbar({
             aria-label={ariaLabel ?? placeholder}
             title={ariaLabel}
             placeholder={placeholder}
-            allowClear
+            allowClear={inputClear}
           />
         )}
       </Form.Item>
@@ -614,7 +615,7 @@ export function AccessSelect({
       allowClear={allowClear}
       placement={placement}
       listHeight={kind === 'rule' ? 200 : undefined}
-      showSearch={{ filterOption: false, onSearch: setTerm }}
+      showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setTerm }}
       value={value}
       onChange={(value: string | string[]) => {
         // 把实际选择的标签保存到当前表单。
@@ -698,7 +699,7 @@ export function AccessEditor<T extends object, P extends Preview = Preview>({
 }) {
   useReturnFocus();
   const cache = useQueryClient();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [review, setReview] = useState<{
     /** 进入核对时冻结的表单内容。 */
     values: T;

@@ -1,7 +1,8 @@
-import { Alert, App, Button, Checkbox, Input, Modal, Space } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useContext, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
@@ -85,7 +86,7 @@ export function FeedbackChapterDialog({
   const [error, setError] = useState('');
   const [checkedFingerprint, setCheckedFingerprint] = useState<string>();
   const [basisOnly, setBasisOnly] = useState(initialBasisOnly);
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const session = useContext(SessionContext);
   const canGenerate = Boolean(session?.permissionCodes.includes('knowledge.generate'));
   const canOpenGovernance = Boolean(session?.permissionCodes.includes('governance.view'));

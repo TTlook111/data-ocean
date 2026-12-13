@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
+import { controlAccessibility } from '../../shared/controlAccessibility';
 import { SessionContext } from '../../shared/session';
 import type { Session } from '../../shared/contracts';
 import { FeedbackKnowledgeWorkflow } from './FeedbackKnowledgeWorkflow';
@@ -119,7 +120,7 @@ it('发布核对取消后保留原清单，关联生效版本后回到办理页'
   const open = screen.getByRole('button', { name: '核对并发布' });
   fireEvent.click(open);
   const dialog = within(await screen.findByRole('dialog', { name: '核对发布范围' }));
-  fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+  fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '核对发布范围' })).toBeNull());
   expect(open).toBeVisible();
 
@@ -229,7 +230,7 @@ function mount(current: KnowledgeWorkflow | null = workflow) {
    */
   function view(next: KnowledgeWorkflow | null) {
     return (
-      <ConfigProvider theme={{ token: { motion: false } }}>
+      <ConfigProvider {...controlAccessibility} theme={{ token: { motion: false } }}>
         <App>
           <QueryClientProvider client={client}>
             <SessionContext.Provider value={session}>

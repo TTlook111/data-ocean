@@ -1,6 +1,7 @@
-import { Alert, App, Button, Checkbox, Descriptions, Form, Input, Modal, Select } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Select } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useDeferredValue, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { ApiError, api, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { useReturnFocus } from '../../shared/useReturnFocus';
@@ -66,7 +67,7 @@ export function FeedbackActionDialog({
 }) {
   useReturnFocus();
   const [form] = Form.useForm<Fields>();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [version, setVersion] = useState(detail.version);
   const [keyword, setKeyword] = useState('');
   const search = useDeferredValue(keyword.trim());
@@ -459,7 +460,11 @@ export function FeedbackActionDialog({
               >
                 <Select
                   virtual={false}
-                  showSearch={{ filterOption: false, onSearch: setKeyword }}
+                  showSearch={{
+                    searchIcon: selectSearchIcon,
+                    filterOption: false,
+                    onSearch: setKeyword,
+                  }}
                   options={options}
                   placeholder="搜索姓名或登录名"
                   loading={candidates.isFetching}

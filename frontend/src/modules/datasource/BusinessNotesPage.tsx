@@ -1,7 +1,5 @@
-import { DetailDialog } from '../../shared/DetailDialog';
 import {
   Alert,
-  App,
   Button,
   Form,
   Input,
@@ -14,10 +12,13 @@ import {
   Upload,
 } from 'antd';
 import type { UploadFile } from 'antd';
+import { DeleteOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { useBlocker, useNavigate } from 'react-router';
+import { DetailDialog } from '../../shared/DetailDialog';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { AccessGrid, AccessPerson } from '../access/AccessControls';
 import type { PersonOption } from '../access/types';
 import { api, mutation } from '../../shared/api';
@@ -472,7 +473,7 @@ function NoteEditor({
   close: () => void;
 }) {
   const [form] = Form.useForm<NoteFields>();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const cache = useQueryClient();
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [retained, setRetained] = useState(detail?.content.attachments ?? []);
@@ -623,6 +624,8 @@ function NoteEditor({
                 ))}
                 <Upload
                   fileList={files}
+                  iconRender={() => <PaperClipOutlined aria-hidden />}
+                  showUploadList={{ removeIcon: <DeleteOutlined aria-label="移除附件" /> }}
                   multiple
                   accept=".txt,.md,.csv,.pdf,.docx,.xlsx"
                   beforeUpload={(file) => {
@@ -691,7 +694,7 @@ function NoteStateDialog({
   /** 退出核对并回到资料列表。 */
   close: () => void;
 }) {
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [submission, setSubmission] = useState<ReviewSubmission>();
