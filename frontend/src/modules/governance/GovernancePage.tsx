@@ -8,6 +8,7 @@ import { api, queryString } from '../../shared/api';
 import { ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
+import { useAppliedFilters } from '../../shared/useAppliedFilters';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
@@ -67,6 +68,15 @@ export function GovernancePage() {
   const size = Number(params.get('pageSize') ?? 10);
   const filters = ['keyword', 'pendingKind', 'hasPendingImpact', 'progress'];
   const filtered = filters.some((key) => params.has(key));
+  useAppliedFilters(selected?.id, params, filters, () => {
+    // 收起的待处理内容和变更影响也随历史恢复，缺失的条件必须显式清空。
+    form.setFieldsValue({
+      keyword: params.get('keyword') ?? '',
+      pendingKind: params.get('pendingKind') ?? undefined,
+      hasPendingImpact: params.get('hasPendingImpact') ?? undefined,
+      progress: params.get('progress') ?? undefined,
+    });
+  });
   const table = useQuery({
     queryKey: ['governance', selected?.id, 'objects', params.toString()],
     enabled: Boolean(selected),
@@ -148,7 +158,6 @@ export function GovernancePage() {
             layout="inline"
             disabled={!selected}
             form={form}
-            initialValues={Object.fromEntries(params)}
             onFinish={(values) => {
               // 查找留在当前源，应用条件和分页保存在 URL。
               if (!selected) return;

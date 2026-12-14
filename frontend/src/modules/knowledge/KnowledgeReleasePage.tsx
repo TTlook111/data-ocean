@@ -7,6 +7,7 @@ import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
+import { useAppliedFilters } from '../../shared/useAppliedFilters';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
 import { ReleasePreparation } from './ReleasePreparation';
@@ -40,6 +41,15 @@ export function KnowledgeReleasePage() {
   const pageSize = Number(params.get('pageSize')) || 10;
   const keyword = params.get('keyword');
   const status = params.get('status');
+  useAppliedFilters(
+    active ? undefined : source,
+    params,
+    ['documentId', 'keyword', 'status'],
+    () => {
+      // 发布文档由地址直接控制，任务编号和阶段在同一文档范围内同步。
+      form.setFieldsValue({ keyword: keyword ?? '', status: status ?? undefined });
+    },
+  );
   const inspection = useReleaseScopeCheck(source, target);
   const result = inspection.data;
   const tasks = useQuery({
@@ -224,7 +234,6 @@ export function KnowledgeReleasePage() {
                   <Form
                     layout="inline"
                     form={form}
-                    initialValues={{ keyword: keyword ?? undefined, status: status ?? undefined }}
                     onFinish={(values) =>
                       update({
                         keyword: values.keyword ?? null,
