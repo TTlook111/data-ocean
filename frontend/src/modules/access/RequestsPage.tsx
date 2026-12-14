@@ -157,8 +157,8 @@ function MyRequestsPage() {
           { title: '提交时间', width: 154, render: (_, row) => displayTime(row.submittedAt) },
           {
             title: '状态',
-            width: 105,
-            render: (_, row) => <AccessStatus value={requestState(row)} />,
+            width: 144,
+            render: (_, row) => <AccessStatus value={requestState(row, 'mine')} />,
           },
           {
             title: '操作',
@@ -198,9 +198,9 @@ function MyRequestsPage() {
 }
 
 /**
- * 在本人视角汇总并保留子项间实际状态差异。
+ * 我的申请返回整单，审批队列只汇总当前经办人可见的子项。
  */
-function requestState(request: AccessRequest) {
+function requestState(request: AccessRequest, view: 'mine' | 'inbox') {
   const values = new Set(request.items.map((item) => item.state));
   if (values.size === 1) {
     // 单一结果直接沿用后端状态。
@@ -209,6 +209,16 @@ function requestState(request: AccessRequest) {
   if (values.has('NEEDS_SUPPLEMENT')) {
     // 优先显示员工需要处理的下一步。
     return 'NEEDS_SUPPLEMENT';
+  }
+  if (
+    view === 'mine' &&
+    request.joint &&
+    values.size === 2 &&
+    values.has('REJECTED') &&
+    values.has('WITHDRAWN')
+  ) {
+    // 联合申请一项被驳回，其余子项均已撤回，整单未生效。
+    return 'JOINT_REJECTED';
   }
   return values.has('EFFECTIVE') ? 'PARTIALLY_EFFECTIVE' : 'IN_PROGRESS';
 }
@@ -354,7 +364,7 @@ function ApprovalInbox() {
                     <strong title={personLabel(entry.applicant)}>
                       {entry.applicant.displayName}
                     </strong>
-                    <AccessStatus value={requestState(entry)} />
+                    <AccessStatus value={requestState(entry, 'inbox')} />
                   </span>
                   <span className="approval-entry-title" title={entry.purpose}>
                     {entry.purpose}

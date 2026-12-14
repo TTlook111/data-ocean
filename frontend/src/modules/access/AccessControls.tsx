@@ -50,6 +50,8 @@ export const accessState: Record<string, string> = {
   WITHDRAWN: '已撤回',
   ENDED: '已结束',
   SUSPENDED: '暂停访问',
+  // 仅供本人申请列表汇总显示，不作为子项状态提交。
+  JOINT_REJECTED: '联合申请未通过',
   PARTIALLY_EFFECTIVE: '部分已生效',
   IN_PROGRESS: '办理中',
 };
@@ -71,7 +73,7 @@ export function AccessStatus({
             value,
           )
         ? 'warning'
-        : value === 'REJECTED'
+        : ['REJECTED', 'JOINT_REJECTED'].includes(value)
           ? 'error'
           : 'default';
   return (
