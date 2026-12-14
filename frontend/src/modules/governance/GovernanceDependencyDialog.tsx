@@ -1,6 +1,7 @@
 import { Alert, Button, Modal, Select, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../../shared/contracts';
@@ -240,7 +241,7 @@ function ColumnPicker({
         aria-label={label + '所属对象'}
         placeholder="选择对象"
         labelInValue
-        showSearch={{ filterOption: false, onSearch: setObjectTerm }}
+        showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setObjectTerm }}
         value={table}
         loading={objects.isFetching}
         options={objects.data?.page.items.flatMap((row) =>
@@ -259,7 +260,7 @@ function ColumnPicker({
         placeholder="选择字段"
         disabled={!table}
         labelInValue
-        showSearch={{ filterOption: false, onSearch: setFieldTerm }}
+        showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setFieldTerm }}
         value={value ? { value: value.target.targetId, label: value.label } : undefined}
         loading={fields.isFetching}
         options={fields.data?.items.map((field) => ({

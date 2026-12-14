@@ -2,6 +2,7 @@ import { Button, Empty, Pagination, Select, Table } from 'antd';
 import type { TableProps } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { renderPageItem } from './controlAccessibility';
 import { ApiError } from './api';
 import { LoadingStatus } from './LoadingIndicator';
 import { ReadAccessDenied, ReadFailure } from './Records';
@@ -271,6 +272,7 @@ export function RecordPagination({
         {/* 零条记录时保留总数和每页条数，避免紧凑分页显示 1 / 0。 */}
         {total > 0 && (
           <Pagination
+            itemRender={renderPageItem}
             current={current}
             pageSize={pageSize}
             total={total}

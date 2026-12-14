@@ -1,7 +1,8 @@
-import { Alert, App, Button, Checkbox, Empty, Form, Input, Modal, Select, Spin } from 'antd';
+import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Select, Spin } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { UserOutlined } from '@ant-design/icons';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { useSession, allowed } from '../../shared/session';
@@ -204,7 +205,7 @@ export function PersonEditor({
               rules={[{ required: true, message: '请选择主部门' }]}
             >
               <Select
-                showSearch
+                showSearch={{ searchIcon: selectSearchIcon }}
                 optionFilterProp="label"
                 disabled={Boolean(person) && !allowed(session, 'users.transfer')}
                 options={options.map((item) => ({
@@ -217,6 +218,7 @@ export function PersonEditor({
             <Form.Item name="secondaryDepartmentIds" label="兼任部门">
               <Select
                 mode="multiple"
+                showSearch={{ searchIcon: selectSearchIcon }}
                 optionFilterProp="label"
                 disabled={Boolean(person) && !allowed(session, 'users.transfer')}
                 options={options.map((item) => ({
@@ -230,6 +232,7 @@ export function PersonEditor({
               <Form.Item className="form-field-wide" name="roleIds" label="初始个人角色">
                 <Select
                   mode="multiple"
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   optionFilterProp="label"
                   options={roleQuery.data?.map((item) => ({
                     value: item.id,
@@ -296,7 +299,7 @@ export function RoleAssignmentDialog({
 
   const cache = useQueryClient();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   /**
    * 搜索只改变可见选项，保留未显示的勾选及其版本，避免搜索后无意取消其他角色。
@@ -376,7 +379,7 @@ export function RoleAssignmentDialog({
         disabled={busy}
         aria-label="搜索个人角色"
         placeholder="搜索角色"
-        allowClear
+        allowClear={inputClear}
         onSearch={setSearch}
         className="form-alert"
       />
@@ -709,7 +712,7 @@ export function UserActionDialog({
                 rules={[{ required: true, message: '请选择主部门' }]}
               >
                 <Select
-                  showSearch
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   optionFilterProp="label"
                   disabled={action === 'enable' && !allowed(session, 'users.transfer')}
                   options={departments.data?.map((item) => ({
@@ -722,6 +725,7 @@ export function UserActionDialog({
               <Form.Item name="secondaryDepartmentIds" label="兼任部门">
                 <Select
                   mode="multiple"
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   optionFilterProp="label"
                   disabled={action === 'enable' && !allowed(session, 'users.transfer')}
                   options={departments.data?.map((item) => ({
@@ -737,6 +741,7 @@ export function UserActionDialog({
             <Form.Item name="roleIds" label="个人角色">
               <Select
                 mode="multiple"
+                showSearch={{ searchIcon: selectSearchIcon }}
                 optionFilterProp="label"
                 onSelect={(id: string) => {
                   // 新选项也记住当时版本，后续搜索不会丢失已选项。

@@ -1,7 +1,5 @@
-import { DetailDialog } from '../../shared/DetailDialog';
 import {
   Alert,
-  App,
   Button,
   Form,
   Input,
@@ -14,10 +12,13 @@ import {
   Upload,
 } from 'antd';
 import type { UploadFile } from 'antd';
+import { DeleteOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { useBlocker, useNavigate } from 'react-router';
+import { DetailDialog } from '../../shared/DetailDialog';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { AccessGrid, AccessPerson } from '../access/AccessControls';
 import type { PersonOption } from '../access/types';
 import { api, mutation } from '../../shared/api';
@@ -125,7 +126,8 @@ type NoteAction = keyof typeof noteActions;
 export function BusinessNotesPage() {
   const session = useSession();
   const navigate = useNavigate();
-  const { params, setParams, sources, selected } = useSourceSelection('BUSINESS_NOTES');
+  const { params, setParams, sources, selected, unavailable } =
+    useSourceSelection('BUSINESS_NOTES');
   const sourceFilters = useRef(new Map<string, string>());
   const [stateAction, setStateAction] = useState<{
     /** 本次操作针对的资料。 */
@@ -136,9 +138,9 @@ export function BusinessNotesPage() {
   const detailId = params.get('detail');
   const editing = params.get('edit');
   const note = useQuery({
-    queryKey: ['business-note', 'edit', editing],
+    queryKey: ['business-note', 'edit', selected?.id, editing],
     queryFn: () => api<NoteDetail>(`/business-notes/${editing}`),
-    enabled: Boolean(editing && editing !== 'new'),
+    enabled: Boolean(selected && editing && editing !== 'new'),
   });
 
   /**
@@ -146,6 +148,8 @@ export function BusinessNotesPage() {
    */
   function open(field: 'detail' | 'edit', id?: string) {
     const next = new URLSearchParams(params);
+    // 详情或新建页刷新后仍须指向打开时的来源。
+    if (selected) next.set('source', selected.id);
     if (id) next.set(field, id);
     else next.delete(field);
     setParams(next, {
@@ -170,7 +174,7 @@ export function BusinessNotesPage() {
     setParams(next, { replace: true });
   }
 
-  if (editing) {
+  if (editing && selected) {
     // 新建和编辑使用独立工作区，返回原资料列表。
     const hasPermission = allowed(
       session,
@@ -179,22 +183,26 @@ export function BusinessNotesPage() {
     if (!hasPermission) return <Alert type="error" title="当前没有编辑资料的权限" />;
     if (editing === 'new') {
       // 新资料固定归属从列表页选中的当前数据源。
+      return selected.lifecycle === 'ENABLED' ? (
+        <NoteEditor
+          key={selected.id}
+          sourceId={selected.id}
+          sourceName={selected.name}
+          close={() => open('edit')}
+        />
+      ) : (
+        <Button onClick={() => open('edit')}>返回选择已启用的数据源</Button>
+      );
+    }
+    if (note.isSuccess && note.data.note.sourceId !== selected.id) {
+      // 资料接口按独立编号读回，不能将另一来源的修订装入当前编辑器。
       return (
-        <ReadState
-          loading={sources.isPending}
-          error={sources.error}
-          retry={() => void sources.refetch()}
-        >
-          {selected?.lifecycle === 'ENABLED' ? (
-            <NoteEditor
-              sourceId={selected.id}
-              sourceName={selected.name}
-              close={() => open('edit')}
-            />
-          ) : (
-            <Button onClick={() => open('edit')}>返回选择已启用的数据源</Button>
-          )}
-        </ReadState>
+        <Alert
+          type="warning"
+          showIcon
+          title="该业务说明不属于当前数据源"
+          action={<Button onClick={() => open('edit')}>返回列表</Button>}
+        />
       );
     }
     return (
@@ -226,15 +234,15 @@ export function BusinessNotesPage() {
           </Space>
         )}
       </div>
-      {sources.isPending || sources.error ? (
+      {!selected ? (
         <ReadState
           loading={sources.isPending}
           error={sources.error}
           retry={() => void sources.refetch()}
         >
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} />
         </ReadState>
-      ) : selected ? (
+      ) : (
         <AccessGrid<NoteRow>
           key={selected.id}
           namespace=""
@@ -363,10 +371,15 @@ export function BusinessNotesPage() {
             },
           ]}
         />
-      ) : (
-        <SourceUnavailable />
       )}
-      {detailId && <NoteDrawer key={detailId} id={detailId} close={() => open('detail')} />}
+      {selected && detailId && (
+        <NoteDrawer
+          key={detailId}
+          id={detailId}
+          sourceId={selected.id}
+          close={() => open('detail')}
+        />
+      )}
       {stateAction && <NoteStateDialog {...stateAction} close={() => setStateAction(undefined)} />}
     </section>
   );
@@ -377,23 +390,29 @@ export function BusinessNotesPage() {
  */
 function NoteDrawer({
   id,
+  sourceId,
   close,
 }: {
   /** 需要回看的资料编号。 */
   id: string;
+  /** 详情必须属于打开资料时的当前来源。 */
+  sourceId: string;
   /** 退出资料详情。 */
   close: () => void;
 }) {
   const [revision, setRevision] = useState<number>();
   const read = useQuery({
-    queryKey: ['business-note', id, revision],
+    queryKey: ['business-note', id, revision, sourceId],
     queryFn: () =>
       api<NoteDetail>(`/business-notes/${id}${revision ? `?revision=${revision}` : ''}`),
   });
-  const row = read.data;
+  // 详情标题、正文和附件都必须与当前来源一致。
+  const mismatched = read.data && read.data.note.sourceId !== sourceId;
+  const row = read.error || mismatched ? undefined : read.data;
   return (
     <DetailDialog title={row?.content.title ?? '业务说明'} width={760} close={close}>
       <ReadState loading={read.isPending} error={read.error} retry={() => void read.refetch()}>
+        {mismatched && <Alert type="warning" showIcon title="该业务说明不属于当前数据源" />}
         {row && (
           <div className="access-notes-detail">
             <Space wrap>
@@ -454,7 +473,7 @@ function NoteEditor({
   close: () => void;
 }) {
   const [form] = Form.useForm<NoteFields>();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const cache = useQueryClient();
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [retained, setRetained] = useState(detail?.content.attachments ?? []);
@@ -605,6 +624,8 @@ function NoteEditor({
                 ))}
                 <Upload
                   fileList={files}
+                  iconRender={() => <PaperClipOutlined aria-hidden />}
+                  showUploadList={{ removeIcon: <DeleteOutlined aria-label="移除附件" /> }}
                   multiple
                   accept=".txt,.md,.csv,.pdf,.docx,.xlsx"
                   beforeUpload={(file) => {
@@ -673,7 +694,7 @@ function NoteStateDialog({
   /** 退出核对并回到资料列表。 */
   close: () => void;
 }) {
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [submission, setSubmission] = useState<ReviewSubmission>();

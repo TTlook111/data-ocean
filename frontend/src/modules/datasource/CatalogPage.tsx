@@ -1,8 +1,9 @@
-import { App, Button, Descriptions, Form, Input, Select, Space, Table, Tabs } from 'antd';
+import { Button, Descriptions, Form, Input, Select, Space, Table, Tabs } from 'antd';
 import { EyeOutlined, PlayCircleOutlined, SearchOutlined, TableOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState, displayTime } from '../../shared/Records';
@@ -40,8 +41,8 @@ export function CatalogPage() {
     } | null
   )?.catalogReturnTo;
   const restoredFocus = useRef(false);
-  const { message } = App.useApp();
-  const { params, setParams, sources, selected } = useSourceSelection('CATALOG');
+  const { message } = useAppFeedback();
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection('CATALOG');
   const [form] = Form.useForm();
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const page = Number(params.get('pageNum') ?? 1);
@@ -171,7 +172,7 @@ export function CatalogPage() {
         loading={sources.isPending}
         retry={() => void sources.refetch()}
       >
-        {!selected && <SourceUnavailable />}
+        {!selected && <SourceUnavailable {...unavailable} />}
         {selected && tab === 'changes' && (
           <StructureChanges key={selected.id} source={selected.id} navigation={navigation} />
         )}
@@ -197,8 +198,8 @@ export function CatalogPage() {
                   <Input
                     aria-label="对象名或解释"
                     placeholder="对象名或解释"
-                    prefix={<SearchOutlined />}
-                    allowClear
+                    prefix={<SearchOutlined aria-hidden />}
+                    allowClear={inputClear}
                   />
                 </Form.Item>
                 <Form.Item name="objectType">

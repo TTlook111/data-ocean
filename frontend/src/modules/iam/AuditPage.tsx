@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
+import { inputClear, selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { DetailFooter, displayChangeValue, displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
@@ -346,15 +347,15 @@ export function AuditPage() {
             <Input
               aria-label="操作者姓名或登录名"
               placeholder="操作者"
-              prefix={<SearchOutlined />}
-              allowClear
+              prefix={<SearchOutlined aria-hidden />}
+              allowClear={inputClear}
             />
           </Form.Item>
           <Form.Item name="actionCode">
             <Select
               aria-label="操作类型"
               placeholder="操作类型"
-              showSearch
+              showSearch={{ searchIcon: selectSearchIcon }}
               optionFilterProp="label"
               allowClear
               options={Object.entries(actionLabels).map(([value, label]) => ({ value, label }))}
@@ -380,7 +381,11 @@ export function AuditPage() {
                 count={Number(Boolean(fromDate || toDate)) + Number(Boolean(target))}
               >
                 <Form.Item name="target">
-                  <Input aria-label="目标名称或编号" placeholder="目标名称或编号" allowClear />
+                  <Input
+                    aria-label="目标名称或编号"
+                    placeholder="目标名称或编号"
+                    allowClear={inputClear}
+                  />
                 </Form.Item>
                 <Form.Item name="period" className="query-more-date">
                   <QueryDateRange label="操作日期范围" />

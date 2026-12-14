@@ -983,13 +983,12 @@
 }
 
 .feedbackProgressHeader {
-  /* 顶部保留事项进度及当前可办理动作。 */
-  padding: 10px 14px;
+  /* 进度与标题相邻，右侧只保留当前可办理动作。 */
+  padding: 12px 16px;
 }
 
-.feedbackProgressTitle,
-.feedbackProgressActions {
-  /* 标题、状态和操作按阅读用途分别成组。 */
+.feedbackProgressTitle {
+  /* 标题与状态成组，窄窗口允许整体换行。 */
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1002,27 +1001,66 @@
 }
 
 .feedbackProgressTag:global(.ant-tag) {
-  /* 状态靠右对齐，间距由动作组统一控制。 */
+  /* 在当前标签内加深待补充和处理中两种文字，保留组件的浅色底。 */
+  --ant-color-warning: #805815;
+  --ant-color-info: var(--do-primary-hover);
   margin-inline-end: 0;
 }
 
 .feedbackProgressEntries {
   /* 记录区和事项状态用轻分隔区别。 */
   margin: 0;
-  padding: 0 14px;
+  padding: 0 16px;
   list-style: none;
   border-block-start: 1px solid var(--do-line);
 }
 
 .feedbackProgressEntry {
-  /* 原要求和原回复沿用输入内容，长词在记录内换行。 */
-  padding: 10px 0;
-  overflow-wrap: anywhere;
+  /* 已结束记录保留完整内容，弱化历史要求。 */
+  padding: 12px 0;
+  color: var(--do-muted);
 }
 
 .feedbackProgressEntry + .feedbackProgressEntry {
   /* 多条补充保留各自的事件和时间。 */
   border-block-start: 1px solid var(--do-line);
+}
+
+.feedbackRequest {
+  /* 弹窗引用沿用卡片的事件和时间排布，与下方填写区拉开距离。 */
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-inline-start: 3px solid var(--do-line);
+  background: var(--do-subtle);
+  color: var(--do-muted);
+}
+
+.feedbackRequest[data-pending='true'] {
+  /* 只有仍在等待回复的要求使用强调色。 */
+  border-inline-start-color: var(--do-primary);
+  background: var(--do-selected);
+}
+
+.feedbackProgressEntry[data-pending='true'],
+.feedbackRequest[data-pending='true'] {
+  /* 当前要求使用正文对比度，便于在多条历史中定位。 */
+  color: var(--do-ink);
+}
+
+.feedbackProgressEntry[data-pending='true'] strong,
+.feedbackRequest[data-pending='true'] strong {
+  /* 卡片和弹窗使用同一颜色标识本次补充。 */
+  color: var(--do-primary-hover);
+}
+
+.feedbackAlert {
+  /* 冲突、失效或核对提示与输入区保持独立间距。 */
+  margin-block-end: 16px;
+}
+
+.feedbackAnswer:disabled {
+  /* 核对回执和查看旧草稿时，锁定的正文仍需清晰可读。 */
+  --ant-color-text-disabled: var(--do-muted);
 }
 
 .feedbackProgressEvent time,
@@ -1038,8 +1076,10 @@
 }
 
 .feedbackProgressText {
-  /* 保留原文行间距，贴近对应的补充状态。 */
-  margin: 5px 0 0;
+  /* 保留用户的分行，长编号和连续字符不得撑出卡片或弹窗。 */
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .feedbackProgressText span {

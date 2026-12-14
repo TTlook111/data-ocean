@@ -96,7 +96,7 @@ export function GovernanceOverview() {
             footer={
               canDrill && (
                 <Link to={'/governance' + sourceSearch}>
-                  治理工作台 <ExportOutlined />
+                  治理工作台 <ExportOutlined aria-hidden />
                 </Link>
               )
             }

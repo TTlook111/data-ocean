@@ -71,9 +71,8 @@ const failureReasons: Record<string, string> = {
  */
 export function KnowledgePlanPage() {
   const { id } = useParams();
-  const { params, sources } = useSourceSelection('KNOWLEDGE');
-  const source = params.get('source') ?? '';
-  const selected = sources.data?.find((item) => item.id === source);
+  const { sources, selected, unavailable } = useSourceSelection('KNOWLEDGE', 'detail');
+  const source = selected?.id ?? '';
   const session = useSession();
   const navigate = useNavigate();
   const cache = useQueryClient();
@@ -177,7 +176,10 @@ export function KnowledgePlanPage() {
         retry={() => void sources.refetch()}
       >
         {!selected ? (
-          <SourceUnavailable />
+          <SourceUnavailable
+            {...unavailable}
+            choose={(next) => navigate('/knowledge?' + queryString({ source: next }))}
+          />
         ) : starting ? (
           <section className="panel knowledge-plan-surface" aria-label="发起知识文档规划">
             {/* 目标可选，输入留空时从当前源的确认范围提出建议。 */}

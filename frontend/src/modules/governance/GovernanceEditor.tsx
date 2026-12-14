@@ -1,9 +1,10 @@
-import { Alert, App, Button, Form, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Tag } from 'antd';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation } from '../../shared/api';
 import { displayTime } from '../../shared/Records';
 import { ReviewDialog } from '../../shared/ReviewDialog';
@@ -192,6 +193,8 @@ export function GovernanceEditor({
   next,
   suggestionRequest,
   onSuggestionClose,
+  onResume,
+  onConfirmed,
 }: {
   /** 当前编辑的表或字段定义。 */
   item: Item;
@@ -211,9 +214,13 @@ export function GovernanceEditor({
   suggestionRequest?: string;
   /** 退出建议后清除任务定位。 */
   onSuggestionClose?: () => void;
+  /** 当前字段被筛选隐藏时，继续编辑要重新显示原草稿。 */
+  onResume?: () => void;
+  /** 确认成功并回读到正式状态后，同步字段导航的筛选条件。 */
+  onConfirmed?: () => void;
 }) {
   const cache = useQueryClient();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const session = useSession();
   const [form] = Form.useForm<Definition>();
   const [base, setBase] = useState(item);
@@ -272,10 +279,14 @@ export function GovernanceEditor({
     const dialog = modal.confirm({
       ...leaveUnsavedChangesOptions,
       onOk: () => blocker.proceed(),
-      onCancel: () => blocker.reset(),
+      onCancel: () => {
+        // 取消离开后仍由原条目持有输入，不把草稿交给刚点选的字段。
+        blocker.reset();
+        onResume?.();
+      },
     });
     return () => dialog.destroy();
-  }, [blocker, busy, message, modal]);
+  }, [blocker, busy, message, modal, onResume]);
 
   useEffect(() => {
     // 只在确认后已重读实际状态时反馈，普通保存、校验失败和历史读取不抢焦点。
@@ -354,7 +365,8 @@ export function GovernanceEditor({
       // 请求补充可与未保存正文并存，其余写入均已处理当前表单。
       const fresh = await reload(action !== 'supplement');
       if (action === 'confirm' && fresh?.state === 'CONFIRMED') {
-        // 确认后的真实版本才触发状态提示和下一步焦点。
+        // 确认后的真实版本才恢复条目可见性并触发下一步焦点。
+        onConfirmed?.();
         setConfirmationCue({ origin });
       }
       void message.success(
@@ -696,7 +708,7 @@ export function GovernanceEditor({
                             </Form.Item>
                             {base.actions.canEdit && (
                               <Button
-                                icon={<MinusCircleOutlined />}
+                                icon={<MinusCircleOutlined aria-hidden />}
                                 aria-label={'移除编码 ' + (index + 1)}
                                 onClick={() => remove(mapping.name)}
                               />
@@ -704,7 +716,7 @@ export function GovernanceEditor({
                           </div>
                         ))}
                         {base.actions.canEdit && (
-                          <Button icon={<PlusOutlined />} onClick={() => add()}>
+                          <Button icon={<PlusOutlined aria-hidden />} onClick={() => add()}>
                             添加编码
                           </Button>
                         )}

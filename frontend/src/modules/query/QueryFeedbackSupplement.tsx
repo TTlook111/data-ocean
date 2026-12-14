@@ -48,12 +48,17 @@ export function QueryFeedbackSupplement({
   const cache = useQueryClient();
   const { message } = App.useApp();
   const [draft, setDraft] = useState<{
+    /** 取消只关闭弹窗，保留同一原问、同一补充请求的草稿。 */
+    open: boolean;
+    /** 草稿所属的原问编号。 */
+    requestId: string;
     /** 开始填写补充时的并发版本。 */
     version: number;
     /** 准备回复的待补充请求。 */
     pending?: FeedbackSupplementEntry;
+    /** 仅可提交给本次补充对象的原文。 */
+    answer: string;
   }>();
-  const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,18 +87,47 @@ export function QueryFeedbackSupplement({
   const entries = pending
     ? [pending, ...value.entries.filter((entry) => entry !== pending)]
     : value.entries;
-  const requestEnded = Boolean(draft?.pending && draft.pending.id !== pending?.id);
-  const canSubmit = value.canSubmit && !requestEnded;
+  // 主动补充没有请求编号，和任何指定请求都不能共用正文。
+  const sameTarget = draft?.requestId === requestId && draft.pending?.id === pending?.id;
+  const canSubmit =
+    !stale && Boolean(draft?.answer.trim()) && (uncertain || (value.canSubmit && sameTarget));
+  // 提交结果未确认时优先核对原命令，避免同时给出失效和重试两种操作提示。
+  const targetChanged = !sameTarget && !uncertain;
+  const notice = targetChanged
+    ? draft?.pending
+      ? '这条补充请求已结束'
+      : '已有新的补充请求，请重新打开回复'
+    : error;
+
+  /**
+   * 未确认的提交只核对原命令，普通编辑按当前请求恢复或新建草稿。
+   */
+  const openDraft = () => {
+    if (uncertain && draft) {
+      // 保留实际发出的请求、版本和正文，避免把重试显示为新回复。
+      setDraft({ ...draft, open: true });
+      return;
+    }
+    setDraft({
+      open: true,
+      requestId,
+      version: value.version,
+      pending,
+      answer: sameTarget ? draft.answer : '',
+    });
+    setError(null);
+    setStale(false);
+  };
 
   /**
    * 表单保存用户原话，版本冲突后须主动核对当前请求。
    */
   async function submit() {
-    if (!draft || busy || stale || (!canSubmit && !uncertain) || !answer.trim()) return;
+    if (!draft?.open || busy || !canSubmit) return;
     const body = {
       expectedVersion: draft.version,
       supplementId: draft.pending?.id,
-      answer: answer.trim(),
+      answer: draft.answer.trim(),
     };
     setError(null);
     setBusy(true);
@@ -101,7 +135,6 @@ export function QueryFeedbackSupplement({
       await send(path, body, 'query.view');
       await cache.invalidateQueries({ queryKey: key });
       setDraft(undefined);
-      setAnswer('');
       message.success('已提交补充');
     } catch (failure) {
       if (failure instanceof ApiError) {
@@ -117,23 +150,21 @@ export function QueryFeedbackSupplement({
   }
 
   /**
-   * 显式重读后保留草稿，用户核对新的待补充内容。
+   * 冲突重读只更新同一补充对象的版本和提示，不替换用户正在编辑的正文。
    */
   async function reload() {
-    const current = (await state.refetch()).data;
-    const latestPending = current?.entries.find(isSupplementPending);
-    if (draft?.pending && draft.pending.id !== latestPending?.id) {
-      // 已结束请求的草稿不能转交给另一次补充请求。
-      return;
-    }
-    if (current?.canSubmit) {
-      setDraft({
-        version: current.version,
-        pending: latestPending,
-      });
-      setStale(false);
-      setError(null);
-    }
+    const { data: current, isError } = await state.refetch();
+    // 读取失败不能把缓存中的旧版本当成最新结果。
+    if (isError || !current?.canSubmit) return;
+    const latestPending = current.entries.find(isSupplementPending);
+    // 保留等待重读期间继续输入的文字。
+    setDraft((previous) => {
+      // 已关闭或已切换的表单不接收本次重读结果。
+      if (!previous?.open || previous.pending?.id !== latestPending?.id) return previous;
+      return { ...previous, version: current.version, pending: latestPending };
+    });
+    setStale(false);
+    setError(null);
   }
 
   return (
@@ -143,25 +174,20 @@ export function QueryFeedbackSupplement({
         <div className={styles.feedbackProgressTitle}>
           <MessageOutlined aria-hidden />
           <strong>反馈进度</strong>
-        </div>
-        <div className={styles.feedbackProgressActions}>
           <Tag className={styles.feedbackProgressTag} color={progressColors[value.status]}>
             {statusLabels[value.status] ?? value.status}
           </Tag>
-          {value.canSubmit && (
-            <Button
-              size="small"
-              onClick={() => {
-                // 只打开当前可回复请求或本人主动补充的表单。
-                setDraft({ version: value.version, pending });
-                setError(null);
-                setStale(false);
-              }}
-            >
-              {pending ? '回复补充请求' : '补充业务说明'}
-            </Button>
-          )}
         </div>
+        {/* 当前需要回复或核对时突出唯一操作，主动补充保持次要层级。 */}
+        {(value.canSubmit || uncertain) && (
+          <Button
+            size="small"
+            type={pending || uncertain ? 'primary' : 'default'}
+            onClick={openDraft}
+          >
+            {uncertain ? '核对上次提交' : pending ? '回复补充请求' : '补充业务说明'}
+          </Button>
+        )}
       </header>
       {/* 补充记录先说明结果，已结束要求使用历史标签。 */}
       {entries.length > 0 && (
@@ -179,7 +205,7 @@ export function QueryFeedbackSupplement({
             const ended = !isSupplementPending(entry);
 
             return (
-              <li key={entry.id} className={styles.feedbackProgressEntry}>
+              <li key={entry.id} className={styles.feedbackProgressEntry} data-pending={!ended}>
                 <div className={styles.feedbackProgressEvent}>
                   <strong>{entryStatus}</strong>
                   {time && <time dateTime={time}>{displayTime(time)}</time>}
@@ -201,30 +227,48 @@ export function QueryFeedbackSupplement({
           })}
         </ul>
       )}
-      {draft && (
+      {/* 弹窗始终展示打开时的补充对象，卡片轮询不能把正在编辑的正文转交给新请求。 */}
+      {draft?.open && draft.requestId === requestId && (
         <Modal
           centered
           open
-          title="补充业务说明"
+          title={uncertain ? '核对上次提交' : '补充业务说明'}
           okText={uncertain ? '核对并重试' : '提交补充'}
           cancelText="取消"
           mask={{ closable: false }}
           confirmLoading={busy}
-          okButtonProps={{ disabled: stale || (!canSubmit && !uncertain) || !answer.trim() }}
+          okButtonProps={{ disabled: !canSubmit }}
           onOk={() => void submit()}
           onCancel={() => {
-            if (!busy) setDraft(undefined);
+            // 提交期间保持原表单可见，取消编辑时保留草稿归属。
+            if (!busy) setDraft({ ...draft, open: false });
           }}
         >
-          {draft.pending?.prompt && <p>{draft.pending.prompt}</p>}
-          {requestEnded && <Alert type="info" showIcon title="这条补充请求已结束" />}
-          {error && (
+          {/* 请求时间帮助辨别内容相似的两次补充，主动说明无需引用。 */}
+          {draft.pending && (
+            <blockquote className={styles.feedbackRequest} data-pending={sameTarget}>
+              <div className={styles.feedbackProgressEvent}>
+                <strong>{sameTarget ? '补充请求' : '原补充要求'}</strong>
+                <time dateTime={draft.pending.requestedAt}>
+                  {displayTime(draft.pending.requestedAt)}
+                </time>
+              </div>
+              {draft.pending.prompt && (
+                <p id="feedback-supplement-prompt" className={styles.feedbackProgressText}>
+                  {draft.pending.prompt}
+                </p>
+              )}
+            </blockquote>
+          )}
+          {/* 失效后只提示当前能做的事，未知结果仍由原命令核对。 */}
+          {notice && (
             <Alert
-              type="warning"
-              title={error}
+              className={styles.feedbackAlert}
+              type={targetChanged ? 'info' : 'warning'}
+              title={notice}
               showIcon
               action={
-                stale && !requestEnded ? (
+                stale && sameTarget ? (
                   <Button size="small" onClick={() => void reload()}>
                     读取最新请求
                   </Button>
@@ -232,15 +276,19 @@ export function QueryFeedbackSupplement({
               }
             />
           )}
+          {/* 正文关联本次要求，用户进入输入框时可以一并核对。 */}
           <Form layout="vertical">
             <Form.Item label="业务补充说明" htmlFor="query-feedback-supplement">
               <Input.TextArea
                 id="query-feedback-supplement"
-                rows={4}
+                className={styles.feedbackAnswer}
+                aria-describedby={draft.pending?.prompt ? 'feedback-supplement-prompt' : undefined}
+                autoFocus
+                autoSize={{ minRows: 4, maxRows: 6 }}
                 maxLength={1000}
-                disabled={busy || uncertain || requestEnded}
-                value={answer}
-                onChange={(event) => setAnswer(event.target.value)}
+                disabled={busy || uncertain || !sameTarget}
+                value={draft.answer}
+                onChange={(event) => setDraft({ ...draft, answer: event.target.value })}
               />
             </Form.Item>
           </Form>

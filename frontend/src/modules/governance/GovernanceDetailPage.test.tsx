@@ -1,0 +1,291 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { App, ConfigProvider } from 'antd';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import { api, mutation } from '../../shared/api';
+import { GovernanceDetailPage } from './GovernanceDetailPage';
+
+/**
+ * 保留字段表单、真实路由和未保存拦截，只替换接口和测试身份。
+ */
+vi.mock('../../shared/api', async (original) => ({
+  ...(await original<typeof import('../../shared/api')>()),
+  api: vi.fn(),
+  mutation: vi.fn(),
+}));
+vi.mock('../../shared/session', () => ({
+  useSession: () => ({}),
+  allowed: () => true,
+}));
+
+/**
+ * 字段导航和条目详情独立读取，按同一份待处理清单回读确认结果。
+ */
+function openColumns(
+  entry = '1',
+  names = ['sku_id', 'store_id', 'region_id'],
+  pending = ['1', '3'],
+) {
+  // 确认提交后模拟服务端刷新字段状态和下一项，列表与详情共享同一份事实。
+  let confirmed = false;
+  vi.mocked(mutation).mockImplementation(async (path) => {
+    // 只有实际提交了目标字段的确认才更新模拟待办。
+    expect(path).toBe(
+      '/governance/sources/1/objects/1/items/COLUMN/' + pending[0] + '/confirmations',
+    );
+    confirmed = true;
+    return {};
+  });
+  const rows = names.map((name, index) => ({
+    name,
+    target: { kind: 'COLUMN', targetId: String(index + 1) },
+  }));
+  /**
+   * 只确认当前清单的第一项，其他字段保持原状态。
+   */
+  function isConfirmed(id: string) {
+    return !pending.includes(id) || (id === pending[0] && confirmed);
+  }
+  vi.mocked(api).mockImplementation(async (path) => {
+    const url = new URL(path, 'http://localhost');
+    if (url.pathname.endsWith('/columns')) {
+      // 筛选范围独立于当前编辑目标。
+      const term = url.searchParams.get('keyword') ?? '';
+      const status = url.searchParams.get('status');
+      const items = rows.filter((row) => {
+        // 已确认的字段从待处理移出。
+        const done = isConfirmed(row.target.targetId);
+        return row.name.includes(term) && (status === 'ALL' || done === (status === 'CONFIRMED'));
+      });
+      // 与字段接口一致，先按关键词和状态筛选，再按来源顺序分页。
+      const pageNum = Number(url.searchParams.get('pageNum') ?? 1);
+      const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
+      const start = (pageNum - 1) * pageSize;
+      return {
+        items: items.slice(start, start + pageSize),
+        total: items.length,
+        pageNum,
+        pageSize,
+      };
+    }
+    if (path.includes('/items/')) {
+      // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
+      const row = rows.find((item) => path.endsWith('/' + item.target.targetId))!;
+      return {
+        target: row.target,
+        displayName: row.name,
+        state: isConfirmed(row.target.targetId) ? 'CONFIRMED' : 'DRAFT',
+        version: confirmed ? 2 : 1,
+        structureBasis: { objectRevisionId: '1', columnRevisionId: '2' },
+        availability: 'AVAILABLE',
+        impacts: [],
+        gaps: [],
+        actions: { canEdit: true, canConfirm: true },
+      };
+    }
+    // 移除待办来自表详情，关键字不匹配时不能把它误认为字段搜索的命中项。
+    const removed = {
+      impactId: '4',
+      kind: 'REMOVAL',
+      target: { kind: 'COLUMN', targetId: String(rows.length + 1) },
+      targetName: 'original_id',
+    };
+    return {
+      qualifiedName: 'inventory',
+      pendingImpacts: [removed],
+      nextPendingTarget: rows.find((row) => !isConfirmed(row.target.targetId))?.target ?? null,
+      tableEntry: { actions: {} },
+    };
+  });
+  const router = createMemoryRouter(
+    [{ path: '/governance/:id', element: <GovernanceDetailPage /> }],
+    {
+      initialEntries: ['/governance/1?source=1' + (entry ? `&entry=${entry}&field=${entry}` : '')],
+    },
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+}
+
+/**
+ * 字段分组标题不能代替输入名称，逐项核对可见标签与实际表单控件的关联。
+ */
+it('字段编辑区的单行、多行和下拉控件均能从对应的中文标签定位', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  for (const label of [
+    '业务名称',
+    '字段别名（换行或分号分隔）',
+    '业务含义',
+    '取值说明',
+    '单位要求',
+    '单位',
+    '格式',
+    '空值含义',
+    '空字符串含义',
+    '零值含义',
+    '业务时间',
+    '业务时区',
+    '使用口径',
+    '使用注意事项',
+    '敏感性与限制',
+  ]) {
+    // 直接核对浏览器的标签目标，避免同名的普通文本或占位符掩盖断开的关联。
+    const target = screen.getByText<HTMLLabelElement>(label, { selector: 'label' }).control;
+    expect(target).toHaveAccessibleName(label);
+    expect(target).toHaveRole(label === '单位要求' ? 'combobox' : 'textbox');
+  }
+
+  // 编码行没有常驻标签，按当前行序号标明三个输入的用途。
+  fireEvent.click(screen.getByRole('button', { name: '添加编码' }));
+  for (const name of ['编码 1', '编码含义 1', '取值别名 1，用分号分隔']) {
+    // 含义与别名不能只靠占位符区别。
+    expect(screen.getByRole('textbox', { name })).toBeVisible();
+  }
+});
+
+/**
+ * 确认待处理字段后应停在原字段，下一项必须由用户主动打开。
+ */
+it.each([
+  ['按编号进入', '1'],
+  ['自动定位首项', ''],
+])('%s后确认待处理字段仍由用户决定何时切换', async (_, entry) => {
+  openColumns(entry);
+  await screen.findByRole('heading', { name: 'sku_id' });
+  const search = screen.getByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'sku' } });
+  fireEvent.click(screen.getByText('待处理'));
+  const confirm = await screen.findByRole('button', { name: '确认治理' });
+  fireEvent.click(confirm);
+  await screen.findByText('治理已确认');
+  const next = await screen.findByRole('button', { name: '下一待处理项' });
+  expect(next).toBeVisible();
+  expect(search).toHaveValue('sku');
+  expect(screen.getByRole('heading', { name: 'sku_id' })).toBeVisible();
+  expect(screen.queryByText('请选择字段')).toBeNull();
+  fireEvent.click(next);
+  expect(await screen.findByRole('heading', { name: 'region_id' })).toBeVisible();
+});
+
+/**
+ * 唯一待处理字段在全部结果的第二页，确认后应同时恢复左侧选中项和右侧正文。
+ */
+it('确认 demo_21 后保留搜索并定位到全部字段的第二页', async () => {
+  const names = Array.from({ length: 21 }, (_, index) => 'demo_' + (index + 1));
+  openColumns('21', names, ['21']);
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'demo_' } });
+  fireEvent.click(screen.getByText('待处理'));
+  fireEvent.click(await screen.findByRole('button', { name: 'demo_21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '确认治理' }));
+  await screen.findByText('治理已确认');
+
+  // 确认前只有一项，切回全部后必须命中第二页，不能只放开右侧编辑器。
+  await waitFor(() => expect(screen.getByLabelText('字段上一页')).toBeEnabled());
+  expect(screen.getByLabelText('字段下一页')).toBeDisabled();
+  expect(screen.getByRole('radio', { name: '全部' })).toBeChecked();
+  expect(search).toHaveValue('demo_');
+  expect(screen.getByRole('button', { name: 'demo_21', current: true })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'demo_21' })).toBeVisible();
+  expect(screen.queryByText('请选择字段')).toBeNull();
+
+  // 手动翻回第一页不应再被自动定位拉回；翻到第二页后恢复当前字段。
+  fireEvent.click(screen.getByLabelText('字段上一页'));
+  await screen.findByText('请选择字段');
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  fireEvent.click(screen.getByLabelText('字段下一页'));
+  await screen.findByRole('heading', { name: 'demo_21' });
+
+  // 用户再次搜索时仍以新的命中范围决定是否开放编辑。
+  fireEvent.change(search, { target: { value: '不存在字段XYZ' } });
+  await screen.findByText('没有匹配的字段');
+  expect(screen.queryByRole('heading', { name: 'demo_21' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+});
+
+/**
+ * 用户主动前往下一项时只解除挡住目标的条件，后续输入仍按普通筛选处理。
+ */
+it.each(['store', 'id'])('下一待处理项按目标是否命中处理原搜索 %s', async (keyword) => {
+  openColumns('2');
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: keyword } });
+  fireEvent.click(await screen.findByRole('button', { name: '下一待处理项' }));
+  await screen.findByRole('heading', { name: 'sku_id' });
+  expect(search).toHaveValue(keyword === 'store' ? '' : keyword);
+  fireEvent.change(search, { target: { value: '无匹配' } });
+  expect(await screen.findByText('没有匹配的字段')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+});
+
+/**
+ * 拦截跳转前不提前修改搜索或状态，继续编辑保留原字段和草稿。
+ */
+it('取消前往下一项保留命中当前字段的搜索和输入', async () => {
+  openColumns('2');
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'store' } });
+  const input = await screen.findByRole('textbox', { name: '业务名称' });
+  fireEvent.change(input, { target: { value: '门店草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '下一待处理项' }));
+  fireEvent.click(await screen.findByText('继续编辑'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(input).toHaveValue('门店草稿');
+  expect(search).toHaveValue('store');
+  expect(screen.getByRole('heading', { name: 'store_id' })).toBeVisible();
+});
+
+/**
+ * 无结果时收起旧字段，清空后保留草稿；过滤期间换字段仍需确认放弃。
+ */
+it('字段搜索不暴露旧编辑器，也不丢失未提交输入', async () => {
+  openColumns();
+  const field = await screen.findByRole('textbox', { name: '业务名称' });
+  fireEvent.change(field, { target: { value: '草稿商品' } });
+  const search = screen.getByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: '不存在字段XYZ' } });
+  await screen.findByText('没有匹配的字段');
+  expect(screen.queryByText('original_id')).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '确认治理' })).toBeNull();
+  expect(field).not.toBeVisible();
+  fireEvent.click(screen.getByText('清空条件'));
+  expect(search).toHaveFocus();
+  expect(await screen.findByText('original_id')).toBeVisible();
+  expect(await screen.findByRole('textbox', { name: '业务名称' })).toHaveValue('草稿商品');
+
+  // 只有显式点击另一个命中字段才发起条目切换。
+  fireEvent.change(search, { target: { value: 'store' } });
+  await screen.findByText('请选择字段');
+  expect(screen.queryByText('original_id')).toBeNull();
+  fireEvent.click(screen.getByText('store_id'));
+  fireEvent.click(await screen.findByText('继续编辑'));
+  await waitFor(() => expect(field).toBeVisible());
+  expect(search).toHaveValue('');
+  expect(field).toHaveValue('草稿商品');
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 状态筛选与搜索使用相同的匹配约束，切换后编辑对象以用户点选为准。
+ */
+it('状态筛选排除原字段后等待手选再开放操作', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  fireEvent.click(screen.getByText('已确认'));
+  await screen.findByText('请选择字段');
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  fireEvent.click(screen.getByText('store_id'));
+  await screen.findByRole('heading', { name: 'store_id' });
+  expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+});

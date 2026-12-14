@@ -3,9 +3,13 @@ import { useLocation, useNavigate } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
+import { GovernancePage } from '../governance/GovernancePage';
+import { KnowledgeReleasePage } from '../knowledge/KnowledgeReleasePage';
+import { KnowledgeTestPage } from '../knowledge/KnowledgeTestPage';
+import { BusinessNotesPage } from './BusinessNotesPage';
 import { CatalogPage } from './CatalogPage';
 import { CollectionPage } from './CollectionPage';
-import { StructureChanges } from './StructureChangePage';
+import { StandaloneStructureChangePage, StructureChanges } from './StructureChangePage';
 
 /**
  * 访问丢失只回看原成功结构，查看异常依据仍取决于变化阅读权限。
@@ -62,7 +66,7 @@ vi.mock('../../shared/api', async (original) => ({
 }));
 
 /**
- * 对三个页面提供相同来源及空列表，保留目录专用的分页结构。
+ * 对共用来源入口提供相同选项及空列表，目录和治理使用快照内的分页结构。
  */
 beforeEach(() => {
   vi.mocked(api).mockImplementation(async (path) => {
@@ -71,7 +75,9 @@ beforeEach(() => {
       return [{ id: '1', name: '测试源', type: 'MYSQL', version: 1, lifecycle: 'ENABLED' }];
     }
     const page = { items: [], total: 0, pageNum: 1, pageSize: 10 };
-    return path.includes('/catalog?') ? { page, currentSnapshotId: '2' } : page;
+    return path.includes('/catalog?') || path.includes('/objects?')
+      ? { page, currentSnapshotId: '2' }
+      : page;
   });
 });
 
@@ -91,6 +97,85 @@ function HistoryControls() {
     </>
   );
 }
+
+/**
+ * 任务和资料可以按独立编号读回，但其真实来源必须与当前工作区一致。
+ */
+it.each([
+  ['/collections?source=1&task=7', <CollectionPage />, '采集任务'],
+  ['/business-notes?source=1&detail=7', <BusinessNotesPage />, '业务说明'],
+  ['/business-notes?source=1&edit=7', <BusinessNotesPage />, '业务说明'],
+] as const)('阻断与当前来源不符的记录 %s', async (path, page, name) => {
+  const other = { id: '7', sourceId: '2', sourceName: '另一来源' };
+  vi.mocked(api).mockImplementation(async (url) => {
+    // 两个源都在范围内，检查针对当前记录与地址的一致性。
+    if (url.startsWith('/datasources/options'))
+      return [
+        { id: '1', name: '测试源', lifecycle: 'ENABLED' },
+        { id: '2', name: '另一来源', lifecycle: 'ENABLED' },
+      ];
+    if (url === '/collection-tasks/7') {
+      // 成功任务原本能进入其所属源的目录。
+      return {
+        ...other,
+        taskId: '7',
+        taskNo: '其他源记录',
+        state: 'SUCCEEDED',
+        actor: { name: '测试' },
+      };
+    }
+    if (url === '/business-notes/7') {
+      // 可编辑资料的正文也不能在另一个源下打开。
+      return {
+        note: other,
+        content: { title: '其他源记录', body: '正文', attachments: [], revision: 1 },
+        revisions: [1],
+      };
+    }
+    return { items: [], total: 0, pageNum: 1, pageSize: 10 };
+  });
+  renderPage(page, path, [
+    'catalog.view',
+    'collections.view',
+    'business-notes.view',
+    'business-notes.replace',
+  ]);
+  // 弹窗挂载后再核对可见状态，避免把动画期间的隐藏节点当成提示。
+  await waitFor(() => expect(screen.getByText('该' + name + '不属于当前数据源')).toBeVisible());
+  expect(screen.queryByText('其他源记录')).toBeNull();
+  expect(screen.queryByText('查看元数据目录')).toBeNull();
+  expect(screen.queryByLabelText('业务说明 · 另一来源')).toBeNull();
+});
+
+/**
+ * 其他共用入口也只读取可选范围，失效的任务和编辑参数不能触发详情、预检或写操作。
+ */
+it.each([
+  ['/collections?source=999&task=7', <CollectionPage />],
+  ['/collections/changes?source=999&change=7', <StandaloneStructureChangePage />],
+  ['/catalog?source=999&tab=changes', <CatalogPage />],
+  ['/business-notes?edit=new', <BusinessNotesPage />],
+  ['/business-notes?source=999&edit=new', <BusinessNotesPage />],
+  ['/business-notes?source=999&detail=7', <BusinessNotesPage />],
+  ['/governance?source=999', <GovernancePage />],
+  ['/test-cases?testId=new', <KnowledgeTestPage />],
+  ['/test-cases?source=999&testId=7&documentId=8', <KnowledgeTestPage />],
+  ['/releases?source=999&prepare=1&prepareDocument=8', <KnowledgeReleasePage />],
+  ['/releases?source=999&tab=active', <KnowledgeReleasePage />],
+] as const)('失效来源阻断原办理并保留手选入口 %s', async (path, page) => {
+  renderPage(page, path, [
+    'collections.view',
+    'collections.collect',
+    'business-notes.submit',
+    'releases.build',
+    'test-cases.edit',
+  ]);
+  await screen.findByText('所选数据源不可用');
+  expect(screen.getByRole('combobox', { name: '当前数据源' })).toBeEnabled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledWith(expect.stringMatching(/^\/datasources\/options\?/));
+});
 
 /**
  * 每个来源页面在切页时保留输入，后退与前进到不同条件时使用对应历史。
@@ -121,6 +206,121 @@ it.each([
   fireEvent.click(screen.getByText('切页'));
   await screen.findByText(/pageNum=2/);
   expect(input).toHaveValue('未提交');
+});
+
+/**
+ * 表格按真实列表请求展示关键词和页码，确认回退后的原样查询不会把另一笔条件带回来。
+ */
+it.each([
+  ['/governance', <GovernancePage />, '表名、业务名称或原注释', 'retail_product', 'retail_store'],
+  ['/releases', <KnowledgeReleasePage />, '发布编号', '1001', '1002'],
+] as const)('%s 前进后退同步筛选和结果，翻页保留未提交输入', async (path, page, label, a, b) => {
+  vi.mocked(api).mockImplementation(async (url) => {
+    // 同源下保留正式的来源选择、列表请求及分页操作。
+    if (url.startsWith('/datasources/options'))
+      return [{ id: '1', name: '零售', lifecycle: 'ENABLED' }];
+    const [endpoint, search] = url.split('?');
+    const params = new URLSearchParams(search);
+    const pageNum = Number(params.get('pageNum') ?? 1);
+    const result = '结果 ' + params.get('keyword') + ' 第' + pageNum + '页';
+    const pagination = { pageNum, pageSize: 10, total: 11 };
+    if (endpoint.endsWith('/objects')) {
+      // 治理列表从目录快照中显示对象名称。
+      const row = {
+        observationId: '1',
+        qualifiedName: result,
+        pendingKinds: [],
+        pendingImpacts: [],
+      };
+      return { page: { ...pagination, items: [row] }, currentSnapshotId: '1' };
+    }
+    if (endpoint.endsWith('/releases')) {
+      // 发布任务以文档标题区分请求返回的记录。
+      const row = { id: '1', title: result, status: 'PREPARED', createdAt: '2026-12-14T00:00:00Z' };
+      return { ...pagination, items: [row] };
+    }
+    // 资料待定位和文档选项不影响本次筛选。
+    return { ...pagination, items: [], total: 0 };
+  });
+  renderPage(
+    <>
+      <HistoryControls />
+      {page}
+    </>,
+    path + '?source=1&keyword=' + a,
+    ['governance.view', 'releases.view'],
+  );
+  const address = screen.getByLabelText('当前查询');
+  const input = await screen.findByLabelText(label);
+  await screen.findByText('结果 ' + a + ' 第1页');
+  fireEvent.change(input, { target: { value: b } });
+  fireEvent.click(screen.getByText('查询'));
+  await screen.findByText('结果 ' + b + ' 第1页');
+
+  // 同一页面实例内往返两笔历史，最终停在第一笔。
+  for (const [direction, keyword] of [
+    ['后退', a],
+    ['前进', b],
+    ['后退', a],
+  ]) {
+    fireEvent.click(screen.getByText(direction));
+    await screen.findByText('结果 ' + keyword + ' 第1页');
+    expect(address).toHaveTextContent('keyword=' + keyword);
+    expect(input).toHaveValue(keyword);
+  }
+  fireEvent.click(screen.getByText('查询'));
+  await waitFor(() =>
+    expect(address).toHaveTextContent(path === '/governance' ? 'pageSize=10' : 'pageNum=1'),
+  );
+  expect(address).toHaveTextContent('keyword=' + a);
+  await screen.findByText('结果 ' + a + ' 第1页');
+
+  // 使用列表自身的下一页，结果仍按已应用条件读取，草稿不应被提交或清空。
+  fireEvent.change(input, { target: { value: '未提交' } });
+  fireEvent.click(screen.getByLabelText('下一页'));
+  await screen.findByText('结果 ' + a + ' 第2页');
+  expect(address).toHaveTextContent('pageNum=2');
+  expect(input).toHaveValue('未提交');
+});
+
+/**
+ * 重置后回退到只含枚举条件的地址，原样查询仍要带上折叠的筛选项。
+ */
+it.each([
+  [
+    '/governance',
+    <GovernancePage />,
+    'progress=IN_PROGRESS&pendingKind=COLUMN&hasPendingImpact=false',
+    '治理中',
+  ],
+  ['/releases', <KnowledgeReleasePage />, 'status=BUILDING', '构建中'],
+] as const)('%s 回退恢复枚举条件，原样查询不丢失', async (path, page, filters, selected) => {
+  renderPage(
+    <>
+      <HistoryControls />
+      {page}
+    </>,
+    path + '?source=1&' + filters,
+    ['governance.view', 'releases.view'],
+  );
+  await screen.findByText(selected);
+  fireEvent.click(screen.getByText('重置'));
+  await waitFor(() => expect(screen.queryByText(selected)).toBeNull());
+  fireEvent.click(screen.getByText('后退'));
+  await screen.findByText(selected);
+  fireEvent.click(screen.getByText('前进'));
+  await waitFor(() => expect(screen.queryByText(selected)).toBeNull());
+  fireEvent.click(screen.getByText('后退'));
+  await screen.findByText(selected);
+  fireEvent.click(screen.getByText('查询'));
+  const address = screen.getByLabelText('当前查询');
+  await waitFor(() =>
+    expect(address).toHaveTextContent(path === '/governance' ? 'pageSize=10' : 'pageNum=1'),
+  );
+  // 参数顺序可随表单注册顺序变化，按各自的值核实。
+  for (const condition of filters.split('&')) {
+    expect(address).toHaveTextContent(condition);
+  }
 });
 
 /**

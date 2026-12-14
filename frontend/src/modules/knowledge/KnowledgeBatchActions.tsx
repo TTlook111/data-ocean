@@ -2,6 +2,7 @@ import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag } fro
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -634,7 +635,7 @@ export function BatchPublishDialog({
           <Select
             id="additional-publications"
             mode="multiple"
-            showSearch
+            showSearch={{ searchIcon: selectSearchIcon }}
             optionFilterProp="label"
             open={pickerOpen}
             onOpenChange={setPickerOpen}

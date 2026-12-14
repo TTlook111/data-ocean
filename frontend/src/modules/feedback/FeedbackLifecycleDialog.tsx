@@ -1,16 +1,7 @@
-import {
-  Alert,
-  App,
-  Button,
-  Descriptions,
-  Form,
-  Input,
-  Modal,
-  Select,
-  type SelectProps,
-} from 'antd';
+import { Alert, Button, Descriptions, Form, Input, Modal, Select, type SelectProps } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useDeferredValue, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { useReturnFocus } from '../../shared/useReturnFocus';
@@ -102,7 +93,7 @@ export function FeedbackLifecycleDialog({
 }) {
   useReturnFocus();
   const [form] = Form.useForm<Fields>();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [version, setVersion] = useState(detail.version);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
@@ -434,7 +425,12 @@ export function FeedbackLifecycleDialog({
           >
             <Select<string>
               virtual={false}
-              showSearch={{ filterOption: false, searchValue: keyword, onSearch: setKeyword }}
+              showSearch={{
+                searchIcon: selectSearchIcon,
+                filterOption: false,
+                searchValue: keyword,
+                onSearch: setKeyword,
+              }}
               placeholder="搜索事项编号或摘要"
               loading={candidates.isFetching}
               notFoundContent={candidates.isError ? '主事项读取失败' : '无匹配事项'}

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../shared/api';
+import { controlAccessibility } from '../shared/controlAccessibility';
 import { Application } from './Application';
 
 // jsdom 缺少原生模态方法，组件测试仅替代开关，真正的焦点隔离由浏览器检查。
@@ -74,6 +75,52 @@ vi.mock('../modules/iam/RolesPage', () => ({
     );
   },
 }));
+
+/**
+ * 一级菜单与分组名称只包含可见中文，图标和展开箭头不参与命名。
+ */
+it('后台一级菜单逐项使用完整的中文名称', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    userId: '1',
+    displayName: '验收人员',
+    permissionCodes: [
+      'dashboard.view',
+      'sources.view',
+      'governance.view',
+      'knowledge.view',
+      'feedback.view',
+      'roles.view',
+      'models.view',
+    ],
+  });
+  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
+    initialEntries: ['/iam/roles'],
+  });
+  render(
+    <ConfigProvider {...controlAccessibility} theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={new QueryClient()}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+  const menu = await screen.findByRole('menu', { name: '后台管理菜单' });
+  for (const name of [
+    '总览',
+    '数据源接入',
+    '数据治理',
+    '知识库与发布',
+    '反馈处理',
+    '人员与权限',
+    '系统配置',
+    '个人管理',
+  ]) {
+    // 精确匹配能发现 dashboard、right 等默认名称混入的情况。
+    expect(screen.getByRole('menuitem', { name })).toBeVisible();
+  }
+  expect(menu.querySelectorAll('.anticon').length).toBeGreaterThan(0);
+});
 
 /**
  * 按实际路由挂载应用，分别检查不存在的地址和真实权限限制。

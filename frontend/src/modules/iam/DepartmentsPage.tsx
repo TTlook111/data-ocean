@@ -3,7 +3,6 @@ import { RecordTable } from '../../shared/RecordTable';
 import { DepartmentAccessPanel } from '../access/ScopePages';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import {
-  App,
   Button,
   Descriptions,
   Empty,
@@ -15,10 +14,11 @@ import {
   Tabs,
   Tree,
 } from 'antd';
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { useEffect, useState } from 'react';
+import { CaretDownFilled, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { allowed, useSession } from '../../shared/session';
 import { readErrorMessage, ReadState, Status, statuses } from '../../shared/Records';
@@ -34,23 +34,21 @@ import { PersonDetailsDrawer } from './UsersPage';
 export function DepartmentsPage() {
   const session = useSession();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const [params, setParams] = useSearchParams();
 
   const [treeKeyword, setTreeKeyword] = useState('');
+  const treeSearch = useRef<ComponentRef<typeof Input>>(null);
 
   const [memberForm] = Form.useForm();
+  // 成员条件只在归属部门或已提交的筛选改变时同步，树搜索不会覆盖未提交输入。
+  const appliedMemberQuery = useRef<string>(undefined);
   const [moreMemberFiltersOpen, setMoreMemberFiltersOpen] = useState(false);
 
   const displayName = params.get('displayName') ?? undefined;
   const username = params.get('username') ?? undefined;
   const displayStatus = params.get('displayStatus') ?? undefined;
-
-  useEffect(() => {
-    // 回退到部门成员查询时恢复已应用条件，不将初次进入的值带给其他部门。
-    memberForm.setFieldsValue({ displayName, username, displayStatus });
-  }, [memberForm, displayName, username, displayStatus]);
 
   const [editor, setEditor] = useState<{
     /** 当前编辑的部门，创建时为空。 */
@@ -58,6 +56,7 @@ export function DepartmentsPage() {
     /** 新建部门时的默认上级。 */
     parentId?: string;
   } | null>(null);
+  const pendingEdit = useRef<AbortController | null>(null);
 
   const [action, setAction] = useState<{
     /** 待执行的组织操作。 */
@@ -75,14 +74,28 @@ export function DepartmentsPage() {
     queryFn: () => api<Department[]>('/iam/departments/tree'),
   });
 
-  const filteredTree = useQuery({
-    queryKey: ['department-tree-filter', treeKeyword],
-    queryFn: () => api<Department[]>(`/iam/departments/tree?${queryString({ name: treeKeyword })}`),
+  const keyword = treeKeyword.trim();
+  const search = useQuery({
+    queryKey: ['department-tree-filter', keyword],
+    queryFn: () => api<Department[]>(`/iam/departments/tree?${queryString({ name: keyword })}`),
+    enabled: Boolean(keyword),
   });
 
-  const selected = params.get('department') ?? fullTree.data?.[0]?.id;
+  // 未搜索时直接使用完整组织树，搜索结果中的非命中祖先节点只标识层级。
+  const filteredTree = keyword ? search : fullTree;
+  const requested = params.get('department') ?? fullTree.data?.[0]?.id;
+  const matches =
+    fullTree.isSuccess && filteredTree.isSuccess
+      ? flattenDepartments(filteredTree.data).filter((node) => node.matched !== false)
+      : [];
+  const selected = matches.find((node) => node.id === requested)?.id;
 
   const tab = params.get('tab') ?? 'members';
+
+  useLayoutEffect(() => {
+    // 搜索、切换部门或页签、打开其他操作和离开页面都会使之前的编辑请求失效。
+    return () => pendingEdit.current?.abort();
+  }, [treeKeyword, params, selected, editor, action]);
 
   const detail = useQuery({
     queryKey: ['department', selected],
@@ -117,6 +130,14 @@ export function DepartmentsPage() {
   });
 
   const department = detail.data;
+  useEffect(() => {
+    // 暂时收起右栏时沿用现有表单值，浏览器回退或切换部门才按地址恢复条件。
+    if (!selected || !detail.isSuccess || tab !== 'members') return;
+    const applied = queryString({ department: selected, displayName, username, displayStatus });
+    if (appliedMemberQuery.current === applied) return;
+    appliedMemberQuery.current = applied;
+    memberForm.setFieldsValue({ displayName, username, displayStatus });
+  }, [memberForm, selected, detail.isSuccess, tab, displayName, username, displayStatus]);
 
   /**
    * 重置成员条件但保留当前部门、查看范围和每页条数。
@@ -148,11 +169,14 @@ export function DepartmentsPage() {
     key: string;
     /** 树节点显示的部门信息。 */
     title: React.ReactNode;
+    /** 仅直接命中的节点可以打开详情。 */
+    selectable: boolean;
     /** 直属下级部门节点。 */
     children: ReturnType<typeof treeNodes>;
   }[] {
     return nodes.map((node) => ({
       key: node.id,
+      selectable: node.matched !== false,
       title: (
         <span title={node.name} className={node.matched === false ? 'muted' : ''}>
           {node.name}
@@ -171,11 +195,11 @@ export function DepartmentsPage() {
    * 切换组织后回到成员页签并清除上一组织的局部筛选。
    */
   function selectDepartment(id: string) {
-    memberForm.setFieldsValue({
-      displayName: undefined,
-      username: undefined,
-      displayStatus: undefined,
-    });
+    // 主动进入子部门或新建部门时，只清除遮挡目标的树搜索。
+    if (keyword && !matches.some((node) => node.id === id)) {
+      setTreeKeyword('');
+    }
+    setMoreMemberFiltersOpen(false);
     setParams({ department: id, pageNum: '1' });
   }
 
@@ -194,13 +218,23 @@ export function DepartmentsPage() {
    * 编辑子部门时读取其完整当前资料及版本。
    */
   async function editDepartment(id: string) {
+    // 再次点击编辑时立即作废前一个请求，即使两次点击的是同一行。
+    pendingEdit.current?.abort();
+    const request = new AbortController();
+    pendingEdit.current = request;
     try {
-      setEditor({ department: await api<Department>(`/iam/departments/${id}`) });
+      const target = await api<Department>(`/iam/departments/${id}`, { signal: request.signal });
+      // 请求可能在取消前就已收到响应，仍需在打开弹窗前核对是否有效。
+      if (!request.signal.aborted) setEditor({ department: target });
     } catch (failure) {
-      // 不用树节点摘要冒充完整资料，读取失败时保留当前部门。
+      // 已放弃的读取不再提示错误，实际失败时保留当前部门。
+      if (request.signal.aborted) return;
       message.error(
         readErrorMessage(failure instanceof Error ? failure : new Error('读取部门失败')),
       );
+    } finally {
+      // 晚到的响应不能清除下一次请求的取消句柄。
+      if (pendingEdit.current === request) pendingEdit.current = null;
     }
   }
 
@@ -340,7 +374,7 @@ export function DepartmentsPage() {
           }}
         >
           <Form.Item name="displayName">
-            <Input aria-label="姓名" placeholder="姓名" allowClear />
+            <Input aria-label="姓名" placeholder="姓名" allowClear={inputClear} />
           </Form.Item>
           {/* 窄成员面板优先保留姓名搜索，登录名与状态收入同一浮层。 */}
           <div className="query-tail-actions">
@@ -351,7 +385,7 @@ export function DepartmentsPage() {
                 count={Number(params.has('username')) + Number(params.has('displayStatus'))}
               >
                 <Form.Item name="username">
-                  <Input aria-label="登录名" placeholder="登录名" allowClear />
+                  <Input aria-label="登录名" placeholder="登录名" allowClear={inputClear} />
                 </Form.Item>
                 <Form.Item name="displayStatus">
                   <Select
@@ -543,7 +577,7 @@ export function DepartmentsPage() {
           {allowed(session, 'departments.create') && (
             <Button
               type="primary"
-              icon={<PlusOutlined />}
+              icon={<PlusOutlined aria-hidden />}
               onClick={() => setEditor({ department: null })}
             >
               新增部门
@@ -552,10 +586,11 @@ export function DepartmentsPage() {
         </div>
         <div className="tree-search">
           <Input
+            ref={treeSearch}
             aria-label="搜索部门"
             placeholder="搜索部门"
-            prefix={<SearchOutlined />}
-            allowClear
+            prefix={<SearchOutlined aria-hidden />}
+            allowClear={inputClear}
             value={treeKeyword}
             onChange={(event) => setTreeKeyword(event.target.value)}
           />
@@ -565,23 +600,22 @@ export function DepartmentsPage() {
           retry={() => {
             // 重试组织读取，不将连接故障显示成零部门。
             void fullTree.refetch();
-            void filteredTree.refetch();
+            if (keyword) void search.refetch();
           }}
           loading={fullTree.isPending || filteredTree.isPending}
         >
-          {!filteredTree.data?.length ? (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={treeKeyword ? '没有匹配的部门' : '暂无部门'}
-            >
-              {treeKeyword && <Button onClick={() => setTreeKeyword('')}>清空条件</Button>}
-            </Empty>
-          ) : (
+          {/* 父节点编号不变时，清空搜索也要重新展开刚恢复的下级。 */}
+          {Boolean(filteredTree.data?.length) && (
             <Tree
+              switcherIcon={<CaretDownFilled aria-hidden />}
               aria-label="部门组织树"
               blockNode
               defaultExpandAll
-              key={filteredTree.data?.map((item) => `${item.id}:${item.version}`).join(',')}
+              key={
+                keyword +
+                ':' +
+                filteredTree.data?.map((item) => `${item.id}:${item.version}`).join(',')
+              }
               selectedKeys={selected ? [selected] : []}
               treeData={treeNodes(filteredTree.data ?? [])}
               onSelect={(keys) => {
@@ -591,102 +625,123 @@ export function DepartmentsPage() {
           )}
         </ReadState>
       </section>
-      <section className="department-content">
-        <ReadState
-          error={fullTree.error ?? detail.error}
-          retry={() => {
-            // 重试只恢复读取，不开放尚未取得对象的办理入口。
-            void fullTree.refetch();
-            if (selected) void detail.refetch();
-          }}
-          loading={fullTree.isPending || (Boolean(selected) && detail.isPending)}
-          empty={!selected}
-        >
-          <section className="panel department-profile">
-            <div className="list-toolbar">
-              <div className="detail-heading">
-                <h2>{department?.name ?? '请选择部门'}</h2>
-                {department && <Status value={department.lifecycle} />}
-              </div>
-              {actions.length > 0 && (
-                <ActionMenuButton
-                  placement="bottomRight"
-                  menu={{ items: actions, onClick: ({ key }) => chooseAction(key) }}
-                >
-                  部门操作
-                </ActionMenuButton>
-              )}
-            </div>
-            <Descriptions
-              size="small"
-              layout="vertical"
-              column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 4, xxl: 4 }}
-              colon={false}
-              items={[
-                { key: 'code', label: '部门编号', children: department?.code ?? '—' },
-                { key: 'parent', label: '上级部门', children: department?.parent?.name ?? '—' },
-                {
-                  key: 'manager',
-                  label: '负责人',
-                  children: department?.manager?.displayName ?? '—',
-                },
-                {
-                  key: 'count',
-                  label: '成员范围',
-                  // 各组人数整体换行，窄列不把单位单独挤到下一行。
-                  children: department ? (
-                    <Space size={[12, 0]} wrap>
-                      <span>{`直属 ${department.directMemberCount} 人`}</span>
-                      <span>{`含下级 ${department.totalMemberCount} 人`}</span>
-                    </Space>
-                  ) : (
-                    '—'
-                  ),
-                },
-              ]}
-            />
-            {department?.note && <p className="muted">{department.note}</p>}
-          </section>
-          <section className="panel records-panel department-panel">
-            <Tabs
-              className="department-tabs"
-              activeKey={tab}
-              onChange={(key) => updateQuery({ tab: key })}
-              tabBarExtraContent={
-                tab !== 'template' && (
-                  <span className="department-wide-action">
-                    {tab === 'members' ? addMemberButton : childAction}
-                  </span>
-                )
+      {/* 当前部门未命中时不挂载原资料、操作菜单、成员或访问配置。 */}
+      {!selected ? (
+        <section className="panel selection-empty" role="status">
+          {fullTree.isSuccess && filteredTree.isSuccess && (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                filteredTree.data.length ? '请选择部门' : keyword ? '没有匹配的部门' : '暂无部门'
               }
-              items={[
-                { key: 'members', label: '成员', children: memberContent },
-                {
-                  key: 'children',
-                  label: '子部门',
-                  children: (
-                    <>
-                      {canAddChild && (
-                        <div className="department-child-actions department-compact-action">
-                          {childAction}
-                        </div>
-                      )}
-                      {childContent}
-                    </>
-                  ),
-                },
-                {
-                  key: 'template',
-                  label: '初始数据访问',
-                  children: department ? (
-                    <DepartmentAccessPanel key={department.id} id={department.id} />
-                  ) : null,
-                },
-              ]}
-            />
-          </section>
-        </ReadState>
-      </section>
+            >
+              {keyword && (
+                <Button
+                  onClick={() => {
+                    // 保留原选择和页签，焦点回到仍可继续输入的树搜索框。
+                    setTreeKeyword('');
+                    treeSearch.current?.focus();
+                  }}
+                >
+                  清空条件
+                </Button>
+              )}
+            </Empty>
+          )}
+        </section>
+      ) : (
+        <section className="department-content">
+          <ReadState
+            error={detail.error}
+            retry={() => void detail.refetch()}
+            loading={detail.isPending}
+          >
+            <section className="panel department-profile">
+              <div className="list-toolbar">
+                <div className="detail-heading">
+                  <h2>{department?.name}</h2>
+                  {department && <Status value={department.lifecycle} />}
+                </div>
+                {actions.length > 0 && (
+                  <ActionMenuButton
+                    placement="bottomRight"
+                    menu={{ items: actions, onClick: ({ key }) => chooseAction(key) }}
+                  >
+                    部门操作
+                  </ActionMenuButton>
+                )}
+              </div>
+              <Descriptions
+                size="small"
+                layout="vertical"
+                column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 4, xxl: 4 }}
+                colon={false}
+                items={[
+                  { key: 'code', label: '部门编号', children: department?.code ?? '—' },
+                  { key: 'parent', label: '上级部门', children: department?.parent?.name ?? '—' },
+                  {
+                    key: 'manager',
+                    label: '负责人',
+                    children: department?.manager?.displayName ?? '—',
+                  },
+                  {
+                    key: 'count',
+                    label: '成员范围',
+                    // 各组人数整体换行，窄列不把单位单独挤到下一行。
+                    children: department ? (
+                      <Space size={[12, 0]} wrap>
+                        <span>{`直属 ${department.directMemberCount} 人`}</span>
+                        <span>{`含下级 ${department.totalMemberCount} 人`}</span>
+                      </Space>
+                    ) : (
+                      '—'
+                    ),
+                  },
+                ]}
+              />
+              {department?.note && <p className="muted">{department.note}</p>}
+            </section>
+            <section className="panel records-panel department-panel">
+              <Tabs
+                className="department-tabs"
+                activeKey={tab}
+                onChange={(key) => updateQuery({ tab: key })}
+                tabBarExtraContent={
+                  tab !== 'template' && (
+                    <span className="department-wide-action">
+                      {tab === 'members' ? addMemberButton : childAction}
+                    </span>
+                  )
+                }
+                items={[
+                  { key: 'members', label: '成员', children: memberContent },
+                  {
+                    key: 'children',
+                    label: '子部门',
+                    children: (
+                      <>
+                        {canAddChild && (
+                          <div className="department-child-actions department-compact-action">
+                            {childAction}
+                          </div>
+                        )}
+                        {childContent}
+                      </>
+                    ),
+                  },
+                  {
+                    key: 'template',
+                    label: '初始数据访问',
+                    children: department ? (
+                      <DepartmentAccessPanel key={department.id} id={department.id} />
+                    ) : null,
+                  },
+                ]}
+              />
+            </section>
+          </ReadState>
+        </section>
+      )}
       {editor && (
         <DepartmentEditor
           key={editor.department?.id ?? `new:${editor.parentId ?? 'root'}`}

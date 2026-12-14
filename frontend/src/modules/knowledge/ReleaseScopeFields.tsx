@@ -1,6 +1,7 @@
 import { Select } from 'antd';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import type { Page } from '../../shared/contracts';
 import type { ReleaseCheck } from './useReleaseScopeCheck';
@@ -72,7 +73,7 @@ export function ReleaseDocumentPicker({
       disabled={disabled}
       labelInValue
       value={documentId && selectedTitle ? { value: documentId, label: selectedTitle } : undefined}
-      showSearch={{ filterOption: false, onSearch: setSearch }}
+      showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setSearch }}
       loading={documents.isFetching}
       options={options.map((item) => ({ value: item.id, label: item.title }))}
       onOpenChange={(open) => {

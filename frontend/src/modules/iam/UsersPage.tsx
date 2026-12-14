@@ -1,11 +1,12 @@
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
-import { App, Avatar, Button, Descriptions, Drawer, Form, Input, Select, Space } from 'antd';
+import { Avatar, Button, Descriptions, Drawer, Form, Input, Select, Space } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { useEffect, useRef, useState } from 'react';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import {
   DetailFooter,
@@ -28,7 +29,7 @@ import { AccessScopes } from '../access/ScopePages';
 export function UsersPage() {
   const session = useSession();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const [params, setParams] = useSearchParams();
 
@@ -272,10 +273,15 @@ export function UsersPage() {
           initialValues={Object.fromEntries(params)}
         >
           <Form.Item name="displayName">
-            <Input aria-label="姓名" placeholder="姓名" prefix={<SearchOutlined />} allowClear />
+            <Input
+              aria-label="姓名"
+              placeholder="姓名"
+              prefix={<SearchOutlined aria-hidden />}
+              allowClear={inputClear}
+            />
           </Form.Item>
           <Form.Item name="username">
-            <Input aria-label="登录名" placeholder="登录名" allowClear />
+            <Input aria-label="登录名" placeholder="登录名" allowClear={inputClear} />
           </Form.Item>
           {/* 常用查询保持一行，低频字段仍可按原规则提交。 */}
           <Form.Item name="displayStatus" className="status-query">
@@ -299,7 +305,7 @@ export function UsersPage() {
                       aria-label="所属部门"
                       placeholder="所属部门"
                       allowClear
-                      showSearch
+                      showSearch={{ searchIcon: selectSearchIcon }}
                       optionFilterProp="label"
                       options={flatten(departmentTree.data ?? []).map((item) => ({
                         label: item.name,

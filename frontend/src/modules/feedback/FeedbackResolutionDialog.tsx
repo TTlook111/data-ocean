@@ -1,6 +1,5 @@
 import {
   Alert,
-  App,
   Button,
   Checkbox,
   Descriptions,
@@ -14,6 +13,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Link } from 'react-router';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
@@ -243,7 +243,7 @@ export function FeedbackResolutionDialog({
   const [form] = Form.useForm<Values>();
   const decision = Form.useWatch('decision', form);
   const returnStep = Form.useWatch('returnStep', form);
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [version, setVersion] = useState(detail.version);
   const [reviewedPreview, setPreview] = useState<{
     /** 核对过的接收人和回告正文。 */
@@ -881,7 +881,7 @@ export function FeedbackResolutionDialog({
               rules={[{ required: true, message: '请选择已发布版本' }]}
             >
               <Select
-                showSearch={{ optionFilterProp: 'label' }}
+                showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
                 loading={bindings.isPending}
                 onChange={() => {
                   // 复验依据只用于当前版本，改选版本时重新核对。

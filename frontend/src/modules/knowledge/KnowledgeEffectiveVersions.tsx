@@ -2,6 +2,7 @@ import { Button, Form, Input, Select, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import type { Page } from '../../shared/contracts';
@@ -125,10 +126,10 @@ export function KnowledgeEffectiveVersions({
           }
         >
           <Form.Item name="versionKeyword">
-            <Input aria-label="文档名称" placeholder="文档名称" allowClear />
+            <Input aria-label="文档名称" placeholder="文档名称" allowClear={inputClear} />
           </Form.Item>
           <Form.Item name="versionObject">
-            <Input aria-label="来源对象" placeholder="来源对象" allowClear />
+            <Input aria-label="来源对象" placeholder="来源对象" allowClear={inputClear} />
           </Form.Item>
           {/* 状态与查询操作同组，桌面较窄时也不会只换行两个按钮。 */}
           <div className="query-tail status-tail">

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
-  App,
   Button,
   Checkbox,
   DatePicker,
@@ -18,6 +17,7 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBeforeUnload, useBlocker } from 'react-router';
+import { renderPageItem, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { readErrorMessage, ReadState } from '../../shared/Records';
@@ -253,7 +253,7 @@ export function GovernanceDiscoveryPanel({
 }) {
   const session = useSession();
   const client = useQueryClient();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const label = kind === 'RELATION' ? '关联' : '指标';
   const [request, setRequest] = useState<string>();
   const [selected, setSelected] = useState(initialCandidate);
@@ -419,6 +419,7 @@ export function GovernanceDiscoveryPanel({
         )}
         {(list.data?.total ?? 0) > 12 && (
           <Pagination
+            itemRender={renderPageItem}
             current={list.data?.pageNum ?? page}
             pageSize={12}
             total={list.data?.total}
@@ -481,7 +482,7 @@ function CandidateEditor({
   update: (saved: Candidate) => Promise<void>;
 }) {
   const session = useSession();
-  const { modal, message } = App.useApp();
+  const { modal, message } = useAppFeedback();
   const [form] = Form.useForm<FormDefinition>();
   const [peek, setPeek] = useState<SourcePeek>();
   const [structure, setStructure] = useState(false);

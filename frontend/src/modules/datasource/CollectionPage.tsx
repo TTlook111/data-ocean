@@ -1,7 +1,6 @@
 import { DetailDialog } from '../../shared/DetailDialog';
 import {
   Alert,
-  App,
   Button,
   Descriptions,
   Empty,
@@ -22,6 +21,7 @@ import dayjs from 'dayjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
@@ -36,7 +36,7 @@ import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presenta
 import type { CollectionTask, SourceOption } from './types';
 
 /**
- * 采集记录和目录共用当前来源选择与 URL 状态。
+ * 后台单源页面共用来源选择，只有首次进入未指定来源的列表才使用默认项。
  */
 export function useSourceSelection(
   purpose:
@@ -47,25 +47,45 @@ export function useSourceSelection(
     | 'KNOWLEDGE'
     | 'TEST_CASES'
     | 'KNOWLEDGE_RELEASES',
+  mode: 'list' | 'detail' = 'list',
 ) {
   const [params, setParams] = useSearchParams();
+  // 资料和题单的编辑器与列表共用路由，进入办理时也必须带有原来源。
+  const fixedSource =
+    mode === 'detail' ||
+    (purpose === 'BUSINESS_NOTES' && params.has('edit')) ||
+    (purpose === 'TEST_CASES' && params.has('testId'));
   const sources = useQuery({
     queryKey: ['datasource-options', purpose],
     queryFn: () => api<SourceOption[]>('/datasources/options?purpose=' + purpose),
+    // 编辑期间不因窗口切回、断网恢复时的选项读取失败卸载草稿，提交仍由服务端核验。
+    refetchOnWindowFocus: !fixedSource,
+    refetchOnReconnect: !fixedSource,
   });
-  const selected =
-    sources.data?.find((source) => source.id === params.get('source')) ??
-    (['BUSINESS_NOTES', 'GOVERNANCE', 'KNOWLEDGE', 'TEST_CASES', 'KNOWLEDGE_RELEASES'].includes(
-      purpose,
-    )
-      ? sources.data?.find((source) => source.lifecycle === 'ENABLED')
-      : undefined) ??
-    sources.data?.[0];
-  return { params, setParams, sources, selected };
+  const [initialId, setInitialId] = useState<string>();
+  const requested = params.getAll('source');
+  const sourceId = fixedSource ? requested[0] : (requested[0] ?? initialId);
+  const options = sources.isSuccess ? sources.data : [];
+  let selected: SourceOption | undefined;
+  if (sourceId === undefined && !fixedSource) {
+    // 目录与采集按原顺序展示，其他工作台优先选择已启用的源。
+    const preferEnabled = purpose !== 'CATALOG' && purpose !== 'COLLECTIONS';
+    selected =
+      (preferEnabled ? options.find((item) => item.lifecycle === 'ENABLED') : undefined) ??
+      options[0];
+    // 只记住首次展示的编号，选项刷新、重排或撤权都不能改变操作对象。
+    if (selected) setInitialId(selected.id);
+  } else if (sourceId && requested.length <= 1) {
+    // 显式空值、重复参数和不在当前可选范围内的编号都不能回退到其他源。
+    selected = options.find((item) => item.id === sourceId);
+  }
+  // 未命中的编号不能流入列表或写操作，提示区只需知道是否已有指定来源。
+  const unavailable = { requested: sourceId !== undefined || fixedSource, sources: options };
+  return { params, setParams, sources, selected, unavailable };
 }
 
 /**
- * 使用同一个只读的来源选择组件，切换源后恢复该源的记录范围。
+ * 选择器只显示实际命中的来源，失效时清空之前显示的名称。
  */
 export function SourcePicker({
   sources,
@@ -73,11 +93,11 @@ export function SourcePicker({
   choose,
   withLabel = false,
 }: {
-  /** 有权查看采集记录的数据源。 */
+  /** 当前页面可选的数据源。 */
   sources?: SourceOption[];
   /** 当前列表对应的来源。 */
   selected?: SourceOption;
-  /** 切换来源并更新采集查询。 */
+  /** 用户明确选择后切换页面来源。 */
   choose: (id: string) => void;
   /** 有独立来源栏的页面沿用原型的明示来源标签。 */
   withLabel?: boolean;
@@ -85,13 +105,13 @@ export function SourcePicker({
   const picker = (
     <Select
       className="ds-source-picker"
-      showSearch
+      showSearch={{ searchIcon: selectSearchIcon }}
       optionFilterProp="label"
       placeholder="选择数据源"
       prefix={<DatabaseOutlined aria-hidden="true" />}
       aria-label="当前数据源"
       disabled={!sources?.length}
-      value={selected?.id}
+      value={selected?.id ?? null}
       options={sources?.map((source) => ({ value: source.id, label: source.name })) ?? []}
       onChange={choose}
     />
@@ -107,18 +127,45 @@ export function SourcePicker({
 }
 
 /**
- * 当前没有可选源时保留数据源管理入口，按页面权限展示。
+ * 区分指定来源失效与尚无数据源，不披露源是否存在或具体授权情况。
  */
-export function SourceUnavailable() {
+export function SourceUnavailable({
+  requested,
+  sources,
+  choose,
+}: {
+  /** 地址或首次展示是否已确定过操作对象。 */
+  requested: boolean;
+  /** 当前可供重新选择的来源。 */
+  sources: SourceOption[];
+  /** 缺少常驻来源栏时，提供回到新源列表的入口。 */
+  choose?: (id: string) => void;
+}) {
   const session = useSession();
   const navigate = useNavigate();
+  const manage = !sources.length && allowed(session, 'sources.view') && (
+    <Button onClick={() => navigate('/datasources')}>前往数据源管理</Button>
+  );
   return (
-    <div className="panel ds-source-empty">
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可选数据源">
-        {allowed(session, 'sources.view') && (
-          <Button onClick={() => navigate('/datasources')}>前往数据源管理</Button>
-        )}
-      </Empty>
+    <div className="panel ds-source-empty" role="status">
+      {/* 失效时明确阻断，页面没有常驻来源栏才在此提供选择器。 */}
+      {requested ? (
+        <div className="read-failure">
+          <span className="read-state-icon" aria-hidden="true">
+            <DatabaseOutlined />
+          </span>
+          <div className="read-failure-copy">
+            <h3>所选数据源不可用</h3>
+            {!sources.length ? <p>暂无其他可选数据源</p> : !choose && <p>请重新选择数据源</p>}
+          </div>
+          {choose && sources.length > 0 && <SourcePicker sources={sources} choose={choose} />}
+          {manage}
+        </div>
+      ) : (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可选数据源">
+          {manage}
+        </Empty>
+      )}
     </div>
   );
 }
@@ -157,12 +204,14 @@ export async function prepareCollection(
 export function CollectionPage() {
   const session = useSession();
   const cache = useQueryClient();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const navigate = useNavigate();
-  const { params, setParams, sources, selected } = useSourceSelection('COLLECTIONS');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection('COLLECTIONS');
   const [form] = Form.useForm();
   const [moreOpen, setMoreOpen] = useState(false);
-  const [opened, setOpened] = useState<string | null>(params.get('task'));
+  // 直达任务跟随历史地址，表内临时打开的任务只保留到关闭或切源。
+  const [localTask, setLocalTask] = useState<string | null>(null);
+  const opened = params.get('task') || localTask;
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const [cancelling, setCancelling] = useState<CollectionTask | null>(null);
   const [reason, setReason] = useState('');
@@ -183,17 +232,21 @@ export function CollectionPage() {
         ? 1200
         : false,
   });
-  const detail = useQuery({
-    queryKey: ['collection', opened],
-    queryFn: () => api<CollectionTask>('/collection-tasks/' + opened),
-    enabled: Boolean(opened),
-    refetchInterval: (query) =>
-      ['QUEUED', 'RUNNING'].includes(query.state.data?.state ?? '') ? 1000 : false,
-  });
-  const active = ['QUEUED', 'RUNNING'].includes(detail.data?.state ?? '') && !detail.error;
-  // 读回失败时不在底栏保留旧状态计算出的动作。
-  const task = detail.error ? undefined : detail.data;
   const sourceId = selected?.id;
+  const detail = useQuery({
+    queryKey: ['collection', opened, sourceId],
+    queryFn: () => api<CollectionTask>('/collection-tasks/' + opened),
+    enabled: Boolean(selected && opened),
+    refetchInterval: (query) =>
+      query.state.data?.sourceId === sourceId &&
+      ['QUEUED', 'RUNNING'].includes(query.state.data?.state ?? '')
+        ? 1000
+        : false,
+  });
+  // 任务按全局编号读取。来源不一致时不展示详情，不订阅进度，也不开放跨源操作。
+  const mismatched = detail.data && detail.data.sourceId !== sourceId;
+  const task = detail.error || mismatched ? undefined : detail.data;
+  const active = ['QUEUED', 'RUNNING'].includes(task?.state ?? '');
   const taskNoKeyword = params.get('taskNoKeyword') ?? '';
   const triggerKind = params.get('triggerKind') ?? undefined;
   const taskState = params.get('state') ?? undefined;
@@ -218,7 +271,7 @@ export function CollectionPage() {
    * 关闭由采集回执打开的详情时，刷新后也停留在原列表。
    */
   function closeTask() {
-    setOpened(null);
+    setLocalTask(null);
     if (params.has('task')) {
       const next = new URLSearchParams(params);
       next.delete('task');
@@ -276,11 +329,14 @@ export function CollectionPage() {
           selected,
           (taskId) => {
             setReview(null);
-            setOpened(taskId);
             if (params.has('task')) {
+              // 重试直达的任务后，用新任务替换原地址，刷新保留本次回执。
               const next = new URLSearchParams(params);
               next.set('task', taskId);
               setParams(next, { replace: true });
+            } else {
+              // 表内发起的任务仍然只在当前列表打开。
+              setLocalTask(taskId);
             }
             void list.refetch();
           },
@@ -343,12 +399,16 @@ export function CollectionPage() {
           selected={selected}
           choose={(source) => {
             // 切换来源时清理原任务及未应用的筛选输入。
-            setOpened(null);
+            setLocalTask(null);
             setParams({ source });
           }}
         />
         {selected?.lifecycle === 'ENABLED' && allowed(session, 'collections.collect') && (
-          <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => void start()}>
+          <Button
+            type="primary"
+            icon={<PlayCircleOutlined aria-hidden />}
+            onClick={() => void start()}
+          >
             发起采集
           </Button>
         )}
@@ -392,8 +452,8 @@ export function CollectionPage() {
                   <Input
                     aria-label="采集编号"
                     placeholder="采集编号"
-                    prefix={<SearchOutlined />}
-                    allowClear
+                    prefix={<SearchOutlined aria-hidden />}
+                    allowClear={inputClear}
                   />
                 </Form.Item>
                 <Form.Item name="triggerKind">
@@ -468,7 +528,7 @@ export function CollectionPage() {
                         type="link"
                         className="cell-title ds-task-number"
                         title={item.taskNo}
-                        onClick={() => setOpened(item.taskId)}
+                        onClick={() => setLocalTask(item.taskId)}
                       >
                         {item.taskNo}
                       </Button>
@@ -519,7 +579,7 @@ export function CollectionPage() {
                     fixed: 'right',
                     className: 'record-actions-cell',
                     render: (_, item) => (
-                      <Button type="link" onClick={() => setOpened(item.taskId)}>
+                      <Button type="link" onClick={() => setLocalTask(item.taskId)}>
                         详情
                       </Button>
                     ),
@@ -529,11 +589,11 @@ export function CollectionPage() {
             </section>
           </>
         ) : (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} />
         )}
       </ReadState>
       {/* 任务详情只显示本状态实际拥有的证据和操作。 */}
-      {opened && (
+      {selected && opened && (
         <DetailDialog
           title={task?.taskNo ?? '采集任务'}
           close={closeTask}
@@ -600,6 +660,7 @@ export function CollectionPage() {
             loading={detail.isPending}
             retry={() => void detail.refetch()}
           >
+            {mismatched && <Alert type="warning" showIcon title="该采集任务不属于当前数据源" />}
             {task && <TaskInformation task={task} />}
           </ReadState>
         </DetailDialog>

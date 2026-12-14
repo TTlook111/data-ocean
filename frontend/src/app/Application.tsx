@@ -1,16 +1,12 @@
-import { workspaceParent } from './workspaceParent';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
-import { App, Avatar, Breadcrumb, Button, Layout, Spin } from 'antd';
+import { Avatar, Breadcrumb, Button, Layout, Spin } from 'antd';
 import {
-  ApartmentOutlined,
-  AuditOutlined,
   BookOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DeploymentUnitOutlined,
   DownOutlined,
   InboxOutlined,
-  ReadOutlined,
   SettingOutlined,
   TeamOutlined,
   UserOutlined,
@@ -25,7 +21,9 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router';
-import { api, ApiError, queryString, resetCsrf } from '../shared/api';
+import { sourceListSearch, workspaceParent } from './workspaceParent';
+import { useAppFeedback } from '../shared/controlAccessibility';
+import { api, ApiError, resetCsrf } from '../shared/api';
 import { SessionContext } from '../shared/session';
 import { ReadAccessDenied, readErrorMessage } from '../shared/Records';
 import { ActionMenuButton } from '../shared/ActionMenuButton';
@@ -42,33 +40,50 @@ import '../modules/access/access.css';
  * 已实现页面与真实页面权限的对应关系。
  */
 const navigation = [
-  { key: '/dashboard', label: '总览', permission: 'dashboard.view', icon: <DashboardOutlined /> },
-  { key: '/iam/users', label: '人员管理', permission: 'users.view', icon: <TeamOutlined /> },
+  {
+    key: '/dashboard',
+    label: '总览',
+    permission: 'dashboard.view',
+  },
+  {
+    key: '/iam/users',
+    label: '人员管理',
+    permission: 'users.view',
+  },
   {
     key: '/iam/departments',
     label: '部门管理',
     permission: 'departments.view',
-    icon: <ApartmentOutlined />,
   },
-  { key: '/iam/roles', label: '角色与功能权限', permission: 'roles.view', icon: <ReadOutlined /> },
+  {
+    key: '/iam/roles',
+    label: '角色与功能权限',
+    permission: 'roles.view',
+  },
   { key: '/iam/output-rules', label: '输出限制规则', permission: 'output-rules.view' },
   { key: '/iam/access-requests', label: '访问申请', permission: 'access-requests.view' },
   { key: '/iam/grants', label: '授权管理', permission: 'grants.view' },
-  { key: '/iam/audit', label: '权限审计', permission: 'audit.view', icon: <AuditOutlined /> },
+  {
+    key: '/iam/audit',
+    label: '权限审计',
+    permission: 'audit.view',
+  },
   { key: '/sources-dashboard', label: '接入概览', permission: 'sources-dashboard.view' },
   {
     key: '/datasources',
     label: '数据源管理',
     permission: 'sources.view',
-    icon: <DatabaseOutlined />,
   },
   {
     key: '/collections',
     label: '采集记录',
     permission: 'collections.view',
-    icon: <DatabaseOutlined />,
   },
-  { key: '/catalog', label: '元数据目录', permission: 'catalog.view', icon: <DatabaseOutlined /> },
+  {
+    key: '/catalog',
+    label: '元数据目录',
+    permission: 'catalog.view',
+  },
   { key: '/business-notes', label: '企业业务说明', permission: 'business-notes.view' },
   { key: '/governance-dashboard', label: '治理概览', permission: 'governance-dashboard.view' },
   { key: '/governance', label: '治理工作台', permission: 'governance.view' },
@@ -292,7 +307,7 @@ const sessionLoading = (
 export function Application() {
   const cache = useQueryClient();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuExpansion, setMenuExpansion] = useState<{
@@ -526,13 +541,10 @@ export function Application() {
     (activePath === '/catalog' && Boolean(collectionOrigin?.collectionSearch));
   const changeSearch = new URLSearchParams(location.search);
   // 由采集任务进入时，上级仍定位到发现变化的同一任务。
-  const collectionsSearch = queryString({
-    source: changeSearch.get('source'),
-    task: changeSearch.get('taskId'),
-  });
   const collectionsUrl =
     '/collections' +
-    (collectionOrigin?.collectionSearch ?? (collectionsSearch ? '?' + collectionsSearch : ''));
+    (collectionOrigin?.collectionSearch ??
+      sourceListSearch(changeSearch, { task: changeSearch.get('taskId') }));
   const noteMode =
     activePath === '/business-notes' ? new URLSearchParams(location.search).get('edit') : null;
   const noteSource = (
@@ -575,7 +587,7 @@ export function Application() {
 
   const menus = [
     ...(session.permissionCodes.includes('dashboard.view')
-      ? [{ key: '/dashboard', label: '总览', icon: <DashboardOutlined /> }]
+      ? [{ key: '/dashboard', label: '总览', icon: <DashboardOutlined aria-hidden /> }]
       : []),
     ...([
       'sources-dashboard.view',
@@ -588,7 +600,7 @@ export function Application() {
           {
             key: 'sources-group',
             label: '数据源接入',
-            icon: <DatabaseOutlined />,
+            icon: <DatabaseOutlined aria-hidden />,
             children: [
               ...visible
                 .filter((item) =>
@@ -613,7 +625,7 @@ export function Application() {
           {
             key: 'governance-group',
             label: '数据治理',
-            icon: <DeploymentUnitOutlined />,
+            icon: <DeploymentUnitOutlined aria-hidden />,
             children: [
               ...visible
                 .filter(({ key }) => ['/governance-dashboard', '/governance'].includes(key))
@@ -622,13 +634,13 @@ export function Application() {
           },
         ]
       : []),
-    ...futureGroup('knowledge-group', '知识库与发布', <BookOutlined />, [
+    ...futureGroup('knowledge-group', '知识库与发布', <BookOutlined aria-hidden />, [
       ['knowledge-dashboard', '知识概览'],
       ['knowledge', '知识文档'],
       ['test-cases', '标准题单'],
       ['releases', '发布与版本'],
     ]),
-    ...futureGroup('feedback-group', '反馈处理', <InboxOutlined />, [
+    ...futureGroup('feedback-group', '反馈处理', <InboxOutlined aria-hidden />, [
       ['feedback-dashboard', '反馈概览'],
       ['feedback', '问题队列与处理'],
     ]),
@@ -637,7 +649,7 @@ export function Application() {
           {
             key: 'people-group',
             label: '人员与权限',
-            icon: <TeamOutlined />,
+            icon: <TeamOutlined aria-hidden />,
             children: [
               ...visible
                 .filter((item) => item.key.startsWith('/iam/') && item.key !== '/iam/audit')
@@ -654,7 +666,7 @@ export function Application() {
           {
             key: 'system-group',
             label: '系统配置',
-            icon: <SettingOutlined />,
+            icon: <SettingOutlined aria-hidden />,
             children: systemPages.map(({ key, label }) => ({ key, label })),
           },
         ]
@@ -662,7 +674,7 @@ export function Application() {
     {
       key: 'personal-group',
       label: '个人管理',
-      icon: <UserOutlined />,
+      icon: <UserOutlined aria-hidden />,
       children: [
         { key: '/account', label: '账号信息' },
         ...visible

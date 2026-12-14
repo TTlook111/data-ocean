@@ -1,14 +1,15 @@
-import { Alert, App, Button, Form, Input, Select, Space, Tabs, Tag } from 'antd';
+import { Alert, Button, Form, Input, Select, Space, Tabs, Tag } from 'antd';
 import { ArrowRightOutlined, PlusOutlined } from '@ant-design/icons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { ReadState, displayTime, readErrorMessage } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
-import { useSourceSelection } from '../datasource/CollectionPage';
+import { SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
 import {
   documentStates,
@@ -49,12 +50,15 @@ type Draft = {
  */
 export function KnowledgeDocumentPage() {
   const { id } = useParams();
-  const { params, setParams, sources } = useSourceSelection('KNOWLEDGE');
+  const { params, setParams, sources, selected, unavailable } = useSourceSelection(
+    'KNOWLEDGE',
+    'detail',
+  );
   const navigate = useNavigate();
   const location = useLocation();
-  const source = params.get('source');
-  // 详情只采用实际路由所属源，直达页面时不会误显示默认来源。
-  const sourceName = sources.data?.find((item) => item.id === source)?.name;
+  // 新增和已有文档都只接受当前可选范围内的确切来源。
+  const source = selected?.id;
+  const sourceName = selected?.name;
   const revisionId = params.get('revisionId');
   const tab = params.get('tab') ?? 'body';
   const path = '/knowledge/sources/' + source + '/documents';
@@ -75,7 +79,8 @@ export function KnowledgeDocumentPage() {
   } | null;
   const listSearch = navigation?.listSearch ?? '?' + queryString({ source });
 
-  if (!source) {
+  if (!params.has('source')) {
+    // 缺少来源的独立地址不创建草稿。
     return (
       <Alert
         title="请从知识文档列表选择数据源"
@@ -85,8 +90,32 @@ export function KnowledgeDocumentPage() {
     );
   }
 
-  if (!existing)
-    return <DocumentEditor source={source} sourceName={sourceName} listSearch={listSearch} />;
+  if (!source) {
+    // 失效时不能把原文档或草稿带到其他源，重选只进入文档列表。
+    return (
+      <ReadState
+        loading={sources.isPending}
+        error={sources.error}
+        retry={() => void sources.refetch()}
+      >
+        <SourceUnavailable
+          {...unavailable}
+          choose={(next) => navigate('/knowledge?' + queryString({ source: next }))}
+        />
+      </ReadState>
+    );
+  }
+  if (!existing) {
+    // 新建表单也按来源隔离，避免跨源保留输入或提交编号。
+    return (
+      <DocumentEditor
+        key={source}
+        source={source}
+        sourceName={sourceName}
+        listSearch={listSearch}
+      />
+    );
+  }
   return (
     <ReadState
       loading={document.isPending}
@@ -153,7 +182,7 @@ function DocumentEditor({
   const location = useLocation();
   const cache = useQueryClient();
   const navigate = useNavigate();
-  const { message, modal } = App.useApp();
+  const { message, modal } = useAppFeedback();
   const [form] = Form.useForm<Draft>();
   const [editing, setEditing] = useState(
     !current || (startEditing && allowed(session, 'knowledge.edit')),
@@ -466,7 +495,7 @@ function DocumentEditor({
                         <Button
                           type="text"
                           size="small"
-                          icon={<PlusOutlined />}
+                          icon={<PlusOutlined aria-hidden />}
                           disabled={fields.length >= 12}
                           onClick={() => addSection(add, fields.length)}
                         >
@@ -513,7 +542,7 @@ function DocumentEditor({
                       <Form.Item name={[name, 'referenceKeys']} label="已确认治理依据">
                         <Select
                           mode="multiple"
-                          showSearch
+                          showSearch={{ searchIcon: selectSearchIcon }}
                           optionFilterProp="label"
                           maxCount={24}
                           placeholder="从当前来源选择已确认的治理定义"
@@ -607,7 +636,7 @@ function DocumentEditor({
               <Form.Item name="requiredDocuments" label="必要引用文档">
                 <Select
                   mode="multiple"
-                  showSearch
+                  showSearch={{ searchIcon: selectSearchIcon }}
                   filterOption={false}
                   maxCount={24}
                   placeholder="选择必要引用的同源文档"

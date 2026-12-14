@@ -2,6 +2,7 @@ import { Alert, Checkbox, Form, Input, InputNumber, Modal, Select } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ApartmentOutlined } from '@ant-design/icons';
+import { numberControls, selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { useFormClose } from '../../shared/useFormClose';
@@ -180,7 +181,7 @@ export function DepartmentEditor({
           <Form.Item name="parentId" label="上级部门">
             <Select
               allowClear
-              showSearch
+              showSearch={{ searchIcon: selectSearchIcon }}
               optionFilterProp="label"
               options={flattenDepartments(tree).map((item) => ({
                 value: item.id,
@@ -192,7 +193,7 @@ export function DepartmentEditor({
           <Form.Item name="managerUserId" label="负责人">
             <Select
               allowClear
-              showSearch
+              showSearch={{ searchIcon: selectSearchIcon }}
               filterOption={false}
               onSearch={setSearch}
               options={[
@@ -212,7 +213,12 @@ export function DepartmentEditor({
             label="同级排序"
             rules={[{ required: true, message: '请输入排序值' }]}
           >
-            <InputNumber min={-2147483648} max={2147483647} precision={0} />
+            <InputNumber
+              controls={numberControls}
+              min={-2147483648}
+              max={2147483647}
+              precision={0}
+            />
           </Form.Item>
           <Form.Item name="note" label="说明" rules={[{ max: 300 }]}>
             <Input.TextArea rows={3} maxLength={300} showCount />
@@ -474,7 +480,7 @@ export function DepartmentAction({
             >
               <Select
                 mode="multiple"
-                showSearch
+                showSearch={{ searchIcon: selectSearchIcon }}
                 filterOption={false}
                 onSearch={setSearch}
                 onChange={(ids: string[]) =>
@@ -507,7 +513,7 @@ export function DepartmentAction({
               <Select
                 placeholder="选择目标部门"
                 notFoundContent="暂无可用的目标部门"
-                showSearch
+                showSearch={{ searchIcon: selectSearchIcon }}
                 optionFilterProp="label"
                 options={destinations.map((item) => ({ value: item.id, label: item.name }))}
               />

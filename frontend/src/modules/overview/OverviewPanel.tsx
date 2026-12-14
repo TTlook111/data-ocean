@@ -153,7 +153,7 @@ export function OverviewPanel<M extends string>({
                 type="text"
                 size="small"
                 className="overview-info"
-                icon={<InfoCircleOutlined />}
+                icon={<InfoCircleOutlined aria-hidden />}
                 aria-label={note}
               />
             </Tooltip>

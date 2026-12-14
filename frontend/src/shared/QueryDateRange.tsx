@@ -4,6 +4,17 @@ import { useId } from 'react';
 import type { ComponentProps } from 'react';
 
 /**
+ * 组件库在分隔符外层写死了英文名称，移除后读屏可直接读取中文“至”。
+ */
+function clearEnglishSeparatorLabel(separator: HTMLSpanElement | null) {
+  const wrapper = separator?.parentElement;
+  if (wrapper?.getAttribute('aria-label') === 'to') {
+    // 后续组件库若支持本地化，保留其新名称。
+    wrapper.removeAttribute('aria-label');
+  }
+}
+
+/**
  * 后台查询统一使用可清除的中文双月日期范围，并标注起止两个输入。
  */
 export function QueryDateRange({
@@ -28,9 +39,9 @@ export function QueryDateRange({
         {...props}
         id={{ start, end }}
         className="query-range-picker"
-        prefix={<CalendarOutlined />}
+        prefix={<CalendarOutlined aria-hidden />}
         suffixIcon={null}
-        separator="至"
+        separator={<span ref={clearEnglishSeparatorLabel}>至</span>}
         placement="bottomRight"
         placeholder={['开始日期', '结束日期']}
         format="YYYY-MM-DD"

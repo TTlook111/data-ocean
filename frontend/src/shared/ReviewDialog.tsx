@@ -1,7 +1,8 @@
-import { Alert, App, Button, Modal, Table } from 'antd';
+import { Alert, Button, Modal, Table } from 'antd';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAppFeedback } from './controlAccessibility';
 import type { Preview } from './contracts';
 import { mutation } from './api';
 import { useReturnFocus } from './useReturnFocus';
@@ -89,7 +90,7 @@ export function ReviewDialog({
 
   const cache = useQueryClient();
 
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
 
   /**
    * 使用固定命令键提交本次核对，失败保留提案以便返回修改。

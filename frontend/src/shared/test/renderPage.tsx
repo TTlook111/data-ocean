@@ -4,6 +4,7 @@ import { App, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
+import { controlAccessibility } from '../controlAccessibility';
 import { SessionContext } from '../session';
 
 /**
@@ -13,6 +14,7 @@ export function renderPage(page: ReactNode, path: string, permissionCodes: strin
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <ConfigProvider
+      {...controlAccessibility}
       locale={zhCN}
       button={{ autoInsertSpace: false }}
       theme={{ token: { motion: false } }}

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { App, ConfigProvider } from 'antd';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
-import { api, mutation } from '../../shared/api';
+import { api, ApiError, mutation } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
 import { KnowledgeTestPage } from './KnowledgeTestPage';
 
@@ -19,7 +19,7 @@ vi.mock('../../shared/api', async (original) => ({
 /**
  * 当前题关联的文档在选项第二页，题单和详情带有各自的确认文档快照。
  */
-function openTests(scenario: string) {
+function openTests(scenario: string, search = '?source=1') {
   const doc = { id: '101', title: '旧仓盘点', revisionId: '8' };
   const test = {
     id: '9',
@@ -32,6 +32,7 @@ function openTests(scenario: string) {
   };
   const oldRevision = scenario === '重绑' || scenario === '任务';
   const path = '/knowledge/sources/1/test-cases';
+  let attempts = 0;
   vi.mocked(api).mockImplementation(async (url) => {
     if (url.startsWith('/datasources/options'))
       return [{ id: '1', name: '库存源', lifecycle: 'ENABLED' }];
@@ -47,7 +48,28 @@ function openTests(scenario: string) {
       return { items: second ? [doc] : first, total: 101, pageNum: second ? 2 : 1, pageSize: 100 };
     }
     if (url.includes('/facts?')) return [];
+    if (url === path + '/999999') {
+      // 失效链接不能被替换为队列中的第一道有效题。
+      if (scenario === '无权') throw new ApiError(403003, '当前用户不能查看题目');
+      throw new ApiError(404001, '记录不存在或当前不可访问');
+    }
+    if (url === path + '/8') {
+      // 同一数据源下另一份文档的题目，详情接口本身可以正常返回。
+      const other = { ...doc, id: '102', title: '新仓盘点' };
+      const question = '其他文档题目';
+      return {
+        test: { ...test, id: '8', documentId: other.id, confirmedDocument: other, question },
+        content: {
+          mode: 'NUMERIC',
+          coverage: 'CAPABILITY',
+          question,
+          documentRevisionId: other.revisionId,
+        },
+      };
+    }
     if (url === path + '/9') {
+      // 首次读取失败后可重试原题，不重新执行写操作。
+      if (scenario === '重试' && attempts++ === 0) throw new Error('题目读取超时');
       // 固定初始题目依据和可编辑原文。
       return {
         test,
@@ -60,11 +82,19 @@ function openTests(scenario: string) {
         },
       };
     }
+    if (scenario === '队列失败' && url.startsWith(path + '?')) {
+      // 已有题目独立于队列读取。
+      throw new Error('队列读取失败');
+    }
+    if (url === path + '?pageNum=2&pageSize=20') {
+      // 第二页有一条记录，保持有效原页，避免分页组件按单页总数纠正到第一页。
+      return { items: [test], total: 21, pageNum: 2, pageSize: 20 };
+    }
     return { items: [test], total: 1, pageNum: 1, pageSize: 10 };
   });
   vi.mocked(mutation).mockResolvedValue({ targetId: '9' });
   const state =
-    scenario === '任务'
+    scenario === '任务' || scenario === '无权'
       ? {
           releaseTestReturn: {
             taskId: '3',
@@ -74,7 +104,7 @@ function openTests(scenario: string) {
         }
       : null;
   const router = createMemoryRouter([{ path: '/test-cases', element: <KnowledgeTestPage /> }], {
-    initialEntries: [{ pathname: '/test-cases', search: '?source=1', state }],
+    initialEntries: [{ pathname: '/test-cases', search, state }],
   });
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -99,14 +129,127 @@ function openTests(scenario: string) {
       </App>
     </ConfigProvider>,
   );
-  return path;
+  return { path, router };
 }
+
+/**
+ * 未指定文档的失效链接无法确定题目队列，只显示一次错误并返回同源原页。
+ */
+it('无效题目只提示一次，返回题单保留分页并去除队列定位', async () => {
+  const { path, router } = openTests(
+    '筛选',
+    '?source=1&pageNum=2&pageSize=20&testId=999999&queuePageNum=3',
+  );
+  const message = await screen.findAllByText(/不存在或当前不可访问/);
+  expect(message).toHaveLength(1);
+  expect(screen.queryByLabelText('题目队列')).toBeNull();
+  expect(screen.queryByLabelText('标准题详情')).toBeNull();
+  expect(api).not.toHaveBeenCalledWith(expect.stringContaining(path + '?'));
+  fireEvent.click(screen.getByRole('button', { name: '返回题单' }));
+  await screen.findByText('有多少种库存？');
+  expect(router.state.location.search).toBe('?source=1&pageNum=2&pageSize=20');
+  expect(api).toHaveBeenCalledWith(path + '?pageNum=2&pageSize=20');
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 非数字或重复题号不能触发详情读取，也不能误读其他合法接口。
+ */
+it.each(['document-options', '9&testId=999999'])('题号异常时等用户返回题单 %s', async (id) => {
+  openTests('筛选', '?source=1&testId=' + id);
+  expect(await screen.findByText('标准题不存在或当前不可访问')).toBeVisible();
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledWith('/datasources/options?purpose=TEST_CASES');
+});
+
+/**
+ * 题号与文档都有效但归属不一致时，不能把另一文档的内容装入编辑器。
+ */
+it.each(['筛选', '任务'])('%s限定文档后阻断其他文档的题目', async (scenario) => {
+  const { router } = openTests(scenario, '?source=1&documentId=101&testId=8');
+  expect(await screen.findByText('该标准题不属于当前文档')).toBeVisible();
+  expect(screen.queryByLabelText('标准题详情')).toBeNull();
+  expect(screen.queryByText('其他文档题目')).toBeNull();
+  expect(vi.mocked(api).mock.calls.some(([url]) => url.includes('/facts?'))).toBe(false);
+  const queue = within(await screen.findByLabelText('题目队列'));
+  fireEvent.click(await queue.findByText('有多少种库存？'));
+  expect(await screen.findByLabelText('标准题详情')).toBeVisible();
+  expect(router.state.location.search).toContain('documentId=101');
+  expect(router.state.location.search).toContain('testId=9');
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 任务绑定的文档独立可读时仍允许选择同范围内的其他题，返回保留发布任务。
+ */
+it('题目失效时关联队列仍可切题并保留任务来源', async () => {
+  const { router } = openTests('任务', '?source=1&documentId=101&testId=999999');
+  const queue = within(await screen.findByLabelText('题目队列'));
+  expect(await screen.findByText(/不存在或当前不可访问/)).toBeVisible();
+  expect(queue.queryByRole('alert')).toBeNull();
+  fireEvent.click(await queue.findByText('有多少种库存？'));
+  const editor = within(await screen.findByLabelText('标准题详情'));
+  expect(
+    editor.getByText('发布限定文档', { selector: '.knowledge-test-context span' }),
+  ).toBeVisible();
+  expect(router.state.location.search).toContain('testId=9');
+  expect(screen.queryByText(/不存在或当前不可访问/)).toBeNull();
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 无权时不展示题干，允许退回原文档范围，不丢失后续返回发布任务的入口。
+ */
+it('无权访问时只显示一处权限反馈并能退回限定题单', async () => {
+  const { router } = openTests('无权', '?source=1&documentId=101&testId=999999&queuePageNum=2');
+  expect(await screen.findAllByText(/当前无权查看/)).toHaveLength(1);
+  expect(screen.queryByLabelText('标准题详情')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '返回题单' }));
+  await screen.findByLabelText('标准题列表');
+  expect(router.state.location.search).toBe('?source=1&documentId=101');
+  expect(screen.getByText('返回发布任务')).toBeVisible();
+});
+
+/**
+ * 详情暂时失败只重试原编号，成功后恢复正常审核工作区。
+ */
+it('题目读取失败仅提供一个重试入口', async () => {
+  const { path } = openTests('重试', '?source=1&testId=9');
+  expect(await screen.findAllByText('题目读取超时')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+  await screen.findByLabelText('标准题详情');
+  expect(await screen.findByLabelText('题目队列')).toBeVisible();
+  expect(vi.mocked(api).mock.calls.filter(([url]) => url === path + '/9')).toHaveLength(2);
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 关联队列自身加载失败时只在左侧提示，右侧保留可读的题目。
+ */
+it('队列失败不遮挡已读取的题目', async () => {
+  openTests('队列失败', '?source=1&testId=9');
+  const queue = within(await screen.findByLabelText('题目队列'));
+  expect(await queue.findByText('队列读取失败')).toBeVisible();
+  const editor = within(await screen.findByLabelText('标准题详情'));
+  expect(editor.getByRole('heading', { name: '有多少种库存？' })).toBeVisible();
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+});
+
+/**
+ * 新建所需的文档选项失败时，表单区统一处理，页面底部不再重复提示。
+ */
+it('新建的选项加载失败只提示一次', async () => {
+  openTests('编辑', '?source=1&testId=new');
+  expect(await screen.findAllByText('选项加载失败')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '重新加载' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '返回题单' })).toBeVisible();
+});
 
 /**
  * 输入完整标题后能选中后续页的文档并查询该文档。
  */
 it('可按第 101 份文档的标题筛选标准题', async () => {
-  const path = openTests('筛选');
+  const { path } = openTests('筛选');
   const search = await screen.findByRole('combobox', { name: '关联文档' });
   await waitFor(() => expect(search).toBeEnabled());
   fireEvent.mouseDown(search);
@@ -127,7 +270,7 @@ it('可按第 101 份文档的标题筛选标准题', async () => {
  * 选项读取失败不阻塞独立详情，新修订须主动重绑，任务入口的指定修订优先。
  */
 it.each(['编辑', '重绑', '任务'])('独立读取关联文档与依据，%s', async (scenario) => {
-  const path = openTests(scenario);
+  const { path } = openTests(scenario);
   const title = scenario === '任务' ? '发布限定文档' : '旧仓盘点';
   const list = await screen.findByLabelText('标准题列表');
   expect(await within(list).findByText(title)).toBeInTheDocument();

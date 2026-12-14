@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { api, mutation } from '../../shared/api';
+import { controlAccessibility } from '../../shared/controlAccessibility';
 import { GovernanceDiscoveryPanel } from './GovernanceDiscoveryPanel';
 
 // 组件测试用合成响应覆盖人审操作，避免在网络故障时将模型替身写入平台。
@@ -129,7 +130,7 @@ it.each([
       },
     ]);
     render(
-      <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
+      <ConfigProvider {...controlAccessibility} locale={zhCN} theme={{ token: { motion: false } }}>
         <App>
           <QueryClientProvider client={client}>
             <RouterProvider router={router} />
@@ -156,14 +157,48 @@ it.each([
       expect(summary.queryByText('products.extra_6')).not.toBeInTheDocument();
       expect(snapshot.getByText('products.extra_6')).toBeVisible();
     }
-    fireEvent.click(snapshot.getByRole('button', { name: /关闭|Close/ }));
+    fireEvent.click(snapshot.getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '合成业务资料 · 第 1 版' }));
     expect(await screen.findByText('明确的测试定义')).toBeVisible();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /关闭|Close/ }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
     fireEvent.change(screen.getByLabelText(label + '名称'), { target: { value: '人工核对候选' } });
     if (kind === 'METRIC') {
+      // 核对正文和执行口径绑定的真实输入，避免只断言界面上存在说明文字。
+      for (const name of ['指标名称', '指标含义', '计算公式', '单位与统计边界', '统一单位']) {
+        // 单行与多行输入都应由可见标签定位。
+        expect(screen.getByRole('textbox', { name })).toBe(screen.getByLabelText(name));
+      }
+      for (const name of [
+        '业务日期',
+        '固定筛选',
+        '筛选字段 1',
+        '必须指定单值的筛选字段',
+        '单位或币种',
+      ]) {
+        // 下拉框的标签应关联可交互输入，不落在外层容器上。
+        expect(screen.getByRole('combobox', { name })).toBe(screen.getByLabelText(name));
+      }
+      expect(screen.getByRole('checkbox', { name: '设为适用条件下的默认口径' })).toBeEnabled();
+
+      // 保留首行原值，用第三行的独立取值验证删除中间行后的重排。
+      const addFilter = screen.getByRole('button', { name: '添加条件' });
+      fireEvent.click(addFilter);
+      fireEvent.click(addFilter);
+      expect(screen.getByRole('button', { name: '移除筛选条件 1' })).toBeEnabled();
+      fireEvent.change(screen.getByRole('textbox', { name: '必须等于 3' }), {
+        target: { value: '保留值' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '移除筛选条件 2' }));
+
+      // 原第三行的字段、取值和移除入口应同步改用第二行的名称。
+      expect(screen.queryByRole('button', { name: '移除筛选条件 3' })).toBeNull();
+      expect(screen.getByRole('combobox', { name: '筛选字段 2' })).toBeEnabled();
+      expect(screen.getByRole('textbox', { name: '必须等于 2' })).toHaveValue('保留值');
+      fireEvent.click(screen.getByRole('button', { name: '移除筛选条件 2' }));
+      expect(screen.queryByRole('textbox', { name: '必须等于 2' })).toBeNull();
+
       // AI 带入的源值可以在原表单中核对和改正。
-      const filter = screen.getByLabelText('必须等于 1');
+      const filter = screen.getByRole('textbox', { name: '必须等于 1' });
       expect(filter).toHaveValue('23');
       fireEvent.change(filter, { target: { value: '24' } });
     }

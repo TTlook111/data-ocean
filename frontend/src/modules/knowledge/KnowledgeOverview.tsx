@@ -99,7 +99,7 @@ export function KnowledgeOverview() {
             footer={
               documents && (
                 <Link to={'/knowledge' + sourceSearch}>
-                  知识文档 <ExportOutlined />
+                  知识文档 <ExportOutlined aria-hidden />
                 </Link>
               )
             }
@@ -117,7 +117,7 @@ export function KnowledgeOverview() {
             footer={
               releases && (
                 <Link to={'/releases' + sourceSearch}>
-                  发布任务 <ExportOutlined />
+                  发布任务 <ExportOutlined aria-hidden />
                 </Link>
               )
             }
@@ -134,7 +134,7 @@ export function KnowledgeOverview() {
             footer={
               allowed(session, 'test-cases.view') && (
                 <Link to={'/test-cases' + sourceSearch}>
-                  标准题单 <ExportOutlined />
+                  标准题单 <ExportOutlined aria-hidden />
                 </Link>
               )
             }

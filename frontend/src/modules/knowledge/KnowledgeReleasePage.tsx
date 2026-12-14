@@ -2,10 +2,12 @@ import { Button, Empty, Form, Input, Modal, Select, Space, Tabs, Tag } from 'ant
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
+import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { RecordTable } from '../../shared/RecordTable';
 import { displayTime, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
+import { useAppliedFilters } from '../../shared/useAppliedFilters';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
 import { ReleasePreparation } from './ReleasePreparation';
@@ -19,26 +21,35 @@ import './knowledge.css';
  * 来源栏、页签、筛选和任务结果沿用发布原型，准备在独立确认区办理。
  */
 export function KnowledgeReleasePage() {
-  const { params, setParams, sources, selected } = useSourceSelection('KNOWLEDGE_RELEASES');
+  const { params, setParams, sources, selected, unavailable } =
+    useSourceSelection('KNOWLEDGE_RELEASES');
   const navigate = useNavigate();
   const location = useLocation();
   const session = useSession();
   const [form] = Form.useForm();
   const rememberedFocus = useRef<string>(undefined);
   const source = selected?.id;
-  const sameSource = !params.get('source') || params.get('source') === source;
   const active = params.get('tab') === 'active';
   const legacyBindingId = active ? params.get('bindingId') : null;
-  const doc = sameSource ? params.get('documentId') : null;
+  const doc = params.get('documentId');
   const preparing = Boolean(
-    source && sameSource && !active && params.has('prepare') && allowed(session, 'releases.build'),
+    source && !active && params.has('prepare') && allowed(session, 'releases.build'),
   );
   const target = active ? null : preparing ? (params.get('prepareDocument') ?? doc) : doc;
   const root = '/knowledge/sources/' + source;
   const pageNum = Number(params.get('pageNum')) || 1;
   const pageSize = Number(params.get('pageSize')) || 10;
-  const keyword = sameSource ? params.get('keyword') : null;
-  const status = sameSource ? params.get('status') : null;
+  const keyword = params.get('keyword');
+  const status = params.get('status');
+  useAppliedFilters(
+    active ? undefined : source,
+    params,
+    ['documentId', 'keyword', 'status'],
+    () => {
+      // 发布文档由地址直接控制，任务编号和阶段在同一文档范围内同步。
+      form.setFieldsValue({ keyword: keyword ?? '', status: status ?? undefined });
+    },
+  );
   const inspection = useReleaseScopeCheck(source, target);
   const result = inspection.data;
   const tasks = useQuery({
@@ -68,6 +79,22 @@ export function KnowledgeReleasePage() {
    */
   function update(values: Record<string, string | number | null>) {
     setParams(queryString({ ...Object.fromEntries(params), source, ...values }));
+  }
+
+  /**
+   * 主动切换时只保留页签和分页尺寸，原任务、预检和文档范围不带到新源。
+   */
+  function chooseSource(value: string) {
+    // 失效状态下没有挂载筛选表单。
+    if (source && !active) form.setFieldsValue({ keyword: undefined, status: undefined });
+    setParams(
+      queryString({
+        source: value,
+        pageSize,
+        tab: active ? 'active' : null,
+        versionPageSize: active ? params.get('versionPageSize') : null,
+      }),
+    );
   }
 
   /**
@@ -136,7 +163,7 @@ export function KnowledgeReleasePage() {
     update({ documentId: null, keyword: null, status: null, pageNum: 1 });
   }
 
-  if (legacyBindingId) {
+  if (source && legacyBindingId) {
     // 已分享的版本地址继续指向同一绑定，同时进入原型的独立详情。
     const search = new URLSearchParams(params);
     search.delete('bindingId');
@@ -168,18 +195,7 @@ export function KnowledgeReleasePage() {
                   withLabel
                   sources={sources.data}
                   selected={selected}
-                  choose={(value) => {
-                    // 保留窗口尺寸与分页设置，清除另一来源的实际查询。
-                    form.setFieldsValue({ keyword: undefined, status: undefined });
-                    setParams(
-                      queryString({
-                        source: value,
-                        pageSize,
-                        tab: active ? 'active' : null,
-                        versionPageSize: active ? params.get('versionPageSize') : null,
-                      }),
-                    );
-                  }}
+                  choose={chooseSource}
                 />
               </div>
               <Tabs
@@ -218,7 +234,6 @@ export function KnowledgeReleasePage() {
                   <Form
                     layout="inline"
                     form={form}
-                    initialValues={{ keyword: keyword ?? undefined, status: status ?? undefined }}
                     onFinish={(values) =>
                       update({
                         keyword: values.keyword ?? null,
@@ -228,7 +243,7 @@ export function KnowledgeReleasePage() {
                     }
                   >
                     <Form.Item name="keyword">
-                      <Input aria-label="发布编号" placeholder="发布编号" allowClear />
+                      <Input aria-label="发布编号" placeholder="发布编号" allowClear={inputClear} />
                     </Form.Item>
                     <Form.Item>
                       <ReleaseDocumentPicker
@@ -372,7 +387,7 @@ export function KnowledgeReleasePage() {
             )}
           </>
         ) : (
-          <SourceUnavailable />
+          <SourceUnavailable {...unavailable} choose={chooseSource} />
         )}
       </ReadState>
       <Modal

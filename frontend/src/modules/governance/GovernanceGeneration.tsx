@@ -1,6 +1,7 @@
-import { Alert, App, Button, Checkbox, Modal, Space, Spin } from 'antd';
+import { Alert, Button, Checkbox, Modal, Space, Spin } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { modelFailureLabels } from '../models/types';
@@ -128,7 +129,7 @@ export function GovernanceGeneration({
   initialRequest?: string;
 }) {
   useReturnFocus();
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const [command] = useState(() => crypto.randomUUID());
   const [request, setRequest] = useState(initialRequest);
   const [selected, setSelected] = useState<(keyof Definition)[]>();

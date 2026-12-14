@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Alert, Button, Checkbox, Form, Input, Modal, Select, Space } from 'antd';
 import { useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, mutation, queryString } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
@@ -269,6 +270,7 @@ export function KnowledgeDraftGeneration({
           >
             <Select
               mode="multiple"
+              showSearch={{ searchIcon: selectSearchIcon }}
               maxCount={24}
               optionFilterProp="label"
               options={facts.map(({ number, label }) => ({ value: number, label }))}

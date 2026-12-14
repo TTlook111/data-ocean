@@ -87,6 +87,7 @@
 | [optionPages.ts](src/shared/optionPages.ts) | 按服务端页码、条数和总数读取本地多选所需的完整候选，供受保护角色、整批发布和标准题文档使用 |
 | [RecordTable.tsx](src/shared/RecordTable.tsx)、[Records.tsx](src/shared/Records.tsx) | 共用表格、分页、结果状态、详情底栏及状态与时间显示 |
 | [ActionMenuButton.tsx](src/shared/ActionMenuButton.tsx) | 共用「更多」菜单及其键盘操作 |
+| [controlAccessibility.tsx](src/shared/controlAccessibility.tsx) | 统一弹层和表单控件的中文无障碍名称，支持键盘清空选择。后台操作提示通过 `useAppFeedback` 保留正文和消息标识，隐藏装饰图标 |
 | [ReviewDialog.tsx](src/shared/ReviewDialog.tsx)、[OperationContext.tsx](src/shared/OperationContext.tsx) | 共用操作核对弹窗和操作对象摘要 |
 | [formErrors.ts](src/shared/formErrors.ts) | 将服务端字段错误映射到表单并聚焦首个错误 |
 | [useFormClose.ts](src/shared/useFormClose.ts)、[useReturnFocus.ts](src/shared/useReturnFocus.ts) | 检测未保存修改，关闭控件后恢复触发位置的焦点 |

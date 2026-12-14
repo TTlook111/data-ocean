@@ -175,6 +175,11 @@
   border-inline-start: 1px solid var(--do-line);
 }
 
+/* 桌面编辑区的弹性布局不能覆盖筛选期间的隐藏状态。 */
+.gov-detail-area .gov-split > .gov-content[hidden] {
+  display: none;
+}
+
 /* 办理记录承接状态页同一宽度。 */
 .gov-history {
   display: grid;

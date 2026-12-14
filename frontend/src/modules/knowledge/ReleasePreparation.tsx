@@ -1,6 +1,7 @@
 import { PlusOutlined } from '@ant-design/icons';
-import { Alert, App, Button } from 'antd';
+import { Alert, Button } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { useReleaseCommand } from './useReleaseCommand';
 
 /**
@@ -30,7 +31,7 @@ export function ReleasePreparation({
   /** 新建成功后进入实际任务详情。 */
   onCreated: (id: string) => void;
 }) {
-  const { message } = App.useApp();
+  const { message } = useAppFeedback();
   const cache = useQueryClient();
   const command = useReleaseCommand({
     key: `dataocean:release-task:${userId}:${source}:${documentId}`,
