@@ -90,9 +90,17 @@ export function GovernanceDetailPage() {
     queryFn: () => api<Item>(itemPath),
     enabled: Boolean(object.data) && !discoveryKind,
   });
-  const [fieldTerm, setFieldTerm] = useState('');
-  const [fieldState, setFieldState] = useState('ALL');
-  const [fieldPage, setFieldPage] = useState(1);
+  const [fieldQuery, setFieldQuery] = useState<{
+    /** 字段名或原注释的搜索词。 */
+    keyword: string;
+    /** 导航中选中的治理状态。 */
+    status: string;
+    /** 普通翻页的目标页，确认后作为查找起点。 */
+    pageNum: number;
+    /** 从待处理切回全部时需要保留的字段编号。 */
+    locateId?: string;
+  }>({ keyword: '', status: 'ALL', pageNum: 1 });
+  const { keyword: fieldTerm, status: fieldState } = fieldQuery;
   const fieldSearch = useRef<ComponentRef<typeof Input>>(null);
   const fieldList = useRef<HTMLDivElement>(null);
   const editorContent = useRef<HTMLDivElement>(null);
@@ -108,19 +116,36 @@ export function GovernanceDetailPage() {
   const [batchSuggestion, setBatchSuggestion] = useState<GenerationTarget>();
   const currentBatch = batch?.base === base ? batch.run : undefined;
   const columns = useQuery({
-    queryKey: ['governance', source, 'columns', id, fieldTerm, fieldState, fieldPage],
+    queryKey: ['governance', source, 'columns', id, fieldQuery],
     enabled: Boolean(object.data) && tab === 'columns',
-    queryFn: () =>
-      api<Page<ColumnRow>>(
-        base +
-          '/columns?' +
-          queryString({
-            keyword: fieldTerm,
-            status: fieldState,
-            pageNum: fieldPage,
-            pageSize: 20,
-          }),
-      ),
+    // 确认定位仅对本次导航有效，日后再次确认同一字段要按最新结构重新找页。
+    gcTime: fieldQuery.locateId ? 0 : undefined,
+    queryFn: async ({ client, queryKey, signal }) => {
+      // 已定位的列表刷新时只重读实际页，切换搜索或翻页会取消原查询。
+      const cached = fieldQuery.locateId
+        ? client.getQueryData<Page<ColumnRow>>(queryKey)
+        : undefined;
+      let pageNum = cached?.pageNum ?? fieldQuery.pageNum;
+      while (true) {
+        // 同一关键词下，全部字段按来源顺序包含待处理字段，目标不会早于原页。
+        const page = await api<Page<ColumnRow>>(
+          base +
+            '/columns?' +
+            queryString({ keyword: fieldTerm, status: fieldState, pageNum, pageSize: 20 }),
+          { signal },
+        );
+        if (
+          !fieldQuery.locateId ||
+          cached ||
+          page.items.some((row) => row.target.targetId === fieldQuery.locateId) ||
+          pageNum * page.pageSize >= page.total
+        ) {
+          // 普通查询、已命中或已到末页时直接展示真实结果，不强行开放编辑器。
+          return page;
+        }
+        pageNum += 1;
+      }
+    },
   });
   // 移除待办不在当前结构的字段接口里，按原名参与搜索，同一字段只保留一个入口。
   const keyword = fieldTerm.trim().toLowerCase();
@@ -154,9 +179,7 @@ export function GovernanceDetailPage() {
    * 解除筛选时从第一页展示全部字段，定向跳转的焦点由目标条目接收。
    */
   const resetFieldFilters = useCallback(() => {
-    setFieldTerm('');
-    setFieldState('ALL');
-    setFieldPage(1);
+    setFieldQuery({ keyword: '', status: 'ALL', pageNum: 1 });
   }, []);
 
   /**
@@ -277,10 +300,21 @@ export function GovernanceDetailPage() {
   }
 
   /**
-   * 确认后条目已离开待处理列表，解除该状态限制，保留关键词和当前内容。
+   * 确认后仅解除待处理限制，按稳定编号定位同一关键词下的字段。
    */
   function keepConfirmedColumn() {
-    setFieldState((current) => (current === 'PENDING' ? 'ALL' : current));
+    setFieldQuery((current) => {
+      // 确认回读期间用户如果已更改筛选或翻页，不再干预新选择。
+      if (current !== fieldQuery) return current;
+      return { ...current, status: 'ALL', locateId: choice };
+    });
+  }
+
+  /**
+   * 手动翻页保留关键词和状态，结束确认后的自动定位。
+   */
+  function changeFieldPage(pageNum: number) {
+    setFieldQuery({ keyword: fieldTerm, status: fieldState, pageNum });
   }
 
   /**
@@ -482,8 +516,11 @@ export function GovernanceDetailPage() {
                         value={fieldTerm}
                         onChange={(event) => {
                           // 新搜索回到第一页，原选择仅在命中时可编辑。
-                          setFieldTerm(event.target.value);
-                          setFieldPage(1);
+                          setFieldQuery({
+                            keyword: event.target.value,
+                            status: fieldState,
+                            pageNum: 1,
+                          });
                         }}
                       />
                       {/* 分段控件等宽排列，选中样式与键盘焦点分别表达。 */}
@@ -495,8 +532,7 @@ export function GovernanceDetailPage() {
                         value={fieldState}
                         onChange={(value) => {
                           // 状态筛选与关键词取交集。
-                          setFieldState(value);
-                          setFieldPage(1);
+                          setFieldQuery({ keyword: fieldTerm, status: value, pageNum: 1 });
                         }}
                         options={[
                           { label: '全部', value: 'ALL' },
@@ -536,21 +572,23 @@ export function GovernanceDetailPage() {
                             </button>
                           ))}
                         </div>
-                        {columns.data && columns.data.total > 20 && (
+                        {columns.data && columns.data.total > columns.data.pageSize && (
                           <Space size="small" className="gov-column-pages">
                             <Button
                               size="small"
                               aria-label="字段上一页"
                               disabled={columns.data.pageNum <= 1}
-                              onClick={() => setFieldPage(columns.data!.pageNum - 1)}
+                              onClick={() => changeFieldPage(columns.data!.pageNum - 1)}
                             >
                               上一页
                             </Button>
                             <Button
                               size="small"
                               aria-label="字段下一页"
-                              disabled={columns.data.pageNum * 20 >= columns.data.total}
-                              onClick={() => setFieldPage(columns.data!.pageNum + 1)}
+                              disabled={
+                                columns.data.pageNum * columns.data.pageSize >= columns.data.total
+                              }
+                              onClick={() => changeFieldPage(columns.data!.pageNum + 1)}
                             >
                               下一页
                             </Button>

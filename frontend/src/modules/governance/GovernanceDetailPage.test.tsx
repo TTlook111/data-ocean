@@ -20,26 +20,32 @@ vi.mock('../../shared/session', () => ({
 }));
 
 /**
- * 字段导航和条目详情独立读取，确认第一个字段后仍有下一待处理项。
+ * 字段导航和条目详情独立读取，按同一份待处理清单回读确认结果。
  */
-function openColumns(entry = '1') {
+function openColumns(
+  entry = '1',
+  names = ['sku_id', 'store_id', 'region_id'],
+  pending = ['1', '3'],
+) {
   // 确认提交后模拟服务端刷新字段状态和下一项，列表与详情共享同一份事实。
   let confirmed = false;
   vi.mocked(mutation).mockImplementation(async (path) => {
     // 只有实际提交了目标字段的确认才更新模拟待办。
-    expect(path).toBe('/governance/sources/1/objects/1/items/COLUMN/1/confirmations');
+    expect(path).toBe(
+      '/governance/sources/1/objects/1/items/COLUMN/' + pending[0] + '/confirmations',
+    );
     confirmed = true;
     return {};
   });
-  const rows = ['sku_id', 'store_id', 'region_id'].map((name, index) => ({
+  const rows = names.map((name, index) => ({
     name,
     target: { kind: 'COLUMN', targetId: String(index + 1) },
   }));
   /**
-   * 列表和详情按同一份确认状态回读，区域字段始终待处理。
+   * 只确认当前清单的第一项，其他字段保持原状态。
    */
-  function isConfirmed(name: string) {
-    return name === 'store_id' || (name === 'sku_id' && confirmed);
+  function isConfirmed(id: string) {
+    return !pending.includes(id) || (id === pending[0] && confirmed);
   }
   vi.mocked(api).mockImplementation(async (path) => {
     const url = new URL(path, 'http://localhost');
@@ -49,10 +55,19 @@ function openColumns(entry = '1') {
       const status = url.searchParams.get('status');
       const items = rows.filter((row) => {
         // 已确认的字段从待处理移出。
-        const done = isConfirmed(row.name);
+        const done = isConfirmed(row.target.targetId);
         return row.name.includes(term) && (status === 'ALL' || done === (status === 'CONFIRMED'));
       });
-      return { items, total: items.length, pageNum: 1, pageSize: 20 };
+      // 与字段接口一致，先按关键词和状态筛选，再按来源顺序分页。
+      const pageNum = Number(url.searchParams.get('pageNum') ?? 1);
+      const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
+      const start = (pageNum - 1) * pageSize;
+      return {
+        items: items.slice(start, start + pageSize),
+        total: items.length,
+        pageNum,
+        pageSize,
+      };
     }
     if (path.includes('/items/')) {
       // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
@@ -60,7 +75,7 @@ function openColumns(entry = '1') {
       return {
         target: row.target,
         displayName: row.name,
-        state: isConfirmed(row.name) ? 'CONFIRMED' : 'DRAFT',
+        state: isConfirmed(row.target.targetId) ? 'CONFIRMED' : 'DRAFT',
         version: confirmed ? 2 : 1,
         structureBasis: { objectRevisionId: '1', columnRevisionId: '2' },
         availability: 'AVAILABLE',
@@ -73,13 +88,13 @@ function openColumns(entry = '1') {
     const removed = {
       impactId: '4',
       kind: 'REMOVAL',
-      target: { kind: 'COLUMN', targetId: '4' },
+      target: { kind: 'COLUMN', targetId: String(rows.length + 1) },
       targetName: 'original_id',
     };
     return {
       qualifiedName: 'inventory',
       pendingImpacts: [removed],
-      nextPendingTarget: confirmed ? rows[2].target : rows[0].target,
+      nextPendingTarget: rows.find((row) => !isConfirmed(row.target.targetId))?.target ?? null,
       tableEntry: { actions: {} },
     };
   });
@@ -160,6 +175,42 @@ it.each([
   expect(screen.queryByText('请选择字段')).toBeNull();
   fireEvent.click(next);
   expect(await screen.findByRole('heading', { name: 'region_id' })).toBeVisible();
+});
+
+/**
+ * 唯一待处理字段在全部结果的第二页，确认后应同时恢复左侧选中项和右侧正文。
+ */
+it('确认 demo_21 后保留搜索并定位到全部字段的第二页', async () => {
+  const names = Array.from({ length: 21 }, (_, index) => 'demo_' + (index + 1));
+  openColumns('21', names, ['21']);
+  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  fireEvent.change(search, { target: { value: 'demo_' } });
+  fireEvent.click(screen.getByText('待处理'));
+  fireEvent.click(await screen.findByRole('button', { name: 'demo_21' }));
+  fireEvent.click(await screen.findByRole('button', { name: '确认治理' }));
+  await screen.findByText('治理已确认');
+
+  // 确认前只有一项，切回全部后必须命中第二页，不能只放开右侧编辑器。
+  await waitFor(() => expect(screen.getByLabelText('字段上一页')).toBeEnabled());
+  expect(screen.getByLabelText('字段下一页')).toBeDisabled();
+  expect(screen.getByRole('radio', { name: '全部' })).toBeChecked();
+  expect(search).toHaveValue('demo_');
+  expect(screen.getByRole('button', { name: 'demo_21', current: true })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'demo_21' })).toBeVisible();
+  expect(screen.queryByText('请选择字段')).toBeNull();
+
+  // 手动翻回第一页不应再被自动定位拉回；翻到第二页后恢复当前字段。
+  fireEvent.click(screen.getByLabelText('字段上一页'));
+  await screen.findByText('请选择字段');
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  fireEvent.click(screen.getByLabelText('字段下一页'));
+  await screen.findByRole('heading', { name: 'demo_21' });
+
+  // 用户再次搜索时仍以新的命中范围决定是否开放编辑。
+  fireEvent.change(search, { target: { value: '不存在字段XYZ' } });
+  await screen.findByText('没有匹配的字段');
+  expect(screen.queryByRole('heading', { name: 'demo_21' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
 });
 
 /**
