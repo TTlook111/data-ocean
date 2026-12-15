@@ -12,3 +12,22 @@ it.each([
   const parent = workspaceParent(route, { pathname, search, state: null }, []);
   expect(parent?.url).toBe(expected);
 });
+
+/**
+ * 查看对象结构或治理后返回目录，仍须区分当前快照和原任务快照。
+ */
+it.each(['/catalog', '/governance'])('从 %s 详情返回目录保留原采集任务和对象定位', (path) => {
+  const catalogTask = { search: '?source=1&pageNum=2&task=73', snapshotId: '4' };
+  const catalogSearch = '?source=1&objectKeyword=goods';
+  const parent = workspaceParent(
+    path + '/:id',
+    {
+      pathname: path + '/29',
+      search: path === '/catalog' ? catalogSearch + '&snapshotId=5' : '?source=1',
+      state: { catalogTask, catalogRow: '86', catalogSearch },
+    },
+    ['catalog.view', 'collections.view'],
+  );
+  expect(parent?.url).toBe('/catalog' + catalogSearch);
+  expect(parent?.state).toEqual({ catalogReturnTo: '86', catalogTask });
+});

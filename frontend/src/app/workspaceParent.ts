@@ -1,4 +1,5 @@
 import { queryString } from '../shared/api';
+import type { CatalogNavigation } from '../modules/datasource/types';
 import type { EffectiveVersionOrigin, ReleaseRevisionReturn } from '../modules/knowledge/types';
 
 /**
@@ -51,10 +52,6 @@ export function workspaceParent(
     | ({
         /** 上级列表的查询条件。 */
         listSearch?: string;
-        /** 元数据目录的筛选和分页。 */
-        catalogSearch?: string;
-        /** 返回目录后需要定位的观察编号。 */
-        catalogRow?: string;
         /** 从发布任务查看修订的返回信息。 */
         releaseReturn?: ReleaseRevisionReturn;
         /** 原反馈概览的统计范围。 */
@@ -63,7 +60,8 @@ export function workspaceParent(
         governanceOverviewSearch?: string;
         /** 原知识概览的统计范围。 */
         knowledgeOverviewSearch?: string;
-      } & EffectiveVersionOrigin)
+      } & CatalogNavigation &
+        EffectiveVersionOrigin)
     | null;
   /**
    * 仅剔除详情专用参数，避免回列表时丢失源、查询和分页。
@@ -79,7 +77,7 @@ export function workspaceParent(
       label: '元数据目录',
       current: '对象结构',
       url: '/catalog' + searchWithout('snapshotId', 'observation'),
-      state: { catalogReturnTo: origin?.catalogRow ?? id },
+      state: { catalogReturnTo: origin?.catalogRow ?? id, catalogTask: origin?.catalogTask },
     };
   }
   if (route === '/feedback/:id') {
@@ -119,7 +117,7 @@ export function workspaceParent(
         label: '元数据目录',
         current: '表治理',
         url: '/catalog' + origin.catalogSearch,
-        state: { catalogReturnTo: origin.catalogRow },
+        state: { catalogReturnTo: origin.catalogRow, catalogTask: origin.catalogTask },
       };
     }
     return {

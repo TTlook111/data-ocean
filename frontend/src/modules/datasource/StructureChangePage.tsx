@@ -19,7 +19,7 @@ import { useAppliedFilters } from '../../shared/useAppliedFilters';
 import type { Page, Preview } from '../../shared/contracts';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from './CollectionPage';
 import { DatasourceStatus, datasourceLabel, datasourceOptions } from './Presentation';
-import type { StructureChange } from './types';
+import type { CatalogNavigation, StructureChange } from './types';
 
 /**
  * 采集任务可独立打开该源的变化记录。
@@ -220,8 +220,11 @@ export function StructureChanges({
             <Button
               type="link"
               onClick={() => {
-                // 明确切换到同源全部变化，避免误以为范围内结果来自所有任务。
-                setParams(queryString({ source, pageSize: size, tab: params.get('tab') }));
+                // 清除变化范围，切回同源目录时仍能对照原采集任务。
+                const catalogTask = (state as CatalogNavigation | null)?.catalogTask;
+                setParams(queryString({ source, pageSize: size, tab: params.get('tab') }), {
+                  state: { catalogTask },
+                });
               }}
             >
               查看全部变化

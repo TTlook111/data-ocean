@@ -1,4 +1,4 @@
-import { Button, Descriptions, Form, Input, Select, Space, Table, Tabs } from 'antd';
+import { Alert, Button, Descriptions, Form, Input, Select, Space, Table, Tabs } from 'antd';
 import { EyeOutlined, PlayCircleOutlined, SearchOutlined, TableOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +23,7 @@ import type {
   CatalogDetail,
   CatalogField,
   CatalogKey,
+  CatalogNavigation,
   CatalogPage as CatalogData,
   CatalogRecord,
 } from './types';
@@ -34,12 +35,8 @@ export function CatalogPage() {
   const session = useSession();
   const navigate = useNavigate();
   const { state } = useLocation();
-  const returnTo = (
-    state as {
-      /** 从结构详情返回后需要恢复焦点的目录观察编号。 */
-      catalogReturnTo?: string;
-    } | null
-  )?.catalogReturnTo;
+  const origin = state as CatalogNavigation | null;
+  const returnTo = origin?.catalogReturnTo;
   const restoredFocus = useRef(false);
   const { message } = useAppFeedback();
   const { params, setParams, sources, selected, unavailable } = useSourceSelection('CATALOG');
@@ -49,6 +46,14 @@ export function CatalogPage() {
   const size = Number(params.get('pageSize') ?? 10);
   const hasFilters = ['objectKeyword', 'objectType', 'catalogState'].some((key) => params.has(key));
   const sourceId = selected?.id;
+  // 仅同源目录保留原任务入口，重新查询时不重复恢复对象焦点。
+  const catalogTask =
+    allowed(session, 'collections.view') &&
+    origin?.catalogTask &&
+    new URLSearchParams(origin.catalogTask.search).get('source') === sourceId
+      ? origin.catalogTask
+      : undefined;
+  const catalogOptions = catalogTask ? { state: { catalogTask } } : undefined;
   const objectKeyword = params.get('objectKeyword') ?? '';
   const objectType = params.get('objectType') ?? undefined;
   const catalogState = params.get('catalogState') ?? undefined;
@@ -62,6 +67,10 @@ export function CatalogPage() {
       ),
     enabled: Boolean(selected) && tab === 'objects',
   });
+  // 访问丢失的对象可能保留较早的快照，版本对照只看目录本身。
+  const currentSnapshot = catalog.data?.currentSnapshotId;
+  const differentSnapshot =
+    currentSnapshot && catalogTask?.snapshotId && currentSnapshot !== catalogTask.snapshotId;
 
   useEffect(() => {
     // 切回目录或还原同源历史时只同步已应用条件，不监听页码。
@@ -107,6 +116,7 @@ export function CatalogPage() {
     navigate('/catalog/' + (item.objectId ?? item.observationId) + '?' + detailParams.toString(), {
       // 原快照保留当次采集事实，在结构页另行说明当前读取状态。
       state: {
+        catalogTask,
         catalogRow: item.observationId,
         accessLost: item.catalogStates.includes('ACCESS_LOST'),
       },
@@ -122,7 +132,7 @@ export function CatalogPage() {
       objectType: undefined,
       catalogState: undefined,
     });
-    setParams({ source: selected?.id ?? '', pageSize: String(size) });
+    setParams({ source: selected?.id ?? '', pageSize: String(size) }, catalogOptions);
     form.focusField('objectKeyword');
   }
 
@@ -132,7 +142,10 @@ export function CatalogPage() {
       className="ds-catalog-tabs"
       activeKey={tab}
       onChange={(next) =>
-        setParams({ source: selected.id, ...(next === 'changes' ? { tab: next } : {}) })
+        setParams(
+          { source: selected.id, ...(next === 'changes' ? { tab: next } : {}) },
+          catalogOptions,
+        )
       }
       items={[
         { key: 'objects', label: '元数据目录' },
@@ -190,6 +203,7 @@ export function CatalogPage() {
                     new URLSearchParams(
                       queryString({ ...values, source: selected.id, pageSize: size }),
                     ),
+                    catalogOptions,
                   );
                   form.focusField('objectKeyword');
                 }}
@@ -237,6 +251,35 @@ export function CatalogPage() {
             </div>
             <section className="panel records-panel" aria-label="目录对象列表">
               {navigation}
+              {/* 说明当前目录与原任务的关系，搜索无结果时仍能直接回看采集详情。 */}
+              {catalogTask && (
+                <Alert
+                  banner
+                  type="info"
+                  title={
+                    differentSnapshot ? (
+                      <Space wrap>
+                        <span>这里是最新目录，不是本次采集快照</span>
+                        <span className="muted">
+                          原任务快照 {catalogTask.snapshotId} · 当前快照 {currentSnapshot}
+                        </span>
+                      </Space>
+                    ) : currentSnapshot ? (
+                      '当前目录 · 快照 ' + currentSnapshot
+                    ) : (
+                      '当前目录'
+                    )
+                  }
+                  action={
+                    <Button
+                      type="link"
+                      onClick={() => navigate('/collections' + catalogTask.search)}
+                    >
+                      返回原任务
+                    </Button>
+                  }
+                />
+              )}
               <RecordTable<CatalogRecord>
                 dataSource={catalog.data?.page.items}
                 loading={catalog.isPending}
@@ -253,12 +296,15 @@ export function CatalogPage() {
                   pageSize: size,
                   total: catalog.data?.page.total ?? 0,
                   onChange: (pageNum, pageSize) =>
-                    setParams({
-                      ...Object.fromEntries(params),
-                      source: selected.id,
-                      pageNum: String(pageNum),
-                      pageSize: String(pageSize),
-                    }),
+                    setParams(
+                      {
+                        ...Object.fromEntries(params),
+                        source: selected.id,
+                        pageNum: String(pageNum),
+                        pageSize: String(pageSize),
+                      },
+                      catalogOptions,
+                    ),
                 }}
                 columns={[
                   {
@@ -335,6 +381,7 @@ export function CatalogPage() {
                                   tab: 'changes',
                                   change: item.changeId,
                                 }),
+                                catalogOptions,
                               )
                             }
                           >
@@ -354,6 +401,7 @@ export function CatalogPage() {
                                     queryString({ source: selected.id }),
                                   {
                                     state: {
+                                      catalogTask,
                                       catalogSearch:
                                         '?' +
                                         queryString({
@@ -394,12 +442,7 @@ export function CatalogObjectPage() {
   const source = params.get('source');
   const snapshot = params.get('snapshotId');
   const { state } = useLocation();
-  const accessLost = (
-    state as {
-      /** 仅控制原结构的访问丢失提示，详情由接口核权。 */
-      accessLost?: boolean;
-    } | null
-  )?.accessLost;
+  const { accessLost, catalogTask } = (state as CatalogNavigation | null) ?? {};
   const observation = params.get('observation') === '1';
   const detail = useQuery({
     queryKey: ['catalog-object', source, id, snapshot, observation],
@@ -471,7 +514,9 @@ export function CatalogObjectPage() {
                 (changeCount > 0 ? (
                   <Button
                     onClick={() =>
-                      navigate('/catalog?' + queryString({ source, tab: 'changes', objectId }))
+                      navigate('/catalog?' + queryString({ source, tab: 'changes', objectId }), {
+                        state: { catalogTask },
+                      })
                     }
                   >
                     查看结构变化（{changeCount}）

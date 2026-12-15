@@ -354,7 +354,12 @@ export function Application() {
   useEffect(() => {
     // 各管理列表独立保留已应用条件与页码，编辑子页不覆盖原列表上下文。
     if (navigation.some((item) => item.key === location.pathname)) {
-      if (location.pathname === '/releases' || location.pathname === '/test-cases') {
+      if (location.pathname === '/collections') {
+        // 浏览器历史保留采集详情，侧栏只恢复该源的列表和已应用条件。
+        const search = new URLSearchParams(location.search);
+        search.delete('task');
+        pageContexts.current[location.pathname] = search.size ? '?' + search.toString() : '';
+      } else if (location.pathname === '/releases' || location.pathname === '/test-cases') {
         // 同一路径下的旧绑定和标准题详情不覆盖侧栏的列表入口。
         const search = new URLSearchParams(location.search);
         search.delete('bindingId');

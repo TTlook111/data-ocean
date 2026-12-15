@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { useLocation, useNavigate } from 'react-router';
+import { Route, Routes, useLocation, useNavigate } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
@@ -143,8 +143,96 @@ it.each([
   // 弹窗挂载后再核对可见状态，避免把动画期间的隐藏节点当成提示。
   await waitFor(() => expect(screen.getByText('该' + name + '不属于当前数据源')).toBeVisible());
   expect(screen.queryByText('其他源记录')).toBeNull();
-  expect(screen.queryByText('查看元数据目录')).toBeNull();
+  expect(screen.queryByText('查看当前目录')).toBeNull();
   expect(screen.queryByLabelText('业务说明 · 另一来源')).toBeNull();
+});
+
+/**
+ * 任务与快照使用不同编号，往返要恢复原任务，目录则始终按当前成功快照展示。
+ */
+it.each([
+  ['4', '后退'],
+  ['4', '返回原任务'],
+  ['5', '返回原任务'],
+])('从快照 %s 查看当前目录后通过「%s」恢复详情与列表', async (snapshotId, action) => {
+  const task = {
+    taskId: '73',
+    taskNo: 'COL-073',
+    sourceId: '1',
+    state: 'SUCCEEDED',
+    triggerKind: 'SCHEDULED',
+    actor: { name: '系统' },
+    content: { snapshotId, collectedObjectCount: 5, analysis: 'NO_CHANGE' },
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 同源的任务详情和目录分别回读，目录请求不能按任务快照过滤。
+    if (path.startsWith('/datasources/options')) {
+      // 任务和目录均选择相同的可用数据源。
+      return [{ id: '1', name: '零售演示', lifecycle: 'ENABLED' }];
+    }
+    if (path === '/collection-tasks/73') return task;
+    if (path === '/datasources/1/collections' + search) {
+      // 仅在原查询第二页提供这条记录。
+      return { items: [task], pageNum: 2, pageSize: 10, total: 11 };
+    }
+    if (path.startsWith('/datasources/1/catalog?') && !path.includes('snapshotId=')) {
+      // 目录版本与单行可能不同，访问丢失对象保留上次读取的快照。
+      const item = {
+        observationId: '90',
+        qualifiedName: 'retail.goods',
+        objectType: 'TABLE',
+        catalogStates: ['ACCESS_LOST'],
+        snapshotId: '4',
+      };
+      return {
+        currentSnapshotId: '5',
+        page: { items: [item], total: 1, pageNum: 1, pageSize: 10 },
+      };
+    }
+    throw new Error('未预期的请求 ' + path);
+  });
+  const search = '?source=1&taskNoKeyword=COL&pageNum=2&pageSize=10';
+  renderPage(
+    <>
+      {/* 页面切换时卸载原列表，模拟正式路由的浏览器历史。 */}
+      <HistoryControls />
+      <Routes>
+        <Route path="/collections" element={<CollectionPage />} />
+        <Route path="/catalog" element={<CatalogPage />} />
+      </Routes>
+    </>,
+    '/collections' + search,
+    ['collections.view', 'catalog.view'],
+  );
+  fireEvent.click(await screen.findByText('COL-073'));
+  const result = '5 个对象 · 快照 ' + snapshotId;
+  await screen.findByText(result);
+  fireEvent.click(screen.getByText('查看当前目录'));
+  await screen.findByText('retail.goods');
+  expect(screen.getByLabelText('当前查询').textContent).toBe('?source=1');
+  const warning = '这里是最新目录，不是本次采集快照';
+  if (snapshotId === '4') {
+    // 即使列表首行还是快照 4，当前目录也已更新到快照 5。
+    expect(screen.getByText(warning)).toBeVisible();
+  } else {
+    // 同一批次不应出现快照不符的提示。
+    expect(screen.queryByText(warning)).toBeNull();
+  }
+  if (action === '返回原任务') {
+    // 目录内再次查询后，返回入口仍要指向原任务。
+    fireEvent.change(screen.getByLabelText('对象名或解释'), { target: { value: 'goods' } });
+    fireEvent.click(screen.getByText('查询'));
+    await screen.findByText(/objectKeyword=goods/);
+  }
+  fireEvent.click(screen.getByText(action));
+  await screen.findByText(result);
+  expect(screen.getByRole('dialog')).toHaveTextContent('COL-073');
+  expect(screen.getByLabelText('采集编号')).toHaveValue('COL');
+  expect(screen.getByLabelText('当前查询')).toHaveTextContent(search);
+  // 原按钮随页面切换被卸载，关闭恢复的弹窗后应能从同一行继续操作。
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  await waitFor(() => expect(screen.getByText('COL-073').closest('button')).toHaveFocus());
+  expect(screen.getByLabelText('当前查询').textContent).toBe(search);
 });
 
 /**

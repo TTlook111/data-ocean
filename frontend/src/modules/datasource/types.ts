@@ -417,6 +417,27 @@ export interface Counts {
 }
 
 /**
+ * 目录、对象结构和治理详情之间传递的返回信息，不参与目录接口查询。
+ */
+export interface CatalogNavigation {
+  /** 仅从成功采集任务进入目录时携带。 */
+  catalogTask?: {
+    /** 带数据源、筛选、页码及任务编号的采集记录查询串。 */
+    search: string;
+    /** 原任务的成功快照，供当前目录对照。 */
+    snapshotId?: string;
+  };
+  /** 从目录进入治理前的筛选和分页。 */
+  catalogSearch?: string;
+  /** 打开详情时所选的目录观察编号。 */
+  catalogRow?: string;
+  /** 返回目录后需要恢复焦点的观察编号。 */
+  catalogReturnTo?: string;
+  /** 回看访问丢失对象的原结构时显示提示，详情由接口核权。 */
+  accessLost?: boolean;
+}
+
+/**
  * 目录位于某次成功快照的实际元数据对象。
  */
 export interface CatalogRecord {
