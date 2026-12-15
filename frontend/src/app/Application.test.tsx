@@ -120,6 +120,19 @@ it('后台一级菜单逐项使用完整的中文名称', async () => {
     expect(screen.getByRole('menuitem', { name })).toBeVisible();
   }
   expect(menu.querySelectorAll('.anticon').length).toBeGreaterThan(0);
+  expect(document.title).toBe('角色与功能权限 · DataOcean');
+  // 详情页使用独立名称，返回时不把筛选词或对象编号带进标签标题。
+  await act(() => router.navigate('/iam/roles/17/edit?keyword=内部角色'));
+  expect(document.title).toBe('编辑角色 · DataOcean');
+  await act(() => router.navigate(-1));
+  expect(document.title).toBe('角色与功能权限 · DataOcean');
+  expect(document.head.querySelectorAll('title')).toHaveLength(1);
+
+  // 认证失效立即回到登录标题，不能在浏览器标签上残留原权限页面。
+  await act(async () => {
+    window.dispatchEvent(new Event('auth-expired'));
+  });
+  await waitFor(() => expect(document.title).toBe('登录 · DataOcean'));
 });
 
 /**
@@ -141,6 +154,7 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
     </ConfigProvider>,
   );
   await screen.findByRole('heading', { name: '这条航线走丢了' });
+  expect(document.title).toBe('页面不存在 · DataOcean');
   expect(router.state.location.pathname).toBe('/iam/users/unknown');
   expect(screen.queryByRole('menu', { name: '后台管理菜单' })).not.toBeInTheDocument();
   // 独立状态页不触发登录探测，进入有效地址后才读取身份。
@@ -157,6 +171,7 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   // 确实存在的页面仍按原功能权限限制访问。
   await act(() => router.navigate('/iam/users'));
   expect(await screen.findByText('当前无权查看此页面')).toBeInTheDocument();
+  expect(document.title).toBe('无权访问 · DataOcean');
   // 统计权限缺失时直接给出看板拒绝态，不挂载图表或请求其数据。
   await act(() => router.navigate('/feedback-dashboard'));
   expect(await screen.findByRole('heading', { name: '当前无权查看此看板' })).toBeVisible();
@@ -201,12 +216,14 @@ it('普通登录直接进入问数工作台', async () => {
   fireEvent.change(await screen.findByPlaceholderText('请输入登录名', undefined, pageLoad), {
     target: { value: 'test' },
   });
+  expect(document.title).toBe('登录 · DataOcean');
   fireEvent.change(screen.getByPlaceholderText('请输入密码'), {
     target: { value: 'test-password' },
   });
   fireEvent.click(screen.getByRole('button', { name: /^登\s*录$/ }));
   await waitFor(() => expect(router.state.location.pathname).toBe('/query'));
   expect(await screen.findByRole('heading', { name: '问数工作台' })).toBeVisible();
+  expect(document.title).toBe('问数工作台 · DataOcean');
   expect(api).not.toHaveBeenCalledWith('/query/sources');
 });
 
@@ -260,15 +277,18 @@ describe('临时身份服务故障', () => {
       </ConfigProvider>,
     );
     fireEvent.change(await screen.findByLabelText('角色草稿'), { target: { value: '未保存角色' } });
+    expect(document.title).toBe('新增角色 · DataOcean');
     service.unavailable = true;
     await act(async () => {
       await cache.invalidateQueries({ queryKey: ['session'] });
     });
     await screen.findByText('暂时无法核验登录');
+    expect(document.title).toBe('暂时无法核验登录 · DataOcean');
     expect(screen.getByLabelText('角色草稿')).toHaveValue('未保存角色');
     service.unavailable = false;
     fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(document.title).toBe('新增角色 · DataOcean');
     expect(screen.getByLabelText('角色草稿')).toHaveValue('未保存角色');
   });
 });
