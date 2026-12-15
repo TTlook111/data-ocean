@@ -107,9 +107,32 @@
   color: #344258;
   font: inherit;
   text-align: left;
+  cursor: pointer;
+}
+
+.historyTitle {
+  /* 长问题只占一行，给下方时间留出独立空间。 */
+  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
+  line-height: 20px;
+}
+
+.historyTime {
+  /* 时间与标题左对齐，等宽数字便于比较相邻会话。 */
+  display: block;
+  margin-top: 2px;
+  color: #52647a;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.historyFullTitle {
+  /* 浮层保留问题原有换行，长编号也能在可用宽度内折行。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .historyItem:hover,

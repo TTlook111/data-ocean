@@ -22,6 +22,7 @@ import { allowed } from '../../shared/session';
 import { isUuid } from '../../shared/uuid';
 import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
 import type { Page, Session } from '../../shared/contracts';
+import { ConversationHistory } from './ConversationHistory';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
@@ -858,18 +859,6 @@ export function QueryWorkbench({
     }
   }, [cache, source, state]);
 
-  const visibleConversations = keyword ? found : recent;
-  const day = new Date().toDateString();
-  const conversationGroups = [
-    {
-      label: '今天',
-      items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() === day),
-    },
-    {
-      label: '最近',
-      items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() !== day),
-    },
-  ];
   const title = navigation.find((item) => item.id === conversationId)?.title || row?.question || '';
   // 轮次接口按倒序返回，从选中轮次的两侧分批读取，再按时间正序呈现。
   // 先按请求编号去重再划分窗口，同文重查仍保留不同轮次和各自的反馈。
@@ -999,27 +988,16 @@ export function QueryWorkbench({
               未找到匹配的对话
             </span>
           )}
-          {sourceAvailable &&
-            conversationGroups.map(
-              ({ label, items }) =>
-                items.length > 0 && (
-                  <div key={label} className={styles.historyGroup}>
-                    <span className={styles.historyHeading}>{label}</span>
-                    {items.map((conversation) => (
-                      <button
-                        className={styles.historyItem}
-                        type="button"
-                        key={conversation.id}
-                        aria-current={conversationId === conversation.id ? 'page' : undefined}
-                        title={conversation.title}
-                        onClick={() => open(source, conversation.latestRequestId, conversation.id)}
-                      >
-                        {conversation.title}
-                      </button>
-                    ))}
-                  </div>
-                ),
-            )}
+          {/* 最近对话与搜索结果都只按会话及最新轮次编号定位。 */}
+          {sourceAvailable && (
+            <ConversationHistory
+              items={keyword ? found : recent}
+              selectedId={conversationId}
+              onSelect={(conversation) =>
+                open(source, conversation.latestRequestId, conversation.id)
+              }
+            />
+          )}
           {sourceAvailable && keyword && matches.isSuccess && matches.hasNextPage && (
             <Button
               type="text"

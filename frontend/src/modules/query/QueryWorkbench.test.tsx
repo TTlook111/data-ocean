@@ -557,6 +557,82 @@ it.each([
 });
 
 /**
+ * 同名对话在最近列表和搜索结果中都能按上海时间辨认，定位仍依赖会话及轮次编号。
+ */
+it('同名对话显示更新时间，键盘可读完整时间并独立选中原会话', async () => {
+  // 上海已过午夜，UTC 仍在前一日，同时覆盖同一分钟、同年和跨年。
+  vi.setSystemTime(new Date('2026-02-02T16:40:00Z'));
+  const title = '本月各门店的销售额分别是多少？请按销售额从高到低排序';
+  const rows = [
+    '2026-02-02T16:35:00Z',
+    '2026-02-02T16:08:52Z',
+    '2026-02-02T16:08:01Z',
+    '2026-02-02T15:59:03.230Z',
+    '2026-02-02T15:59:03.010Z',
+    '2026-02-01T14:10:00Z',
+    '2025-12-31T14:10:00Z',
+  ].map((updatedAt, index) => ({
+    id: 'q' + index + '-conversation',
+    latestRequestId: 'q' + index,
+    title,
+    updatedAt,
+  }));
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 两种导航共用同一批会话，每次打开只回读所选轮次。
+    if (path === '/query/sources') return [{ id: '1', name: '销售' }];
+    if (path.startsWith('/query/conversations?')) return rows;
+    if (path.startsWith('/query/conversations/search?'))
+      return { items: rows, total: rows.length, pageNum: 1, pageSize: 40 };
+    if (path.startsWith('/query/requests/')) return ended(path.split('/').at(-1)!);
+    return [];
+  });
+  try {
+    // 先在最近对话用键盘核对长标题与秒，再用搜索结果打开不同会话。
+    const { router } = mount('/query?source=1');
+    const recent = within(await screen.findByRole('navigation', { name: '最近的问数' }));
+    const buttons = await recent.findAllByRole('button', { name: title });
+    expect(buttons.map((button) => button.querySelector('time')?.textContent)).toEqual([
+      '00:35',
+      '00:08:52',
+      '00:08:01',
+      '02-02 23:59:03',
+      '02-02 23:59:03',
+      '02-01 22:10',
+      '2025-12-31 22:10',
+    ]);
+    expect(buttons[3]).toHaveTextContent('23:59:03 · 1/2');
+    expect(buttons[4]).toHaveAccessibleDescription('更新于 2026-02-02 23:59:03 · 2/2');
+    expect(recent.getByText('今天').parentElement).toContainElement(buttons[0]);
+    expect(recent.getByText('最近').parentElement).toContainElement(buttons[3]);
+    expect(buttons[0]).toHaveAccessibleDescription('更新于 2026-02-03 00:35:00');
+    fireEvent.focus(buttons[0]);
+    const detail = await screen.findByRole('tooltip');
+    expect(detail).toHaveTextContent(title);
+    expect(detail).toHaveTextContent('2026-02-03 00:35:00');
+    fireEvent.blur(buttons[0]);
+    fireEvent.click(buttons[1]);
+    await screen.findByText('q1原问题');
+    expect(buttons[1]).toHaveAttribute('aria-current', 'page');
+
+    fireEvent.click(screen.getByText('搜索对话'));
+    fireEvent.change(screen.getByLabelText('按问题搜索'), { target: { value: '销售额' } });
+    const results = within(await screen.findByRole('navigation', { name: '对话搜索结果' }));
+    const matches = await results.findAllByRole('button', { name: title });
+    expect(matches).toHaveLength(rows.length);
+    expect(matches[2]).toHaveTextContent('00:08:01');
+    fireEvent.click(matches[2]);
+    await screen.findByText('q2原问题');
+    expect(router.state.location.search).toBe('?source=1&request=q2&conversation=q2-conversation');
+    expect(matches[2]).toHaveAttribute('aria-current', 'page');
+    expect(matches[1]).not.toHaveAttribute('aria-current');
+    expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  } finally {
+    // 时间固定仅用于本例的跨日判断。
+    vi.useRealTimers();
+  }
+});
+
+/**
  * 近期窗口之外的会话按来源检索，下一页和无匹配不能混用上一组搜索结果。
  */
 it('对话搜索找到第 40、41 条并能清空无匹配的搜索', async () => {
