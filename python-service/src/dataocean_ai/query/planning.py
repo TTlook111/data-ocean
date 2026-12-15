@@ -5,6 +5,7 @@
 import asyncio
 import json
 import logging
+import re
 
 from langsmith import tracing_context
 
@@ -33,6 +34,7 @@ filters 只能提供实际用户条件的候选字段或绑定。
 追问只改变用户明确修改的条件，保留其他适用条件。新的独立问题不继承不相关的历史。
 相对日期基于 memory.timeAnchor 对应北京时间的业务日期，缺月份或年份且无有效依据就追问。
 用户要求看每天变化、走势或折线时，选 DATE 业务日期，设 time.mode 为 TREND，并用确认的聚合指标。
+逐日汇总时由 time 负责日期分组与日期升序，grouping 留空。起止日只表示窗口，不改成区间总额。
 用户未指定趋势区间时，省略 time.start 和 time.end，服务端默认截至查询当日的最近 7 个自然日。
 单值需要日期时，设 time.mode 为 DAY。未指定日期或问现在时省略起止，服务端使用当前业务日。
 对已指定的多日窗口求一个总额或合计时，设 time.mode 为 RANGE，按确认日期筛选但不逐日分组。
@@ -229,6 +231,29 @@ def _output_review_input(data: dict) -> dict:
     return {**review, "plan": projected, "evidence": evidence}
 
 
+def normalize_daily_axis(plan: Plan, question: str) -> Plan:
+    """
+    模型把同一业务日期同时写入时间轴与分组时，按逐日语义只保留时间轴。
+    """
+    time, group = plan.time, plan.grouping
+    if (
+        plan.decision != "READY"
+        or plan.operation not in ("SUM", "SUM_DIFFERENCE", "COUNT_DISTINCT")
+        or not time
+        or time.mode not in ("TREND", "RANGE")
+        or not group
+        or group.field != time.field
+        or group.limit is not None
+        or group.order == "DESC"
+        or not re.search(r"按天|按日|逐日|每天|每日|趋势|走势|折线", question)
+    ):
+        # 非时间分组、排名和倒序要求交回原校验，不能改变其业务含义。
+        return plan
+    return plan.model_copy(
+        update={"grouping": None, "time": time.model_copy(update={"mode": "TREND"})}
+    )
+
+
 async def decide(step: str, job: ModelJob) -> Plan | Check:
     """
     节点独立调用对应固定配置，并仅输出结构化结果。
@@ -306,6 +331,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             else:
                 result, _receipt = await generate(job.model, system, text, schema)
         if isinstance(result, Plan):
+            # 只归一新规划的重复日期轴，不更改已有回执或参数修复输入。
+            if step == "plan":
+                result = normalize_daily_axis(result, job.question)
             # 诊断仅使用封闭状态及结构数量，不写入用户内容、筛选值或字段名称。
             logger.info(
                 "问数规划，decision=%s，operation=%s，fields=%d，filters=%d",

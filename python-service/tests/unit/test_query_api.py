@@ -133,6 +133,23 @@ def test_intent_restores_a_uniquely_grounded_short_phrase():
     assert uncertain.ambiguous is True
 
 
+def test_repeated_value_in_two_sentences_needs_full_context():
+    """
+    不同句子内的同一站点应保留实际状态筛选；无法定位的短引文仍要求澄清。
+    """
+    clauses = ["西站的逐日能耗是多少", "仅看西站正常生产，排除检修"]
+    terms = [
+        contracts.RequestedTerm(phrase=clauses[0], value="西站", mode="INCLUDE"),
+        contracts.RequestedTerm(phrase=clauses[1], value="正常生产", mode="INCLUDE"),
+        contracts.RequestedTerm(phrase=clauses[1], value="检修", mode="EXCLUDE"),
+    ]
+    intent = contracts.Intent(retrievalQuery="西站能耗", conditions=terms, ambiguous=False)
+    assert understanding.restore_question_clauses(intent, clauses) == intent
+    short = terms[0].model_copy(update={"phrase": "西站"})
+    unclear = intent.model_copy(update={"conditions": [short, *terms[1:]]})
+    assert understanding.restore_question_clauses(unclear, clauses).ambiguous
+
+
 def test_intent_discards_only_an_unspoken_dimension():
     """
     保留明确的区域取值及原句，去掉模型补出的维度名。
@@ -182,6 +199,84 @@ def test_intent_keeps_natural_month_out_of_business_filters():
     assert understanding.restore_question_clauses(
         intent.model_copy(update={"ambiguous": True}), [question]
     ).ambiguous
+
+
+@pytest.mark.parametrize(
+    "window", ["2026 年 3 月 2 日至 2026 年 3 月 8 日", "2026-03-02 至 2026-03-08"]
+)
+def test_daily_range_is_not_an_equality_filter(window):
+    """
+    日期范围已在原问中，模型转写成规范日期也不能导致真实站点筛选被误判为歧义。
+    """
+    clause = f"{window}，北站每天的用电量是多少"
+    dates = contracts.RequestedTerm(phrase=window, value="2026-03-02 至 2026-03-08", mode="INCLUDE")
+    site = contracts.RequestedTerm(phrase="北站", value="北站", mode="INCLUDE")
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[dates, site], ambiguous=False)
+    result = understanding.restore_question_clauses(intent, [clause])
+    assert result.ambiguous is False
+    assert result.conditions == [site.model_copy(update={"phrase": clause})]
+    assert understanding.restore_question_clauses(
+        intent.model_copy(update={"ambiguous": True}), [clause]
+    ).ambiguous
+
+
+@pytest.mark.parametrize(
+    "change", [{"field": "报表期间"}, {"mode": "EXCLUDE"}, {"value": "2026-03-02 至 2026-03-09"}]
+)
+def test_keep_explicit_or_conflicting_range(change):
+    """
+    指定业务字段、排除条件和日期不一致时仍然要求正常的条件核验。
+    """
+    window = "2026-03-02 至 2026-03-08"
+    term = contracts.RequestedTerm(phrase=window, value=window, mode="INCLUDE")
+    intent = contracts.Intent(
+        retrievalQuery=window, conditions=[term.model_copy(update=change)], ambiguous=False
+    )
+    assert understanding.restore_question_clauses(intent, [window]).conditions
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["2026-02-30 至 2026-03-02", "2026-03-02 至 2026-03-01", "排除 2026-03-02 至 2026-03-08"],
+)
+def test_invalid_or_negated_window_remains_in_scope(text):
+    """
+    无效日期、倒序日期或带否定上下文的窗口不能被当作单纯重复的时间轴。
+    """
+    term = contracts.RequestedTerm(phrase=text, value=text, mode="INCLUDE")
+    assert not understanding.repeats_date_range(term, text)
+
+
+@pytest.mark.parametrize("mode", ["RANGE", "TREND"])
+def test_daily_plan_uses_one_date_axis(monkeypatch, mode):
+    """
+    逐日统计只保留一个日期轴。排序取前几组、倒序和其他分组仍交给原校验。
+    """
+    day = contracts.Column(table="runs", column="day")
+    site = contracts.Column(table="runs", column="station")
+    job = contracts.ModelJob.model_validate(
+        {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": "按天查询北站用电量"}
+    )
+    plan = contracts.Plan(
+        decision="READY",
+        operation="SUM",
+        fields=[contracts.Column(table="runs", column="amount")],
+        filters=[contracts.Condition(field=site, value="北站")],
+        time=contracts.TimeSelection(field=day, mode=mode, start="2026-03-02", end="2026-03-08"),
+        grouping=contracts.Grouping(field=day, order="ASC"),
+    )
+    generate = AsyncMock(return_value=(plan, None))
+    monkeypatch.setattr(planning, "generate", generate)
+    actual = asyncio.run(planning.decide("plan", job))
+    assert actual.grouping is None
+    assert actual.time.mode == "TREND"
+    assert actual.filters == plan.filters
+    assert planning.normalize_daily_axis(plan, "北站用电量合计") == plan
+    for change in ({"limit": 3}, {"order": "DESC"}, {"field": site}):
+        # 不同维度、排序或行数上限不能被静默删除。
+        original = plan.model_copy(update={"grouping": plan.grouping.model_copy(update=change)})
+        generate.return_value = (original, None)
+        assert asyncio.run(planning.decide("plan", job)) == original
 
 
 def test_plan_preserves_legacy_receipt_when_grouping_is_absent():
