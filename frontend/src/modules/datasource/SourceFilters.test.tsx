@@ -82,6 +82,87 @@ beforeEach(() => {
 });
 
 /**
+ * 截断只影响展示，业务用途和采集编号都保留原文，采集编号仍可打开任务。
+ */
+it.each(['业务用途', '采集编号'])('%s 截断后键盘聚焦可读全文', async (field) => {
+  const governance = field === '业务用途';
+  const text = governance ? '按门店、商品和日期核对库存与销量 <零售>' : '2129957212345678901';
+  const task = {
+    taskId: '73',
+    taskNo: text,
+    sourceId: '1',
+    state: 'SUCCEEDED',
+    triggerKind: 'SCHEDULED',
+    actor: { name: '系统' },
+    content: { snapshotId: '4', collectedObjectCount: 5, analysis: 'NO_CHANGE' },
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 用同一来源的摘要验证列表，不额外请求全文。
+    if (path.startsWith('/datasources/options'))
+      return [{ id: '1', name: '测试源', lifecycle: 'ENABLED' }];
+    if (path === '/collection-tasks/73') return task;
+    if (path.includes('/objects?')) {
+      const row = {
+        observationId: '1',
+        qualifiedName: 'retail.goods',
+        purpose: text,
+        pendingKinds: [],
+        pendingImpacts: [],
+        progress: 'COMPLETE',
+        confirmedCount: 1,
+        totalCount: 1,
+      };
+      // 一起返回未截断的短用途，核对键盘不必逐格停留。
+      const short = {
+        ...row,
+        observationId: '2',
+        qualifiedName: 'retail.store',
+        purpose: '门店概况',
+      };
+      return {
+        currentSnapshotId: '4',
+        page: { items: [row, short], total: 2, pageNum: 1, pageSize: 10 },
+      };
+    }
+    if (path.startsWith('/datasources/1/collections?'))
+      return { items: [task], total: 1, pageNum: 1, pageSize: 10 };
+    return { items: [], total: 0, pageNum: 1, pageSize: 10 };
+  });
+  // jsdom 不进行排版，只让目标文本进入溢出分支，实际列宽由桌面浏览器验证。
+  const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.textContent === text ? 300 : 0;
+  });
+  try {
+    renderPage(
+      governance ? <GovernancePage /> : <CollectionPage />,
+      governance ? '/governance?source=1' : '/collections?source=1',
+      ['governance.view', 'collections.view'],
+    );
+    const target = governance
+      ? await screen.findByText(text)
+      : await screen.findByRole('button', { name: text });
+    await waitFor(() => expect(target.tabIndex).toBe(0));
+    expect(target).not.toHaveAttribute('title');
+    fireEvent.focus(target);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(text);
+    fireEvent.blur(target);
+    if (governance) {
+      // 短用途没有额外的聚焦入口。
+      expect(screen.getByText('门店概况')).not.toHaveAttribute('tabindex');
+    } else {
+      // 提示不能替代原编号按钮或改变详情定位。
+      fireEvent.click(target);
+      await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(text));
+    }
+  } finally {
+    // 还原其他表格用例的默认测量结果。
+    width.mockRestore();
+  }
+});
+
+/**
  * 通过同一内存路由模拟浏览器历史与只改变页码的导航。
  */
 function HistoryControls() {

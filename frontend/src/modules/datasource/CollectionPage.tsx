@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
+import { CellTooltip } from '../../shared/CellTooltip';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
@@ -517,15 +518,17 @@ export function CollectionPage() {
                     title: '采集编号',
                     width: 188,
                     render: (_, item) => (
-                      <Button
-                        type="link"
-                        id={'collection-task-' + item.taskId}
-                        className="cell-title ds-task-number"
-                        title={item.taskNo}
-                        onClick={() => showTask(item.taskId)}
-                      >
-                        {item.taskNo}
-                      </Button>
+                      <CellTooltip text={item.taskNo}>
+                        {/* 编号仍是原任务的详情入口，关闭后焦点回到同一个按钮。 */}
+                        <Button
+                          type="link"
+                          id={'collection-task-' + item.taskId}
+                          className="cell-title ds-task-number"
+                          onClick={() => showTask(item.taskId)}
+                        >
+                          {item.taskNo}
+                        </Button>
+                      </CellTooltip>
                     ),
                   },
                   {

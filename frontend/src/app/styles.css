@@ -975,6 +975,14 @@ h3 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 长用途保留换行，连续编号可折行；超长正文限制在视口内滚动。 */
+.cell-tooltip-text {
+  display: block;
+  max-block-size: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* 行操作保留完整文字和相同的顺序。 */
 .row-actions {
   white-space: nowrap;
