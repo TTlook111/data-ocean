@@ -16,13 +16,20 @@ node tools/acceptance/deployment.mjs --java-url http://127.0.0.1:18240 `
 
 | 验收选项 | 环境与范围 |
 | --- | --- |
-| `--query-models` | 独立核对问题理解、向量检索、SQL 生成、语义复核和已分配的输出复核。按当前修订调用正式连接测试，会产生合成模型调用及测试记录。不可用时退出非零，未指定时在报告中标记未检查。选用零售问数时自动执行。 |
+| `--query-models` | 独立核对问题理解、向量检索、SQL 生成、语义复核和已分配的输出复核。按当前修订调用正式连接测试，会产生合成模型调用及测试记录。选用零售问数且向量存储检查通过时自动执行；显式指定时可独立排查模型连接。 |
+| `--milvus-url` | 指定实际使用的 Milvus 管理地址，读取 `/healthz` 和 `/metrics`。选用零售问数时自动检查，默认 `http://127.0.0.1:9091`，端口映射不同须显式指定。向量服务不可达、无法识别活动 WAL、Woodpecker 本地日志盘预警、拒写或缺少状态时阻断零售问数。 |
 | `--data-access rules` | 使用下述 B 批连接参数，只跑授权与输出限制预览。 |
 | `--data-access full` | 执行完整 B 批。附件场景需要可读写的隔离 OSS 前缀。 |
 | `--retail-source`、`--retail-user`、`--retail-oracle` | 三项一起提供，分别使用已发布合成来源的 ID、验收用户名和独立 SQL TSV 路径。通过 `DATAOCEAN_RETAIL_ACCEPTANCE_PASSWORD` 提供验收口令。该项通过可验证 Worker 消费及问数交付。 |
 | `--redis-checkpoint redis://127.0.0.1:6380/0` | 指向已核实的本机独立检查点 Redis，启用 Python 当前问数日志测试中的真实 Redis 用例。 |
 
 `deployment.json` 逐项记录 `passed`、`failed`、`blocked` 或 `not_run`，已有业务报告保存在同一证据目录内。执行失败或已选场景缺少前置条件时退出非零。未选择的可选项记录为 `not_run`。浏览器交互、数据库迁移和未选的服务验收有各自的证据。
+
+仅检查本机向量存储时可从仓库根目录单独执行以下只读命令。它不执行组合验收中的 IAM 写入或模型调用。该检查适用于本地 RocksMQ 和使用本地日志盘的 Woodpecker；它不验证集合加载、检索结果或业务交付。
+
+```powershell
+node --input-type=module -e "import { checkQueryStorage } from './tools/acceptance/query-storage.mjs'; console.log(await checkQueryStorage('http://127.0.0.1:9091'))"
+```
 
 ## 普通接口
 
