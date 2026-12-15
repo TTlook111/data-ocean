@@ -162,6 +162,11 @@
 .access-request-history {
   margin-top: 16px;
 }
+/* 编号校验提示向下展开，同排筛选框和按钮保持顶边对齐。 */
+.query-panel.access-toolbar > .ant-form {
+  align-items: flex-start;
+}
+
 /* 访问类查询沿用后台 200px 文字列，选择和日期采用各自宽度预算。 */
 .query-panel.access-toolbar .access-select-field {
   flex: 0 1 260px;

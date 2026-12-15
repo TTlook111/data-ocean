@@ -1,6 +1,8 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { useLocation } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { RequestsPage } from './RequestsPage';
+import { GrantsPage } from './ScopePages';
 import { api, mutation } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
 
@@ -12,6 +14,126 @@ vi.mock('../../shared/api', async (original) => ({
   api: vi.fn(),
   mutation: vi.fn(),
 }));
+
+/**
+ * 观察真实路由中的已应用条件，区分输入草稿和已经提交的筛选。
+ */
+function AppliedFilters() {
+  return <output aria-label="已应用条件">{useLocation().search}</output>;
+}
+
+/**
+ * 只统计审批列表和各分组计数，不计入数据源选项等独立请求。
+ */
+function approvalReads() {
+  return vi.mocked(api).mock.calls.filter(([path]) => path.startsWith('/access/requests?'));
+}
+
+/**
+ * 无效编号既不能改变已应用条件，也不能刷新列表或其他审批分组的计数。
+ */
+it('访问申请拦截错误编号，修正后按完整的长整数查询所有分组', async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 原队列有一笔实际展示的单据，提交错误条件后应保持选中。
+    const items =
+      path.startsWith('/access/requests?requestId=53') && path.includes('queue=PENDING')
+        ? [
+            {
+              id: '53',
+              version: 1,
+              applicant: { id: '2', displayName: '申请人甲', username: 'applicant' },
+              purpose: '核对库存',
+              items: [{ id: '1', state: 'PENDING', rules: [] }],
+            },
+          ]
+        : [];
+    return { items, total: items.length, pageNum: 1, pageSize: 10 };
+  });
+  renderPage(
+    <>
+      <RequestsPage />
+      <AppliedFilters />
+    </>,
+    '/iam/access-requests?requestId=53&pageNum=2',
+    ['access-requests.review', 'access-requests.route'],
+  );
+  const approval = await screen.findByRole('article', { name: '申请 53 的办理单据' });
+  expect(approvalReads()).toHaveLength(3);
+  const input = screen.getByLabelText('申请编号');
+  const applied = screen.getByLabelText('已应用条件');
+  for (const value of ['abc', '0', '-1', '1.5', '01', '9223372036854775808']) {
+    // 非数字、非规范十进制和超出服务端长整数上限时均停留在原列表。
+    fireEvent.change(input, { target: { value } });
+    const submit = screen.getByRole('button', { name: '查询' });
+    submit.focus();
+    fireEvent.click(submit);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveValue(value);
+    expect(approval).toBeVisible();
+    expect(applied.textContent).toBe('?requestId=53&pageNum=2');
+    expect(approvalReads()).toHaveLength(3);
+  }
+  // 保留精确的十进制文本，不能经由 JavaScript Number 舍入。
+  const maximum = '9223372036854775807';
+  fireEvent.change(input, { target: { value: ' ' + maximum + ' ' } });
+  fireEvent.submit(input.closest('form')!);
+  await waitFor(() => expect(applied.textContent).toBe('?requestId=' + maximum));
+  expect(input).not.toHaveAttribute('aria-invalid', 'true');
+  await waitFor(() => expect(approvalReads()).toHaveLength(6));
+  for (const [path] of approvalReads().slice(3)) {
+    // 列表和两组计数必须使用相同的精确编号。
+    expect(path).toContain('requestId=' + maximum);
+  }
+});
+
+/**
+ * 从旧链接进入时，隐藏条件也要能直接修正。非法编号不得触发查询或返回未过滤的记录。
+ */
+it.each([
+  ['/iam/access-requests', '/access/requests?', 'access-requests.review'],
+  ['/my-requests', '/access/my-requests?', 'my-requests.view'],
+  ['/iam/grants', '/access/grant-directory?', 'grants.view'],
+])('%s 直接打开非法申请编号时显示字段错误，重置后恢复查询', async (url, prefix, permission) => {
+  const read = vi.mocked(api).mockResolvedValue({ items: [], total: 0, pageNum: 1, pageSize: 10 });
+  renderPage(
+    <>
+      {url === '/iam/grants' ? <GrantsPage /> : <RequestsPage mine={url === '/my-requests'} />}
+      <AppliedFilters />
+    </>,
+    url + '?requestId=abc',
+    [permission],
+  );
+  const input = await screen.findByLabelText('申请编号');
+  expect(input).toHaveValue('abc');
+  expect(await screen.findByText('申请编号应为正整数')).toBeVisible();
+  expect(screen.queryByText('正在加载单据')).toBeNull();
+  expect(read.mock.calls.some(([path]) => path.startsWith(prefix))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await waitFor(() => expect(read.mock.calls.some(([path]) => path.startsWith(prefix))).toBe(true));
+  expect(screen.getByLabelText('已应用条件').textContent).toBe('');
+  await waitFor(() => expect(screen.queryByText('申请编号应为正整数')).toBeNull());
+  expect(read.mock.calls.some(([path]) => path.includes('requestId=abc'))).toBe(false);
+});
+
+/**
+ * 授权管理的普通入口支持按名称查找，不能把全部来源搜索都当作精确编号。
+ */
+it('授权管理重置申请编号后允许按来源名称查询', async () => {
+  const read = vi.mocked(api).mockResolvedValue({ items: [], total: 0, pageNum: 1, pageSize: 10 });
+  renderPage(<GrantsPage />, '/iam/grants?requestId=53', ['grants.view']);
+  await screen.findByText('没有匹配的记录');
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  fireEvent.click(await screen.findByRole('button', { name: '更多筛选' }));
+  const keyword = await screen.findByLabelText('来源名称或编号');
+  fireEvent.change(keyword, { target: { value: '库存' } });
+  fireEvent.submit(keyword.closest('form')!);
+  await waitFor(() =>
+    expect(read).toHaveBeenCalledWith(
+      '/access/grant-directory?keyword=' + encodeURIComponent('库存'),
+    ),
+  );
+});
 
 /**
  * 联合申请一项被驳回、另一项随之撤回，列表显示整单结论，详情逐项展示原结果。

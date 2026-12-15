@@ -270,13 +270,8 @@ function ApprovalInbox() {
     { name: 'dateFrom', placeholder: '提交日期范围', date: true, inMore: true },
     { name: 'dateTo', placeholder: '提交日期范围', date: true, inMore: true },
   ];
-  const { query, read, search, pagination, filtered } = useAccessList<AccessRequest>(
-    '/requests',
-    filters,
-    { queue },
-    undefined,
-    queues.length > 0,
-  );
+  const { query, read, search, pagination, filtered, invalidRequestId } =
+    useAccessList<AccessRequest>('/requests', filters, { queue }, undefined, queues.length > 0);
   const counts = useQueries({
     queries: queues.map(({ value }) => ({
       // 只统计当前身份可用组；条件与该组列表一致。
@@ -289,7 +284,8 @@ function ApprovalInbox() {
         }
         return accessList<AccessRequest>('/requests', conditions, { queue: value });
       },
-      enabled: value !== queue,
+      // 与当前列表一同拦截旧链接中的非法申请编号。
+      enabled: value !== queue && !invalidRequestId,
     })),
   });
   const entries = read.error ? [] : (read.data?.items ?? []);
@@ -340,7 +336,9 @@ function ApprovalInbox() {
             </Space>
           )}
         </header>
-        {read.error ? (
+        {invalidRequestId ? (
+          <div className="approval-document-empty muted">请修正申请编号后查询</div>
+        ) : read.error ? (
           <div className="approval-unavailable">
             <ReadFailure error={read.error} retry={() => void read.refetch()} />
           </div>
@@ -403,12 +401,14 @@ function ApprovalInbox() {
           </div>
         )}
         {/* 首次读取由结果区播报，页脚继续承接分页与回读状态。 */}
-        <RecordPagination
-          {...pagination}
-          busy={read.isFetching}
-          loadingInBody={read.isPending}
-          error={Boolean(read.error)}
-        />
+        {!invalidRequestId && (
+          <RecordPagination
+            {...pagination}
+            busy={read.isFetching}
+            loadingInBody={read.isPending}
+            error={Boolean(read.error)}
+          />
+        )}
       </section>
       {showResult && lastDecision && (
         <RequestDrawer id={lastDecision.id} historyOnly close={() => setShowResult(false)} />

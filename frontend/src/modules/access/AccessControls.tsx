@@ -137,6 +137,19 @@ export interface AccessFilter {
 }
 
 /**
+ * 申请编号与服务端 Ids.parse 使用相同的正整数范围，按十进制文本比较以免丢失精度。
+ */
+function requestIdError(value?: string) {
+  const id = value?.trim();
+  if (!id) return;
+  if (!/^[1-9][0-9]*$/.test(id)) return '申请编号应为正整数';
+  if (id.length > 19 || (id.length === 19 && id > '9223372036854775807')) {
+    // 超长数字不能截断后命中另一笔申请。
+    return '申请编号超出范围';
+  }
+}
+
+/**
  * 由查询表单和列表共用当前 URL 中的业务条件。
  */
 export function useAccessList<T>(
@@ -150,14 +163,17 @@ export function useAccessList<T>(
   const query = Object.fromEntries(
     [...filters.map((field) => field.name), 'pageNum', 'pageSize'].flatMap((name) => {
       // 只将当前入口维护的筛选和分页条件传给后端。
-      const value = params.get(name);
+      const raw = params.get(name);
+      const value = name === 'requestId' ? raw?.trim() : raw;
       return value ? [[name, value]] : [];
     }),
   );
+  // 旧链接也要校验，不能丢掉非法条件后扩大查询范围。
+  const invalidRequestId = Boolean(requestIdError(query.requestId));
   const read = useQuery({
     queryKey: ['access', namespace, path, query, fixed],
     queryFn: () => accessList<T>(path, query, fixed, namespace),
-    enabled,
+    enabled: enabled && !invalidRequestId,
   });
 
   /**
@@ -196,6 +212,7 @@ export function useAccessList<T>(
   return {
     query,
     read,
+    invalidRequestId,
     search,
     pagination,
     filtered: filters.some(({ name }) => Boolean(params.get(name))),
@@ -252,6 +269,7 @@ export function AccessToolbar({
   const moreFields = fields.filter(
     (item) => item.inMore || (hasMore && narrow && item.name === 'state'),
   );
+  const requestIdInMore = moreFields.some((field) => field.name === 'requestId');
   const moreCount =
     moreFields.filter(({ name }) => Boolean(query[name])).length +
     Number(hasDates && Boolean(query.dateFrom || query.dateTo));
@@ -275,8 +293,19 @@ export function AccessToolbar({
     const hadFilters = previous.current !== null && previous.current !== '{}';
     previous.current = appliedKey;
     form.setFieldsValue(values);
+    const error = requestIdError(query.requestId);
+    if (error) {
+      // 直接打开旧链接时浮层字段可能尚未挂载，展开后再关联错误与输入焦点。
+      if (requestIdInMore) setMoreOpen(true);
+      requestAnimationFrame(() => {
+        // 用户已经修改或重置时，不再回填旧错误。
+        if (form.getFieldValue('requestId') !== query.requestId) return;
+        form.setFields([{ name: 'requestId', errors: [error] }]);
+        form.focusField('requestId');
+      });
+    }
     if (hadFilters && appliedKey === '{}' && editable[0]) form.focusField(editable[0].name);
-  }, [filters, form, query]);
+  }, [filters, form, query, requestIdInMore]);
 
   /**
    * 查询前将日期范围拆成公共服务的起点和终点参数。
@@ -322,7 +351,12 @@ export function AccessToolbar({
           ? 'access-select-field'
           : undefined;
     return (
-      <Form.Item key={name} name={name} className={fieldClass}>
+      <Form.Item
+        key={name}
+        name={name}
+        className={fieldClass}
+        rules={name === 'requestId' ? [{ validator: validateRequestId }] : undefined}
+      >
         {kind ? (
           <AccessSelect kind={kind} label={placeholder} allowClear />
         ) : options ? (
@@ -342,6 +376,14 @@ export function AccessToolbar({
         )}
       </Form.Item>
     );
+  }
+
+  /**
+   * 点击查询与回车均先经表单校验，失败时不更新已应用的条件和页码。
+   */
+  async function validateRequestId(_: unknown, value?: string) {
+    const error = requestIdError(value);
+    if (error) throw new Error(error);
   }
 
   /**
@@ -372,9 +414,11 @@ export function AccessToolbar({
         layout="inline"
         initialValues={{ ...query, dates: dateRange }}
         onFinish={apply}
-        onFinishFailed={() => {
-          // 重新打开校验失败的隐藏条件，保留已输入的日期。
-          if (hasDates) setMoreOpen(true);
+        onFinishFailed={({ errorFields }) => {
+          // 主栏编号出错时不打开无关的日期面板，隐藏条件出错时先恢复浮层。
+          const first = errorFields[0]?.name[0];
+          if (first === 'dates' || (first === 'requestId' && requestIdInMore)) setMoreOpen(true);
+          if (first === 'requestId') requestAnimationFrame(() => form.focusField('requestId'));
         }}
       >
         {/* 常用条件留在主工具栏，次要字段按原顺序收进浮层。 */}
@@ -523,7 +567,7 @@ export function AccessGrid<T extends object>({
   /** 列表上方的业务上下文。 */
   header?: ReactNode;
 }) {
-  const { query, read, search, pagination, filtered } = useAccessList<T>(
+  const { query, read, search, pagination, filtered, invalidRequestId } = useAccessList<T>(
     path,
     filters,
     fixed,
@@ -542,13 +586,13 @@ export function AccessGrid<T extends object>({
           columns={columns}
           rowKey={rowKey}
           dataSource={read.data?.items ?? []}
-          loading={read.isPending}
+          loading={read.isPending && !invalidRequestId}
           error={read.error}
           retry={() => void read.refetch()}
-          filtered={filtered}
+          filtered={filtered && !invalidRequestId}
           onReset={() => search({})}
-          emptyDescription={empty}
-          pagination={pagination}
+          emptyDescription={invalidRequestId ? '请修正申请编号后查询' : empty}
+          pagination={invalidRequestId ? false : pagination}
         />
       </div>
     </section>
