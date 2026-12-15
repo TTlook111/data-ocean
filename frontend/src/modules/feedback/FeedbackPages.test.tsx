@@ -894,39 +894,70 @@ it.each([
 });
 
 /**
- * 两个时间共用一列，下一步和操作分别显示在相邻列。
+ * 待办入口直接显示当前动作，保留事项编号、关联任务与回程焦点。
  */
-it('在队列同行展示时间、下一步与对应入口', async () => {
+it('待我处理按具体下一步进入事项并返回原行', async () => {
+  const todo = {
+    ...issue,
+    nextAction: '用原问题复验',
+    todoTask: 'main',
+    createdAt: '2026-11-21T11:00:00Z',
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 进入详情仍读取当前权限，队列仅携带待办定位。
+    if (path === '/feedback/issues/21') return pending;
+    return page([todo, { ...issue, id: '22', nextAction: '分派负责人' }]);
+  });
+  const { router } = mount('/feedback?scope=MINE');
+  const action = await screen.findByRole('button', { name: '用原问题复验，事项 #21' });
+  const row = within(action.closest('tr')!);
+  expect(row.getByText('库存验收库').closest('td')).toHaveTextContent('问数点踩');
+  expect(row.getByText('更新 2026-11-22 18:00').closest('td')).toHaveTextContent(
+    '提出 2026-11-21 19:00',
+  );
+  expect(row.getAllByText('用原问题复验')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '分派负责人，事项 #22' })).toBeVisible();
+  fireEvent.click(action);
+  expect(await screen.findByRole('heading', { name: '事项 #21' })).toBeVisible();
+  expect(router.state.location.state).toMatchObject({
+    feedbackFromTodo: true,
+    feedbackTodoTask: 'main',
+  });
+  fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: '用原问题复验，事项 #21' })).toHaveFocus(),
+  );
+});
+
+/**
+ * 非本人待办只提示进度，等待、已结案和合并状态均保留实际可用的回看入口。
+ */
+it('在固定入口旁区分下一步提示和回看动作', async () => {
   vi.mocked(api).mockResolvedValue(
     page([
-      {
-        ...issue,
-        createdAt: '2026-11-21T11:00:00Z',
-        nextAction: '分派负责人',
-      },
+      { ...issue, nextAction: '分派负责人' },
       { ...issue, id: '22', status: 'PENDING_SUPPLEMENT', nextAction: '等待用户补充' },
       { ...issue, id: '23', status: 'RESOLVED', nextAction: '查看结果' },
       { ...issue, id: '24', status: 'MERGED', nextAction: '查看主事项' },
+      { ...issue, id: '25', status: 'IN_PROGRESS', nextAction: '等待修复生效' },
     ]),
   );
   mount();
-  const action = await screen.findByRole('button', { name: '办理，事项 #21' });
-  const actionCell = action.closest('td')!;
-  const nextCell = actionCell.previousElementSibling!;
-  const timeCell = nextCell.previousElementSibling!;
-  expect(timeCell).toHaveTextContent('更新 2026-11-22 18:00');
-  expect(timeCell).toHaveTextContent('提出 2026-11-21 19:00');
-  expect(nextCell).toHaveTextContent(/^分派负责人$/);
-  expect(actionCell).toHaveTextContent(/^办理$/);
+  const action = await screen.findByRole('button', { name: '查看详情，事项 #21' });
+  expect(action.closest('td')).toHaveTextContent('分派负责人');
+  expect(screen.queryByRole('button', { name: /分派负责人/ })).toBeNull();
   const waiting = screen.getByRole('button', { name: '查看进度，事项 #22' });
-  const waitingNext = waiting.closest('td')?.previousElementSibling;
-  expect(waitingNext).toHaveTextContent(/^等待用户补充$/);
-  expect(waitingNext?.previousElementSibling).toHaveTextContent('提出 —');
-  const resolved = screen.getByRole('button', { name: '查看结果，事项 #23' });
-  expect(resolved.closest('td')).toHaveTextContent(/^查看结果$/);
-  expect(resolved.closest('td')?.previousElementSibling).toHaveTextContent(/^—$/);
-  const merged = screen.getByRole('button', { name: '查看合并，事项 #24' });
-  expect(merged.closest('td')?.previousElementSibling).toHaveTextContent(/^查看主事项$/);
+  expect(waiting.closest('td')).toHaveTextContent('等待用户补充');
+  expect(waiting.closest('tr')).toHaveTextContent('提出 —');
+  expect(
+    screen.getByRole('button', { name: '查看结果，事项 #23' }).closest('td'),
+  ).toHaveTextContent(/^查看结果$/);
+  expect(
+    screen.getByRole('button', { name: '查看合并，事项 #24' }).closest('td'),
+  ).toHaveTextContent('查看主事项');
+  expect(
+    screen.getByRole('button', { name: '查看进度，事项 #25' }).closest('td'),
+  ).toHaveTextContent('等待修复生效');
 });
 
 /** 返回时事项已移出筛选范围则回查询输入，已用条件可以整体清空。 */
