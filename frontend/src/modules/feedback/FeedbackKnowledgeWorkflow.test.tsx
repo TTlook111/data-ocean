@@ -315,6 +315,33 @@ it('已有覆盖版本进入关联核对，预期行为进入说明结案', () =
 });
 
 /**
+ * 跨方向变更前允许撤回确认，已编辑的核查依据仍留在当前工作区。
+ */
+it('从已有生效版本切到系统缺陷，取消确认保留选择和核查依据', async () => {
+  mount({ ...workflow, route: 'EXISTING', currentStep: 'EXISTING' });
+  fireEvent.click(screen.getByRole('button', { name: '更新核查结论' }));
+  // 等表单回填原办理路线后再切换，避免抢在首次渲染前选择。
+  fireEvent.click(await screen.findByRole('button', { name: '更改归因' }));
+  fireEvent.click(screen.getByRole('button', { name: '系统缺陷' }));
+  const basis = '生效版本覆盖统计口径，但原问题仍反复要求补充范围。';
+  fireEvent.change(await screen.findByLabelText('核查结论与依据'), { target: { value: basis } });
+  fireEvent.click(screen.getByRole('button', { name: '确认归因' }));
+
+  // 在同一确认框核对新旧值，取消不会触发办理命令。
+  const dialog = within(await screen.findByRole('dialog', { name: '确认归因变更' }));
+  await waitFor(() => {
+    // 等待确认框展开，原值和目标值应同时可见。
+    expect(dialog.getByText('已有生效版本覆盖原问题')).toBeVisible();
+    expect(dialog.getByText('系统缺陷')).toBeVisible();
+  });
+  fireEvent.click(dialog.getByRole('button', { name: /取\s*消/ }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByText('系统缺陷')).toBeVisible();
+  expect(screen.getByLabelText('核查结论与依据')).toHaveValue(basis);
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
  * 通过用户可见的控件选择、搜索候选并验证本轮选项。
  */
 async function choose(label: string, option: string, search?: string) {
@@ -473,7 +500,7 @@ it('切换到原问引用的章节，确认撤回环节并选择保留核查', a
   expect(warning.getByText('发布生效 · 发布处理员')).toBeInTheDocument();
   expect(warning.queryByText('修正治理 · 治理处理员')).not.toBeInTheDocument();
   expect(mutation).not.toHaveBeenCalled();
-  fireEvent.click(warning.getByRole('button', { name: /^(OK|确\s*认)$/ }));
+  fireEvent.click(warning.getByRole('button', { name: '确认变更' }));
   await waitFor(() => expect(page.refresh).toHaveBeenCalledOnce());
   expect(mutation).toHaveBeenCalledWith(
     issuePath + '/reviews',

@@ -4,8 +4,8 @@ import type { ModalFuncProps } from 'antd';
  * 统一未保存提示的视觉层级，默认聚焦保留草稿的动作。
  */
 export const discardChangesOptions: ModalFuncProps = {
-  // 仅给未保存确认应用紧凑样式。
-  className: 'discard-changes-dialog',
+  // 使用共用的紧凑确认样式，按钮语义仍由未保存提示决定。
+  className: 'app-confirm-dialog',
   // 在当前任务上方居中提示。
   centered: true,
   // 留出单行标题和按钮的空间，组件按视口收缩。
