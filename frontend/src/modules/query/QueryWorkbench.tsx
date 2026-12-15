@@ -26,6 +26,7 @@ import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
+import { useQueryDrafts } from './useQueryDrafts';
 import {
   HistoricalQueryTurn,
   QueryProgress,
@@ -55,6 +56,8 @@ import styles from './query.module.css';
 const HISTORY_BATCH = 5;
 // 会话摘要和联合核验都只接受最近四十轮。
 const HISTORY_LIMIT = 40;
+// 与后端新问题、追问和补充条件的长度限制一致。
+const QUESTION_LIMIT = 600;
 
 /**
  * 原有问题理解节点或内部问数客户端不可用。
@@ -199,7 +202,6 @@ export function QueryWorkbench({
   const [params, setParams] = useSearchParams();
   const navigationType = useNavigationType();
   const cache = useQueryClient();
-  const [input, setInput] = useState({ context: '', text: '' });
   const [search, setSearch] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [showNotices, setShowNotices] = useState(false);
@@ -249,6 +251,7 @@ export function QueryWorkbench({
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const sourcePickerRef = useRef<RefSelectProps>(null);
   const messageId = useId();
+  const countId = useId();
   const transcriptRef = useRef<HTMLElement>(null);
   const earlierHistoryRef = useRef<HTMLDivElement>(null);
   const currentTurnRef = useRef<HTMLDivElement>(null);
@@ -317,7 +320,7 @@ export function QueryWorkbench({
       visibleContext.current = null;
     };
   }, [context]);
-  const draft = input.context === context ? input.text : '';
+  const { draft, draftCommand, changeDraft, confirmDiscard, dialogs } = useQueryDrafts(context);
 
   // 历史和结果共享数据源资格，已知失权时立即清除旧答案显示。
   const history = useQuery({
@@ -580,6 +583,23 @@ export function QueryWorkbench({
   }
 
   /**
+   * 从历史返回时恢复本来源的新问草稿。已在新问页时，再次新建才会清空当前输入。
+   */
+  function newQuestion() {
+    // 确认期间若浏览器已切换到其他问答，原操作不再生效。
+    if (visibleContext.current !== context) return;
+    if (!id) {
+      // 明确放弃后才清理当前草稿和原命令，其他来源或历史轮次不受影响。
+      saveReceipt(storageKey, undefined);
+      setSaved({ key: storageKey, receipt: undefined });
+      changeDraft('');
+    }
+    resetSearch();
+    open(source);
+    draftRef.current?.focus();
+  }
+
+  /**
    * 将操作失败留在发起它的页面上下文，保留服务端的具体原因。
    */
   function showFailure(error: unknown, fallback: string) {
@@ -628,9 +648,10 @@ export function QueryWorkbench({
         return;
       }
       forgetReceipt(receipt.command);
+      // 核实旧命令不能抹掉用户后来改写的内容。
+      if (draftCommand === receipt.command) changeDraft('');
       if (visibleContext.current === context) {
         // 原轮次不论仍在执行还是已结束，后续都走正常详情读取。
-        setInput({ context: '', text: '' });
         open(source, accepted.id, receipt.conversationId ?? accepted.id, {
           context,
           clarification: false,
@@ -702,6 +723,8 @@ export function QueryWorkbench({
           saveReceipt(storageKey, attempt);
           setSaved({ key: storageKey, receipt: attempt });
         }
+        // 受理情况未明时关联本次输入，后续编辑自动解除关联。
+        if (!forceNew) changeDraft(draft, attempt.command);
       }
       accepted ??= await api<QueryAccepted>(path, {
         method: 'POST',
@@ -710,10 +733,10 @@ export function QueryWorkbench({
       });
       if (attempt) forgetReceipt(attempt.command);
       pending.current = null;
+      // 重查使用的是历史原问，只有普通提交和澄清消费了当前草稿。
+      if (!forceNew) changeDraft('');
       // 已提交仍要刷新列表，只有发送方仍在原轮次时才跟随回执。
       if (visibleContext.current === context) {
-        // 只清除原页面的草稿，避免迟到回执干扰新对话。
-        setInput({ context: '', text: '' });
         // 新会话以首轮请求编号建立，已有会话沿用提交时核实的编号。
         open(source, accepted.id, conversationId ?? accepted.id, localSubmission);
         followedReceipt = true;
@@ -922,6 +945,8 @@ export function QueryWorkbench({
 
   return (
     <div className={styles.workspace}>
+      {/* 草稿确认仅在当前账号的工作台内有效。 */}
+      {dialogs}
       {/* 会话导航沿用既有问数原型，无全局样式覆盖。 */}
       <aside className={styles.sidebar} aria-label="问数会话">
         <div className={styles.brand}>
@@ -933,16 +958,7 @@ export function QueryWorkbench({
           className={styles.newQuestion}
           icon={<EditOutlined aria-hidden />}
           disabled={!canAskSource || isActive || sending}
-          onClick={() => {
-            // 主动开启空白问数，即使再次输入相同内容也应分配新命令。
-            const key = receiptKey(session.userId, source, '');
-            saveReceipt(key, undefined);
-            setSaved({ key, receipt: undefined });
-            setInput({ context: '', text: '' });
-            resetSearch();
-            open(source);
-            draftRef.current?.focus();
-          }}
+          onClick={() => (id ? newQuestion() : confirmDiscard('new', newQuestion))}
         >
           新建问数
         </Button>
@@ -1032,7 +1048,7 @@ export function QueryWorkbench({
               ],
               onClick: ({ key }) => {
                 if (key === 'backend') onBack();
-                if (key === 'logout') onLogout();
+                if (key === 'logout') confirmDiscard('logout', onLogout);
               },
             }}
           >
@@ -1317,9 +1333,12 @@ export function QueryWorkbench({
                   draftRef.current = instance?.resizableTextArea?.textArea ?? null;
                 }}
                 aria-label={waiting ? '补充条件' : '输入问题'}
-                aria-describedby={visibleMessage ? messageId : undefined}
+                aria-describedby={
+                  [visibleMessage && messageId, draft && countId].filter(Boolean).join(' ') ||
+                  undefined
+                }
                 value={draft}
-                maxLength={600}
+                maxLength={QUESTION_LIMIT}
                 variant="borderless"
                 autoSize={{ minRows: 1, maxRows: 5 }}
                 placeholder={
@@ -1330,7 +1349,7 @@ export function QueryWorkbench({
                       : '输入你想查的问题…'
                 }
                 disabled={!canSubmit || !contextReady || sending || isActive}
-                onChange={(event) => setInput({ context, text: event.target.value })}
+                onChange={(event) => changeDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
@@ -1338,6 +1357,16 @@ export function QueryWorkbench({
                   }
                 }}
               />
+              {/* 字数随正文更新，接近上限时加重提示，空输入不占位。 */}
+              {draft && (
+                <span
+                  id={countId}
+                  className={styles.composerCount}
+                  data-warning={draft.length >= QUESTION_LIMIT * 0.9}
+                >
+                  {draft.length} / {QUESTION_LIMIT}
+                </span>
+              )}
               {isActive ? (
                 <Button
                   className={styles.composerAction}

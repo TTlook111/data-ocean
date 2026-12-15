@@ -896,6 +896,21 @@
   box-shadow: none;
 }
 
+.composerCount {
+  /* 与发送按钮中心对齐，数字增长时保持计数宽度稳定。 */
+  flex: none;
+  color: var(--do-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 36px;
+}
+
+.composerCount[data-warning='true'] {
+  /* 接近上限时同时加深颜色和字重。 */
+  color: #805815;
+  font-weight: 600;
+}
+
 .composerRow .composerAction:global(.ant-btn) {
   /* 停止和发送复用同一个操作位置与命中面积。 */
   flex: none;

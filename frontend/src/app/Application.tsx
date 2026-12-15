@@ -517,7 +517,9 @@ export function Application() {
   if (activePath === '/query') {
     return (
       <Suspense fallback={sessionLoading}>
+        {/* 账号变更时一并销毁原用户的问数草稿。 */}
         <QueryWorkbench
+          key={session.userId}
           session={session}
           department={account.data?.primaryDepartment?.name}
           onBack={() => openPage(home)}
