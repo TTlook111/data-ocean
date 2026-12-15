@@ -302,3 +302,29 @@ it.each(['编辑', '重绑', '任务'])('独立读取关联文档与依据，%s'
     ),
   );
 });
+
+/**
+ * 去重数为负时，即使切回范围页保存也应定位到预期页，零仍是有效计数。
+ */
+it('期望去重数拒绝负数，提交时打开对应页签', async () => {
+  openTests('编辑');
+  const list = await screen.findByLabelText('标准题列表');
+  fireEvent.click(await within(list).findByText('有多少种库存？'));
+  const editor = within(await screen.findByLabelText('标准题详情'));
+  const count = await editor.findByRole('spinbutton', { name: /期望去重数/ });
+  fireEvent.change(count, { target: { value: '-1' } });
+  fireEvent.blur(count);
+  expect(count).toHaveDisplayValue('-1');
+  fireEvent.click(editor.getByRole('tab', { name: '问题与范围' }));
+  fireEvent.click(editor.getByText('保存草稿'));
+  await waitFor(() =>
+    expect(editor.getByRole('tab', { name: '预期与判定' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    ),
+  );
+  expect(await editor.findByText('请输入 ≥ 0 的整数')).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.change(count, { target: { value: '0' } });
+  await waitFor(() => expect(count).not.toHaveAttribute('aria-invalid', 'true'));
+});

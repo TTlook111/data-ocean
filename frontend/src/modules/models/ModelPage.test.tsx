@@ -17,16 +17,16 @@ vi.mock('../../shared/api', async (importOriginal) => ({
 vi.mock('../../shared/session', () => ({ useSession: () => ({}), allowed: () => true }));
 
 /**
- * 使用独立缓存挂载分配页，关闭动画以便稳定检查确认框内容。
+ * 使用独立缓存挂载模型页，关闭动画以便稳定检查确认框内容。
  */
-function renderNodes() {
+function renderModels(path = '/models?tab=nodes') {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
       {/* 与正式页面相同的浮层上下文可保留确认行为。 */}
       <App>
         <QueryClientProvider client={cache}>
-          <MemoryRouter initialEntries={['/models?tab=nodes']}>
+          <MemoryRouter initialEntries={[path]}>
             <ModelPage />
           </MemoryRouter>
         </QueryClientProvider>
@@ -34,6 +34,49 @@ function renderNodes() {
     </ConfigProvider>,
   );
 }
+
+/**
+ * 编辑已有模型时，超时不能自动回落到旧值或取整后保存。
+ */
+it('调用超时保留越界输入，纠正后使用合法上限保存', async () => {
+  const row = {
+    // 模拟已有模型配置，沿用已有凭据。
+    id: '17',
+    version: 1,
+    name: '测试模型',
+    protocol: 'OPENAI_CHAT_COMPLETIONS',
+    modelName: 'model',
+    endpoint: 'https://example.com/v1',
+    timeoutSeconds: 60,
+    enabled: true,
+  };
+  const save = vi.fn();
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (url.startsWith('/models?')) return { items: [row], pageNum: 1, pageSize: 10, total: 1 };
+    if (options?.method === 'PUT') {
+      // 记录最终请求，不调用外部提供方。
+      save(options.body);
+      return row;
+    }
+    return null;
+  });
+  renderModels('/models');
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  fireEvent.click(await screen.findByRole('button', { name: /编\s*辑/ }));
+  const timeout = await screen.findByRole('spinbutton', { name: /调用超时/ });
+  fireEvent.change(timeout, { target: { value: '121' } });
+  fireEvent.blur(timeout);
+  expect(timeout).toHaveDisplayValue('121');
+  expect(await screen.findByText('请输入 1～120 的整数')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '保存模型' }));
+  await waitFor(() => expect(timeout).toHaveFocus());
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(timeout, { target: { value: '120' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存模型' }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ timeoutSeconds: 120 })),
+  );
+});
 
 /**
  * 节点缺少接通状态时，不能凭节点名称开放分配。
@@ -50,7 +93,7 @@ it('接通状态缺失时不显示模型选择器', async () => {
     }
     throw new Error(url);
   });
-  renderNodes();
+  renderModels();
   expect(await screen.findByText('表说明生成')).toBeVisible();
   expect(screen.queryByRole('combobox', { name: '为表说明生成分配模型' })).toBeNull();
 });
@@ -113,7 +156,7 @@ it.each([
     }
     throw new Error(`未预期的验收接口 ${url}`);
   });
-  renderNodes();
+  renderModels();
 
   const picker = await screen.findByRole('combobox', { name: `为${label}分配模型` });
   await waitFor(() => expect(picker).toBeEnabled());
@@ -190,7 +233,7 @@ it.each(['可继续', '已分配', '已停用', '回读失败'])('分配冲突�
     }
     throw new Error(url);
   });
-  renderNodes();
+  renderModels();
   const picker = await screen.findByRole('combobox', { name: '为问题理解分配模型' });
   await waitFor(() => expect(picker).toBeEnabled());
   fireEvent.mouseDown(picker);

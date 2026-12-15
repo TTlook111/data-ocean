@@ -1,8 +1,9 @@
-import { Alert, Checkbox, Form, Input, InputNumber, Modal, Select } from 'antd';
+import { Alert, Checkbox, Form, Input, Modal, Select } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ApartmentOutlined } from '@ant-design/icons';
-import { numberControls, selectSearchIcon } from '../../shared/controlAccessibility';
+import { selectSearchIcon } from '../../shared/controlAccessibility';
+import { IntegerField } from '../../shared/IntegerField';
 import { api, queryString } from '../../shared/api';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import { useFormClose } from '../../shared/useFormClose';
@@ -208,18 +209,13 @@ export function DepartmentEditor({
               }))}
             />
           </Form.Item>
-          <Form.Item
+          <IntegerField
             name="sortOrder"
             label="同级排序"
-            rules={[{ required: true, message: '请输入排序值' }]}
-          >
-            <InputNumber
-              controls={numberControls}
-              min={-2147483648}
-              max={2147483647}
-              precision={0}
-            />
-          </Form.Item>
+            min={-2147483648}
+            max={2147483647}
+            required
+          />
           <Form.Item name="note" label="说明" rules={[{ max: 300 }]}>
             <Input.TextArea rows={3} maxLength={300} showCount />
           </Form.Item>

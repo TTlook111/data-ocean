@@ -280,11 +280,6 @@
   display: none;
 }
 
-/* 数字控件使用配置区预留的完整列宽。 */
-.ds-form-grid .ant-input-number {
-  width: 100%;
-}
-
 /* 沿用弹窗正文的唯一滚动区，避免矮窗口出现两层滚动条。 */
 .ds-editor .ant-modal-body {
   scrollbar-width: thin;

@@ -1,5 +1,5 @@
 import { DetailDialog } from '../../shared/DetailDialog';
-import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Input, Modal, Select, Space } from 'antd';
 import {
   DatabaseOutlined,
   DownOutlined,
@@ -10,12 +10,8 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import {
-  inputClear,
-  numberControls,
-  selectSearchIcon,
-  useAppFeedback,
-} from '../../shared/controlAccessibility';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
+import { IntegerField } from '../../shared/IntegerField';
 import { api, queryString } from '../../shared/api';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
@@ -814,6 +810,7 @@ function SourceEditor({
   const [preparing, setPreparing] = useState<'draft' | 'save' | 'enable' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showLimits, setShowLimits] = useState(false);
+  const [invalidField, setInvalidField] = useState<(string | number)[]>();
   const [contactKeyword, setContactKeyword] = useState('');
   const testResult = useRef<HTMLElement>(null);
   const busy = testing || Boolean(preparing);
@@ -843,6 +840,14 @@ function SourceEditor({
     if (check) testResult.current?.scrollIntoView({ block: 'start' });
   }, [check]);
 
+  useEffect(() => {
+    // 折叠区随错误定位一起更新，在字段真正可见后再滚动、聚焦。
+    if (invalidField) {
+      // 输入框下方还要留出校验反馈，避免错误文字被固定底栏遮住。
+      form.scrollToField(invalidField, { focus: true, block: 'center', scrollMode: 'always' });
+    }
+  }, [form, invalidField]);
+
   /**
    * 从表单取得明确的请求数据，保留数据库密码原样。
    */
@@ -855,12 +860,43 @@ function SourceEditor({
   }
 
   /**
+   * 测试连接不要求数据源名称，保存与启用则校验所有已注册的规则。
+   */
+  async function validateSettings(testOnly = false) {
+    try {
+      if (testOnly) {
+        // 测试也携带运行参数，收起时仍要核对每个数值。
+        await form.validateFields([['configuration', 'port'], ['runtimePolicy']], {
+          recursive: true,
+        });
+      } else {
+        // 草稿可缺少连接资料，但已填写的端口必须合法。
+        await form.validateFields();
+      }
+      return true;
+    } catch {
+      // 跳过与本次测试无关的名称错误，展开并定位首个无效字段。
+      const field = form
+        .getFieldsError()
+        .find(
+          ({ name, errors }) =>
+            errors.length && (!testOnly || name[0] === 'runtimePolicy' || name[1] === 'port'),
+        )?.name;
+      if (field) {
+        // 每次提交都允许回到同一个未修正的字段。
+        if (field[0] === 'runtimePolicy') setShowLimits(true);
+        setInvalidField([...field]);
+      }
+      return false;
+    }
+  }
+
+  /**
    * 分项连接测试只提交实际数据库配置，结果回显位置保留在表单。
    */
   async function test() {
     setError(null);
     setCheck(null);
-    const input = values();
     const required: {
       /** 待核对的必填字段名。 */
       name: ['configuration', keyof SourceConfiguration] | ['password'];
@@ -887,6 +923,8 @@ function SourceEditor({
       form.scrollToField(missing[0].name, { focus: true, block: 'nearest' });
       return;
     }
+    if (!(await validateSettings(true))) return;
+    const input = values();
     setTesting(true);
     try {
       const next = await api<ConnectionCheck>(path + '/connection-checks', {
@@ -916,14 +954,7 @@ function SourceEditor({
    */
   async function prepare(mode: 'draft' | 'save' | 'enable') {
     setError(null);
-    try {
-      // 草稿只要求名称，连接完整性由分项测试与服务端核对。
-      await form.validateFields([['configuration', 'name']]);
-    } catch {
-      // 校验失败时回到字段，避免在底栏提示含义重复的全局错误。
-      form.scrollToField(['configuration', 'name'], { focus: true, block: 'nearest' });
-      return;
-    }
+    if (!(await validateSettings())) return;
     setPreparing(mode);
     try {
       const input = values();
@@ -1150,15 +1181,13 @@ function SourceEditor({
               <Form.Item name={['configuration', 'host']} label="连接地址">
                 <Input disabled={immutable} maxLength={253} />
               </Form.Item>
-              <Form.Item name={['configuration', 'port']} label="端口">
-                <InputNumber
-                  controls={numberControls}
-                  disabled={immutable}
-                  min={1}
-                  max={65535}
-                  precision={0}
-                />
-              </Form.Item>
+              <IntegerField
+                name={['configuration', 'port']}
+                label="端口"
+                min={1}
+                max={65535}
+                disabled={immutable}
+              />
               <Form.Item name={['configuration', 'databaseName']} label="数据库">
                 <Input disabled={immutable} maxLength={160} />
               </Form.Item>
@@ -1204,9 +1233,14 @@ function SourceEditor({
             {/* 高级参数折叠保留已填写配置及真实后端限额。 */}
             <div id="ds-runtime-fields" className="ds-form-grid" hidden={!showLimits}>
               {numericLimits.map(([key, label, min, max]) => (
-                <Form.Item key={key} name={['runtimePolicy', key]} label={label}>
-                  <InputNumber controls={numberControls} min={min} max={max} precision={0} />
-                </Form.Item>
+                <IntegerField
+                  key={key}
+                  name={['runtimePolicy', key]}
+                  label={label}
+                  min={min}
+                  max={max}
+                  required
+                />
               ))}
               <Form.Item name={['runtimePolicy', 'windowStart']} label="采集时段开始">
                 <Input type="time" />

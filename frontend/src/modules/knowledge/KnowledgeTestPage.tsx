@@ -1,26 +1,15 @@
 import { PlusOutlined } from '@ant-design/icons';
-import {
-  Alert,
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  Pagination,
-  Select,
-  Space,
-  Tabs,
-  Tag,
-} from 'antd';
+import { Alert, Button, Form, Input, Pagination, Select, Space, Tabs, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import {
-  numberControls,
   renderPageItem,
   selectSearchIcon,
   useAppFeedback,
 } from '../../shared/controlAccessibility';
+import { IntegerField } from '../../shared/IntegerField';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { ReadAccessDenied, ReadState, readErrorMessage } from '../../shared/Records';
@@ -708,9 +697,9 @@ function TestForm({
         initialValues={initial}
         onFinish={(values) => save.mutate({ action: 'save', values })}
         onFinishFailed={({ errorFields }) => {
-          // 预期页提交时，范围页的字段错误在原位置提示。
-          setStep('scope');
+          // 按首个错误所在页签定位，期望去重数在预期与判定页修正。
           const field = errorFields[0]?.name;
+          setStep(field?.[0] === 'expectedCount' ? 'expected' : 'scope');
           if (field) requestAnimationFrame(() => form.scrollToField(field, { focus: true }));
         }}
       >
@@ -810,14 +799,12 @@ function TestForm({
                         />
                       ) : mode === 'NUMERIC' ? (
                         <>
-                          <Form.Item name="expectedCount" label="期望去重数">
-                            <InputNumber
-                              controls={numberControls}
-                              min={0}
-                              precision={0}
-                              disabled={!editing}
-                            />
-                          </Form.Item>
+                          <IntegerField
+                            name="expectedCount"
+                            label="期望去重数"
+                            min={0}
+                            disabled={!editing}
+                          />
                           {/* 指标与关联共同决定计数口径，筛选字段和取值并排核对。 */}
                           <div className="knowledge-test-options">
                             <Form.Item name={['countRule', 'metricId']} label="去重指标">

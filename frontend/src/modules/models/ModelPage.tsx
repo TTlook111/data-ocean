@@ -1,15 +1,11 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { ArrowRightOutlined } from '@ant-design/icons';
-import { Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Tabs } from 'antd';
+import { Button, Descriptions, Form, Input, Modal, Select, Space, Tabs } from 'antd';
 import type { TableProps } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  inputClear,
-  numberControls,
-  selectSearchIcon,
-  useAppFeedback,
-} from '../../shared/controlAccessibility';
+import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
+import { IntegerField } from '../../shared/IntegerField';
 import { api, ApiError, queryString } from '../../shared/api';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
@@ -787,6 +783,8 @@ function ModelEditor({
         <Form.Item name="name" label="配置名称" rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={100} />
         </Form.Item>
+        {/* 超时与配置名称同排，矮窗口也能看全范围和错误提示。 */}
+        <IntegerField name="timeoutSeconds" label="调用超时（秒）" min={1} max={120} required />
         <Form.Item
           name="endpoint"
           className="form-field-wide"
@@ -823,13 +821,6 @@ function ModelEditor({
             disabled={Boolean(row) && !mayReplace}
             placeholder={row ? '同域名留空保留原凭据，换域名需重新填写' : undefined}
           />
-        </Form.Item>
-        <Form.Item
-          name="timeoutSeconds"
-          label="调用超时（秒）"
-          rules={[{ required: true, type: 'number', min: 1, max: 120 }]}
-        >
-          <InputNumber controls={numberControls} min={1} max={120} precision={0} />
         </Form.Item>
       </Form>
     </Modal>
