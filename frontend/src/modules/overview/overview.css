@@ -29,9 +29,23 @@
   width: 180px;
 }
 
-/* 日期保留手工输入和完整的起止含义。 */
-.overview-filter > .query-range-picker {
+/* 错误提示只向下扩展，来源、期间和刷新按钮不随提示上下跳动。 */
+.overview-toolbar:has(.overview-dates [role='alert']),
+.overview-filter:has(.overview-dates [role='alert']) {
+  align-items: flex-start;
+}
+
+/* 日期与校验反馈成组，保留原有起止输入宽度。 */
+.overview-dates {
+  display: grid;
   width: 280px;
+  gap: 4px;
+}
+
+/* 倒置时在输入框下方说明实际应用的范围。 */
+.overview-dates > [role='alert'] {
+  font-size: 12px;
+  line-height: 18px;
 }
 
 /* 数据时效和展开链接属于次级信息。 */
