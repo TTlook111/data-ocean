@@ -802,7 +802,12 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
   );
   fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toHaveFocus();
+  // 带查询条件进入详情后切页签，返回只还原队列参数。
+  const queueSearch = router.state.location.search;
+  fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
+  expect(router.state.location.search).toBe(queueSearch + '&tab=evidence');
   fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
+  expect(router.state.location.search).toBe(queueSearch);
   expect(router.state.location.search).toContain('pageNum=2');
   await waitFor(() => expect(screen.getByRole('button', { name: '办理，事项 #21' })).toHaveFocus());
   expect(
@@ -868,6 +873,9 @@ it.each([
   fireEvent.click(screen.getByRole('button', { name: '核对结案与回告' }));
   fireEvent.click(await screen.findByRole('button', { name: '结案并确认回告' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  // 结案后通过办理区进入记录，再回队列仍能收到本次办理的结果提示。
+  fireEvent.click(await screen.findByRole('button', { name: '查看处理结果' }));
+  expect(router.state.location.search).toBe(search + '&tab=history');
   fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
   expect(router.state.location.search).toBe(search);
 
@@ -919,6 +927,7 @@ it('待我处理按具体下一步进入事项并返回原行', async () => {
   expect(screen.getByRole('button', { name: '分派负责人，事项 #22' })).toBeVisible();
   fireEvent.click(action);
   expect(await screen.findByRole('heading', { name: '事项 #21' })).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
   expect(router.state.location.state).toMatchObject({
     feedbackFromTodo: true,
     feedbackTodoTask: 'main',
@@ -1004,6 +1013,54 @@ it('重读失败列表并保留我负责的分组', async () => {
       .mock.calls.map(([path]) => path)
       .filter((path) => path.startsWith('/feedback/issues')),
   ).toEqual(['/feedback/issues?scope=OWNED', '/feedback/issues?scope=OWNED']);
+});
+
+/**
+ * 直接打开分享链接与刷新共用初始地址，未知或重复的页签不能误选。
+ */
+it.each([
+  ['?tab=evidence', '原问题与证据'],
+  ['?tab=history', '记录与回告'],
+  ['?tab=unknown', '办理'],
+  ['?tab=history&tab=evidence', '办理'],
+])('反馈详情直达 %s 时选中%s', async (search, name) => {
+  vi.mocked(api).mockResolvedValue(pending);
+  mount('/feedback/21' + search);
+  expect(await screen.findByRole('tab', { name, selected: true })).toBeVisible();
+  expect(api).toHaveBeenCalledWith('/feedback/issues/21');
+});
+
+/**
+ * 浏览器前进后退只恢复当前页签，回到默认页签后地址不带详情参数。
+ */
+it('反馈详情页签随浏览器历史恢复，切换不重新请求或办理', async () => {
+  vi.mocked(api).mockResolvedValue(pending);
+  const { router } = mount('/feedback/21');
+  await screen.findByRole('tab', { name: '办理', selected: true });
+  fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
+  expect(router.state.location.search).toBe('?tab=evidence');
+  fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
+  expect(router.state.location.search).toBe('?tab=history');
+  await act(async () => router.navigate(-1));
+  expect(screen.getByRole('tab', { name: '原问题与证据', selected: true })).toBeVisible();
+  await act(async () => router.navigate(1));
+  expect(screen.getByRole('tab', { name: '记录与回告', selected: true })).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', { name: '办理' }));
+  expect(router.state.location.search).toBe('');
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/feedback/issues/21')).toHaveLength(
+    1,
+  );
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
+ * 直接打开证据也必须遵守本次读取返回的权限范围。
+ */
+it('证据页签直达时不展示受限的原问', async () => {
+  vi.mocked(api).mockResolvedValue({ ...pending, evidenceRestricted: true, question: null });
+  mount('/feedback/21?tab=evidence');
+  expect(await screen.findByText('当前无权查看原问题与业务证据')).toBeVisible();
+  expect(screen.queryByText('按上海仓核对')).toBeNull();
 });
 
 /** 原问、用户补充、反馈和 SQL 在相应区域独立呈现。 */
@@ -1824,6 +1881,24 @@ it.each([
 });
 
 /**
+ * 浏览器离开记录页签时同时关闭只读弹窗，前进不再自动打开上一条记录。
+ */
+it('查看处理记录详情后退到证据页时收起弹窗', async () => {
+  vi.mocked(api).mockResolvedValue(assigned);
+  const { router } = mount('/feedback/21?tab=evidence');
+  fireEvent.click(await screen.findByRole('tab', { name: '记录与回告' }));
+  fireEvent.click(within(screen.getByRole('list', { name: '操作记录' })).getByRole('button'));
+  const dialog = await screen.findByRole('dialog', { name: '处理记录详情' });
+  await waitFor(() => expect(dialog).toBeVisible());
+  await act(async () => router.navigate(-1));
+  expect(screen.getByRole('tab', { name: '原问题与证据', selected: true })).toBeVisible();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await act(async () => router.navigate(1));
+  expect(screen.getByRole('tab', { name: '记录与回告', selected: true })).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+/**
  * 重开后回看原轮次，两条合并回告的送达及受限情况独立展示。
  */
 it('在记录页回看合并依据与以往回告轮次', async () => {
@@ -1860,7 +1935,8 @@ it('在记录页回看合并依据与以往回告轮次', async () => {
       },
     ],
   });
-  mount('/feedback/21');
+  const search = '?scope=ALL&sourceId=17&pageNum=2';
+  mount('/feedback/21' + search);
   fireEvent.click(await screen.findByRole('tab', { name: '记录与回告' }));
   expect(screen.getByText('第 1 轮回告')).toBeVisible();
   expect(screen.getByText('送达 2/4，已读 1')).toBeVisible();
@@ -1868,7 +1944,11 @@ it('在记录页回看合并依据与以往回告轮次', async () => {
   expect(screen.getByText('无法投递 1')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: /重开事项 · 第 2 轮/ }));
   let record = within(screen.getByRole('dialog', { name: '处理记录详情' }));
-  expect(record.getByRole('link', { name: '#22' })).toHaveAttribute('href', '/feedback/22');
+  // 关联事项从办理页打开，队列范围保留，记录页签不跟随。
+  expect(record.getByRole('link', { name: '#22' })).toHaveAttribute(
+    'href',
+    '/feedback/22' + search,
+  );
   fireEvent.click(record.getByRole('button', { name: /关\s*闭/ }));
   fireEvent.click(screen.getByRole('button', { name: /办理结案 · 第 1 轮/ }));
   record = within(screen.getByRole('dialog', { name: '处理记录详情' }));

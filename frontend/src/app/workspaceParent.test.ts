@@ -2,6 +2,25 @@ import { expect, it } from 'vitest';
 import { workspaceParent } from './workspaceParent';
 
 /**
+ * 详情页签不进入上级列表，原筛选、办理结果和概览下钻位置各自保留。
+ */
+it('反馈详情切页签后按原入口返回队列或概览', () => {
+  const location = {
+    pathname: '/feedback/21',
+    search: '?scope=ALL&tab=evidence&sourceId=17&pageNum=2',
+    key: 'evidence-entry',
+    state: { feedbackDetailKey: 'issue-entry', feedbackOverviewSearch: '?source=17&pageNum=3' },
+  };
+  expect(workspaceParent('/feedback/:id', location, [])).toMatchObject({
+    url: '/feedback?scope=ALL&sourceId=17&pageNum=2',
+    state: { feedbackFocus: '21', feedbackDetailKey: 'issue-entry' },
+  });
+  expect(workspaceParent('/feedback/:id', location, ['feedback-dashboard.view'])).toMatchObject({
+    url: '/feedback-dashboard?source=17&pageNum=3',
+  });
+});
+
+/**
  * 空值和重复来源回到列表时仍须由用户重选，不得丢掉空值或只保留第一个编号。
  */
 it.each([

@@ -56,6 +56,8 @@ export function workspaceParent(
         releaseReturn?: ReleaseRevisionReturn;
         /** 原反馈概览的统计范围。 */
         feedbackOverviewSearch?: string;
+        /** 本次进入事项时的历史记录，供切换页签后返回队列定位办理结果。 */
+        feedbackDetailKey?: string;
         /** 原治理概览的统计范围。 */
         governanceOverviewSearch?: string;
         /** 原知识概览的统计范围。 */
@@ -96,8 +98,8 @@ export function workspaceParent(
     return {
       label: '问题队列与处理',
       current: '事项 #' + id,
-      url: '/feedback' + location.search,
-      state: { feedbackFocus: id, feedbackDetailKey: location.key },
+      url: '/feedback' + searchWithout('tab'),
+      state: { feedbackFocus: id, feedbackDetailKey: origin?.feedbackDetailKey ?? location.key },
     };
   }
   if (route === '/governance/:id') {
