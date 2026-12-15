@@ -137,7 +137,7 @@ public interface ModelMapper {
     ModelConnectionTestVO latestConnectionTest(@Param("modelId") long modelId, @Param("revisionId") long revisionId);
 
     /**
-     * 读取全站已完成或超期的回执，并关联当次固定修订。
+     * 按当次修订、实际模型和节点筛选回执，状态与时间范围沿用概览口径。
      */
-    Page<ModelCallVO> calls(Page<ModelCallVO> page, Window window, String metric);
+    Page<ModelCallVO> calls(Page<ModelCallVO> page, Window window, String metric, String keyword, String nodeCode);
 }
