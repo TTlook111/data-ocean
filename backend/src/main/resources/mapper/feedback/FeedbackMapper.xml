@@ -3,6 +3,34 @@
     PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.dataocean.module.feedback.mapper.FeedbackMapper">
+    <!-- 失败请求沿用失败时留存的签名。 -->
+    <sql id="mergeQuestionScope">
+        i.source_id=#{source} AND q.source_id=i.source_id
+        AND BINARY COALESCE(q.rule_signature,q.failure_rule_signature)=#{signature}
+    </sql>
+
+    <!-- 与合并下拉使用同一未结范围，原问仍须通过服务层披露校验。 -->
+    <sql id="mergeStatus">
+        i.status IN ('PENDING_ASSIGNMENT','IN_PROGRESS','PENDING_VERIFICATION')
+    </sql>
+
+    <select id="matchingMergeQuestions" resultType="com.dataocean.module.feedback.mapper.FeedbackMapper$MergeQuestionMatch">
+        SELECT i.id,q.question
+        FROM fb_issue i JOIN qry_request q ON q.id=i.origin_request_id
+        WHERE <include refid="mergeQuestionScope" />
+          AND <include refid="mergeStatus" />
+          AND q.question LIKE #{keyword} ESCAPE '!'
+    </select>
+
+    <select id="mergeQuestions" resultType="com.dataocean.module.feedback.mapper.FeedbackMapper$MergeQuestion">
+        SELECT i.id,q.question,u.display_name AS asker,q.created_at AS asked_at
+        FROM fb_issue i JOIN qry_request q ON q.id=i.origin_request_id
+        LEFT JOIN iam_user u ON u.id=q.user_id
+        WHERE <include refid="mergeQuestionScope" />
+          AND i.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
     <sql id="activitySelect">
         SELECT a.issue_version AS version,a.action,u.display_name AS actor,v.display_name AS assignee,
             a.direction,
@@ -46,7 +74,13 @@
             WHEN q.execution_state='UNKNOWN' THEN '查询执行状态待核实'
             ELSE '问数执行失败'
         END
-                ) LIKE #{keyword} ESCAPE '!')
+                ) LIKE #{keyword} ESCAPE '!'
+                <!-- 只合入已核权的原问命中项，列表和总数共用同一条件。 -->
+                <if test="_parameter.containsKey('questionMatchIds') and !questionMatchIds.isEmpty()">
+                    OR i.id IN
+                    <foreach collection="questionMatchIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                </if>
+                )
             </if>
     </sql>
 
@@ -200,7 +234,7 @@
                             AND t.status IN ('IN_PROGRESS','SUBMITTED'))))
             </if>
             <if test="scope == 'CLOSED'">AND i.status IN ('RESOLVED','CLOSED_OTHER','MERGED')</if>
-            <if test="scope == 'MERGE'">AND i.status IN ('PENDING_ASSIGNMENT','IN_PROGRESS','PENDING_VERIFICATION')</if>
+            <if test="scope == 'MERGE'">AND <include refid="mergeStatus" /></if>
             <if test="scope == 'MINE'">
                 AND NOT
         <include refid="waitingSupplement" />

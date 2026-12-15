@@ -1522,10 +1522,23 @@ it('核对同源主事项后才能确认合并', async () => {
   const main = {
     ...assigned,
     version: 8,
-    issue: { ...assigned.issue, id: '22', summary: '库存主事项' },
+    issue: {
+      ...assigned.issue,
+      id: '22',
+      summary: '问数执行失败',
+      preview: {
+        // 主事项取原问时间，区别于办理时间。
+        question: '冷藏饮料还有多少库存？',
+        asker: '王明',
+        askedAt: '2026-12-14T01:15:00Z',
+      },
+    },
   };
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path.startsWith('/feedback/issues?')) return page([main.issue, assigned.issue]);
+    if (path.startsWith('/feedback/issues?')) {
+      // 同名受限项不能复用相邻候选的原问和姓名。
+      return page([main.issue, { ...main.issue, id: '23', preview: null }, assigned.issue]);
+    }
     if (path === '/feedback/issues/22') return main;
     return { ...assigned, lifecycle: { ...followUp, canMerge: true } };
   });
@@ -1536,7 +1549,10 @@ it('核对同源主事项后才能确认合并', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '合并重复事项' }));
   const dialog = within(await screen.findByRole('dialog', { name: '合并重复事项' }));
   fireEvent.mouseDown(dialog.getByRole('combobox', { name: '同源主事项' }));
-  const option = await screen.findByRole('option', { name: '#22 · 库存主事项' });
+  const option = await screen.findByRole('option', { name: /#22 · 冷藏饮料还有多少库存？/ });
+  expect(option).toHaveTextContent('问数执行失败 · 王明 · 2026-12-14 09:15 · 处理中');
+  expect(screen.getByRole('option', { name: /#23 · 问数执行失败/ })).not.toHaveTextContent('王明');
+  expect(screen.queryByRole('option', { name: /#21/ })).toBeNull();
   await waitFor(() => expect(option).toBeVisible());
   fireEvent.click(option);
   fireEvent.change(dialog.getByLabelText('相同根因和处理范围的依据'), {
@@ -1545,11 +1561,11 @@ it('核对同源主事项后才能确认合并', async () => {
   await waitFor(() => expect(dialog.getByRole('button', { name: '核对合并范围' })).toBeEnabled());
   fireEvent.click(dialog.getByRole('button', { name: '核对合并范围' }));
   await waitFor(() => expect(api).toHaveBeenCalledWith('/feedback/issues/22'));
-  await waitFor(() =>
-    expect(
-      dialog.getByText('#22 · 库存主事项', { selector: '.ant-descriptions-item-content' }),
-    ).toBeVisible(),
-  );
+  expect(await dialog.findByText('保留为主事项')).toBeVisible();
+  expect(dialog.getByText('合并到主事项')).toBeVisible();
+  expect(dialog.getByText('#22').parentElement).toHaveTextContent('冷藏饮料还有多少库存？');
+  expect(dialog.getByText('#22').parentElement).toHaveTextContent('问数执行失败');
+  expect(dialog.getByText('#21')).toBeVisible();
   expect(mutation).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole('button', { name: '返回修改' }));
   expect(dialog.getByLabelText('相同根因和处理范围的依据')).toHaveValue('同一展示问题');
@@ -1567,6 +1583,89 @@ it('核对同源主事项后才能确认合并', async () => {
 });
 
 /**
+ * 模拟缓存仍在但权限已变化，首屏核权和已选项刷新失败都不能沿用旧正文。
+ */
+it('合并候选重新核权期间和失败后不展示旧原问', async () => {
+  const candidate = {
+    ...assigned.issue,
+    id: '22',
+    summary: '问数执行失败',
+    preview: {
+      // 旧原问不能由下拉组件的已选标签缓存恢复。
+      question: '上周退款总额是多少？',
+      asker: '王明',
+      askedAt: '2026-12-14T01:15:00Z',
+    },
+  };
+  const result = page([candidate]);
+  let release!: (value: typeof result) => void;
+  const pendingList = new Promise<typeof result>((resolve) => {
+    // 主动控制服务器完成核权的时机。
+    release = resolve;
+  });
+  let denied = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.startsWith('/feedback/issues?')) {
+      // 首次打开先等待，后续刷新返回拒绝。
+      if (denied) throw new ApiError(403001, '无权查看');
+      return pendingList;
+    }
+    return { ...assigned, lifecycle: { ...followUp, canMerge: true } };
+  });
+  const { cache } = mount('/feedback/21');
+  const queryKey = ['feedback-merge-candidates', issue.sourceId, ''];
+  cache.setQueryData(queryKey, result);
+  fireEvent.click(await screen.findByRole('button', { name: '合并重复事项' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '合并重复事项' }));
+  const select = dialog.getByRole('combobox', { name: '同源主事项' });
+  fireEvent.mouseDown(select);
+  await waitFor(() => expect(screen.getByText('正在读取主事项')).toBeVisible());
+  expect(screen.queryByText(/上周退款总额/)).toBeNull();
+
+  // 本次授权成功后才可选择原问。
+  release(result);
+  fireEvent.click(await screen.findByRole('option', { name: /上周退款总额/ }));
+  expect(dialog.getByText(/上周退款总额/)).toBeVisible();
+  denied = true;
+  await act(() => cache.invalidateQueries({ queryKey }));
+  await waitFor(() => expect(dialog.queryByText(/上周退款总额/)).toBeNull());
+  fireEvent.mouseDown(select);
+  await waitFor(() => expect(screen.getByText('主事项读取失败')).toBeVisible());
+  expect(screen.queryByRole('option', { name: /王明/ })).toBeNull();
+});
+
+/**
+ * 下拉搜索将原问片段交给服务端，允许命中默认候选页之外的事项。
+ */
+it('合并时可以搜索原问题并保留同问不同类型的候选', async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.startsWith('/feedback/issues?')) {
+      // 模拟只有按原问搜索才会返回的两条同问反馈。
+      const keyword = new URL(path, 'http://feedback.test').searchParams.get('keyword');
+      if (keyword !== '退款总额') return page([]);
+      const preview = { question: '退款总额是多少？', asker: '王明', askedAt: occurredAt };
+      return page([
+        { ...assigned.issue, id: '51', summary: '问数执行失败', preview },
+        { ...assigned.issue, id: '52', summary: '问数回答收到反馈', preview },
+      ]);
+    }
+    return { ...assigned, lifecycle: { ...followUp, canMerge: true } };
+  });
+  mount('/feedback/21');
+  fireEvent.click(await screen.findByRole('button', { name: '合并重复事项' }));
+  const select = await screen.findByRole('combobox', { name: '同源主事项' });
+  fireEvent.mouseDown(select);
+  fireEvent.change(select, { target: { value: '退款总额' } });
+  const failed = await screen.findByRole('option', {
+    name: /#51 · 退款总额是多少？.*问数执行失败/,
+  });
+  await waitFor(() => expect(failed).toBeVisible());
+  expect(
+    screen.getByRole('option', { name: /#52 · 退款总额是多少？.*问数回答收到反馈/ }),
+  ).toBeVisible();
+});
+
+/**
  * 相似建议由处理人主动领取，选中候选不提交任何办理动作。
  */
 it('在人工合并表单内查找并选择同源相似候选', async () => {
@@ -1578,7 +1677,16 @@ it('在人工合并表单内查找并选择同源相似候选', async () => {
     }
     if (url === path) {
       // 模型结果只提供审查对象。
-      return [{ id: '22', question: '上月接诊量是多少？' }];
+      return [
+        {
+          id: '22',
+          summary: '问数回答收到反馈',
+          status: 'PENDING_ASSIGNMENT',
+          question: '上月接诊量是多少？',
+          asker: '李华',
+          askedAt: '2026-12-14T02:15:00Z',
+        },
+      ];
     }
     return { ...assigned, lifecycle: { ...followUp, canMerge: true } };
   });
@@ -1591,8 +1699,20 @@ it('在人工合并表单内查找并选择同源相似候选', async () => {
   await waitFor(() => expect(status).toBeVisible());
   expect(api).toHaveBeenCalledWith(path, { method: 'POST' });
   fireEvent.mouseDown(dialog.getByRole('combobox', { name: '同源主事项' }));
-  fireEvent.click(await screen.findByRole('option', { name: '#22 · 上月接诊量是多少？' }));
+  fireEvent.click(
+    await screen.findByRole('option', {
+      name: /#22 · 上月接诊量是多少？.*问数回答收到反馈 · 李华 · 2026-12-14 10:15 · 待分派/,
+    }),
+  );
   expect(dialog.getByLabelText('相同根因和处理范围的依据')).toHaveValue('');
+  // 搜索后清空关键词，仅保留重新核权后的公开摘要，不能恢复旧推荐原文。
+  const select = dialog.getByRole('combobox', { name: '同源主事项' });
+  fireEvent.mouseDown(select);
+  fireEvent.change(select, { target: { value: '22' } });
+  await waitFor(() => expect(dialog.queryByText('找到 1 条相似候选')).toBeNull());
+  fireEvent.change(select, { target: { value: '' } });
+  await screen.findByRole('option', { name: /#22 · 候选事项/ });
+  expect(screen.queryByText(/上月接诊量是多少/)).toBeNull();
   expect(mutation).not.toHaveBeenCalled();
 });
 

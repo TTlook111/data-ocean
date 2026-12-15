@@ -1669,3 +1669,23 @@
   align-items: start;
   text-align: start;
 }
+
+/* 候选保留单行摘要，次行提供同名事项的区分信息。 */
+.feedback-merge-option > div {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 提问人、时间和状态弱于原问正文。 */
+.feedback-merge-option > span,
+.feedback-merge-review > span {
+  color: var(--do-muted);
+  font-size: 12px;
+}
+
+/* 核对两端的长问题在各自列内换行。 */
+.feedback-merge-review {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

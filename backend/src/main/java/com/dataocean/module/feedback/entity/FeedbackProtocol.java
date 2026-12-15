@@ -1,5 +1,6 @@
 package com.dataocean.module.feedback.entity;
 
+import com.dataocean.module.feedback.entity.vo.FeedbackMergePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackNoticeVO;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -56,5 +57,9 @@ public final class FeedbackProtocol {
             String summary,
             int referenceCount,
             String nextAction,
-            String todoTask) {}
+            String todoTask,
+            /**
+             * 合并核对时可见的原问，普通队列不加载。
+             */
+            FeedbackMergePreviewVO preview) {}
 }

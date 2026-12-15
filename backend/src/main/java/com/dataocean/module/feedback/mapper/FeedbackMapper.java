@@ -16,6 +16,35 @@ import org.apache.ibatis.annotations.Param;
 public interface FeedbackMapper {
 
     /**
+     * 核对原问的最小投影。
+     *
+     * @param id 事项编号
+     * @param question 待校验披露权限的原问
+     * @param asker 提问人姓名
+     * @param askedAt 提交问数请求的时间
+     */
+    record MergeQuestion(long id, String question, String asker, LocalDateTime askedAt) {}
+
+    /**
+     * 按同源候选和原执行规则批量读取原问。
+     */
+    List<MergeQuestion> mergeQuestions(
+            @Param("ids") List<Long> ids, @Param("source") long source, @Param("signature") String signature);
+
+    /**
+     * 关键词命中后只取核权必需的原文，不加载提问人信息。
+     *
+     * @param id 待核验的事项编号
+     * @param question 用于披露校验的完整原问
+     */
+    record MergeQuestionMatch(long id, String question) {}
+
+    /**
+     * 在分页前筛选同源、同规则且原问命中的未结事项。
+     */
+    List<MergeQuestionMatch> matchingMergeQuestions(long source, String signature, String keyword);
+
+    /**
      * 原始评价及恢复待派发记录所需事实。
      */
     record Event(
@@ -200,7 +229,8 @@ public interface FeedbackMapper {
             boolean canReview,
             List<Long> knowledgeTodoIds,
             List<Long> verificationTodoIds,
-            boolean canClose);
+            boolean canClose,
+            List<Long> questionMatchIds);
 
     /**
      * 独立打开事项使用同一基础投影。

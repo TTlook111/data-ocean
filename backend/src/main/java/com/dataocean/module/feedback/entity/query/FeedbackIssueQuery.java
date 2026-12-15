@@ -35,7 +35,7 @@ public class FeedbackIssueQuery extends PageQuery {
     private String origin;
 
     /**
-     * 在事项编号及公开摘要中进行字面匹配。
+     * 按编号和公开摘要字面匹配，合并候选还匹配当前可披露的原问。
      */
     @Size(max = 80)
     private String keyword;
