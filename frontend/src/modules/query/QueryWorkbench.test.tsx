@@ -1434,6 +1434,326 @@ it('联合核对故障恢复期间不把补充条件当作新问题提交', asyn
   });
 });
 
+/**
+ * 正常接口只返回一条摘要。终态事件重放和后续回读不能新增失败卡片或再次提交。
+ */
+it('单次问数失败在重复通知与详情回读后只显示一份失败和反馈进度', async () => {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      /**
+       * 让测试使用正式订阅逻辑，只替代浏览器连接。
+       */
+      constructor() {
+        return stream;
+      }
+    },
+  );
+  const failed = {
+    ...ended('only'),
+    conversationId: 'only',
+    state: 'TECHNICAL_FAILURE',
+    failureDetail: '模型服务中断',
+  };
+  let finished = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '零售' }];
+    if (path.startsWith('/query/conversations?')) return [];
+    if (path === '/query/requests') return { id: 'only' };
+    if (path === '/query/conversations/only/requests') return [{ id: 'only' }];
+    if (path.endsWith('/feedback-supplements')) {
+      return { status: 'PENDING_ASSIGNMENT', version: 1, entries: [], canSubmit: false };
+    }
+    return finished ? failed : { ...failed, state: 'RETRIEVING', failureDetail: null };
+  });
+  const { client } = mount('/query?source=1');
+  await screen.findByText('想查什么数据？');
+  const input = screen.getByLabelText('输入问题');
+  fireEvent.change(input, { target: { value: failed.question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('正在理解问题和检索知识');
+  finished = true;
+  act(() => {
+    // 模拟同一终态连续送达，仍由详情接口确认完整失败原因。
+    stream.dispatchEvent(new MessageEvent('query.updated', { data: JSON.stringify(failed) }));
+    stream.dispatchEvent(new MessageEvent('query.updated', { data: JSON.stringify(failed) }));
+  });
+  await screen.findByText('反馈进度');
+  await act(() => client.invalidateQueries({ queryKey: turnKey('1', 'only') }));
+  expect(screen.getByText('模型服务中断')).toBeVisible();
+  expect(screen.getByRole('button', { name: /重新查询/ })).toBeVisible();
+  expect(screen.getByText('反馈进度')).toBeVisible();
+  expect(screen.queryByRole('region', { name: '历史问答' })).toBeNull();
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/query/requests')).toHaveLength(1);
+});
+
+/**
+ * 失败回执与反馈进度按请求编号归属，重复摘要只展示一次，同文重查保留两次真实结果。
+ */
+it('同一轮失败和反馈只展示一次，同文重查仍是独立轮次', async () => {
+  const failed = { ...ended('answer'), state: 'TECHNICAL_FAILURE', failureDetail: '模型服务中断' };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations?')) return [];
+    if (path.endsWith('/feedback-supplements')) {
+      // 每个独立请求都允许查看自己的进度。
+      return { status: 'PENDING_ASSIGNMENT', version: 1, entries: [], canSubmit: false };
+    }
+    if (path.endsWith('/requests')) {
+      // 刷新回看时，同一编号在当前和历史位置都可能被重复提供。
+      return [{ id: 'answer' }, { id: 'answer' }, { id: 'old' }, { id: 'old' }];
+    }
+    return path.endsWith('/old') ? { ...failed, id: 'old' } : failed;
+  });
+  mount();
+  await screen.findByRole('button', { name: failed.question });
+  await waitFor(() => expect(screen.getAllByText('反馈进度')).toHaveLength(2));
+  expect(screen.getAllByText('模型服务中断')).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: /重新查询/ })).toHaveLength(1);
+  expect(screen.getAllByRole('region', { name: '历史问答' })).toHaveLength(1);
+});
+
+/**
+ * 新轮次首读和会话摘要可能先后返回，交接期间同源旧问仍可回看。
+ */
+it.each(['追问', '重查', '核实回执'])(
+  '%s受理后首读期间保留已核权历史，切换会话不串轮',
+  async (mode) => {
+    const failed = {
+      ...ended('answer'),
+      state: 'TECHNICAL_FAILURE',
+      failureDetail: '模型服务中断',
+    };
+    let resolveDetail!: (value: Snapshot) => void;
+    const pendingDetail = new Promise<Snapshot>((resolve) => {
+      // 让新轮首读晚于会话列表到达。
+      resolveDetail = resolve;
+    });
+    let accepted = false;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+      if (path.startsWith('/query/conversations?')) {
+        return [{ id: 'other-conversation', title: '另一段会话', latestRequestId: 'other' }];
+      }
+      if (path === '/query/requests' && options?.method === 'POST') {
+        // 只提交一次，核实场景中服务端已受理但响应丢失。
+        accepted = true;
+        if (mode === '核实回执') throw new Error('提交回执丢失');
+        return { id: 'next' };
+      }
+      if (path === '/query/requests/receipt?sourceId=1&conversationId=answer-conversation') {
+        // 主动核实只回送已经创建的轮次编号。
+        return { id: 'next' };
+      }
+      if (path.endsWith('/feedback-supplements')) {
+        return { status: 'PENDING_ASSIGNMENT', version: 1, entries: [], canSubmit: false };
+      }
+      if (path === '/query/conversations/answer-conversation/requests') {
+        return [...(accepted ? [{ id: 'next' }] : []), { id: 'answer' }, { id: 'first' }];
+      }
+      if (path.startsWith('/query/workbench/refresh?')) {
+        // 模拟原失败轮次被撤权，当前轮和较早的另一轮仍可回看。
+        return {
+          sources: [{ id: '1', name: '库存' }],
+          turns: ['next', 'first'].map((id) => ({
+            id,
+            readVersion: id,
+            liveResult: false,
+            sqlVisible: false,
+          })),
+        };
+      }
+      if (path === '/query/requests/answer') return failed;
+      if (path === '/query/requests/first')
+        return { ...ended('first'), conversationId: failed.conversationId };
+      if (path === '/query/requests/next') return pendingDetail;
+      if (path === '/query/requests/other') return ended('other');
+      return [];
+    });
+    const { client } = mount();
+    await screen.findByText('反馈进度');
+    await screen.findByText('first原问题');
+    if (mode !== '重查') {
+      // 在原问之后追加一轮问题。
+      const input = screen.getByRole('textbox', { name: '输入问题' });
+      fireEvent.change(input, { target: { value: '只看湖滨店呢？' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    } else {
+      // 主动重查不应覆盖原失败记录。
+      fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
+    }
+    if (mode === '核实回执') {
+      // 核对期间用户可能已改写草稿，不把未提交的内容当作受理问题显示。
+      await screen.findByText('提交回执丢失');
+      fireEvent.change(screen.getByLabelText('输入问题'), { target: { value: '修改后的草稿' } });
+      fireEvent.click(await screen.findByRole('button', { name: '核实原提交' }));
+    }
+    await screen.findByText('正在读取查询进度');
+    expect(screen.queryByText('修改后的草稿')).toBeNull();
+    expect(screen.getByText('first原问题')).toBeVisible();
+    expect(screen.getByText('模型服务中断')).toBeVisible();
+    expect(screen.getByText('反馈进度')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /重新查询/ })).toBeNull();
+
+    const next = { ...ended('next'), conversationId: failed.conversationId };
+    if (mode !== '重查') {
+      // 新轮到达后只保留一份原反馈，随后收回原轮权限，不能继续展示原问或进度。
+      await act(async () => resolveDetail(next));
+      await screen.findByRole('region', { name: '当前轮次' });
+      expect(screen.getByText('反馈进度')).toBeVisible();
+      await act(async () => client.invalidateQueries({ queryKey: ['workbench-sources', '7'] }));
+      await screen.findByText('该轮问答已不可回看。');
+      expect(screen.queryByText('模型服务中断')).toBeNull();
+      expect(screen.queryByText('反馈进度')).toBeNull();
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '另一段会话' }));
+    await screen.findByText('other原问题');
+    if (mode === '重查') {
+      // 切走后首读回包迟到，不恢复旧会话。
+      await act(async () => resolveDetail(next));
+    }
+    expect(screen.queryByText('first原问题')).toBeNull();
+    expect(screen.queryByText('模型服务中断')).toBeNull();
+    expect(screen.queryByText('反馈进度')).toBeNull();
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url === '/query/requests')).toHaveLength(1);
+  },
+);
+
+/**
+ * 从二十轮中的第三轮追问时，原窗口不能被末尾同等数量的其他记录替换。
+ */
+it('长对话从中间轮次追问后仍能看到原问和已展开的相邻轮次', async () => {
+  const ids = Array.from({ length: 20 }, (_, index) => String(20 - index));
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations?')) return [];
+    if (path === '/query/conversations/stock/requests') return ids.map((id) => ({ id }));
+    if (path === '/query/requests') {
+      // 模拟摘要在新轮受理后更新。
+      ids.unshift('21');
+      return { id: '21' };
+    }
+    return { ...ended(path.split('/').at(-1)!), conversationId: 'stock' };
+  });
+  mount('/query?source=1&request=3');
+  await screen.findByText('8原问题');
+  const input = screen.getByLabelText('输入问题');
+  fireEvent.change(input, { target: { value: '接着第三轮提问' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+
+  // 新详情和摘要都已交付后，仍能定位追问所依据的原轮。
+  await screen.findByRole('button', { name: '20原问题' });
+  expect(screen.getByRole('button', { name: '3原问题' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '1原问题' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '8原问题' })).toBeVisible();
+  expect(screen.getAllByRole('region', { name: '历史问答' }).length).toBeLessThan(20);
+  // 补读跨过的中间轮次后，顺序仍与原会话一致且没有重复。
+  fireEvent.click(screen.getByRole('button', { name: '查看更多问答' }));
+  await screen.findByRole('button', { name: '11原问题' });
+  fireEvent.click(screen.getByRole('button', { name: '查看更多问答' }));
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByRole('region', { name: '历史问答' })
+        .map((turn) => within(turn).getByRole('button').textContent),
+    ).toEqual(
+      ids
+        .slice(1)
+        .reverse()
+        .map((id) => id + '原问题'),
+    ),
+  );
+});
+
+/**
+ * 仅搜索能定位的失效旧问依赖搜索结果核验归属，提交被拒后仍应允许修正重试。
+ */
+it('旧会话发送失败保留搜索定位，受理后再退出搜索', async () => {
+  let attempts = 0;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存', askBlockedCode: 0 }];
+    if (path.startsWith('/query/conversations?')) return [];
+    if (path.startsWith('/query/conversations/search?')) {
+      return {
+        items: [{ id: 'stock', title: '去年库存', latestRequestId: 'old' }],
+        total: 1,
+        pageNum: 1,
+        pageSize: 40,
+      };
+    }
+    if (path === '/query/requests/old') throw new ApiError(409301, '原口径失效');
+    if (path === '/query/conversations/stock/requests') return [{ id: 'new' }, { id: 'old' }];
+    if (path === '/query/requests') {
+      // 第一次是明确拒绝，第二次才产生新轮次。
+      if (!attempts++) throw new ApiError(400001, '请补充时间范围');
+      return { id: 'new' };
+    }
+    return { ...ended('new'), conversationId: 'stock' };
+  });
+  mount('/query?source=1');
+  fireEvent.click(screen.getByText('搜索对话'));
+  fireEvent.change(screen.getByLabelText('按问题搜索'), { target: { value: '去年' } });
+  fireEvent.click(await screen.findByRole('button', { name: '去年库存' }));
+  await screen.findByText(/新问题不会继承旧条件/);
+  const input = screen.getByLabelText('输入问题');
+  fireEvent.change(input, { target: { value: '库存总量' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('请补充时间范围');
+  expect(screen.getByLabelText('按问题搜索')).toHaveValue('去年');
+  expect(input).toBeEnabled();
+  expect(input).toHaveValue('库存总量');
+  fireEvent.change(input, { target: { value: '昨日库存总量' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByRole('region', { name: '当前轮次' });
+  expect(screen.queryByLabelText('按问题搜索')).toBeNull();
+  expect(
+    vi
+      .mocked(api)
+      .mock.calls.filter(([path]) => path === '/query/requests')
+      .map(([, options]) => options?.body),
+  ).toEqual(
+    ['库存总量', '昨日库存总量'].map((question) =>
+      expect.objectContaining({ question, conversationId: 'stock', inheritContext: false }),
+    ),
+  );
+});
+
+/**
+ * 新建和直接从空白页发送都退出旧筛选，未命中状态不能遮住最近对话。
+ */
+it.each(['新建', '发送'])('%s问数后恢复最近对话', async (mode) => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations/search?'))
+      return { items: [], total: 0, pageNum: 1, pageSize: 40 };
+    if (path.startsWith('/query/conversations?'))
+      return [{ id: 'old', title: '近期对话', latestRequestId: 'old' }];
+    if (path === '/query/requests') return { id: 'fresh' };
+    if (path === '/query/requests/fresh') return ended('fresh');
+    return [];
+  });
+  mount('/query?source=1');
+  await screen.findByText('近期对话');
+  fireEvent.click(screen.getByText('搜索对话'));
+  fireEvent.change(screen.getByLabelText('按问题搜索'), { target: { value: '无命中' } });
+  await screen.findByText('未找到匹配的对话');
+  if (mode === '新建') {
+    // 新建立即恢复导航，无需先发送。
+    fireEvent.click(screen.getByText('新建问数'));
+  } else {
+    const input = screen.getByLabelText('输入问题');
+    fireEvent.change(input, { target: { value: '查询库存' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByRole('region', { name: '当前轮次' });
+  }
+  expect(screen.getByText('近期对话')).toBeVisible();
+  expect(screen.queryByText('未找到匹配的对话')).toBeNull();
+  fireEvent.click(screen.getByText('搜索对话'));
+  expect(screen.getByLabelText('按问题搜索')).toHaveValue('');
+});
+
 /** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
 it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
   let accept!: (receipt: QueryAccepted) => void;
