@@ -122,7 +122,17 @@ export function FeedbackInbox({
             )}
           </>
         ) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无反馈回告" />
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              <div className={styles.noticeEmpty} role="status">
+                {/* 结案后才有回告，已受理的反馈仍可在原问答中跟进。 */}
+                <strong>暂无反馈回告</strong>
+                <span>这里展示反馈处理完成后送达的回告。</span>
+                <span>处理期间，可在原问答中查看「反馈进度」。</span>
+              </div>
+            }
+          />
         )}
       </ReadState>
     </Modal>

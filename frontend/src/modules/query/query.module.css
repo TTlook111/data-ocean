@@ -983,6 +983,19 @@
   outline-offset: -2px;
 }
 
+.noticeEmpty {
+  /* 只加深回告空态的说明文字，保留插图的弱层级。 */
+  display: grid;
+  gap: 4px;
+  color: var(--do-muted);
+}
+
+.noticeEmpty strong {
+  /* 标题与下方的处理时机及进度入口说明分层。 */
+  color: var(--do-ink);
+  font-weight: 600;
+}
+
 /* 回告跟随原回答，与评价按钮和业务结论保持各自阅读顺序。 */
 .noticeLine {
   margin-block: 10px 0;

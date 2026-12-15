@@ -46,6 +46,27 @@ function show(open = vi.fn(), inline = false) {
   );
 }
 
+/**
+ * 加载与失败不能误报为暂无回告，重试确认列表为空后再说明如何跟进已受理的反馈。
+ */
+it('回告收件箱确认无记录后说明回告时机和原问答的进度入口', async () => {
+  vi.mocked(api)
+    .mockRejectedValueOnce(new Error('连接中断'))
+    .mockResolvedValueOnce({ items: [], total: 0, pageNum: 1, pageSize: 10 });
+  show();
+  expect(screen.getByText('正在加载')).toBeInTheDocument();
+  expect(screen.queryByText('暂无反馈回告')).toBeNull();
+  const retry = await screen.findByRole('button', { name: '重新加载' });
+  expect(screen.queryByText('暂无反馈回告')).toBeNull();
+  fireEvent.click(retry);
+  const empty = await screen.findByText('暂无反馈回告');
+  const status = empty.closest('[role="status"]');
+  expect(status).toHaveTextContent('这里展示反馈处理完成后送达的回告。');
+  expect(status).toHaveTextContent('处理期间，可在原问答中查看「反馈进度」。');
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(api).toHaveBeenLastCalledWith('/feedback/notices?pageNum=1&pageSize=10');
+});
+
 /** 写入已读后使用服务端重新核对的原问定位。 */
 it('回告打开并定位原回答', async () => {
   const open = vi.fn();
@@ -56,6 +77,8 @@ it('回告打开并定位原回答', async () => {
   );
   show(open);
   expect(await screen.findByText(notice.message)).toBeInTheDocument();
+  expect(screen.queryByText('暂无反馈回告')).toBeNull();
+  expect(screen.queryByText(/原问答中查看「反馈进度」/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '查看原回答' }));
   await waitFor(() => expect(open).toHaveBeenCalledWith('1', 'answer-1'));
   expect(api).toHaveBeenCalledWith('/feedback/notices/notice-1/read', { method: 'PUT' });
