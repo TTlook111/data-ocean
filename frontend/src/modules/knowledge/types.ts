@@ -80,6 +80,22 @@ export type DocumentChoice = {
 };
 
 /**
+ * 从历史正文查看文档级题单时的返回位置，不参与题目依据绑定。
+ */
+export type DocumentTestReturn = {
+  /** 进入题单时已核实的数据源。 */
+  source: string;
+  /** 历史修订所属的文档。 */
+  documentId: string;
+  /** 返回正文时读取的确切修订。 */
+  revisionId: string;
+  /** 修订记录中用于展示的文档内版本号。 */
+  number?: number;
+  /** 文档原有的列表、概览或发布入口。 */
+  state: unknown;
+};
+
+/**
  * 补题后返回原发布任务，并保留进入任务前的发布列表查询。
  */
 export type ReleaseTestReturn = {

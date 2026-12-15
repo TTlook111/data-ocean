@@ -1029,6 +1029,13 @@
   flex: none;
 }
 
+.knowledge-test-origin {
+  /* 文档范围和历史入口靠近筛选框，空间不足时整体换行，操作仍靠右。 */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
 .knowledge-test-editor .knowledge-content {
   width: 100%;
 }

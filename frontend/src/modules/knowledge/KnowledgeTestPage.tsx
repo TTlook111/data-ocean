@@ -1,7 +1,7 @@
 import { PlusOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Input, Pagination, Select, Space, Tabs, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import {
@@ -17,7 +17,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
-import type { DocumentChoice, ReleaseTestReturn } from './types';
+import type { DocumentChoice, DocumentTestReturn, ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
 import { MetricTestFields } from './MetricTestFields';
 import { metricExpected, metricNeeds, type MetricRule, type MetricValues } from './metricTest';
@@ -101,10 +101,12 @@ type TestFormProps = {
   current?: TestDetail;
   /** 新题优先沿用列表选中的文档。 */
   preferredDocument?: string;
+  /** 历史正文入口独立于表单中的真实题目依据。 */
+  historyLink?: ReactNode;
   /** 本次任务、题目或创建入口可选的文档及修订。 */
   documents: DocumentChoice[];
   /** 保存或切换后定位到指定题目。 */
-  opened: (id: string) => void;
+  opened: (id: string, savedDocumentId?: string) => void;
 };
 
 /**
@@ -116,22 +118,40 @@ export function KnowledgeTestPage() {
   const navigate = useNavigate();
   const open = params.get('testId') ?? undefined;
   const [suggesting, setSuggesting] = useState(false);
-  const focusTest = (
-    location.state as {
-      /** 返回标准题列表时需要定位的题目编号。 */
-      focusTest?: string;
-    } | null
-  )?.focusTest;
+  const {
+    focusTest,
+    releaseTestReturn: taskReturn,
+    documentTestReturn: origin,
+  } = (location.state ?? {}) as {
+    /** 返回标准题列表时需要定位的题目编号。 */
+    focusTest?: string;
+    /** 发布任务限定的文档修订和返回位置。 */
+    releaseTestReturn?: ReleaseTestReturn;
+    /** 历史文档的阅读位置，只用于返回。 */
+    documentTestReturn?: DocumentTestReturn;
+  };
   const restored = useRef<string>(undefined);
   const session = useSession();
-  const taskReturn = (
-    location.state as {
-      /** 从发布任务进入题单时保留的文档修订和返回位置。 */
-      releaseTestReturn?: ReleaseTestReturn;
-    } | null
-  )?.releaseTestReturn;
   const documentFilter = taskReturn?.document.id ?? (params.get('documentId') || undefined);
   const source = !taskReturn || selected?.id === params.get('source') ? selected?.id : undefined;
+  // 发布任务有自己的限定修订。普通题单仅在同源、同文档且有正文查看权限时允许返回。
+  const historyLink = !taskReturn &&
+    origin &&
+    source === origin.source &&
+    documentFilter === origin.documentId &&
+    allowed(session, 'knowledge.view') && (
+      <Link
+        to={
+          '/knowledge/' +
+          origin.documentId +
+          '?' +
+          queryString({ source, revisionId: origin.revisionId })
+        }
+        state={origin.state}
+      >
+        返回历史修订{origin.number ? `（第 ${origin.number} 版）` : ''}
+      </Link>
+    );
   const path = '/knowledge/sources/' + source + '/test-cases';
   const size = Number(params.get('pageSize') ?? 10);
   const page = Number(params.get('pageNum') ?? 1);
@@ -218,21 +238,28 @@ export function KnowledgeTestPage() {
   /**
    * 同一地址保留题目、来源和筛选，切换由当前编辑器保护。
    */
-  function openTest(id: string, replace = false) {
+  function openTest(id: string, replace = false, savedDocumentId?: string) {
     if (id === open) {
       document.getElementById('knowledge-test-heading')?.focus();
       return;
     }
+    // 从限定题单新增时可以改选文档。保存成功才切换筛选，取消仍可返回原题单。
+    const changedDocument =
+      open === 'new' &&
+      !taskReturn &&
+      documentFilter &&
+      savedDocumentId &&
+      savedDocumentId !== documentFilter;
     setParams(
       queryString({
         source,
-        documentId: documentFilter,
-        pageNum: page,
+        documentId: changedDocument ? savedDocumentId : documentFilter,
+        pageNum: changedDocument ? 1 : page,
         pageSize: size,
         testId: id,
         queuePageNum: reviewingQueue ? queuePage : undefined,
       }),
-      { replace, state: location.state },
+      { replace, state: changedDocument ? null : location.state },
     );
   }
 
@@ -274,12 +301,18 @@ export function KnowledgeTestPage() {
               options={docChoices.map((doc) => ({ value: doc.id, label: doc.title }))}
               loading={documents.isLoading}
               disabled={!!taskReturn || !docChoices.length}
-              onChange={(documentId) =>
-                setParams(queryString({ source, documentId, pageSize: size }), {
-                  state: location.state,
-                })
-              }
+              onChange={(documentId) => {
+                // 主动改选或清空文档后退出原历史入口，重新选回也不恢复旧版本标记。
+                setParams(queryString({ source, documentId, pageSize: size }));
+              }}
             />
+            {/* 历史入口标明全量范围，不将题单误解为某版的验证记录。 */}
+            {historyLink && (
+              <div className="knowledge-test-origin">
+                <span>全部相关标准题</span>
+                {historyLink}
+              </div>
+            )}
             {/* 办理相关题后直接回到原任务，本页仍沿用题单工具栏。 */}
             <Space size={8} wrap>
               {taskReturn && allowed(session, 'releases.view') && (
@@ -343,7 +376,7 @@ export function KnowledgeTestPage() {
                 {showQueue && (
                   <aside className="knowledge-test-queue" aria-label="题目队列">
                     <header>
-                      <h2>关联题目</h2>
+                      <h2>{historyLink ? '全部相关标准题' : '关联题目'}</h2>
                       {list.data && <span>共 {list.data.total} 道</span>}
                     </header>
                     {queueName && (
@@ -408,9 +441,10 @@ export function KnowledgeTestPage() {
                           sourceName={selected.name}
                           path={path}
                           current={current}
+                          historyLink={historyLink}
                           documents={docChoices}
                           preferredDocument={documentFilter}
-                          opened={(id) => openTest(id, true)}
+                          opened={(id, savedDocumentId) => openTest(id, true, savedDocumentId)}
                         />
                       )}
                     </ReadState>
@@ -519,6 +553,7 @@ function TestForm({
   current,
   documents,
   preferredDocument,
+  historyLink,
   opened,
 }: TestFormProps) {
   const session = useSession();
@@ -610,8 +645,8 @@ function TestForm({
         cache.invalidateQueries({ queryKey: ['knowledge-test', source, response.targetId] }),
       ]);
       if (response.targetId) {
-        // 正式写入或回查的明确编号用于定位题目。
-        opened(response.targetId);
+        // 用实际提交的文档和回执题号定位，不读取等待回执期间的表单值。
+        opened(response.targetId, input.values?.documentId);
       }
       void message.success(input.action === 'review' ? '题目已审核' : '题目草稿已保存');
     },
@@ -673,15 +708,37 @@ function TestForm({
             </Tag>
           )}
         </div>
-        {current && doc && (
+        {historyLink && docId === preferredDocument ? (
           <div className="knowledge-test-context">
+            {/* 来源修订和已保存的题目依据分别定位，不能用当前确认修订替代缺失的原依据。 */}
             <span>关联文档</span>
-            {allowed(session, 'knowledge.view') ? (
-              <Link to={'/knowledge/' + doc.id + '?' + queryString({ source })}>{doc.title}</Link>
-            ) : (
-              <span>{doc.title}</span>
+            {historyLink}
+            {current?.content.documentRevisionId && (
+              <Link
+                to={
+                  '/knowledge/' +
+                  current.test.documentId +
+                  '?' +
+                  queryString({ source, revisionId: current.content.documentRevisionId })
+                }
+              >
+                查看本题依据
+              </Link>
             )}
           </div>
+        ) : (
+          current &&
+          doc && (
+            <div className="knowledge-test-context">
+              {/* 普通题单和发布任务沿用原有的文档查看入口。 */}
+              <span>关联文档</span>
+              {allowed(session, 'knowledge.view') ? (
+                <Link to={'/knowledge/' + doc.id + '?' + queryString({ source })}>{doc.title}</Link>
+              ) : (
+                <span>{doc.title}</span>
+              )}
+            </div>
+          )
         )}
       </header>
       <Form

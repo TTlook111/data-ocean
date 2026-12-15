@@ -14,6 +14,7 @@ import type { Page } from '../../shared/contracts';
 import {
   documentStates,
   factKindNames,
+  type DocumentTestReturn,
   type FactOption,
   type KnowledgeDocument,
   type KnowledgeFact,
@@ -203,6 +204,17 @@ function DocumentEditor({
   const [error, setError] = useState<Error>();
   const [dependencyKeyword, setDependencyKeyword] = useState('');
   const historic = Boolean(current && current.document.headRevisionId !== current.revisionId);
+  // 只从已读回的历史正文记录返回位置，题单接口仍按文档查询。
+  const documentTestReturn: DocumentTestReturn | undefined =
+    current && historic
+      ? {
+          source,
+          documentId: current.document.id,
+          revisionId: current.revisionId,
+          number: current.history.find((revision) => revision.id === current.revisionId)?.number,
+          state: location.state,
+        }
+      : undefined;
   const chosen = current?.references.filter((ref) => ref.selected) ?? [];
   const approve = current?.document.state === 'DRAFT' && allowed(session, 'knowledge.confirm');
   const missing = approve ? confirmationNeeds(current) : [];
@@ -436,6 +448,7 @@ function DocumentEditor({
               color={!historic && current.document.state === 'CONFIRMED' ? 'success' : undefined}
             >
               {historic ? '历史修订' : documentStates[current.document.state]}
+              {documentTestReturn?.number && ` · 第 ${documentTestReturn.number} 版`}
             </Tag>
           )}
         </div>
@@ -697,6 +710,7 @@ function DocumentEditor({
                 <Link
                   className="knowledge-related-tests"
                   to={'/test-cases?' + queryString({ source, documentId: current.document.id })}
+                  state={documentTestReturn ? { documentTestReturn } : undefined}
                 >
                   相关标准题 <ArrowRightOutlined aria-hidden="true" />
                 </Link>
