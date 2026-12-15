@@ -1020,17 +1020,13 @@
   scroll-margin-block-end: 88px;
 }
 
-/* 题单的筛选与对应源连续排列，问句标题和编辑控件各自有可读宽度。 */
-.knowledge-document-select {
-  width: min(264px, 100%);
-}
-
+/* 来源与题单主操作在窄桌面下整体换行。 */
 .knowledge-test-toolbar > .ant-space {
   flex: none;
 }
 
 .knowledge-test-origin {
-  /* 文档范围和历史入口靠近筛选框，空间不足时整体换行，操作仍靠右。 */
+  /* 文档范围和历史入口靠近来源，空间不足时整体换行，操作仍靠右。 */
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;

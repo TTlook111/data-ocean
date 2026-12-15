@@ -3,10 +3,18 @@
     PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper">
+    <!-- 当前题目未审核为草稿，审核后文档确认修订改变或失效则需复核。列表、详情与筛选共用同一判断。 -->
+    <sql id="testState">
+        CASE WHEN t.reviewed_revision_id IS NULL OR t.reviewed_revision_id &lt;&gt; t.head_revision_id THEN 'DRAFT'
+             WHEN d.confirmed_revision_id = r.document_revision_id THEN 'REVIEWED'
+             ELSE 'REVIEW' END
+    </sql>
+
     <sql id="current">
         SELECT t.id,t.document_id,t.question,t.version,t.head_revision_id,t.reviewed_revision_id,
                r.revision AS number,r.document_revision_id,d.confirmed_revision_id,
-               JSON_UNQUOTE(JSON_EXTRACT(doc.content,'$.title')) AS confirmed_title,r.content
+               JSON_UNQUOTE(JSON_EXTRACT(doc.content,'$.title')) AS confirmed_title,r.content,
+               <include refid="testState" /> AS state
         FROM kn_test_case t JOIN kn_test_case_revision r ON r.id=t.head_revision_id
           JOIN kn_document d ON d.id=t.document_id AND d.source_id=t.source_id
           LEFT JOIN kn_document_revision doc ON doc.id=d.confirmed_revision_id AND doc.document_id=d.id
@@ -15,7 +23,14 @@
     <!-- 同源内分页，另一来源的数据不可混入。 -->
     <select id="list" resultType="com.dataocean.module.knowledge.mapper.KnowledgeTestMapper$Test">
         <include refid="current" />
-        WHERE t.source_id=#{source} AND (#{document} IS NULL OR t.document_id=#{document})
+        WHERE t.source_id=#{source}
+        <if test="document != null">AND t.document_id=#{document}</if>
+        <if test="testId != null">AND t.id=#{testId}</if>
+        <!-- 题干按字面逐词求交集，先过滤再计数和分页。 -->
+        <foreach collection="q.keywordTerms" item="term">
+            AND t.question COLLATE utf8mb4_0900_ai_ci LIKE #{term} ESCAPE '!'
+        </foreach>
+        <if test="q.state != null">AND <include refid="testState" /> = #{q.state}</if>
         ORDER BY t.id DESC
     </select>
 

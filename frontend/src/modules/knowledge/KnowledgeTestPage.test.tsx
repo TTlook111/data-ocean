@@ -25,7 +25,7 @@ function openTests(scenario: string, search = '?source=1') {
   const doc = { id: '101', title: '旧仓盘点', revisionId: '8' };
   // 新增题目时可改选同源的另一份已确认文档。
   const other = { id: '102', title: '新仓盘点', revisionId: '11' };
-  const test = {
+  let test = {
     id: '9',
     question: '有多少种库存？',
     revisionId: '1',
@@ -71,6 +71,7 @@ function openTests(scenario: string, search = '?source=1') {
         // 改选第二份文档后应退出原修订的阅读上下文。
         return { items: [doc, other], total: 2, pageNum: 1, pageSize: 100 };
       }
+      if (scenario === '跨页') return { items: [doc], total: 1, pageNum: 1, pageSize: 100 };
       if (scenario !== '筛选') throw new Error('选项加载失败');
       const second = url.includes('pageNum=2');
       const first = Array.from({ length: 100 }, (_, i) => ({
@@ -106,7 +107,8 @@ function openTests(scenario: string, search = '?source=1') {
       return {
         test,
         content: {
-          mode: 'NUMERIC',
+          mode: scenario === '跨页' ? 'EXPLANATION' : 'NUMERIC',
+          expectedExplanation: '按库存台账逐项核对',
           coverage: 'CAPABILITY',
           question: test.question,
           evidence: '人工盘点',
@@ -118,13 +120,55 @@ function openTests(scenario: string, search = '?source=1') {
       // 已有题目独立于队列读取。
       throw new Error('队列读取失败');
     }
-    if (url === path + '?pageNum=2&pageSize=20') {
+    if (scenario === '跨页' && url.startsWith(path + '?')) {
+      // 总单第二页的题目在文档队列首页之外。即使本题移出，仍有其他匹配项占据第二页。
+      const params = new URLSearchParams(url.split('?')[1]);
+      const matches =
+        (!params.has('state') || params.get('state') === test.state) &&
+        (!params.has('keyword') || test.question.includes(params.get('keyword')!));
+      if (params.has('testId')) {
+        // 仅按当前文档与原关键词核实指定题目，不允许取回别的题目。
+        const items =
+          matches && params.get('testId') === test.id && params.get('documentId') === doc.id
+            ? [test]
+            : [];
+        return { items, total: items.length, pageNum: 1, pageSize: 1 };
+      }
+      const pageNum = Number(params.get('pageNum'));
+      const last = { ...test, id: '8', state: 'DRAFT', question: '库存末题' };
+      const items =
+        pageNum === 2
+          ? matches
+            ? [test, last]
+            : [last]
+          : Array.from({ length: 20 }, (_, index) => ({
+              ...test,
+              id: String(29 - index),
+              state: 'DRAFT',
+              question: '库存题目' + index,
+            }));
+      return { items, total: matches ? 22 : 21, pageNum, pageSize: 20 };
+    }
+    if (url.startsWith(path + '?pageNum=2&pageSize=20')) {
       // 第二页有一条记录，保持有效原页，避免分页组件按单页总数纠正到第一页。
       return { items: [test], total: 21, pageNum: 2, pageSize: 20 };
     }
     return { items: [test], total: 1, pageNum: 1, pageSize: 10 };
   });
   vi.mocked(mutation).mockResolvedValue({ targetId: '9' });
+  if (scenario === '跨页') {
+    // 保存或审核后详情与队列分别回读新版本，保留原查询缓存的旧对象。
+    vi.mocked(mutation).mockImplementation(async (url) => {
+      const review = url.endsWith('/reviews');
+      test = {
+        ...test,
+        version: 3,
+        state: review ? 'REVIEWED' : 'DRAFT',
+        question: review ? test.question : '门店销售额是多少？',
+      };
+      return { targetId: test.id };
+    });
+  }
   const state =
     scenario === '任务' || scenario === '无权'
       ? {
@@ -150,7 +194,7 @@ function openTests(scenario: string, search = '?source=1') {
   );
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
+    <ConfigProvider button={{ autoInsertSpace: false }} theme={{ token: { motion: false } }}>
       <App>
         <QueryClientProvider client={cache}>
           {/* 仅历史修订往返场景可看正文，其余场景不能借文档选项读取正文。 */}
@@ -166,6 +210,7 @@ function openTests(scenario: string, search = '?source=1') {
                 'test-cases.view',
                 'test-cases.edit',
                 'releases.view',
+                ...(scenario === '跨页' ? ['test-cases.review'] : []),
                 ...(fromHistory ? ['knowledge.view'] : []),
               ],
             }}
@@ -190,6 +235,12 @@ it('从历史修订查看全部相关标准题，详情能分别返回原修订�
   await screen.findByText('历史盘点口径');
   fireEvent.click(screen.getByRole('link', { name: /相关标准题/ }));
   await screen.findByText('全部相关标准题');
+  // 只搜索题干时仍可回到历史正文，筛选后的范围不再标为全部。
+  fireEvent.change(screen.getByRole('textbox', { name: '题目关键词' }), {
+    target: { value: '库存' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '查询' }));
+  await waitFor(() => expect(screen.queryByText('全部相关标准题')).toBeNull());
   const original = '/knowledge/101?source=1&revisionId=7';
   expect(screen.getByRole('link', { name: /返回历史修订.*第 1 版/ })).toHaveAttribute(
     'href',
@@ -409,6 +460,101 @@ it('可按第 101 份文档的标题筛选标准题', async () => {
         .mock.calls.some(([url]) => url.startsWith(path + '?') && url.includes('documentId=101')),
     ).toBe(true),
   );
+});
+
+/**
+ * 关键词、文档与状态取交集，改条件从首页开始，进入详情后的同文档队列沿用筛选。
+ */
+it('标准题组合筛选保留题单和详情队列的查询范围', async () => {
+  const { path, router } = openTests('筛选', '?source=1&documentId=101&pageNum=2&pageSize=20');
+  const input = await screen.findByRole('textbox', { name: '题目关键词' });
+  fireEvent.change(input, { target: { value: '  库存  %_  ' } });
+  expect(router.state.location.search).toContain('pageNum=2');
+  fireEvent.submit(input.closest('form')!);
+  await waitFor(() =>
+    expect(new URLSearchParams(router.state.location.search).get('keyword')).toBe('库存  %_'),
+  );
+  expect(router.state.location.search).not.toContain('pageNum=2');
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '题目状态' }));
+  fireEvent.click(await screen.findByText('草稿', { selector: '.ant-select-item-option-content' }));
+  await waitFor(() => expect(router.state.location.search).toContain('state=DRAFT'));
+  const read = vi
+    .mocked(api)
+    .mock.calls.map(([url]) => url)
+    .filter((url) => url.startsWith(path + '?'))
+    .at(-1)!;
+  expect(Object.fromEntries(new URLSearchParams(read.split('?')[1]))).toEqual({
+    keyword: '库存  %_',
+    documentId: '101',
+    state: 'DRAFT',
+    pageNum: '1',
+    pageSize: '20',
+  });
+  fireEvent.click(await screen.findByRole('button', { name: '有多少种库存？' }));
+  await screen.findByRole('heading', { name: '有多少种库存？' });
+  expect(new URLSearchParams(router.state.location.search).get('keyword')).toBe('库存  %_');
+  expect(router.state.location.search).toContain('state=DRAFT');
+});
+
+/**
+ * 从未指定文档的第二页打开题目时，队列既要保留匹配的当前题，也要移除办理后不再匹配的题。
+ */
+it.each(['审核', '改题干'])('筛选后跨页定位当前题，%s 后退出原筛选队列', async (action) => {
+  const reviewing = action === '审核';
+  const { router } = openTests(
+    '跨页',
+    '?source=1&pageNum=2&pageSize=20&state=DRAFT' + (reviewing ? '' : '&keyword=库存'),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: '有多少种库存？' }));
+  const queue = await screen.findByRole('navigation', { name: '切换标准题' });
+  await within(queue).findByText('库存题目0');
+  await waitFor(() =>
+    expect(queue.querySelector('[aria-current]')).toHaveTextContent('有多少种库存？'),
+  );
+  expect(router.state.location.search).toContain('pageNum=2');
+  const editor = within(screen.getByLabelText('标准题详情'));
+  if (reviewing) {
+    // 审核成功后已不属于草稿。
+    fireEvent.click(editor.getByText('审核当前题目'));
+    await screen.findByText('题目已审核');
+  } else {
+    // 仅改题干，状态仍为草稿，但不再包含原关键词。
+    fireEvent.click(editor.getByRole('tab', { name: '问题与范围' }));
+    fireEvent.change(editor.getByLabelText('题目'), { target: { value: '门店销售额是多少？' } });
+    fireEvent.click(editor.getByText('保存草稿'));
+    await screen.findByText('题目草稿已保存');
+  }
+  await waitFor(() => expect(queue.querySelector('[aria-current]')).toBeNull());
+  expect(within(queue).getAllByRole('button')).toHaveLength(20);
+  // 仅筛状态不需要额外请求，关键词核对只在打开和保存新版本时各发起一次。
+  expect(vi.mocked(api).mock.calls.filter(([url]) => url.includes('testId=9'))).toHaveLength(
+    reviewing ? 0 : 2,
+  );
+  expect(
+    screen.getByRole('heading', { name: reviewing ? '有多少种库存？' : '门店销售额是多少？' }),
+  ).toBeVisible();
+});
+
+/**
+ * 任务限定文档不可清除，重置只去掉用户添加的题目条件。
+ */
+it('标准题重置筛选保留发布任务及限定文档', async () => {
+  const { router } = openTests(
+    '任务',
+    '?source=1&documentId=101&keyword=库存&state=REVIEW&pageNum=2&pageSize=20',
+  );
+  const input = await screen.findByRole('textbox', { name: '题目关键词' });
+  expect(input).toHaveValue('库存');
+  expect(screen.getByText('待复核')).toBeVisible();
+  fireEvent.change(input, { target: { value: '未提交的文字' } });
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await waitFor(() =>
+    expect(router.state.location.search).toBe('?source=1&documentId=101&pageSize=20'),
+  );
+  expect(input).toHaveValue('');
+  expect(screen.getByRole('combobox', { name: '关联文档' })).toBeDisabled();
+  expect(screen.getByText('返回发布任务')).toBeVisible();
+  expect(router.state.location.state.releaseTestReturn.taskId).toBe('3');
 });
 
 /**

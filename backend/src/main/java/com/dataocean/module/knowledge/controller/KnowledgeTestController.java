@@ -11,6 +11,7 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestSuggestionAdoptionDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestSuggestionDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestUpdateDTO;
+import com.dataocean.module.knowledge.entity.query.KnowledgeTestQuery;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestSuggestionVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.service.KnowledgeTestSuggestions;
@@ -53,13 +54,12 @@ public class KnowledgeTestController {
     private final KnowledgeTestSuggestions suggestions;
 
     /**
-     * 保留所属文档的实际查询范围。
+     * 在当前来源内按题目关键词、关联文档和审核状态查询标准题单。
      */
     @GetMapping
     @RequirePermission("test-cases.view")
-    public Result<PageVO<KnowledgeTestVO.Row>> list(
-            @PathVariable String source, @RequestParam(required = false) String documentId, PageQuery page) {
-        return Result.success(tests.list(Ids.parse(source), Ids.nullable(documentId), page));
+    public Result<PageVO<KnowledgeTestVO.Row>> list(@PathVariable String source, @Valid KnowledgeTestQuery query) {
+        return Result.success(tests.list(Ids.parse(source), query));
     }
 
     /**
