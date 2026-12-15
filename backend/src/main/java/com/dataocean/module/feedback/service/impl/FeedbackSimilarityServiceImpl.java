@@ -3,6 +3,7 @@ package com.dataocean.module.feedback.service.impl;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.ASSIGN;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.VIEW;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.assignable;
+import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.displayStatus;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.model.service.ModelRegistry.FEEDBACK_SIMILARITY;
 
@@ -11,6 +12,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
+import com.dataocean.module.feedback.entity.vo.FeedbackMergePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackSimilarityCandidateVO;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
@@ -23,6 +25,7 @@ import com.dataocean.module.query.service.QueryService;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -87,7 +90,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 原问及候选绑定事项版本，减少授权或状态变化时的陈旧披露。
      */
-    private record Candidate(String id, int version, String question, String supplement) {
+    private record Candidate(Issue issue, String question, String supplement) {
 
         /**
          * 模型只得到实际可查看的问数条件。
@@ -100,7 +103,11 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
     /**
      * 只读快照关联源、规则签名及实际候选。
      */
-    private record Selection(String ruleSignature, Candidate origin, List<Candidate> candidates) {}
+    private record Selection(
+            String ruleSignature,
+            Candidate origin,
+            List<Candidate> candidates,
+            Map<Long, FeedbackMergePreviewVO> previews) {}
 
     /**
      * 内部调用携带当前配置及最小问数文本。
@@ -137,7 +144,20 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
         }
         return ranking.stream()
                 .map(first.candidates()::get)
-                .map(candidate -> new FeedbackSimilarityCandidateVO(candidate.id(), candidate.question()))
+                .filter(candidate ->
+                        first.previews().containsKey(candidate.issue().id()))
+                .map(candidate -> {
+                    // 只在本地组装推荐上下文，不将身份和办理状态发给模型。
+                    var row = candidate.issue();
+                    var preview = first.previews().get(row.id());
+                    return new FeedbackSimilarityCandidateVO(
+                            Ids.text(row.id()),
+                            preview.question(),
+                            preview.asker(),
+                            preview.askedAt(),
+                            row.summary(),
+                            displayStatus(row));
+                })
                 .toList();
     }
 
@@ -162,7 +182,13 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
                 .map(row -> candidate(row, scope))
                 .filter(Objects::nonNull)
                 .toList();
-        return new Selection(queries.feedbackRuleSignature(scope), question, eligible);
+        // 展示信息只留在本地核对快照，不传给模型。
+        var ids = eligible.stream().map(entry -> entry.issue().id()).toList();
+        return new Selection(
+                queries.feedbackRuleSignature(scope),
+                question,
+                eligible,
+                FeedbackMergePreviews.load(issues, queries, scope, ids));
     }
 
     /**
@@ -181,7 +207,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
             // 实际证据缺失时不使用事项摘要冒充提问内容。
             return null;
         }
-        return new Candidate(Ids.text(issue.id()), issue.version(), question.getQuestion(), question.getSupplement());
+        return new Candidate(issue, question.getQuestion(), question.getSupplement());
     }
 
     /**
@@ -189,7 +215,7 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
      */
     private List<Integer> rank(RestClient client, Selection selection, ModelInvocation model) {
         var input = new Input(
-                selection.origin().id(),
+                Ids.text(selection.origin().issue().id()),
                 model,
                 selection.origin().text(),
                 selection.candidates().stream().map(Candidate::text).toList());

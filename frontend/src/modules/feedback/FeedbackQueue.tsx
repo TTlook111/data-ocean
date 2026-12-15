@@ -1,6 +1,6 @@
 import { CheckCircleOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Form, Input, Select, Space, Tabs } from 'antd';
+import { Button, Form, Grid, Input, Select, Space, Tabs } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon } from '../../shared/controlAccessibility';
@@ -28,12 +28,14 @@ function statusInScope(scope: string, status: string) {
 }
 
 /**
- * 入口只打开事项详情，状态决定回看进度、结果或合并记录的用词。
+ * 只有本人待办可用具体动作命名入口，其他分组的下一步不代表当前人员有权执行。
  */
-function detailActionLabel(status: Issue['status']) {
+function detailActionLabel({ status, nextAction }: Issue, scope: string) {
   if (status === 'MERGED') return '查看合并';
   if (closedStatuses.has(status)) return '查看结果';
-  return status === 'PENDING_SUPPLEMENT' ? '查看进度' : '办理';
+  if (status === 'PENDING_SUPPLEMENT' || nextAction?.startsWith('等待')) return '查看进度';
+  if (scope === 'MINE' && nextAction) return nextAction;
+  return nextAction ? '查看详情' : '办理';
 }
 
 /** 常用条件与收起的条件统一保存在队列地址中。 */
@@ -64,6 +66,8 @@ type ReturnFeedback = {
  * 查找已受理并持久入队的待分派事项。
  */
 export function FeedbackQueue() {
+  // 常规桌面横滚时保留事项标识，更窄的缩放视口为中间列留出可读空间。
+  const pinIssue = Grid.useBreakpoint().lg;
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -164,7 +168,15 @@ export function FeedbackQueue() {
     restored.current = location.key;
     const trigger = document.getElementById('feedback-issue-' + focus);
     (trigger ?? document.getElementById('feedback-issue-filter'))?.focus({ preventScroll: true });
-    trigger?.scrollIntoView?.({ block: 'nearest' });
+    if (trigger) {
+      // 等待分页栏按容器宽度完成换行，再让焦点所在整行进入表头与分页之间。
+      requestAnimationFrame(() => {
+        // 用户已移动焦点或离开队列时，不再改变滚动位置。
+        if (document.activeElement === trigger) {
+          trigger.closest('tr')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+      });
+    }
   }, [completed, focus, listing.data, listing.isFetching, location.key]);
 
   /**
@@ -189,128 +201,131 @@ export function FeedbackQueue() {
 
   return (
     <section className="panel records-panel feedback-records" aria-label="问题队列与处理">
-      {/* 分组同时影响实际查询和分页，切换后从第一页读起。 */}
-      <Tabs
-        className="feedback-queue-tabs"
-        size="small"
-        tabBarGutter={40}
-        activeKey={scope}
-        tabBarExtraContent={
-          <div role="status">
-            {/* 事项已不在当前结果时，在队列分组旁给出简短反馈。 */}
-            {activeFeedback?.notice && (
-              <span className="feedback-return-notice">
-                <CheckCircleOutlined aria-hidden="true" />
-                {activeFeedback.notice}
-              </span>
-            )}
-          </div>
-        }
-        onChange={(value) => {
-          // 切换分组时清除在目标分组不可出现的已应用状态。
-          const status =
-            filters.status && statusInScope(value, filters.status) ? filters.status : undefined;
-          setParams(queryString({ issueId, ...filters, status, pageSize, scope: value }));
-        }}
-        items={[
-          { key: 'MINE', label: '待我处理' },
-          { key: 'OWNED', label: '我负责的' },
-          { key: 'ALL', label: '全部事项' },
-          { key: 'CLOSED', label: '结案回看' },
-        ]}
-      />
-      {/* 已应用条件留在地址中，列表刷新与返回不会改变查询。 */}
-      <section
-        className="query-panel compact-query registry-query-panel feedback-queue-filters"
-        aria-label="查询问题事项"
-      >
-        <Form<Criteria>
-          key={queryString({ issueId, ...filters })}
-          className="registry-query registry-query-three-fields"
-          layout="inline"
-          scrollToFirstError={{ focus: true }}
-          initialValues={{ ...filters, keyword: filters.keyword || issueId || undefined }}
-          onFinish={(values) => {
-            // 应用查询后保留已选条件并回到第一页。
-            setMoreOpen(false);
-            setParams(
-              queryString({
-                ...values,
-                keyword: values.keyword?.trim(),
-                assignee: values.assignee?.trim(),
-                scope,
-                pageSize,
-              }),
-            );
+      {/* 分组和查询共用工具栏，空间不足时整组换行。 */}
+      <div className="feedback-queue-tools">
+        {/* 分组同时影响实际查询和分页，切换后从第一页读起。 */}
+        <Tabs
+          className="feedback-queue-tabs"
+          size="small"
+          tabBarGutter={24}
+          activeKey={scope}
+          tabBarExtraContent={
+            <div role="status">
+              {/* 事项已不在当前结果时，在队列分组旁给出简短反馈。 */}
+              {activeFeedback?.notice && (
+                <span className="feedback-return-notice">
+                  <CheckCircleOutlined aria-hidden="true" />
+                  {activeFeedback.notice}
+                </span>
+              )}
+            </div>
+          }
+          onChange={(value) => {
+            // 切换分组时清除在目标分组不可出现的已应用状态。
+            const status =
+              filters.status && statusInScope(value, filters.status) ? filters.status : undefined;
+            setParams(queryString({ issueId, ...filters, status, pageSize, scope: value }));
           }}
+          items={[
+            { key: 'MINE', label: '待我处理' },
+            { key: 'OWNED', label: '我负责的' },
+            { key: 'ALL', label: '全部事项' },
+            { key: 'CLOSED', label: '结案回看' },
+          ]}
+        />
+        {/* 已应用条件留在地址中，列表刷新与返回不会改变查询。 */}
+        <section
+          className="query-panel compact-query registry-query-panel feedback-queue-filters"
+          aria-label="查询问题事项"
         >
-          <Form.Item name="keyword">
-            <Input
-              id="feedback-issue-filter"
-              aria-label="问题摘要或编号"
-              placeholder="问题摘要或编号"
-              allowClear={inputClear}
-              maxLength={80}
-            />
-          </Form.Item>
-          <Form.Item name="sourceId">
-            <Select
-              aria-label="数据源"
-              placeholder="数据源"
-              allowClear
-              showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
-              options={sources.data?.map(({ id, name }) => ({ value: id, label: name }))}
-              status={sources.isError ? 'error' : undefined}
-              loading={sources.isPending}
-              notFoundContent={sources.isError ? '数据源加载失败' : undefined}
-            />
-          </Form.Item>
-          <Form.Item name="status">
-            <Select
-              allowClear
-              virtual={false}
-              aria-label="事项状态"
-              placeholder="全部状态"
-              options={Object.entries(statusLabels)
-                .filter(([value]) => statusInScope(scope, value))
-                .map(([value, label]) => ({ value, label }))}
-            />
-          </Form.Item>
-          {/* 低频条件按用户应用的组数标记，收起后仍与队列查询一致。 */}
-          <div className="registry-query-actions">
-            <Space>
-              <MoreFilters
-                open={moreOpen}
-                setOpen={setMoreOpen}
-                count={Number(Boolean(filters.origin)) + Number(Boolean(filters.assignee))}
-              >
-                <Form.Item name="origin">
-                  <Select
-                    allowClear
-                    virtual={false}
-                    aria-label="事项来源"
-                    placeholder="全部来源"
-                    options={Object.entries(originLabels).map(([value, label]) => ({
-                      value,
-                      label,
-                    }))}
-                  />
-                </Form.Item>
-                <Form.Item name="assignee">
-                  <Input
-                    allowClear={inputClear}
-                    maxLength={80}
-                    aria-label="负责人姓名"
-                    placeholder="负责人姓名"
-                  />
-                </Form.Item>
-              </MoreFilters>
-              <Button htmlType="submit">查询</Button>
-              <Button onClick={reset}>重置</Button>
-            </Space>
-          </div>
-        </Form>
-      </section>
+          <Form<Criteria>
+            key={queryString({ issueId, ...filters })}
+            className="registry-query registry-query-three-fields"
+            layout="inline"
+            scrollToFirstError={{ focus: true }}
+            initialValues={{ ...filters, keyword: filters.keyword || issueId || undefined }}
+            onFinish={(values) => {
+              // 应用查询后保留已选条件并回到第一页。
+              setMoreOpen(false);
+              setParams(
+                queryString({
+                  ...values,
+                  keyword: values.keyword?.trim(),
+                  assignee: values.assignee?.trim(),
+                  scope,
+                  pageSize,
+                }),
+              );
+            }}
+          >
+            <Form.Item name="keyword">
+              <Input
+                id="feedback-issue-filter"
+                aria-label="问题摘要或编号"
+                placeholder="问题摘要或编号"
+                allowClear={inputClear}
+                maxLength={80}
+              />
+            </Form.Item>
+            <Form.Item name="sourceId">
+              <Select
+                aria-label="数据源"
+                placeholder="数据源"
+                allowClear
+                showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
+                options={sources.data?.map(({ id, name }) => ({ value: id, label: name }))}
+                status={sources.isError ? 'error' : undefined}
+                loading={sources.isPending}
+                notFoundContent={sources.isError ? '数据源加载失败' : undefined}
+              />
+            </Form.Item>
+            <Form.Item name="status">
+              <Select
+                allowClear
+                virtual={false}
+                aria-label="事项状态"
+                placeholder="全部状态"
+                options={Object.entries(statusLabels)
+                  .filter(([value]) => statusInScope(scope, value))
+                  .map(([value, label]) => ({ value, label }))}
+              />
+            </Form.Item>
+            {/* 低频条件按用户应用的组数标记，收起后仍与队列查询一致。 */}
+            <div className="registry-query-actions">
+              <Space>
+                <MoreFilters
+                  open={moreOpen}
+                  setOpen={setMoreOpen}
+                  count={Number(Boolean(filters.origin)) + Number(Boolean(filters.assignee))}
+                >
+                  <Form.Item name="origin">
+                    <Select
+                      allowClear
+                      virtual={false}
+                      aria-label="事项来源"
+                      placeholder="全部来源"
+                      options={Object.entries(originLabels).map(([value, label]) => ({
+                        value,
+                        label,
+                      }))}
+                    />
+                  </Form.Item>
+                  <Form.Item name="assignee">
+                    <Input
+                      allowClear={inputClear}
+                      maxLength={80}
+                      aria-label="负责人姓名"
+                      placeholder="负责人姓名"
+                    />
+                  </Form.Item>
+                </MoreFilters>
+                <Button htmlType="submit">查询</Button>
+                <Button onClick={reset}>重置</Button>
+              </Space>
+            </div>
+          </Form>
+        </section>
+      </div>
       {/* 台账已关联的事项才在后台出现，查询失败交给共用状态处理。 */}
       <RecordTable<Issue>
         rowKey="id"
@@ -321,18 +336,26 @@ export function FeedbackQueue() {
         filtered={Boolean(issueId || Object.values(filters).some(Boolean))}
         onReset={reset}
         emptyDescription={scope === 'MINE' ? '暂无待办事项' : '暂无入队事项'}
-        scroll={{ x: 1160 }}
+        // 状态和操作按完整文字定宽，其余各列按预算分配余宽。
+        flexibleColumns={[0, 1, 3, 4]}
         columns={[
           {
             title: '问题 / 编号',
             key: 'issue',
-            width: 224,
+            width: 248,
+            fixed: pinIssue ? 'left' : undefined,
             render: (_, row) => (
               <div className="feedback-table-value">
                 <span className="feedback-table-primary" title={row.summary}>
                   {row.summary ?? '事项 #' + row.id}
                 </span>
-                <small>
+                <small
+                  title={
+                    row.referenceCount
+                      ? `#${row.id} · ${row.referenceCount} 个关联问数`
+                      : `#${row.id}`
+                  }
+                >
                   <span
                     className={
                       activeFeedback?.highlight === 'issue' && row.id === focus
@@ -348,16 +371,23 @@ export function FeedbackQueue() {
             ),
           },
           {
-            title: '来源',
-            dataIndex: 'origin',
-            width: 134,
-            render: (value: string) => originLabels[value] ?? value,
+            title: '数据源 / 来源',
+            key: 'source',
+            width: 232,
+            render: (_, row) => (
+              // 主行显示数据源，次行区分点踩、知识缺口和技术失败。
+              <div className="feedback-table-value">
+                <span className="feedback-table-primary" title={row.sourceName}>
+                  {row.sourceName}
+                </span>
+                <small>{originLabels[row.origin] ?? row.origin}</small>
+              </div>
+            ),
           },
-          { title: '数据源', dataIndex: 'sourceName', width: 195, ellipsis: true },
           {
             title: '状态',
             dataIndex: 'status',
-            width: 98,
+            width: 112,
             render: (state: string, row) => (
               <span
                 className={
@@ -373,7 +403,7 @@ export function FeedbackQueue() {
           {
             title: '负责人',
             dataIndex: 'assigneeName',
-            width: 130,
+            width: 116,
             ellipsis: true,
             render: (value: string | null) => value ?? '待分派',
           },
@@ -391,34 +421,28 @@ export function FeedbackQueue() {
           },
           {
             title: '下一步',
-            key: 'next',
-            width: 154,
-            ellipsis: true,
-            render: (_, row) => {
-              // 无下一步或下一步已由入口表达时用空值占位。
-              return row.nextAction && row.nextAction !== detailActionLabel(row.status)
-                ? row.nextAction
-                : '—';
-            },
-          },
-          {
-            title: '操作',
             key: 'action',
-            width: 111,
+            width: 156,
             fixed: 'right',
             className: 'record-actions-cell',
             render: (_, row) => {
               // 保留事项编号与行焦点标识，办理资格由详情核验。
-              const actionLabel = detailActionLabel(row.status);
+              const actionLabel = detailActionLabel(row, scope);
               return (
-                <Button
-                  id={'feedback-issue-' + row.id}
-                  type="link"
-                  aria-label={`${actionLabel}，事项 #${row.id}`}
-                  onClick={() => openIssue(row)}
-                >
-                  {actionLabel}
-                </Button>
+                <div className="feedback-queue-action">
+                  <Button
+                    id={'feedback-issue-' + row.id}
+                    type="link"
+                    aria-label={`${actionLabel}，事项 #${row.id}`}
+                    onClick={() => openIssue(row)}
+                  >
+                    {actionLabel}
+                  </Button>
+                  {/* 回看入口和实际下一步不同才补充说明，办理始终由详情核权。 */}
+                  {row.nextAction && row.nextAction !== actionLabel && (
+                    <small>{row.nextAction}</small>
+                  )}
+                </div>
               );
             },
           },

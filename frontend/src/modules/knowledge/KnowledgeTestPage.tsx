@@ -1,26 +1,16 @@
-import { PlusOutlined } from '@ant-design/icons';
-import {
-  Alert,
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  Pagination,
-  Select,
-  Space,
-  Tabs,
-  Tag,
-} from 'antd';
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { Alert, Button, Form, Input, Pagination, Select, Space, Tabs, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import {
-  numberControls,
+  inputClear,
   renderPageItem,
   selectSearchIcon,
   useAppFeedback,
 } from '../../shared/controlAccessibility';
+import { IntegerField } from '../../shared/IntegerField';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { ReadAccessDenied, ReadState, readErrorMessage } from '../../shared/Records';
@@ -28,7 +18,7 @@ import { RecordTable } from '../../shared/RecordTable';
 import { allowed, useSession } from '../../shared/session';
 import { SourcePicker, SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
 import type { Page } from '../../shared/contracts';
-import type { DocumentChoice, ReleaseTestReturn } from './types';
+import type { DocumentChoice, DocumentTestReturn, ReleaseTestReturn } from './types';
 import { KnowledgeTestSuggestions } from './KnowledgeTestSuggestions';
 import { MetricTestFields } from './MetricTestFields';
 import { metricExpected, metricNeeds, type MetricRule, type MetricValues } from './metricTest';
@@ -112,10 +102,24 @@ type TestFormProps = {
   current?: TestDetail;
   /** 新题优先沿用列表选中的文档。 */
   preferredDocument?: string;
+  /** 历史正文入口独立于表单中的真实题目依据。 */
+  historyLink?: ReactNode;
   /** 本次任务、题目或创建入口可选的文档及修订。 */
   documents: DocumentChoice[];
   /** 保存或切换后定位到指定题目。 */
-  opened: (id: string) => void;
+  opened: (id: string, savedDocumentId?: string) => void;
+};
+
+/**
+ * 题目搜索与文档、状态筛选共同限定题单，不改变题目的实际依据。
+ */
+type TestFilters = {
+  /** 只搜索当前题干。 */
+  keyword?: string;
+  /** 关联文档的稳定编号。 */
+  documentId?: string;
+  /** 当前修订的审核状态。 */
+  state?: TestRow['state'];
 };
 
 /**
@@ -127,22 +131,50 @@ export function KnowledgeTestPage() {
   const navigate = useNavigate();
   const open = params.get('testId') ?? undefined;
   const [suggesting, setSuggesting] = useState(false);
-  const focusTest = (
-    location.state as {
-      /** 返回标准题列表时需要定位的题目编号。 */
-      focusTest?: string;
-    } | null
-  )?.focusTest;
+  const {
+    focusTest,
+    releaseTestReturn: taskReturn,
+    documentTestReturn: origin,
+  } = (location.state ?? {}) as {
+    /** 返回标准题列表时需要定位的题目编号。 */
+    focusTest?: string;
+    /** 发布任务限定的文档修订和返回位置。 */
+    releaseTestReturn?: ReleaseTestReturn;
+    /** 历史文档的阅读位置，只用于返回。 */
+    documentTestReturn?: DocumentTestReturn;
+  };
   const restored = useRef<string>(undefined);
   const session = useSession();
-  const taskReturn = (
-    location.state as {
-      /** 从发布任务进入题单时保留的文档修订和返回位置。 */
-      releaseTestReturn?: ReleaseTestReturn;
-    } | null
-  )?.releaseTestReturn;
   const documentFilter = taskReturn?.document.id ?? (params.get('documentId') || undefined);
+  const [filters] = Form.useForm<TestFilters>();
+  const keyword = params.get('keyword')?.trim() || undefined;
+  const state = testStateOptions.find((item) => item.value === params.get('state'))?.value;
+  const filtered = Boolean(keyword || state);
   const source = !taskReturn || selected?.id === params.get('source') ? selected?.id : undefined;
+  // 发布任务有自己的限定修订。普通题单仅在同源、同文档且有正文查看权限时允许返回。
+  const historyLink = !taskReturn &&
+    origin &&
+    source === origin.source &&
+    documentFilter === origin.documentId &&
+    allowed(session, 'knowledge.view') && (
+      <Link
+        to={
+          '/knowledge/' +
+          origin.documentId +
+          '?' +
+          queryString({ source, revisionId: origin.revisionId })
+        }
+        state={origin.state}
+      >
+        返回历史修订{origin.number ? `（第 ${origin.number} 版）` : ''}
+      </Link>
+    );
+  // 主动查询或翻页只保留上游入口，不能再次聚焦上次查看的题目。
+  const listState = taskReturn
+    ? { releaseTestReturn: taskReturn }
+    : historyLink
+      ? { documentTestReturn: origin }
+      : null;
   const path = '/knowledge/sources/' + source + '/test-cases';
   const size = Number(params.get('pageSize') ?? 10);
   const page = Number(params.get('pageNum') ?? 1);
@@ -167,8 +199,10 @@ export function KnowledgeTestPage() {
   const queuePage = Number(params.get('queuePageNum') ?? (documentFilter ? page : 1));
   const listDocument = reviewingQueue ? queueDocument : documentFilter;
   const listPage = reviewingQueue ? queuePage : page;
+  // 题单分页与跨页核对单题始终使用同一组条件。
+  const listFilters = { documentId: listDocument, keyword, state };
   const list = useQuery({
-    queryKey: ['knowledge-tests', source, listPage, size, listDocument],
+    queryKey: ['knowledge-tests', source, listPage, size, listFilters],
     enabled: Boolean(source && (!reviewingQueue || queueDocument)),
     queryFn: () =>
       api<Page<TestRow>>(
@@ -177,7 +211,7 @@ export function KnowledgeTestPage() {
           queryString({
             pageNum: listPage,
             pageSize: size,
-            documentId: listDocument,
+            ...listFilters,
           }),
       ),
   });
@@ -208,13 +242,72 @@ export function KnowledgeTestPage() {
     reviewingQueue &&
     Boolean(queueDocument) &&
     (!editorFailed || (list.isSuccess && queueRows.length > 0));
-  // 从总单后面几页打开题目时，当前题也保留在同文档队列中。
-  const visibleQueue =
-    activeQuestion?.documentId === queueDocument &&
+  // 总单和单文档队列的页码可能不同。当前页已包含本题或筛选结果已全部加载时无需补查。
+  const offPage =
     activeQuestion &&
-    !queueRows.some((row) => row.id === activeQuestion.id)
+    activeQuestion.documentId === queueDocument &&
+    !queueRows.some((row) => row.id === activeQuestion.id) &&
+    (!filtered || (list.data?.total ?? 0) > queueRows.length) &&
+    (!state || activeQuestion.state === state);
+  // 只有跨页且带关键词才按题号核实，沿用数据库的分词和匹配规则。改题后不能复用旧版本的命中结果。
+  const match = useQuery({
+    // 保存后由新版本触发核对，避免刷新整个题单时重复核对旧版本。
+    queryKey: [
+      'knowledge-test-match',
+      source,
+      listFilters,
+      activeQuestion?.id,
+      activeQuestion?.version,
+    ],
+    enabled: Boolean(offPage && keyword && list.isSuccess),
+    queryFn: () =>
+      api<Page<TestRow>>(
+        path +
+          '?' +
+          queryString({
+            ...listFilters,
+            testId: activeQuestion?.id,
+            pageSize: 1,
+          }),
+      ),
+  });
+  const visibleQueue =
+    offPage && (!keyword || (match.isSuccess && match.data.items[0]?.id === activeQuestion.id))
       ? [activeQuestion, ...queueRows]
       : queueRows;
+
+  useEffect(() => {
+    // 列表从题目或浏览器历史恢复时同步已应用条件，翻页不覆盖尚未提交的输入。
+    if (!open && source) {
+      filters.setFieldsValue({ keyword: keyword ?? '', documentId: documentFilter, state });
+    }
+  }, [filters, open, source, keyword, documentFilter, state]);
+
+  /**
+   * 筛选从第一页开始。发布任务固定文档，普通入口仅在改选文档时退出历史修订。
+   */
+  function applyFilters(values: TestFilters) {
+    const documentId = taskReturn?.document.id ?? values.documentId;
+    setParams(
+      queryString({
+        source,
+        keyword: values.keyword?.trim(),
+        documentId,
+        state: values.state,
+        pageSize: size,
+      }),
+      { state: documentId === documentFilter ? listState : null },
+    );
+  }
+
+  /**
+   * 空态与工具栏共用清空操作，任务上下文和页容量保持不变。
+   */
+  function resetFilters() {
+    filters.setFieldsValue({ keyword: '', documentId: taskReturn?.document.id, state: undefined });
+    applyFilters({});
+    filters.focusField('keyword');
+  }
 
   useEffect(() => {
     if (open || !focusTest || !list.isSuccess || restored.current === location.key) return;
@@ -229,21 +322,30 @@ export function KnowledgeTestPage() {
   /**
    * 同一地址保留题目、来源和筛选，切换由当前编辑器保护。
    */
-  function openTest(id: string, replace = false) {
+  function openTest(id: string, replace = false, savedDocumentId?: string) {
     if (id === open) {
       document.getElementById('knowledge-test-heading')?.focus();
       return;
     }
+    // 从限定题单新增时可以改选文档。保存成功才切换筛选，取消仍可返回原题单。
+    const changedDocument =
+      open === 'new' &&
+      !taskReturn &&
+      documentFilter &&
+      savedDocumentId &&
+      savedDocumentId !== documentFilter;
     setParams(
       queryString({
         source,
-        documentId: documentFilter,
-        pageNum: page,
+        documentId: changedDocument ? savedDocumentId : documentFilter,
+        keyword: changedDocument ? undefined : keyword,
+        state: changedDocument ? undefined : state,
+        pageNum: changedDocument ? 1 : page,
         pageSize: size,
         testId: id,
         queuePageNum: reviewingQueue ? queuePage : undefined,
       }),
-      { replace, state: location.state },
+      { replace, state: changedDocument ? null : location.state },
     );
   }
 
@@ -267,7 +369,7 @@ export function KnowledgeTestPage() {
     <main className="record-page" aria-label="标准题单">
       {!open && source && selected && (
         <>
-          {/* 概览页使用原型的来源、主操作和独立文档筛选。 */}
+          {/* 当前来源和主操作与知识文档列表沿用同一布局。 */}
           <div className="panel ds-toolbar knowledge-source-toolbar knowledge-test-toolbar">
             <SourcePicker
               withLabel
@@ -275,22 +377,13 @@ export function KnowledgeTestPage() {
               selected={selected}
               choose={chooseSource}
             />
-            <Select
-              aria-label="关联文档"
-              className="knowledge-document-select"
-              showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
-              placeholder="全部文档"
-              allowClear={!taskReturn}
-              value={documentFilter}
-              options={docChoices.map((doc) => ({ value: doc.id, label: doc.title }))}
-              loading={documents.isLoading}
-              disabled={!!taskReturn || !docChoices.length}
-              onChange={(documentId) =>
-                setParams(queryString({ source, documentId, pageSize: size }), {
-                  state: location.state,
-                })
-              }
-            />
+            {/* 历史入口标明全量范围，不将题单误解为某版的验证记录。 */}
+            {historyLink && (
+              <div className="knowledge-test-origin">
+                <span>{filtered ? '相关标准题' : '全部相关标准题'}</span>
+                {historyLink}
+              </div>
+            )}
             {/* 办理相关题后直接回到原任务，本页仍沿用题单工具栏。 */}
             <Space size={8} wrap>
               {taskReturn && allowed(session, 'releases.view') && (
@@ -325,6 +418,51 @@ export function KnowledgeTestPage() {
               )}
             </Space>
           </div>
+          {/* 按表头顺序排列查询条件，选择文档或状态立即应用，题干支持回车查询。 */}
+          <div className="panel query-panel compact-query knowledge-list-filters">
+            <Form
+              form={filters}
+              layout="inline"
+              onFinish={applyFilters}
+              onValuesChange={(changed, values) => {
+                // 输入关键词时仅修改草稿，两类下拉选择与查询按钮共用提交逻辑。
+                if ('documentId' in changed || 'state' in changed) applyFilters(values);
+              }}
+            >
+              <Form.Item name="keyword">
+                <Input
+                  aria-label="题目关键词"
+                  placeholder="题目关键词"
+                  prefix={<SearchOutlined aria-hidden />}
+                  allowClear={inputClear}
+                  maxLength={300}
+                />
+              </Form.Item>
+              <Form.Item name="documentId">
+                <Select
+                  aria-label="关联文档"
+                  showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: 'label' }}
+                  placeholder="全部文档"
+                  allowClear={!taskReturn}
+                  options={docChoices.map((doc) => ({ value: doc.id, label: doc.title }))}
+                  loading={documents.isLoading}
+                  disabled={!!taskReturn || !docChoices.length}
+                />
+              </Form.Item>
+              <Form.Item name="state" className="status-query">
+                <Select
+                  aria-label="题目状态"
+                  placeholder="全部状态"
+                  allowClear
+                  options={testStateOptions}
+                />
+              </Form.Item>
+              <Space>
+                <Button htmlType="submit">查询</Button>
+                <Button onClick={resetFilters}>重置</Button>
+              </Space>
+            </Form>
+          </div>
           {/* 标准题建议沿用当前文档筛选，采纳后从原题单打开草稿。 */}
           {maySuggest && suggesting && suggestionDocuments.length > 0 && (
             <KnowledgeTestSuggestions
@@ -354,7 +492,7 @@ export function KnowledgeTestPage() {
                 {showQueue && (
                   <aside className="knowledge-test-queue" aria-label="题目队列">
                     <header>
-                      <h2>关联题目</h2>
+                      <h2>{filtered ? '筛选结果' : historyLink ? '全部相关标准题' : '关联题目'}</h2>
                       {list.data && <span>共 {list.data.total} 道</span>}
                     </header>
                     {queueName && (
@@ -386,7 +524,7 @@ export function KnowledgeTestPage() {
                       {(list.data?.total ?? 0) > size && (
                         <Pagination
                           itemRender={renderPageItem}
-                          current={queuePage}
+                          current={list.data?.pageNum ?? queuePage}
                           pageSize={size}
                           total={list.data?.total}
                           showSizeChanger={false}
@@ -419,9 +557,10 @@ export function KnowledgeTestPage() {
                           sourceName={selected.name}
                           path={path}
                           current={current}
+                          historyLink={historyLink}
                           documents={docChoices}
                           preferredDocument={documentFilter}
-                          opened={(id) => openTest(id, true)}
+                          opened={(id, savedDocumentId) => openTest(id, true, savedDocumentId)}
                         />
                       )}
                     </ReadState>
@@ -442,14 +581,15 @@ export function KnowledgeTestPage() {
                       ? '确认关联文档后可新增标准题'
                       : '暂无标准题'
                   }
-                  filtered={!taskReturn && Boolean(documentFilter)}
-                  onReset={() => setParams(queryString({ source, pageSize: size }))}
+                  filtered={filtered || (!taskReturn && Boolean(documentFilter))}
+                  onReset={resetFilters}
                   tableLayout="fixed"
                   flexibleColumns={[0, 1]}
                   columns={[
                     {
                       title: '题目',
-                      width: 420,
+                      // 为状态和固定操作列保留窄桌面宽度，较宽窗口由表格分配余量。
+                      width: 300,
                       dataIndex: 'question',
                       render: (name, row) => (
                         <Button
@@ -501,8 +641,15 @@ export function KnowledgeTestPage() {
                     total: list.data?.total,
                     onChange: (pageNum, pageSize) =>
                       setParams(
-                        queryString({ source, documentId: documentFilter, pageNum, pageSize }),
-                        { state: location.state },
+                        queryString({
+                          source,
+                          keyword,
+                          documentId: documentFilter,
+                          state,
+                          pageNum,
+                          pageSize,
+                        }),
+                        { state: listState },
                       ),
                   }}
                 />
@@ -530,6 +677,7 @@ function TestForm({
   current,
   documents,
   preferredDocument,
+  historyLink,
   opened,
 }: TestFormProps) {
   const session = useSession();
@@ -621,8 +769,8 @@ function TestForm({
         cache.invalidateQueries({ queryKey: ['knowledge-test', source, response.targetId] }),
       ]);
       if (response.targetId) {
-        // 正式写入或回查的明确编号用于定位题目。
-        opened(response.targetId);
+        // 用实际提交的文档和回执题号定位，不读取等待回执期间的表单值。
+        opened(response.targetId, input.values?.documentId);
       }
       void message.success(input.action === 'review' ? '题目已审核' : '题目草稿已保存');
     },
@@ -684,15 +832,37 @@ function TestForm({
             </Tag>
           )}
         </div>
-        {current && doc && (
+        {historyLink && docId === preferredDocument ? (
           <div className="knowledge-test-context">
+            {/* 来源修订和已保存的题目依据分别定位，不能用当前确认修订替代缺失的原依据。 */}
             <span>关联文档</span>
-            {allowed(session, 'knowledge.view') ? (
-              <Link to={'/knowledge/' + doc.id + '?' + queryString({ source })}>{doc.title}</Link>
-            ) : (
-              <span>{doc.title}</span>
+            {historyLink}
+            {current?.content.documentRevisionId && (
+              <Link
+                to={
+                  '/knowledge/' +
+                  current.test.documentId +
+                  '?' +
+                  queryString({ source, revisionId: current.content.documentRevisionId })
+                }
+              >
+                查看本题依据
+              </Link>
             )}
           </div>
+        ) : (
+          current &&
+          doc && (
+            <div className="knowledge-test-context">
+              {/* 普通题单和发布任务沿用原有的文档查看入口。 */}
+              <span>关联文档</span>
+              {allowed(session, 'knowledge.view') ? (
+                <Link to={'/knowledge/' + doc.id + '?' + queryString({ source })}>{doc.title}</Link>
+              ) : (
+                <span>{doc.title}</span>
+              )}
+            </div>
+          )
         )}
       </header>
       <Form
@@ -708,9 +878,9 @@ function TestForm({
         initialValues={initial}
         onFinish={(values) => save.mutate({ action: 'save', values })}
         onFinishFailed={({ errorFields }) => {
-          // 预期页提交时，范围页的字段错误在原位置提示。
-          setStep('scope');
+          // 按首个错误所在页签定位，期望去重数在预期与判定页修正。
           const field = errorFields[0]?.name;
+          setStep(field?.[0] === 'expectedCount' ? 'expected' : 'scope');
           if (field) requestAnimationFrame(() => form.scrollToField(field, { focus: true }));
         }}
       >
@@ -810,14 +980,12 @@ function TestForm({
                         />
                       ) : mode === 'NUMERIC' ? (
                         <>
-                          <Form.Item name="expectedCount" label="期望去重数">
-                            <InputNumber
-                              controls={numberControls}
-                              min={0}
-                              precision={0}
-                              disabled={!editing}
-                            />
-                          </Form.Item>
+                          <IntegerField
+                            name="expectedCount"
+                            label="期望去重数"
+                            min={0}
+                            disabled={!editing}
+                          />
                           {/* 指标与关联共同决定计数口径，筛选字段和取值并排核对。 */}
                           <div className="knowledge-test-options">
                             <Form.Item name={['countRule', 'metricId']} label="去重指标">
@@ -903,6 +1071,12 @@ function TestForm({
 
 /** 当前审核状态在列表与编辑区表达一致。 */
 const testStates = { DRAFT: '草稿', REVIEWED: '已审核', REVIEW: '待复核' };
+
+// 地址回显和筛选选项沿用列表相同的状态编码与名称。
+const testStateOptions = (Object.keys(testStates) as TestRow['state'][]).map((value) => ({
+  value,
+  label: testStates[value],
+}));
 
 /**
  * 审核操作使用已保存内容，缺项关联到当前按钮。

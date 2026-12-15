@@ -107,9 +107,32 @@
   color: #344258;
   font: inherit;
   text-align: left;
+  cursor: pointer;
+}
+
+.historyTitle {
+  /* 长问题只占一行，给下方时间留出独立空间。 */
+  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
+  line-height: 20px;
+}
+
+.historyTime {
+  /* 时间与标题左对齐，等宽数字便于比较相邻会话。 */
+  display: block;
+  margin-top: 2px;
+  color: #52647a;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.historyFullTitle {
+  /* 浮层保留问题原有换行，长编号也能在可用宽度内折行。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .historyItem:hover,
@@ -896,6 +919,21 @@
   box-shadow: none;
 }
 
+.composerCount {
+  /* 与发送按钮中心对齐，数字增长时保持计数宽度稳定。 */
+  flex: none;
+  color: var(--do-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 36px;
+}
+
+.composerCount[data-warning='true'] {
+  /* 接近上限时同时加深颜色和字重。 */
+  color: #805815;
+  font-weight: 600;
+}
+
 .composerRow .composerAction:global(.ant-btn) {
   /* 停止和发送复用同一个操作位置与命中面积。 */
   flex: none;
@@ -943,6 +981,19 @@
 .sql summary:focus-visible {
   outline: 2px solid #2f63d5;
   outline-offset: -2px;
+}
+
+.noticeEmpty {
+  /* 只加深回告空态的说明文字，保留插图的弱层级。 */
+  display: grid;
+  gap: 4px;
+  color: var(--do-muted);
+}
+
+.noticeEmpty strong {
+  /* 标题与下方的处理时机及进度入口说明分层。 */
+  color: var(--do-ink);
+  font-weight: 600;
 }
 
 /* 回告跟随原回答，与评价按钮和业务结论保持各自阅读顺序。 */

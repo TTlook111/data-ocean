@@ -61,6 +61,21 @@ async function editChild(name: string) {
 }
 
 /**
+ * 部门排序允许负数，但越过后端整数下界时不得自动改成边界值。
+ */
+it('同级排序超限保留原值，修正到下界后清除错误', async () => {
+  openDepartmentTree();
+  await editChild('财务部');
+  const order = await screen.findByRole('spinbutton', { name: /同级排序/ });
+  fireEvent.change(order, { target: { value: '-2147483649' } });
+  fireEvent.blur(order);
+  expect(order).toHaveDisplayValue('-2147483649');
+  expect(await screen.findByText('请输入 -2147483648～2147483647 的整数')).toBeVisible();
+  fireEvent.change(order, { target: { value: '-2147483648' } });
+  await waitFor(() => expect(order).not.toHaveAttribute('aria-invalid', 'true'));
+});
+
+/**
  * 已开始填写第二个部门时，第一条响应不得替换弹窗或清空草稿。
  */
 it('子部门编辑按最后一次点击生效', async () => {

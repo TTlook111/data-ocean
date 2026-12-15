@@ -130,9 +130,12 @@ const noticeLabels: Record<string, string> = {
  */
 function IssueHistory({
   detail,
+  search,
 }: {
   /** 提供核查、分派和办理记录的事项详情。 */
   detail: IssueDetail;
+  /** 关联事项只继承队列条件，不带原事项的页签和办理回执。 */
+  search: string;
 }) {
   const notice = detail.resolution?.notice;
   const rounds = detail.lifecycle?.noticeRounds ?? [];
@@ -279,7 +282,9 @@ function IssueHistory({
               <div>
                 <dt>关联事项</dt>
                 <dd>
-                  <Link to={`/feedback/${entry.relatedIssueId}`}>#{entry.relatedIssueId}</Link>
+                  <Link to={`/feedback/${entry.relatedIssueId}${search}`}>
+                    #{entry.relatedIssueId}
+                  </Link>
                 </dd>
               </div>
             )}
@@ -935,7 +940,14 @@ export function FeedbackIssuePage() {
   const backLabel = parent?.label === '反馈概览' ? '返回概览' : '返回队列';
   const [action, setAction] = useState<WorkAction>();
   const workspaceRoot = useRef<HTMLElement>(null);
-  const [tab, setTab] = useState('work');
+  // 地址是页签的唯一来源，未知或重复值回到默认办理页。
+  const queueParams = new URLSearchParams(location.search);
+  const tabs = queueParams.getAll('tab');
+  const tab =
+    tabs.length === 1 && (tabs[0] === 'evidence' || tabs[0] === 'history') ? tabs[0] : 'work';
+  // 打开关联事项只沿用队列条件，不继承当前事项的页签。
+  queueParams.delete('tab');
+  const queueSearch = queueParams.size ? '?' + queueParams.toString() : '';
   const [taskSelection, setTaskSelection] = useState<{
     /** 限定选择状态所属的事项。 */
     issueId: string;
@@ -947,7 +959,10 @@ export function FeedbackIssuePage() {
     feedbackFromTodo?: boolean;
     /** 待办要求优先展现的办理任务。 */
     feedbackTodoTask?: string;
+    /** 同一次详情访问的初始历史记录，切换页签后仍用于关联办理结果。 */
+    feedbackDetailKey?: string;
   } | null;
+  const detailKey = entry?.feedbackDetailKey ?? location.key;
   const taskId =
     taskSelection?.issueId === id
       ? (taskSelection?.taskId ?? 'main')
@@ -982,6 +997,18 @@ export function FeedbackIssuePage() {
   }, [row]);
 
   /**
+   * 页签与办理区快捷入口共用路由跳转，保留待办任务、概览来源和本次办理回执。
+   */
+  function setTab(next: string) {
+    const search = new URLSearchParams(queueParams);
+    if (next !== 'work') search.set('tab', next);
+    navigate(
+      { search: search.toString(), hash: location.hash },
+      { state: { ...entry, feedbackDetailKey: detailKey } },
+    );
+  }
+
+  /**
    * 返回列表延续筛选与页码，定位原事项。
    */
   function back() {
@@ -1002,7 +1029,7 @@ export function FeedbackIssuePage() {
       updated?.issue.id === row.issue.id
     ) {
       // 回执只用于这次详情返回，普通查阅、冲突重读和返回概览不写入。
-      cache.setQueryData<FeedbackQueueChange>(feedbackQueueReturnKey(location.key), (previous) => ({
+      cache.setQueryData<FeedbackQueueChange>(feedbackQueueReturnKey(detailKey), (previous) => ({
         issueId: updated.issue.id,
         previousStatus: previous?.previousStatus ?? row.issue.status,
         status: updated.issue.status,
@@ -1111,7 +1138,7 @@ export function FeedbackIssuePage() {
                   <ResolutionDetails detail={row} />
                   <LifecyclePanel
                     detail={row}
-                    search={location.search}
+                    search={queueSearch}
                     onAction={(kind, supplementId) => setLifecycleAction({ kind, supplementId })}
                   />
                 </FeedbackKnowledgeWorkflow>
@@ -1122,7 +1149,9 @@ export function FeedbackIssuePage() {
           {
             key: 'history',
             label: '记录与回告',
-            children: <IssueHistory detail={row} />,
+            // 浏览器后退时同步收起本页的记录弹窗，办理页的未提交内容仍保留。
+            destroyOnHidden: true,
+            children: <IssueHistory key={issue.id} detail={row} search={queueSearch} />,
           },
         ]}
       />

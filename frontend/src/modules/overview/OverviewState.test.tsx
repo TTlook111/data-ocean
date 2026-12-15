@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
@@ -58,6 +58,80 @@ function mount(page: ReactElement, url = '/feedback-dashboard', rights: string[]
   );
   return { client, router };
 }
+
+/**
+ * 完成日期输入框的真实焦点切换，由选择器处理失焦和键盘提交。
+ */
+function enterRange(from: string, to: string, keyboard = false) {
+  const start = screen.getByLabelText('统计日期（开始）');
+  const end = screen.getByLabelText('统计日期（结束）');
+  act(() => start.focus());
+  fireEvent.click(start);
+  fireEvent.change(start, { target: { value: from } });
+  if (keyboard) fireEvent.keyDown(start, { key: 'Tab' });
+  act(() => end.focus());
+  fireEvent.change(end, { target: { value: to } });
+  if (keyboard) {
+    // 保持结束日期焦点，单独验证回车提交。
+    fireEvent.keyDown(end, { key: 'Enter' });
+  } else {
+    // 点击空白处时日期控件整体失焦。
+    act(() => end.blur());
+  }
+}
+
+/**
+ * 倒置日期不得触发统计或悄悄交换边界；纠正为同一天仍可正常查询。
+ */
+it('总览拒绝倒置日期并恢复已应用范围，允许同日起止', async () => {
+  vi.mocked(api).mockResolvedValue(emptyReport);
+  const search = '?sourceId=42&period=custom&fromDate=2025-11-26&toDate=2025-12-15';
+  const { router } = mount(<DashboardOverview />, '/dashboard' + search);
+  await screen.findByText('暂无可统计的数据源');
+  const reads = vi.mocked(api).mock.calls.length;
+
+  // 原始输入倒置时，不改变已有图表、查询地址或两端日期。
+  enterRange('2025-12-14', '2025-12-01');
+  expect(await screen.findByText(/开始日期不能晚于结束日期/)).toBeVisible();
+  expect(router.state.location.search).toBe(search);
+  expect(vi.mocked(api).mock.calls).toHaveLength(reads);
+  await waitFor(() => {
+    // 日期组件在浮层收起后同步已应用的起止值。
+    expect(screen.getByLabelText('统计日期（开始）')).toHaveValue('2025-11-26');
+    expect(screen.getByLabelText('统计日期（结束）')).toHaveValue('2025-12-15');
+  });
+
+  // 同日统计必须是用户的明确选择。
+  enterRange('2025-12-14', '2025-12-14');
+  await waitFor(() =>
+    expect(router.state.location.search).toBe(
+      '?sourceId=42&period=custom&fromDate=2025-12-14&toDate=2025-12-14',
+    ),
+  );
+  expect(screen.queryByText(/开始日期不能晚于结束日期/)).toBeNull();
+  expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toContain(
+    'sourceId=42&fromDate=2025-12-14&toDate=2025-12-14',
+  );
+});
+
+/**
+ * 回车确认时输入框仍有焦点，也必须立即撤销倒置草稿并收起日历。
+ */
+it('统计日期回车拒绝倒置区间，无需再点击空白处', async () => {
+  vi.mocked(api).mockResolvedValue(emptyReport);
+  const search = '?period=custom&fromDate=2025-12-05&toDate=2025-12-10';
+  const { router } = mount(<FeedbackOverview />, '/feedback-dashboard' + search);
+  await screen.findByText('暂无可统计的数据源');
+  const reads = vi.mocked(api).mock.calls.length;
+  enterRange('2025-12-14', '2025-12-01', true);
+
+  expect(await screen.findByText(/开始日期不能晚于结束日期/)).toBeVisible();
+  // 不触发额外失焦，两个输入都应恢复为原区间。
+  expect(screen.getByLabelText('统计日期（开始）')).toHaveValue('2025-12-05');
+  expect(screen.getByLabelText('统计日期（结束）')).toHaveValue('2025-12-10');
+  expect(vi.mocked(api).mock.calls).toHaveLength(reads);
+  expect(router.state.location.search).toBe(search);
+});
 
 /**
  * 五个看板的空范围与数据源管理使用同一种简洁空态，普通用户不查询管理列表。

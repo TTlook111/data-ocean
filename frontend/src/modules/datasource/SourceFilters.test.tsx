@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { useLocation, useNavigate } from 'react-router';
+import { Route, Routes, useLocation, useNavigate } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
@@ -82,6 +82,87 @@ beforeEach(() => {
 });
 
 /**
+ * 截断只影响展示，业务用途和采集编号都保留原文，采集编号仍可打开任务。
+ */
+it.each(['业务用途', '采集编号'])('%s 截断后键盘聚焦可读全文', async (field) => {
+  const governance = field === '业务用途';
+  const text = governance ? '按门店、商品和日期核对库存与销量 <零售>' : '2129957212345678901';
+  const task = {
+    taskId: '73',
+    taskNo: text,
+    sourceId: '1',
+    state: 'SUCCEEDED',
+    triggerKind: 'SCHEDULED',
+    actor: { name: '系统' },
+    content: { snapshotId: '4', collectedObjectCount: 5, analysis: 'NO_CHANGE' },
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 用同一来源的摘要验证列表，不额外请求全文。
+    if (path.startsWith('/datasources/options'))
+      return [{ id: '1', name: '测试源', lifecycle: 'ENABLED' }];
+    if (path === '/collection-tasks/73') return task;
+    if (path.includes('/objects?')) {
+      const row = {
+        observationId: '1',
+        qualifiedName: 'retail.goods',
+        purpose: text,
+        pendingKinds: [],
+        pendingImpacts: [],
+        progress: 'COMPLETE',
+        confirmedCount: 1,
+        totalCount: 1,
+      };
+      // 一起返回未截断的短用途，核对键盘不必逐格停留。
+      const short = {
+        ...row,
+        observationId: '2',
+        qualifiedName: 'retail.store',
+        purpose: '门店概况',
+      };
+      return {
+        currentSnapshotId: '4',
+        page: { items: [row, short], total: 2, pageNum: 1, pageSize: 10 },
+      };
+    }
+    if (path.startsWith('/datasources/1/collections?'))
+      return { items: [task], total: 1, pageNum: 1, pageSize: 10 };
+    return { items: [], total: 0, pageNum: 1, pageSize: 10 };
+  });
+  // jsdom 不进行排版，只让目标文本进入溢出分支，实际列宽由桌面浏览器验证。
+  const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.textContent === text ? 300 : 0;
+  });
+  try {
+    renderPage(
+      governance ? <GovernancePage /> : <CollectionPage />,
+      governance ? '/governance?source=1' : '/collections?source=1',
+      ['governance.view', 'collections.view'],
+    );
+    const target = governance
+      ? await screen.findByText(text)
+      : await screen.findByRole('button', { name: text });
+    await waitFor(() => expect(target.tabIndex).toBe(0));
+    expect(target).not.toHaveAttribute('title');
+    fireEvent.focus(target);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(text);
+    fireEvent.blur(target);
+    if (governance) {
+      // 短用途没有额外的聚焦入口。
+      expect(screen.getByText('门店概况')).not.toHaveAttribute('tabindex');
+    } else {
+      // 提示不能替代原编号按钮或改变详情定位。
+      fireEvent.click(target);
+      await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(text));
+    }
+  } finally {
+    // 还原其他表格用例的默认测量结果。
+    width.mockRestore();
+  }
+});
+
+/**
  * 通过同一内存路由模拟浏览器历史与只改变页码的导航。
  */
 function HistoryControls() {
@@ -143,8 +224,96 @@ it.each([
   // 弹窗挂载后再核对可见状态，避免把动画期间的隐藏节点当成提示。
   await waitFor(() => expect(screen.getByText('该' + name + '不属于当前数据源')).toBeVisible());
   expect(screen.queryByText('其他源记录')).toBeNull();
-  expect(screen.queryByText('查看元数据目录')).toBeNull();
+  expect(screen.queryByText('查看当前目录')).toBeNull();
   expect(screen.queryByLabelText('业务说明 · 另一来源')).toBeNull();
+});
+
+/**
+ * 任务与快照使用不同编号，往返要恢复原任务，目录则始终按当前成功快照展示。
+ */
+it.each([
+  ['4', '后退'],
+  ['4', '返回原任务'],
+  ['5', '返回原任务'],
+])('从快照 %s 查看当前目录后通过「%s」恢复详情与列表', async (snapshotId, action) => {
+  const task = {
+    taskId: '73',
+    taskNo: 'COL-073',
+    sourceId: '1',
+    state: 'SUCCEEDED',
+    triggerKind: 'SCHEDULED',
+    actor: { name: '系统' },
+    content: { snapshotId, collectedObjectCount: 5, analysis: 'NO_CHANGE' },
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 同源的任务详情和目录分别回读，目录请求不能按任务快照过滤。
+    if (path.startsWith('/datasources/options')) {
+      // 任务和目录均选择相同的可用数据源。
+      return [{ id: '1', name: '零售演示', lifecycle: 'ENABLED' }];
+    }
+    if (path === '/collection-tasks/73') return task;
+    if (path === '/datasources/1/collections' + search) {
+      // 仅在原查询第二页提供这条记录。
+      return { items: [task], pageNum: 2, pageSize: 10, total: 11 };
+    }
+    if (path.startsWith('/datasources/1/catalog?') && !path.includes('snapshotId=')) {
+      // 目录版本与单行可能不同，访问丢失对象保留上次读取的快照。
+      const item = {
+        observationId: '90',
+        qualifiedName: 'retail.goods',
+        objectType: 'TABLE',
+        catalogStates: ['ACCESS_LOST'],
+        snapshotId: '4',
+      };
+      return {
+        currentSnapshotId: '5',
+        page: { items: [item], total: 1, pageNum: 1, pageSize: 10 },
+      };
+    }
+    throw new Error('未预期的请求 ' + path);
+  });
+  const search = '?source=1&taskNoKeyword=COL&pageNum=2&pageSize=10';
+  renderPage(
+    <>
+      {/* 页面切换时卸载原列表，模拟正式路由的浏览器历史。 */}
+      <HistoryControls />
+      <Routes>
+        <Route path="/collections" element={<CollectionPage />} />
+        <Route path="/catalog" element={<CatalogPage />} />
+      </Routes>
+    </>,
+    '/collections' + search,
+    ['collections.view', 'catalog.view'],
+  );
+  fireEvent.click(await screen.findByText('COL-073'));
+  const result = '5 个对象 · 快照 ' + snapshotId;
+  await screen.findByText(result);
+  fireEvent.click(screen.getByText('查看当前目录'));
+  await screen.findByText('retail.goods');
+  expect(screen.getByLabelText('当前查询').textContent).toBe('?source=1');
+  const warning = '这里是最新目录，不是本次采集快照';
+  if (snapshotId === '4') {
+    // 即使列表首行还是快照 4，当前目录也已更新到快照 5。
+    expect(screen.getByText(warning)).toBeVisible();
+  } else {
+    // 同一批次不应出现快照不符的提示。
+    expect(screen.queryByText(warning)).toBeNull();
+  }
+  if (action === '返回原任务') {
+    // 目录内再次查询后，返回入口仍要指向原任务。
+    fireEvent.change(screen.getByLabelText('对象名或解释'), { target: { value: 'goods' } });
+    fireEvent.click(screen.getByText('查询'));
+    await screen.findByText(/objectKeyword=goods/);
+  }
+  fireEvent.click(screen.getByText(action));
+  await screen.findByText(result);
+  expect(screen.getByRole('dialog')).toHaveTextContent('COL-073');
+  expect(screen.getByLabelText('采集编号')).toHaveValue('COL');
+  expect(screen.getByLabelText('当前查询')).toHaveTextContent(search);
+  // 原按钮随页面切换被卸载，关闭恢复的弹窗后应能从同一行继续操作。
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  await waitFor(() => expect(screen.getByText('COL-073').closest('button')).toHaveFocus());
+  expect(screen.getByLabelText('当前查询').textContent).toBe(search);
 });
 
 /**

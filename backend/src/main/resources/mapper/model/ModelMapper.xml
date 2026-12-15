@@ -120,6 +120,19 @@
         FROM mdl_diagnostic_call g LEFT JOIN mdl_config_revision c ON c.id = g.model_revision_id
         <where>
             g.recorded_at &lt; UTC_TIMESTAMP(3)
+            <!-- 与模型配置列表一样按字面包含匹配，百分号和下划线不作通配符。 -->
+            <if test="keyword != null">
+                AND (LOCATE(#{keyword}, c.name) &gt; 0 OR LOCATE(#{keyword}, g.model_name) &gt; 0)
+            </if>
+            <if test="nodeCode != null and nodeCode != ''">
+                <!-- 首批表说明回执与当前节点使用同一展示名称和筛选范围。 -->
+                <choose>
+                    <when test="nodeCode == 'table-description'">
+                        AND g.node_code IN ('table-description', 'TABLE_EXPLANATION')
+                    </when>
+                    <otherwise>AND g.node_code = #{nodeCode}</otherwise>
+                </choose>
+            </if>
             <if test="window != null">
                 AND g.recorded_at &gt;= #{window.start} AND g.recorded_at &lt; #{window.end}
             </if>

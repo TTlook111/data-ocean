@@ -2,6 +2,7 @@ package com.dataocean.module.model.service;
 
 import com.dataocean.common.PageVO;
 import com.dataocean.common.overview.OverviewQuery;
+import com.dataocean.module.model.entity.query.ModelCallQuery;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO;
 import com.dataocean.module.model.entity.vo.ModelCallVO;
 
@@ -16,7 +17,7 @@ public interface ModelCallOverviewService {
     ModelCallOverviewVO overview(OverviewQuery query);
 
     /**
-     * 可按图表传入的期间和调用结果分页回看诊断。
+     * 依照当次模型、节点、状态和期间分页查询，可沿用概览截止时刻。
      */
-    PageVO<ModelCallVO> calls(OverviewQuery query);
+    PageVO<ModelCallVO> calls(ModelCallQuery query);
 }

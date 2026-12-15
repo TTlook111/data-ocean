@@ -1,0 +1,104 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
+import { renderPage } from '../../shared/test/renderPage';
+import { DatasourcePage } from './DatasourcePage';
+
+// jsdom 缺少元素滚动接口，实际滚动位置在浏览器验收，测试仍检查焦点。
+Object.defineProperty(HTMLElement.prototype, 'scroll', { configurable: true, value: vi.fn() });
+
+// 只替换网络，使用真实连接表单和核对入口。
+vi.mock('../../shared/api', async (original) => ({
+  ...(await original<typeof import('../../shared/api')>()),
+  api: vi.fn(),
+}));
+
+/**
+ * 进入新建连接，记录测试与预览提交的实际参数。
+ */
+async function openEditor() {
+  const writes = vi.fn();
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (options?.method === 'POST') {
+      // 模拟成功核对，不连接真实数据库。
+      writes(path, options.body);
+      return { changes: [], affected: [], warnings: [], reviewToken: 'test' };
+    }
+    return { items: [], pageNum: 1, pageSize: 10, total: 0 };
+  });
+  renderPage(<DatasourcePage />, '/datasources', [
+    'sources.view',
+    'sources.create',
+    'sources.test',
+  ]);
+  fireEvent.click(await screen.findByRole('button', { name: '新增数据源' }));
+  const editor = within(await screen.findByRole('dialog'));
+  fireEvent.change(editor.getByLabelText('数据源名称'), { target: { value: '测试源' } });
+  return writes;
+}
+
+/**
+ * 超限数值不得在失焦或提交时被钳制成一个可用端口。
+ */
+it('端口超限时保留输入并拦截连接测试和草稿预览', async () => {
+  const writes = await openEditor();
+  for (const label of ['连接地址', '数据库', '数据库只读账号', '数据库密码']) {
+    // 填齐其他连接必填项，确保阻止请求的是端口校验。
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'fixture' } });
+  }
+  const port = screen.getByRole('spinbutton', { name: /端口/ });
+  fireEvent.change(port, { target: { value: '99999' } });
+  fireEvent.blur(port);
+  expect(port).toHaveDisplayValue('99999');
+  expect(await screen.findByText('请输入 1～65535 的整数')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+  await waitFor(() => expect(port).toHaveFocus());
+  fireEvent.blur(port);
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+  await waitFor(() => expect(port).toHaveFocus());
+  expect(writes).not.toHaveBeenCalled();
+
+  // 改到合法上限，预览使用用户明确填写的数值。
+  fireEvent.change(port, { target: { value: '65535' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+  await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+  expect(writes.mock.calls[0][1].proposal.configuration.port).toBe(65535);
+});
+
+/**
+ * 先转成 JavaScript 数字会让略高于上限的小数变成合法端口。
+ */
+it('端口校验不能因浮点舍入放过超限小数', async () => {
+  const writes = await openEditor();
+  const port = screen.getByRole('spinbutton', { name: /端口/ });
+  const raw = '65535.000000000001';
+  fireEvent.change(port, { target: { value: raw } });
+  fireEvent.blur(port);
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+  expect(port).toHaveDisplayValue(raw);
+  await waitFor(() => expect(port).toHaveFocus());
+  expect(writes).not.toHaveBeenCalled();
+});
+
+/**
+ * 运行参数收起后仍须校验，草稿允许端口留空并接受零次重试。
+ */
+it('自动展开错误运行参数并保留草稿的可选端口', async () => {
+  const writes = await openEditor();
+  fireEvent.change(screen.getByRole('spinbutton', { name: /端口/ }), { target: { value: '' } });
+  const toggle = screen.getByRole('button', { name: /运行与定时采集/ });
+  fireEvent.click(toggle);
+  const retry = screen.getByRole('spinbutton', { name: /重试上限/ });
+  fireEvent.change(retry, { target: { value: '5.5' } });
+  fireEvent.blur(retry);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+  await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+  await waitFor(() => expect(retry).toHaveFocus());
+  expect(retry).toHaveDisplayValue('5.5');
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.change(retry, { target: { value: '0' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+  await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+  expect(writes.mock.calls[0][1].proposal.runtimePolicy.retryLimit).toBe(0);
+});

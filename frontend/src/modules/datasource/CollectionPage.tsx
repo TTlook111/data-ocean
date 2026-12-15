@@ -19,10 +19,11 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
+import { CellTooltip } from '../../shared/CellTooltip';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
@@ -209,9 +210,9 @@ export function CollectionPage() {
   const { params, setParams, sources, selected, unavailable } = useSourceSelection('COLLECTIONS');
   const [form] = Form.useForm();
   const [moreOpen, setMoreOpen] = useState(false);
-  // 直达任务跟随历史地址，表内临时打开的任务只保留到关闭或切源。
-  const [localTask, setLocalTask] = useState<string | null>(null);
-  const opened = params.get('task') || localTask;
+  // 表内打开与外部直达共用任务地址，浏览器后退也能重新打开同一条记录。
+  const opened = params.get('task');
+  const initialTask = useRef(opened);
   const [review, setReview] = useState<ReviewSubmission | null>(null);
   const [cancelling, setCancelling] = useState<CollectionTask | null>(null);
   const [reason, setReason] = useState('');
@@ -220,12 +221,14 @@ export function CollectionPage() {
   const [cancelError, setCancelError] = useState<string>();
   const page = Number(params.get('pageNum') ?? 1);
   const size = Number(params.get('pageSize') ?? 10);
+  // 详情编号不参与列表查询，开关弹窗不改变结果或重新请求列表。
+  const filters = { ...Object.fromEntries(params), source: selected?.id, task: undefined };
+  const listSearch = queryString(filters);
+  const collectionSearch = '?' + queryString({ ...filters, task: opened });
   const list = useQuery({
-    queryKey: ['collection-list', selected?.id, params.toString()],
+    queryKey: ['collection-list', selected?.id, listSearch],
     queryFn: () =>
-      api<Page<CollectionTask>>(
-        '/datasources/' + selected?.id + '/collections?' + queryString(Object.fromEntries(params)),
-      ),
+      api<Page<CollectionTask>>('/datasources/' + selected?.id + '/collections?' + listSearch),
     enabled: Boolean(selected),
     refetchInterval: (query) =>
       query.state.data?.items.some((task) => ['QUEUED', 'RUNNING'].includes(task.state))
@@ -267,16 +270,18 @@ export function CollectionPage() {
     });
   }, [form, sourceId, taskNoKeyword, triggerKind, taskState, from, to]);
 
+  useEffect(() => {
+    // 从目录返回时原按钮已经卸载，首次关闭详情后定位原行。表内打开仍由弹窗恢复焦点。
+    if (opened || !initialTask.current || !list.isSuccess) return;
+    document.getElementById('collection-task-' + initialTask.current)?.focus();
+    initialTask.current = null;
+  }, [opened, list.isSuccess]);
+
   /**
-   * 关闭由采集回执打开的详情时，刷新后也停留在原列表。
+   * 固定实际来源与已提交的查询条件，开关弹窗只替换当前历史记录。
    */
-  function closeTask() {
-    setLocalTask(null);
-    if (params.has('task')) {
-      const next = new URLSearchParams(params);
-      next.delete('task');
-      setParams(next, { replace: true });
-    }
+  function showTask(taskId?: string) {
+    setParams(queryString({ ...filters, task: taskId }), { replace: true });
   }
 
   /**
@@ -329,15 +334,8 @@ export function CollectionPage() {
           selected,
           (taskId) => {
             setReview(null);
-            if (params.has('task')) {
-              // 重试直达的任务后，用新任务替换原地址，刷新保留本次回执。
-              const next = new URLSearchParams(params);
-              next.set('task', taskId);
-              setParams(next, { replace: true });
-            } else {
-              // 表内发起的任务仍然只在当前列表打开。
-              setLocalTask(taskId);
-            }
+            // 发起或重试后按新任务回执定位。
+            showTask(taskId);
             void list.refetch();
           },
           parent,
@@ -397,11 +395,7 @@ export function CollectionPage() {
           withLabel
           sources={sources.data}
           selected={selected}
-          choose={(source) => {
-            // 切换来源时清理原任务及未应用的筛选输入。
-            setLocalTask(null);
-            setParams({ source });
-          }}
+          choose={(source) => setParams({ source })}
         />
         {selected?.lifecycle === 'ENABLED' && allowed(session, 'collections.collect') && (
           <Button
@@ -524,14 +518,17 @@ export function CollectionPage() {
                     title: '采集编号',
                     width: 188,
                     render: (_, item) => (
-                      <Button
-                        type="link"
-                        className="cell-title ds-task-number"
-                        title={item.taskNo}
-                        onClick={() => setLocalTask(item.taskId)}
-                      >
-                        {item.taskNo}
-                      </Button>
+                      <CellTooltip text={item.taskNo}>
+                        {/* 编号仍是原任务的详情入口，关闭后焦点回到同一个按钮。 */}
+                        <Button
+                          type="link"
+                          id={'collection-task-' + item.taskId}
+                          className="cell-title ds-task-number"
+                          onClick={() => showTask(item.taskId)}
+                        >
+                          {item.taskNo}
+                        </Button>
+                      </CellTooltip>
                     ),
                   },
                   {
@@ -579,7 +576,7 @@ export function CollectionPage() {
                     fixed: 'right',
                     className: 'record-actions-cell',
                     render: (_, item) => (
-                      <Button type="link" onClick={() => setLocalTask(item.taskId)}>
+                      <Button type="link" onClick={() => showTask(item.taskId)}>
                         详情
                       </Button>
                     ),
@@ -596,7 +593,7 @@ export function CollectionPage() {
       {selected && opened && (
         <DetailDialog
           title={task?.taskNo ?? '采集任务'}
-          close={closeTask}
+          close={() => showTask()}
           actions={
             task && (
               <Space wrap>
@@ -604,9 +601,7 @@ export function CollectionPage() {
                 {task.state === 'SUCCEEDED' && (task.content?.changeCount ?? 0) > 0 && (
                   <Button
                     onClick={() => {
-                      const previous = new URLSearchParams(params);
-                      previous.set('source', task.sourceId);
-                      previous.set('task', task.taskId);
+                      // 只有结构变化按任务限定范围，目录与独立变化页共用返回地址。
                       const catalog = allowed(session, 'catalog.view');
                       navigate(
                         (catalog ? '/catalog?' : '/collections/changes?') +
@@ -615,19 +610,29 @@ export function CollectionPage() {
                             tab: catalog ? 'changes' : undefined,
                             taskId: task.taskId,
                           }),
-                        { state: { collectionSearch: '?' + previous.toString() } },
+                        { state: { collectionSearch } },
                       );
                     }}
                   >
                     查看结构变化（{task.content?.changeCount}）
                   </Button>
                 )}
+                {/* 目录始终读取同源最新结果，任务快照仅供页面对照。 */}
                 {task.state === 'SUCCEEDED' && allowed(session, 'catalog.view') && (
                   <Button
                     type="primary"
-                    onClick={() => navigate('/catalog?source=' + task.sourceId)}
+                    onClick={() =>
+                      navigate('/catalog?' + queryString({ source: task.sourceId }), {
+                        state: {
+                          catalogTask: {
+                            search: collectionSearch,
+                            snapshotId: task.content?.snapshotId,
+                          },
+                        },
+                      })
+                    }
                   >
-                    查看元数据目录
+                    查看当前目录
                   </Button>
                 )}
                 {['FAILED', 'CANCELLED'].includes(task.state) &&

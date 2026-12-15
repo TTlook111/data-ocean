@@ -10,9 +10,19 @@
   border-end-end-radius: inherit;
 }
 
-/* 分组在面板顶部，选项和查询条件共用左右边距。 */
+/* 宽桌面共享一行，缩放或返回提示占用空间时将查询整组移到下一行。 */
+.feedback-queue-tools {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* 分组保留面板内距，窄窗口交由页签自身处理溢出。 */
 .feedback-queue-tabs {
   flex: none;
+  min-width: 0;
+  max-width: 100%;
   padding-inline: 24px;
 }
 
@@ -83,20 +93,61 @@
 
 /* 筛选承接当前分组，窄窗口换行时表格继续独立承接剩余空间。 */
 .feedback-queue-filters {
-  padding: 16px 24px;
+  flex: 1 1 736px;
+  padding: 12px 24px;
+}
+
+/* 三个常用条件与按钮在可读宽度内并排，更窄时沿用共用筛选换行规则。 */
+@container registry-query-panel (min-width: 688px) and (max-width: 880px) {
+  /* 问题和数据源平分余宽，状态与操作按内容预留。 */
+  .feedback-queue-filters > .registry-query-three-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 124px auto;
+  }
+
+  /* 覆盖共用窄容器下操作组独占一行的布局。 */
+  .feedback-queue-filters .registry-query-actions {
+    grid-column: auto;
+  }
 }
 
 .feedback-queue-filters .ant-btn-icon:has(.anticon-filter) {
   display: none;
 }
 
-/* 队列表格默认保留两行内容的阅读空间。 */
-.feedback-records .ant-table-tbody > tr[data-row-key] {
-  height: 65px;
+/* 键盘导航和详情返回时，滚动定位为吸顶表头预留空间。 */
+.feedback-records .ant-table-content {
+  scroll-padding-block-start: 48px;
 }
 
+/* 将左右固定单元格的层级限制在表体内，纵向滚动时不遮挡吸顶表头。 */
+.feedback-records .ant-table-tbody {
+  isolation: isolate;
+}
+
+/* 双行记录按 64px 布局，分页独占页脚，超出容量的行交给表体滚动。 */
 .feedback-records .ant-table-tbody > tr[data-row-key] > td {
+  height: 64px;
   padding-block: 11px;
+}
+
+/* 固定入口和补充说明与表头对齐，不让双行操作撑高记录。 */
+.feedback-records .ant-table-tbody > tr[data-row-key] > td.record-actions-cell {
+  padding-block: 8px;
+  padding-inline-start: 21px;
+}
+
+/* 详情入口按文字宽度保留键盘焦点轮廓。 */
+.feedback-queue-action {
+  display: grid;
+  justify-items: start;
+}
+
+/* 等待和回看类事项在入口下展示实际进度。 */
+.feedback-queue-action small {
+  padding-inline-start: 3px;
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+  line-height: 16px;
 }
 
 /* 记录总数靠左，页容量与页码留在同一操作区。 */
@@ -115,6 +166,8 @@
   line-height: 24px;
 }
 
+/* 长标题、数据源及编号单行省略，悬停仍可查看完整信息。 */
+.feedback-table-value small,
 .feedback-table-primary {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1668,4 +1721,24 @@
 .feedback-current-task-table tbody th .ant-btn {
   align-items: start;
   text-align: start;
+}
+
+/* 候选保留单行摘要，次行提供同名事项的区分信息。 */
+.feedback-merge-option > div {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 提问人、时间和状态弱于原问正文。 */
+.feedback-merge-option > span,
+.feedback-merge-review > span {
+  color: var(--do-muted);
+  font-size: 12px;
+}
+
+/* 核对两端的长问题在各自列内换行。 */
+.feedback-merge-review {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }

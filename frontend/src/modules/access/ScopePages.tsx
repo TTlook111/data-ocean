@@ -84,7 +84,7 @@ export function GrantsPage() {
           { name: 'sourceId', placeholder: '数据源', kind: 'source' },
           {
             name: fromGrant ? 'grantId' : fromRequest ? 'requestId' : 'keyword',
-            placeholder: fromGrant ? '授权来源编号' : '来源名称或编号',
+            placeholder: fromGrant ? '授权来源编号' : fromRequest ? '申请编号' : '来源名称或编号',
             inMore: true,
           },
           { name: 'handler', placeholder: '批准人姓名或登录名', inMore: true },

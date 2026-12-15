@@ -363,12 +363,8 @@ public class UserServiceImpl implements UserService {
                 changes.add(change("roles", "复核角色", roleNamesFromUser(user), roleNames(p.getRoles())));
             }
             case "DISABLE" -> {
-                // 停用继续检查账号状态及受保护目标资格。
-                if (user.getLifecycle().equals("DISABLED")) {
-                    // 重复停用没有新的状态变化，按当前业务状态拒绝。
-                    throw BizIllegalException.state("账号已停用");
-                }
-                requireProtectedTarget(user);
+                // 预览与提交使用同一停用资格，禁止为本人签发停用凭据。
+                requireDisableTarget(user);
                 changes.add(change("lifecycle", "账号状态", views.status(user), "停用并停止访问"));
             }
             case "ARCHIVE" -> {
@@ -540,10 +536,7 @@ public class UserServiceImpl implements UserService {
         long id = Ids.parse(textId);
         return mutations.execute("users.disable", command, textId, data, data.getExpectedVersion(), true, false, () -> {
             UserPO user = checked(id, data.getExpectedVersion());
-            requireProtectedTarget(user);
-            if (user.getLifecycle().equals("DISABLED")) {
-                throw BizIllegalException.state("账号已停用");
-            }
+            requireDisableTarget(user);
             reviews.verify("DISABLE", textId, data.getExpectedVersion(), data, data.getReviewToken());
             users.lifecycle(id, "DISABLED", data.getReason(), null);
             accessScopes.terminateForUser(id, UserContext.getUser(), data.getReason());
@@ -906,6 +899,21 @@ public class UserServiceImpl implements UserService {
     private void requireState(UserPO data, String lifecycle) {
         if (!data.getLifecycle().equals(lifecycle)) {
             throw BizIllegalException.state("当前账号状态不允许此操作");
+        }
+    }
+
+    /**
+     * 停用必须由其他有权限的人员办理，最后恢复途径仍由写事务统一核验。
+     */
+    private void requireDisableTarget(UserPO user) {
+        if (user.getId() == UserContext.getUser()) {
+            // 使用可信登录身份判断本人，不受姓名、登录名和角色变动影响。
+            throw BizIllegalException.state("不能停用自己的账号，请由其他有权限的管理员操作");
+        }
+        requireProtectedTarget(user);
+        if ("DISABLED".equals(user.getLifecycle())) {
+            // 已停用账号不能重复停止访问。
+            throw BizIllegalException.state("账号已停用");
         }
     }
 

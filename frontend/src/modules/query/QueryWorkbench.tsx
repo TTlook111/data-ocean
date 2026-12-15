@@ -22,10 +22,12 @@ import { allowed } from '../../shared/session';
 import { isUuid } from '../../shared/uuid';
 import { useFirstSourceRegistration } from '../datasource/useFirstSourceRegistration';
 import type { Page, Session } from '../../shared/contracts';
+import { ConversationHistory } from './ConversationHistory';
 import { downloadChart, downloadResult } from './download';
 import { activeState, explaining } from './QueryAnswer';
 import { FeedbackInbox } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
+import { useQueryDrafts } from './useQueryDrafts';
 import {
   HistoricalQueryTurn,
   QueryProgress,
@@ -53,6 +55,10 @@ import styles from './query.module.css';
 
 /** 轮次正文分批读取，长期会话不会一次加载全部结果表格。 */
 const HISTORY_BATCH = 5;
+// 会话摘要和联合核验都只接受最近四十轮。
+const HISTORY_LIMIT = 40;
+// 与后端新问题、追问和补充条件的长度限制一致。
+const QUESTION_LIMIT = 600;
 
 /**
  * 原有问题理解节点或内部问数客户端不可用。
@@ -95,8 +101,8 @@ type QueryMessage = {
 type QuerySubmission = {
   /** 发送动作发起时的来源与轮次。 */
   context: string;
-  /** 送出的本地问题，供真实轮次首次读出前展示。 */
-  question: string;
+  /** 仅主动发送时有可信的原问题，核实回执不能用当前草稿代替。 */
+  question?: string;
   /** 缺项补充留在当前轮次，新问题在对话末尾预览。 */
   clarification: boolean;
   /** 受理回执中的目标轮次。路由切换前同时保留发起位置。 */
@@ -197,7 +203,6 @@ export function QueryWorkbench({
   const [params, setParams] = useSearchParams();
   const navigationType = useNavigationType();
   const cache = useQueryClient();
-  const [input, setInput] = useState({ context: '', text: '' });
   const [search, setSearch] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [showNotices, setShowNotices] = useState(false);
@@ -205,7 +210,21 @@ export function QueryWorkbench({
   const [submission, setSubmission] = useState<QuerySubmission>();
   const [message, setMessage] = useState<QueryMessage>();
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
-  const [historyWindow, setHistoryWindow] = useState({ context: '', before: 0, after: 0 });
+  const [historyWindow, setHistoryWindow] = useState<{
+    /** 当前来源与选中的轮次。 */
+    context: string;
+    /** 手动展开的较早轮次数。 */
+    before: number;
+    /** 手动展开的后续轮次数。 */
+    after: number;
+    /** 追问交接只保留已核验的会话及可见编号，历史正文仍由原轮次独立核权。 */
+    history?: {
+      /** 提交时可回看的会话。 */
+      conversationId: string;
+      /** 当前已展开的轮次，按对话时间正序排列。 */
+      ids: string[];
+    };
+  }>({ context: '', before: 0, after: 0 });
   // 记住当前轮次已经核实的会话编号，轮次正文撤下后也能定位原会话。
   const [lastReadable, setLastReadable] = useState<{
     /** 核验时选中的来源和轮次。 */
@@ -233,6 +252,7 @@ export function QueryWorkbench({
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const sourcePickerRef = useRef<RefSelectProps>(null);
   const messageId = useId();
+  const countId = useId();
   const transcriptRef = useRef<HTMLElement>(null);
   const earlierHistoryRef = useRef<HTMLDivElement>(null);
   const currentTurnRef = useRef<HTMLDivElement>(null);
@@ -301,7 +321,7 @@ export function QueryWorkbench({
       visibleContext.current = null;
     };
   }, [context]);
-  const draft = input.context === context ? input.text : '';
+  const { draft, draftCommand, changeDraft, confirmDiscard, dialogs } = useQueryDrafts(context);
 
   // 历史和结果共享数据源资格，已知失权时立即清除旧答案显示。
   const history = useQuery({
@@ -373,7 +393,19 @@ export function QueryWorkbench({
     hiddenTurn && sourceAvailable && !knownConversationId
       ? navigation.find((item) => item.id === requestedConversation)?.id
       : undefined;
-  const turnsConversationId = knownConversationId ?? linkedConversationId;
+  // 只在本次提交被受理后衔接同一会话。刷新、浏览器回退和失权均不能凭地址恢复旧内容。
+  const acceptedSubmission = navigationType !== 'POP' && submission?.acceptedContext === context;
+  const loadedWindow =
+    historyWindow.context === context ? historyWindow : { context, before: 0, after: 0 };
+  const submittedHistory =
+    sourceAvailable &&
+    navigationType !== 'POP' &&
+    ((acceptedSubmission && detail.isPending) ||
+      row?.conversationId === loadedWindow.history?.conversationId)
+      ? loadedWindow.history
+      : undefined;
+  const turnsConversationId =
+    knownConversationId ?? linkedConversationId ?? submittedHistory?.conversationId;
   const turns = useQuery({
     queryKey: ['workbench-turns', turnsConversationId],
     queryFn: () => api<Turn[]>('/query/conversations/' + turnsConversationId + '/requests'),
@@ -383,6 +415,7 @@ export function QueryWorkbench({
   // 刷新后只有轮次列表确认了归属，才将地址里的编号用于提交或联合核对。
   const conversationId =
     knownConversationId ??
+    submittedHistory?.conversationId ??
     (turns.isSuccess && turns.data.some((turn) => turn.id === id)
       ? linkedConversationId
       : undefined);
@@ -394,7 +427,6 @@ export function QueryWorkbench({
   const streamRevision = row?.explanation?.revision ?? 1;
   const waiting = row?.state === 'WAITING';
   // 收到回执后保留原问题，等目标地址可见再切换等待文案。
-  const acceptedSubmission = navigationType !== 'POP' && submission?.acceptedContext === context;
   if (submission && acceptedSubmission && !submission.entered) {
     // 与路由首次显示同步交接，旧地址再次出现时不恢复提交预览。
     setSubmission({ ...submission, entered: true });
@@ -405,16 +437,15 @@ export function QueryWorkbench({
     (acceptedSubmission || (!submission.entered && submission.context === context))
       ? submission
       : undefined;
-  const pendingQuestion =
+  // 核实原命令只有轮次编号，首读期间保留历史并只展示进度。
+  const previewingQuestion = Boolean(
     currentSubmission &&
     !currentSubmission.clarification &&
-    (!acceptedSubmission || (!row && detail.isPending))
-      ? currentSubmission.question
-      : undefined;
-  const previewingQuestion = Boolean(pendingQuestion);
+    (acceptedSubmission ? detail.isPending : currentSubmission.question),
+  );
   const pendingProgress = acceptedSubmission ? '正在读取查询进度' : '正在发送';
   const submittedContext =
-    currentSubmission && acceptedSubmission && row?.id === id ? context : undefined;
+    currentSubmission?.question && acceptedSubmission && row?.id === id ? context : undefined;
 
   /**
    * 只标记本次发送后首次读到的结果，后续说明和重新核权沿用现有正文。
@@ -518,13 +549,55 @@ export function QueryWorkbench({
     nextSource: string,
     request?: string,
     conversation?: string,
-    accepted?: Pick<QuerySubmission, 'context' | 'question' | 'clarification'>,
+    accepted?: QuerySubmission,
   ) {
     const nextContext = `${nextSource}/${request ?? ''}`;
     visibleContext.current = nextContext;
     setMessage(undefined);
+    if (accepted && !accepted.clarification) {
+      // 只在当前提交受理后退出搜索，失败时保留旧会话的定位和重试资格。
+      resetSearch();
+      if (row?.conversationId && row.conversationId === conversation) {
+        // 交接窗口独立于发送状态，下一次发送失败也不折叠已展开的问答。
+        setHistoryWindow({
+          context: nextContext,
+          before: 0,
+          after: 0,
+          history: {
+            conversationId: row.conversationId,
+            // 联合核验最多四十轮，给新请求预留一位。
+            ids: [...earlierTurns, row.id, ...laterTurns].slice(1 - HISTORY_LIMIT),
+          },
+        });
+      }
+    }
     setSubmission(accepted && { ...accepted, acceptedContext: nextContext });
     setParams(queryString({ source: nextSource, request, conversation }));
+  }
+
+  /**
+   * 新建或确认新问题已受理后退出搜索，恢复当前来源的最近对话。
+   */
+  function resetSearch() {
+    setSearch('');
+    setShowSearch(false);
+  }
+
+  /**
+   * 从历史返回时恢复本来源的新问草稿。已在新问页时，再次新建才会清空当前输入。
+   */
+  function newQuestion() {
+    // 确认期间若浏览器已切换到其他问答，原操作不再生效。
+    if (visibleContext.current !== context) return;
+    if (!id) {
+      // 明确放弃后才清理当前草稿和原命令，其他来源或历史轮次不受影响。
+      saveReceipt(storageKey, undefined);
+      setSaved({ key: storageKey, receipt: undefined });
+      changeDraft('');
+    }
+    resetSearch();
+    open(source);
+    draftRef.current?.focus();
   }
 
   /**
@@ -576,12 +649,20 @@ export function QueryWorkbench({
         return;
       }
       forgetReceipt(receipt.command);
+      // 核实旧命令不能抹掉用户后来改写的内容。
+      if (draftCommand === receipt.command) changeDraft('');
       if (visibleContext.current === context) {
         // 原轮次不论仍在执行还是已结束，后续都走正常详情读取。
-        setInput({ context: '', text: '' });
-        open(source, accepted.id, receipt.conversationId ?? accepted.id);
+        open(source, accepted.id, receipt.conversationId ?? accepted.id, {
+          context,
+          clarification: false,
+        });
       }
       await cache.invalidateQueries({ queryKey: ['workbench-history', source] });
+      if (receipt.conversationId) {
+        // 衔接原会话时列表仍挂载，主动刷新以取得刚核实的轮次。
+        await cache.invalidateQueries({ queryKey: ['workbench-turns', receipt.conversationId] });
+      }
     } catch (error) {
       // 授权或连接错误不会被解释成提交不存在。
       showFailure(error, '暂时无法核实原提交，请重试');
@@ -643,6 +724,8 @@ export function QueryWorkbench({
           saveReceipt(storageKey, attempt);
           setSaved({ key: storageKey, receipt: attempt });
         }
+        // 受理情况未明时关联本次输入，后续编辑自动解除关联。
+        if (!forceNew) changeDraft(draft, attempt.command);
       }
       accepted ??= await api<QueryAccepted>(path, {
         method: 'POST',
@@ -651,10 +734,10 @@ export function QueryWorkbench({
       });
       if (attempt) forgetReceipt(attempt.command);
       pending.current = null;
+      // 重查使用的是历史原问，只有普通提交和澄清消费了当前草稿。
+      if (!forceNew) changeDraft('');
       // 已提交仍要刷新列表，只有发送方仍在原轮次时才跟随回执。
       if (visibleContext.current === context) {
-        // 只清除原页面的草稿，避免迟到回执干扰新对话。
-        setInput({ context: '', text: '' });
         // 新会话以首轮请求编号建立，已有会话沿用提交时核实的编号。
         open(source, accepted.id, conversationId ?? accepted.id, localSubmission);
         followedReceipt = true;
@@ -776,33 +859,31 @@ export function QueryWorkbench({
     }
   }, [cache, source, state]);
 
-  const visibleConversations = keyword ? found : recent;
-  const day = new Date().toDateString();
-  const conversationGroups = [
-    {
-      label: '今天',
-      items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() === day),
-    },
-    {
-      label: '最近',
-      items: visibleConversations.filter((item) => new Date(item.updatedAt).toDateString() !== day),
-    },
-  ];
   const title = navigation.find((item) => item.id === conversationId)?.title || row?.question || '';
   // 轮次接口按倒序返回，从选中轮次的两侧分批读取，再按时间正序呈现。
-  const conversationTurns = !turns.isError && sourceAvailable ? (turns.data ?? []) : [];
-  const currentTurnIndex = conversationTurns.findIndex((turn) => turn.id === id);
-  const loadedWindow =
-    historyWindow.context === context ? historyWindow : { context, before: 0, after: 0 };
+  // 先按请求编号去重再划分窗口，同文重查仍保留不同轮次和各自的反馈。
+  const conversationTurns =
+    !turns.isError && sourceAvailable ? [...new Set(turns.data?.map((turn) => turn.id))] : [];
+  const currentTurnIndex = conversationTurns.indexOf(id);
   const previous = currentTurnIndex < 0 ? [] : conversationTurns.slice(currentTurnIndex + 1);
   const following = currentTurnIndex < 0 ? [] : conversationTurns.slice(0, currentTurnIndex);
-  const earlierTurns = previous.slice(0, HISTORY_BATCH + loadedWindow.before).reverse();
-  const laterTurns = following.slice(-(HISTORY_BATCH + loadedWindow.after)).reverse();
-  const visibleIds = [
-    id,
-    ...earlierTurns.map((turn) => turn.id),
-    ...laterTurns.map((turn) => turn.id),
-  ].join(',');
+  // 新详情和倒序摘要可能先后到达，交接时不能把仍在核验的旧问整段卸载。
+  const carryingHistory = submittedHistory && !turns.isError && (!row || currentTurnIndex < 0);
+  // 从对话中部追问时，保留实际看过的编号和最新一批，其余记录按需展开。
+  const retained = new Set([...previous.slice(0, HISTORY_BATCH), ...(submittedHistory?.ids ?? [])]);
+  const remaining = previous.filter((request) => !retained.has(request));
+  for (const request of remaining.slice(0, loadedWindow.before)) {
+    // 每次只补入尚未展开的轮次，避免与原窗口重叠导致点击无变化。
+    retained.add(request);
+  }
+  const earlierTurns = carryingHistory
+    ? submittedHistory.ids.filter((request) => request !== id)
+    : previous.filter((request) => retained.has(request)).reverse();
+  // 交接时原来的后续轮次已包含在历史窗口内，不能重复参与联合核验。
+  const laterTurns = carryingHistory
+    ? []
+    : following.slice(-(HISTORY_BATCH + loadedWindow.after)).reverse();
+  const visibleIds = [id, ...earlierTurns, ...laterTurns].join(',');
   const pendingExplanation = explaining(row);
   useLayoutEffect(() => {
     // 可见窗口变化只更新下次核验的范围，初次展示仍从有权限的单轮详情进入。
@@ -823,9 +904,9 @@ export function QueryWorkbench({
   /**
    * 历史问答使用自己的原轮次编号查看、跳转和导出。
    */
-  function renderHistory(items: Turn[]) {
+  function renderHistory(items: string[]) {
     if (!conversationId) return null;
-    return items.map(({ id: request }) => (
+    return items.map((request) => (
       <HistoricalQueryTurn
         key={request}
         id={request}
@@ -853,6 +934,8 @@ export function QueryWorkbench({
 
   return (
     <div className={styles.workspace}>
+      {/* 草稿确认仅在当前账号的工作台内有效。 */}
+      {dialogs}
       {/* 会话导航沿用既有问数原型，无全局样式覆盖。 */}
       <aside className={styles.sidebar} aria-label="问数会话">
         <div className={styles.brand}>
@@ -864,15 +947,7 @@ export function QueryWorkbench({
           className={styles.newQuestion}
           icon={<EditOutlined aria-hidden />}
           disabled={!canAskSource || isActive || sending}
-          onClick={() => {
-            // 主动开启空白问数，即使再次输入相同内容也应分配新命令。
-            const key = receiptKey(session.userId, source, '');
-            saveReceipt(key, undefined);
-            setSaved({ key, receipt: undefined });
-            setInput({ context: '', text: '' });
-            open(source);
-            draftRef.current?.focus();
-          }}
+          onClick={() => (id ? newQuestion() : confirmDiscard('new', newQuestion))}
         >
           新建问数
         </Button>
@@ -913,27 +988,16 @@ export function QueryWorkbench({
               未找到匹配的对话
             </span>
           )}
-          {sourceAvailable &&
-            conversationGroups.map(
-              ({ label, items }) =>
-                items.length > 0 && (
-                  <div key={label} className={styles.historyGroup}>
-                    <span className={styles.historyHeading}>{label}</span>
-                    {items.map((conversation) => (
-                      <button
-                        className={styles.historyItem}
-                        type="button"
-                        key={conversation.id}
-                        aria-current={conversationId === conversation.id ? 'page' : undefined}
-                        title={conversation.title}
-                        onClick={() => open(source, conversation.latestRequestId, conversation.id)}
-                      >
-                        {conversation.title}
-                      </button>
-                    ))}
-                  </div>
-                ),
-            )}
+          {/* 最近对话与搜索结果都只按会话及最新轮次编号定位。 */}
+          {sourceAvailable && (
+            <ConversationHistory
+              items={keyword ? found : recent}
+              selectedId={conversationId}
+              onSelect={(conversation) =>
+                open(source, conversation.latestRequestId, conversation.id)
+              }
+            />
+          )}
           {sourceAvailable && keyword && matches.isSuccess && matches.hasNextPage && (
             <Button
               type="text"
@@ -962,7 +1026,7 @@ export function QueryWorkbench({
               ],
               onClick: ({ key }) => {
                 if (key === 'backend') onBack();
-                if (key === 'logout') onLogout();
+                if (key === 'logout') confirmDiscard('logout', onLogout);
               },
             }}
           >
@@ -1036,7 +1100,7 @@ export function QueryWorkbench({
           <div className={styles.thread}>
             {/* 首次读取时在正文可用空间内提示，侧栏与输入区继续由原布局承接。 */}
             {((mayView && access.isPending) ||
-              (sourceAvailable && id && readingTurn && !pendingQuestion)) && (
+              (sourceAvailable && id && readingTurn && !previewingQuestion)) && (
               <div className={styles.threadLoading} role="status">
                 <div className={styles.threadLoadingIcon} aria-hidden="true">
                   <Spin size="medium" />
@@ -1111,15 +1175,15 @@ export function QueryWorkbench({
               </Button>
             )}
             {/* 独立测量较早轮次，避免异步答复把当前轮次挤出视口。 */}
-            {row && earlierTurns.length > 0 && (
+            {(row || previewingQuestion) && earlierTurns.length > 0 && (
               <div ref={earlierHistoryRef} className={styles.earlierHistory}>
-                {previous.length > earlierTurns.length && (
+                {!carryingHistory && previous.length > earlierTurns.length && (
                   <Button
                     className={styles.historyMore}
                     size="small"
                     onClick={() => moreHistory('before')}
                   >
-                    查看更早问答
+                    {submittedHistory ? '查看更多问答' : '查看更早问答'}
                   </Button>
                 )}
                 {renderHistory(earlierTurns)}
@@ -1156,14 +1220,18 @@ export function QueryWorkbench({
               </Button>
             )}
             {/* 发送、受理后首读及真实轮次之间共用问题和进度的左右轴。 */}
-            {pendingQuestion && (
+            {previewingQuestion && (
               <div
                 ref={pendingTurnRef}
                 className={styles.turn}
                 role="group"
-                aria-label="正在提交的问数"
+                aria-label={currentSubmission?.question ? '正在提交的问数' : '正在读取原提交'}
               >
-                <p className={`${styles.question} ${styles.questionEntry}`}>{pendingQuestion}</p>
+                {currentSubmission?.question && (
+                  <p className={`${styles.question} ${styles.questionEntry}`}>
+                    {currentSubmission.question}
+                  </p>
+                )}
                 <QueryProgress animate>{pendingProgress}</QueryProgress>
               </div>
             )}
@@ -1243,9 +1311,12 @@ export function QueryWorkbench({
                   draftRef.current = instance?.resizableTextArea?.textArea ?? null;
                 }}
                 aria-label={waiting ? '补充条件' : '输入问题'}
-                aria-describedby={visibleMessage ? messageId : undefined}
+                aria-describedby={
+                  [visibleMessage && messageId, draft && countId].filter(Boolean).join(' ') ||
+                  undefined
+                }
                 value={draft}
-                maxLength={600}
+                maxLength={QUESTION_LIMIT}
                 variant="borderless"
                 autoSize={{ minRows: 1, maxRows: 5 }}
                 placeholder={
@@ -1256,7 +1327,7 @@ export function QueryWorkbench({
                       : '输入你想查的问题…'
                 }
                 disabled={!canSubmit || !contextReady || sending || isActive}
-                onChange={(event) => setInput({ context, text: event.target.value })}
+                onChange={(event) => changeDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
@@ -1264,6 +1335,16 @@ export function QueryWorkbench({
                   }
                 }}
               />
+              {/* 字数随正文更新，接近上限时加重提示，空输入不占位。 */}
+              {draft && (
+                <span
+                  id={countId}
+                  className={styles.composerCount}
+                  data-warning={draft.length >= QUESTION_LIMIT * 0.9}
+                >
+                  {draft.length} / {QUESTION_LIMIT}
+                </span>
+              )}
               {isActive ? (
                 <Button
                   className={styles.composerAction}

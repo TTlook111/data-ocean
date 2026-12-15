@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.module.knowledge.entity.query.KnowledgeTestQuery;
 
 import java.util.List;
 
@@ -26,7 +27,9 @@ public interface KnowledgeTestMapper {
             Long confirmedRevisionId,
             // 同源当前确认修订的标题，独立于筛选选项所在页。
             String confirmedTitle,
-            String content) {}
+            String content,
+            // 由题目审核指针和当前确认文档修订共同判定的展示状态。
+            String state) {}
 
     /**
      * 当前审核题的不可变修订和判定正文，供预检及候选共用。
@@ -36,7 +39,12 @@ public interface KnowledgeTestMapper {
     /**
      * 同源内分页，另一来源的数据不可混入。
      */
-    Page<Test> list(Page<Test> page, @Param("source") long source, @Param("document") Long document);
+    Page<Test> list(
+            Page<Test> page,
+            @Param("source") long source,
+            @Param("document") Long document,
+            @Param("testId") Long testId,
+            @Param("q") KnowledgeTestQuery query);
 
     /**
      * 发布准备只使用同一文档确认下本题的当前审核内容。

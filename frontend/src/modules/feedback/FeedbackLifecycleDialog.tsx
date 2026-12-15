@@ -3,11 +3,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useDeferredValue, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, queryString } from '../../shared/api';
+import { displayTime } from '../../shared/Records';
 import { applyFormError } from '../../shared/formErrors';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../../shared/contracts';
 import {
   isSupplementPending,
+  statusLabels,
+  type FeedbackMergePreview,
   type FeedbackSimilarityCandidate,
   type FeedbackSupplementDisposition,
   type Issue,
@@ -71,6 +74,36 @@ type Fields = {
 };
 
 /**
+ * 原问可见时并列反馈类型，否则类型已在首行展示。
+ */
+function mergeContext(
+  issue: Pick<Issue, 'summary' | 'status'>,
+  preview?: FeedbackMergePreview | null,
+) {
+  return [
+    preview && issue.summary,
+    preview?.asker,
+    preview?.askedAt && displayTime(preview.askedAt),
+    statusLabels[issue.status],
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/**
+ * 核对时展开原问，便于比较开头相同的长问题。
+ */
+function mergeReview(issue: Issue) {
+  return (
+    <div className="feedback-merge-review">
+      <strong>#{issue.id}</strong>
+      <div>{issue.preview?.question ?? issue.summary ?? issue.sourceName}</div>
+      <span>{mergeContext(issue, issue.preview)}</span>
+    </div>
+  );
+}
+
+/**
  * 补充、合并、纠正与重开都在原事项详情中办理。
  */
 export function FeedbackLifecycleDialog({
@@ -106,8 +139,8 @@ export function FeedbackLifecycleDialog({
     fields: Fields;
     /** 用于检测合并目标是否变化的版本。 */
     targetVersion: number;
-    /** 核对页中展示的目标事项标题。 */
-    targetTitle: string;
+    /** 与目标版本一起固定的主事项。 */
+    target: Issue;
   }>();
   const inFlight = useRef(false);
   const confirmButton = useRef<ComponentRef<typeof Button>>(null);
@@ -134,8 +167,11 @@ export function FeedbackLifecycleDialog({
   const candidates = useQuery({
     queryKey: ['feedback-merge-candidates', detail.issue.sourceId, search],
     enabled: merge && allows,
+    // 关闭弹窗和切换搜索词时释放原问，每次进入都重新核权。
+    gcTime: 0,
+    refetchOnMount: 'always',
     retry: false,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api<Page<Issue>>(
         '/feedback/issues?' +
           queryString({
@@ -144,9 +180,11 @@ export function FeedbackLifecycleDialog({
             keyword: search,
             pageSize: 30,
           }),
+        { signal },
       ),
   });
   const similarity = useMutation({
+    gcTime: 0,
     retry: false,
     // 仅在用户点击查找时外发一次，不随对话框打开或搜索词变化触发。
     mutationFn: () =>
@@ -154,25 +192,42 @@ export function FeedbackLifecycleDialog({
         method: 'POST',
       }),
   });
-  const suggested = search ? [] : (similarity.data ?? []);
+  // 刷新失败时查询库仍可能保留上次数据，只展示本次核权成功的结果。
+  const ready =
+    allows &&
+    !stale &&
+    search === keyword.trim() &&
+    candidates.isFetchedAfterMount &&
+    candidates.isSuccess &&
+    candidates.fetchStatus === 'idle';
+  const { isSuccess: hasSuggestions, reset: resetSuggestions } = similarity;
+  const discardSuggestions =
+    !allows || stale || Boolean(keyword.trim()) || candidates.isRefetching || candidates.isError;
+  useEffect(() => {
+    // 手动搜索或重新核权后丢弃旧推荐，清空搜索词也不能恢复旧原问。
+    if (hasSuggestions && discardSuggestions) {
+      resetSuggestions();
+    }
+  }, [hasSuggestions, discardSuggestions, resetSuggestions]);
+  const suggested = ready && !search ? (similarity.data ?? []) : [];
+  // 推荐可能在手动分页之外，类型和状态以推荐接口本次核权结果为准。
+  const suggestedOptions = suggested.map((entry) => ({
+    value: entry.id,
+    label: `#${entry.id} · ${entry.question}`,
+    context: mergeContext(entry, entry),
+  }));
   const suggestedIds = new Set(suggested.map((entry) => entry.id));
-  const manualOptions =
-    candidates.data?.items
-      .filter((entry) => entry.id !== detail.issue.id && !suggestedIds.has(entry.id))
-      .map((entry) => ({
-        value: entry.id,
-        label: `#${entry.id} · ${entry.summary ?? entry.sourceName}`,
-      })) ?? [];
+  const manualOptions = (ready ? candidates.data.items : [])
+    .filter((entry) => entry.id !== detail.issue.id && !suggestedIds.has(entry.id))
+    .map((entry) => ({
+      value: entry.id,
+      label: `#${entry.id} · ${entry.preview?.question ?? entry.summary ?? entry.sourceName}`,
+      context: mergeContext(entry, entry.preview),
+    }));
   const mergeOptions: SelectProps<string>['options'] =
     suggested.length > 0
       ? [
-          {
-            label: '相似候选',
-            options: suggested.map((entry) => ({
-              value: entry.id,
-              label: `#${entry.id} · ${entry.question}`,
-            })),
-          },
+          { label: '相似候选', options: suggestedOptions },
           { label: '其他同源事项', options: manualOptions },
         ]
       : manualOptions;
@@ -196,7 +251,7 @@ export function FeedbackLifecycleDialog({
         setProposal({
           fields,
           targetVersion: main.version,
-          targetTitle: main.issue.summary ?? `事项 #${main.issue.id}`,
+          target: main.issue,
         });
       } catch {
         setError('暂时无法核对主事项');
@@ -274,7 +329,7 @@ export function FeedbackLifecycleDialog({
       centered
       open
       rootClassName="feedback-dialog-root"
-      width={640}
+      width={proposal ? 760 : 640}
       className="feedback-reference-dialog"
       title={proposal ? '核对合并范围' : action.label}
       onCancel={busy ? undefined : close}
@@ -308,15 +363,13 @@ export function FeedbackLifecycleDialog({
       {/* 合并核对明确两端、证据及原始记录的归属。 */}
       {proposal && (
         <Descriptions
-          column={1}
+          bordered
+          layout="vertical"
+          column={2}
           items={[
-            { key: 'member', label: '原事项', children: '#' + detail.issue.id },
-            {
-              key: 'main',
-              label: '主事项',
-              children: `#${proposal.fields.targetId} · ${proposal.targetTitle}`,
-            },
-            { key: 'reason', label: '合并依据', children: proposal.fields.reason },
+            { key: 'main', label: '保留为主事项', children: mergeReview(proposal.target) },
+            { key: 'member', label: '合并到主事项', children: mergeReview(detail.issue) },
+            { key: 'reason', label: '合并依据', span: 2, children: proposal.fields.reason },
           ]}
         />
       )}
@@ -396,7 +449,7 @@ export function FeedbackLifecycleDialog({
             label="同源主事项"
             rules={[{ required: true }]}
             extra={
-              // 推荐失败或没有推荐时，人工编号和摘要搜索仍可使用。
+              // 推荐失败时仍可按编号、反馈类型和可见原问搜索。
               <>
                 <Button
                   type="link"
@@ -431,10 +484,24 @@ export function FeedbackLifecycleDialog({
                 searchValue: keyword,
                 onSearch: setKeyword,
               }}
-              placeholder="搜索事项编号或摘要"
+              placeholder="搜索事项编号、反馈类型或原问题"
               loading={candidates.isFetching}
-              notFoundContent={candidates.isError ? '主事项读取失败' : '无匹配事项'}
+              notFoundContent={
+                candidates.isError ? '主事项读取失败' : ready ? '无匹配事项' : '正在读取主事项'
+              }
+              // 组件会缓存已选标签，核权期间或候选不再可见时仅显示编号。
+              labelRender={({ value }) =>
+                [...suggestedOptions, ...manualOptions].find((entry) => entry.value === value)
+                  ?.label ?? `#${value}`
+              }
               options={mergeOptions}
+              // 选中后保留紧凑标签，下拉内另列类型、提问人、时间和状态。
+              optionRender={({ label, data }) => (
+                <div className="feedback-merge-option">
+                  <div>{label}</div>
+                  <span>{data.context}</span>
+                </div>
+              )}
             />
           </Form.Item>
         )}

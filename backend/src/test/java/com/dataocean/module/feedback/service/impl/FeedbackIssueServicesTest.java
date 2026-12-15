@@ -256,6 +256,149 @@ class FeedbackIssueServicesTest {
     }
 
     /**
+     * 同源同名事项按各自原问核对，原问不可披露时不单独透露提问人和时间。
+     */
+    @Test
+    void mergePreviewsRespectQuestionDisclosure() {
+        var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
+        var ids = List.of(21L, 22L);
+        var askedAt = LocalDateTime.of(2026, 12, 14, 1, 15);
+        when(queries.feedbackRuleSignature(scope)).thenReturn("当前规则");
+        when(feedback.mergeQuestions(ids, 1L, "当前规则"))
+                .thenReturn(List.of(
+                        new FeedbackMapper.MergeQuestion(21L, "库存多少", "王明", askedAt),
+                        new FeedbackMapper.MergeQuestion(22L, "受限原问", "李华", askedAt)));
+        when(queries.feedbackText(scope, "库存多少")).thenReturn("库存多少");
+        when(queries.feedbackText(scope, "王明")).thenReturn("王明");
+
+        var previews = FeedbackMergePreviews.load(feedback, queries, scope, ids);
+        assertThat(previews).containsOnlyKeys(21L);
+        assertThat(previews.get(21L).asker()).isEqualTo("王明");
+        assertThat(previews.get(21L).askedAt()).hasToString("2026-12-14T01:15:00Z");
+        assertThat(FeedbackMergePreviews.load(feedback, queries, null, ids)).isEmpty();
+    }
+
+    /**
+     * 合并请求的空白来源不能退化为跨来源列表，也不能将空编号传给证据核验。
+     */
+    @Test
+    void mergeCandidatesRejectBlankSource() {
+        var filters = new FeedbackIssueQuery();
+        filters.setScope("MERGE");
+        filters.setSourceId("  ");
+        when(permissions.has("feedback.evidence")).thenReturn(true);
+        when(permissions.has("query.view")).thenReturn(true);
+
+        assertThatThrownBy(() -> issueQuery.issues(filters))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessage("请选择要核对的同源事项");
+        verifyNoInteractions(access, feedback);
+    }
+
+    /**
+     * 只有通过完整原问披露校验的编号才能参与合并分页，权限收回后不再检索原问。
+     */
+    @Test
+    void mergeSearchChecksDisclosureBeforePagination() {
+        var scope = new AccessScopeVO(new AccessSourceOptionVO("1", "库存"), List.of(), List.of());
+        when(permissions.has("feedback.assign")).thenReturn(true);
+        when(permissions.has("feedback.evidence")).thenReturn(true, false);
+        when(permissions.has("query.view")).thenReturn(true);
+        when(access.findSource(ACTOR, 1L)).thenReturn(Optional.of(scope));
+        when(queries.feedbackRuleSignature(scope)).thenReturn("当前规则");
+        when(feedback.matchingMergeQuestions(1L, "当前规则", "%退款!%%"))
+                .thenReturn(List.of(
+                        new FeedbackMapper.MergeQuestionMatch(21L, "退款%是多少"),
+                        new FeedbackMapper.MergeQuestionMatch(22L, "受限退款%")));
+        when(queries.feedbackText(scope, "退款%是多少")).thenReturn("退款%是多少");
+        when(feedback.list(
+                        any(),
+                        eq(1L),
+                        eq(null),
+                        eq("MERGE"),
+                        eq(null),
+                        eq("%退款!%%"),
+                        eq(null),
+                        eq(null),
+                        eq(ACTOR),
+                        eq(true),
+                        eq(false),
+                        eq(List.of()),
+                        eq(List.of()),
+                        eq(false),
+                        any()))
+                .thenReturn(new Page<>());
+
+        var filters = new FeedbackIssueQuery();
+        filters.setScope("MERGE");
+        filters.setSourceId("1");
+        filters.setKeyword("退款%");
+        issueQuery.issues(filters);
+        issueQuery.issues(filters);
+
+        verify(feedback).matchingMergeQuestions(1L, "当前规则", "%退款!%%");
+        verify(feedback)
+                .list(
+                        any(),
+                        eq(1L),
+                        eq(null),
+                        eq("MERGE"),
+                        eq(null),
+                        eq("%退款!%%"),
+                        eq(null),
+                        eq(null),
+                        eq(ACTOR),
+                        eq(true),
+                        eq(false),
+                        eq(List.of()),
+                        eq(List.of()),
+                        eq(false),
+                        eq(List.of(21L)));
+        verify(feedback)
+                .list(
+                        any(),
+                        eq(1L),
+                        eq(null),
+                        eq("MERGE"),
+                        eq(null),
+                        eq("%退款!%%"),
+                        eq(null),
+                        eq(null),
+                        eq(ACTOR),
+                        eq(true),
+                        eq(false),
+                        eq(List.of()),
+                        eq(List.of()),
+                        eq(false),
+                        eq(List.of()));
+    }
+
+    /**
+     * 用正式 XML 检查原问搜索的规则约束以及空授权集合下的公开摘要匹配。
+     */
+    @Test
+    void mergeSearchSqlOnlyAddsVisibleMatches() {
+        var configuration = new MapperTestConfiguration();
+        configuration.addMapper(FeedbackMapper.class);
+        var namespace = FeedbackMapper.class.getName() + ".";
+        var match = configuration.getMappedStatement(namespace + "matchingMergeQuestions");
+        assertThat(match.getBoundSql(Map.of("source", 1L, "signature", "规则", "keyword", "%退款%"))
+                        .getSql())
+                .contains(
+                        "q.source_id=i.source_id",
+                        "COALESCE(q.rule_signature,q.failure_rule_signature)",
+                        "q.question LIKE ? ESCAPE '!'",
+                        "PENDING_ASSIGNMENT");
+        var list = configuration.getMappedStatement(namespace + "list");
+        var params = Map.of("scope", "MERGE", "source", 1L, "keyword", "%退款%", "questionMatchIds", List.of(21L));
+        assertThat(list.getBoundSql(params).getSql()).contains("OR i.id IN").doesNotContain("q.question LIKE");
+        var restricted = Map.of("scope", "MERGE", "source", 1L, "keyword", "%退款%", "questionMatchIds", List.of());
+        assertThat(list.getBoundSql(restricted).getSql())
+                .contains("问数执行失败", "CONCAT('#',i.id)")
+                .doesNotContain("OR i.id IN", "q.question LIKE");
+    }
+
+    /**
      * 非证据角色可办理事项，服务不会回查或回送正文。
      */
     @Test
@@ -608,7 +751,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         any(),
-                        eq(false)))
+                        eq(false),
+                        eq(List.of())))
                 .thenReturn(new Page<>());
 
         var filters = new FeedbackIssueQuery();
@@ -634,7 +778,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         eq(List.of()),
-                        eq(false));
+                        eq(false),
+                        eq(List.of()));
         verify(feedback)
                 .list(
                         any(),
@@ -650,7 +795,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         eq(List.of(3L)),
-                        eq(false));
+                        eq(false),
+                        eq(List.of()));
     }
 
     /**
@@ -700,7 +846,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         eq(List.of()),
-                        eq(false)))
+                        eq(false),
+                        eq(List.of())))
                 .thenReturn(new Page<Issue>(1, 10, 1).setRecords(List.of(row)));
 
         var filters = new FeedbackIssueQuery();
@@ -803,7 +950,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         any(),
-                        eq(false)))
+                        eq(false),
+                        eq(List.of())))
                 .thenReturn(new Page<Issue>(1, 10, 1).setRecords(List.of(row)));
 
         var filters = new FeedbackIssueQuery();
@@ -832,7 +980,8 @@ class FeedbackIssueServicesTest {
                         eq(false),
                         eq(List.of()),
                         eq(List.of(3L)),
-                        eq(false));
+                        eq(false),
+                        eq(List.of()));
     }
 
     /**

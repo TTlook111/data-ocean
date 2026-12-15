@@ -17,7 +17,7 @@ import type { AccessRequest, GrantDirectoryEntry } from '../access/types';
 import type { Change, Page } from '../../shared/contracts';
 
 /**
- * 审计操作以业务名称展示和选择，内部代码只用于接口匹配。
+ * 按审计实际写入的动作命名，同一操作权限下的不同业务动作分别保留。
  */
 const actionLabels: Record<string, string> = {
   'iam.bootstrap': '初始化首管理员',
@@ -30,6 +30,10 @@ const actionLabels: Record<string, string> = {
   'users.archive': '归档人员',
   'users.password': '重置密码',
   'users.recover': '恢复受保护权限',
+  // 管理操作失败时由请求路径生成编码，保留与成功审计不同的历史取值。
+  'users.impact-preview': '核对人员操作影响',
+  'users.recovery-preview': '核对权限恢复影响',
+  'users.roles': '调整人员角色',
   'departments.create': '新增部门',
   'departments.edit': '编辑部门',
   'departments.add-member': '加入兼任成员',
@@ -38,12 +42,17 @@ const actionLabels: Record<string, string> = {
   'departments.disable': '停用部门',
   'departments.enable': '复核并恢复部门',
   'departments.archive': '归档部门',
+  'departments.impact-preview': '核对部门操作影响',
+  'departments.transfer': '结束部门成员关系',
   'roles.create': '新增角色',
   'roles.edit': '编辑角色',
   'roles.disable': '停用角色',
   'roles.enable': '启用角色',
   'roles.archive': '归档角色',
   'roles.protected': '调整受保护配置',
+  'roles.impact-preview': '核对角色操作影响',
+  'roles.grant-limit': '调整角色授予上限',
+  'roles.protected-permissions': '调整受保护权限',
   'account.contact': '修改本人联系方式',
   'account.password': '修改本人密码',
   'auth.password.initial': '设置首次登录密码',
@@ -77,18 +86,61 @@ const actionLabels: Record<string, string> = {
   'access-requests.supplement': '要求补充申请',
   'access-requests.reject': '驳回访问申请',
   'grants.revoke': '撤销授权来源',
+  'governance.edit': '编辑治理条目',
+  'governance.suggest': '生成治理建议',
+  'governance.supplement': '记录治理缺口',
+  'governance.confirm': '确认治理条目',
+  'governance.forbid': '禁止使用治理条目',
+  // 恢复暂停的知识版本时，后端记录的是治理允许操作。
+  'governance.allow': '恢复知识版本使用',
+  // 知识规划和草稿生成共用同一审计编码，按操作类型筛选时两类都会返回。
+  'knowledge.generate': '生成知识规划或草稿',
   'knowledge.edit': '编辑知识文档',
   'knowledge.confirm': '确认知识修订',
   'test-cases.edit': '维护标准题',
   'test-cases.review': '审核标准题',
+  'test-cases.judge': '人工判定标准题',
   'releases.build': '办理发布候选',
+  'releases.test': '验证知识版本',
+  'releases.publish': '发布知识版本',
+  'releases.withdraw': '撤下知识版本',
+  'versions.pause': '暂停知识版本',
+  'versions.rollback': '回退知识版本',
   'feedback.rating.submit': '提交问数评价',
   'feedback.assign': '分派反馈事项',
   'feedback.process': '记录反馈核查',
   'feedback.result.submit': '提交处理结果',
+  'feedback.task.assign': '分派反馈任务',
+  'feedback.task.disposition': '处置反馈任务',
+  'feedback.technical.followup': '更新技术处理进展',
+  'feedback.source.followup': '更新源数据处理进展',
+  'feedback.source.result': '提交源数据处理结果',
+  'feedback.supplement.ask': '请求用户补充',
+  'feedback.supplement.submit': '提交反馈补充',
+  'feedback.supplement.dispose': '处置补充请求',
+  'feedback.issue.merge': '合并反馈事项',
+  'feedback.issue.unmerge': '纠正反馈合并',
+  'feedback.issue.reopen': '重开反馈事项',
+  'feedback.issue.handoff': '记录反馈移交',
+  'feedback.knowledge.review': '确认反馈归因',
+  'feedback.knowledge.assign-step': '分派知识处理环节',
+  'feedback.knowledge.advance': '推进知识处理环节',
+  'feedback.knowledge.confirm-chapter': '确认知识章节',
+  'feedback.knowledge.reopen-chapter': '撤回章节确认',
+  'feedback.knowledge.check.assign': '安排补充核查',
+  'feedback.knowledge.check.cancel': '取消补充核查',
+  'feedback.knowledge.check.submit': '提交补充核查',
+  'feedback.knowledge.submit': '提交知识处理结果',
   'feedback.verify': '登记反馈复验',
   'feedback.close': '办理反馈结案',
 };
+
+/**
+ * 未识别的历史或新增动作按原码展示，不能将多种操作混成同一类。
+ */
+function actionName(code: string) {
+  return Object.hasOwn(actionLabels, code) ? actionLabels[code] : code;
+}
 
 /**
  * 申请办理详情解释真实决定，区分共用权限编码的核定和组合调整。
@@ -244,6 +296,15 @@ export function AuditPage() {
   });
 
   const row = detail.isSuccess ? detail.data : undefined;
+  // 已知动作始终可筛选，当前可读记录和地址中的新编码也可直接选择。
+  const actionCodes = new Set(Object.keys(actionLabels));
+  if (records.isSuccess) {
+    // 只从本次成功读取的列表补充选项，重复操作共用同一项。
+    for (const item of records.data.items) actionCodes.add(item.actionCode);
+  }
+  if (actionCode) actionCodes.add(actionCode);
+  if (row) actionCodes.add(row.actionCode);
+
   const requestId = row?.targetType === 'access_request' ? row.targetId : undefined;
   const grantId = row?.targetType === 'access_grant' ? row.targetId : undefined;
   const canViewOwn = allowed(session, 'my-requests.view');
@@ -355,10 +416,9 @@ export function AuditPage() {
             <Select
               aria-label="操作类型"
               placeholder="操作类型"
-              showSearch={{ searchIcon: selectSearchIcon }}
-              optionFilterProp="label"
+              showSearch={{ searchIcon: selectSearchIcon, optionFilterProp: ['label', 'value'] }}
               allowClear
-              options={Object.entries(actionLabels).map(([value, label]) => ({ value, label }))}
+              options={Array.from(actionCodes, (value) => ({ value, label: actionName(value) }))}
             />
           </Form.Item>
           <Form.Item name="outcome" className="status-query">
@@ -449,7 +509,7 @@ export function AuditPage() {
               dataIndex: 'actionCode',
               width: 200,
               ellipsis: true,
-              render: (value) => actionLabels[value] ?? '其他操作',
+              render: actionName,
             },
             {
               title: '目标对象',
@@ -565,7 +625,9 @@ export function AuditPage() {
                 {
                   key: 'action',
                   label: '操作类型',
-                  children: detail.data && (actionLabels[detail.data.actionCode] ?? '其他操作'),
+                  // 未识别的审计编码可能较长，详情保留整行供核对。
+                  span: 2,
+                  children: detail.data && actionName(detail.data.actionCode),
                 },
                 { key: 'target', label: '目标', children: detail.data?.targetName },
                 {

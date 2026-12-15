@@ -36,6 +36,7 @@ import com.dataocean.module.feedback.entity.query.FeedbackIssueQuery;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackIssueDetailVO.Report;
 import com.dataocean.module.feedback.entity.vo.FeedbackKnowledgeRetryVO;
+import com.dataocean.module.feedback.entity.vo.FeedbackMergePreviewVO;
 import com.dataocean.module.feedback.entity.vo.FeedbackTaskVO;
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
@@ -167,8 +168,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         if ("MERGE".equals(scope)) {
             // 合并候选只供协调者在同一来源内核对。
             permissions.require(ASSIGN);
-            if (query.getSourceId() == null) {
-                // 同源比较必须明确数据源。
+            if (query.getSourceId() == null || query.getSourceId().isBlank()) {
+                // 空白编号会被转换为无筛选条件，合并候选必须明确数据源。
                 throw BizIllegalException.invalid("请选择要核对的同源事项");
             }
         }
@@ -209,6 +210,20 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 }
             }
         }
+        // 普通队列不读取原问，合并候选沿用详情的证据权限。
+        var evidenceScope =
+                "MERGE".equals(scope) && permissions.has("feedback.evidence") && permissions.has("query.view")
+                        ? access.findSource(actor, sourceId).orElse(null)
+                        : null;
+        // 分页前核对整条原问，避免受限内容通过匹配数量或页码泄露。
+        var questionMatchIds = evidenceScope == null || keywordPattern == null
+                ? List.<Long>of()
+                : feedback
+                        .matchingMergeQuestions(sourceId, queries.feedbackRuleSignature(evidenceScope), keywordPattern)
+                        .stream()
+                        .filter(match -> queries.feedbackText(evidenceScope, match.question()) != null)
+                        .map(FeedbackMapper.MergeQuestionMatch::id)
+                        .toList();
         var page = feedback.list(
                 query.<Issue>toFixedOrderMpPage(),
                 sourceId,
@@ -223,7 +238,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                 permissions.has(PROCESS),
                 mine ? knowledgeTodoIds(actor) : List.of(),
                 List.copyOf(verificationTodos.keySet()),
-                canClose);
+                canClose,
+                questionMatchIds);
         var workflowByIssue = page.getRecords().isEmpty()
                 ? Map.<Long, FeedbackWorkflowPO>of()
                 : workflows
@@ -239,13 +255,23 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         var related = mine && !page.getRecords().isEmpty()
                 ? relatedTodos(page.getRecords().stream().map(Issue::id).toList(), actor)
                 : Map.<Long, Todo>of();
+        var previews = FeedbackMergePreviews.load(
+                feedback,
+                queries,
+                evidenceScope,
+                page.getRecords().stream().map(Issue::id).toList());
         return PageVO.from(page, row -> {
             var ownedTask = related.get(row.id());
             // 等待接续的必要影响优先，已经有效派给本人的复验其次。
             var todo = ownedTask != null && "安排剩余影响".equals(ownedTask.action())
                     ? ownedTask
                     : verificationTodos.getOrDefault(row.id(), ownedTask);
-            return summary(row, workflowByIssue.get(row.id()), todo, pendingHandoffs.contains(row.id()));
+            return summary(
+                    row,
+                    workflowByIssue.get(row.id()),
+                    todo,
+                    pendingHandoffs.contains(row.id()),
+                    previews.get(row.id()));
         });
     }
 
@@ -447,7 +473,15 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                                 FeedbackTaskMapper.RemainingImpact::taskId, FeedbackTaskMapper.RemainingImpact::note));
         var currentWorkflow = knowledgeWorkflow.detail(id);
         return new FeedbackIssueDetailVO(
-                summary(row, flow, null, currentWorkflow != null && currentWorkflow.handoffPending()),
+                summary(
+                        row,
+                        flow,
+                        null,
+                        currentWorkflow != null && currentWorkflow.handoffPending(),
+                        evidenceAllowed && permissions.has(ASSIGN) && question.getQuestion() != null
+                                ? FeedbackMergePreviews.load(feedback, queries, scope, List.of(row.id()))
+                                        .get(row.id())
+                                : null),
                 row.version(),
                 row.direction(),
                 assignable(row) && permissions.has(ASSIGN),
@@ -513,7 +547,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
     /**
      * 基础信息在列表和详情保持一致。
      */
-    private IssueRow summary(Issue row, FeedbackWorkflowPO flow, Todo todo, boolean handoffPending) {
+    private IssueRow summary(
+            Issue row, FeedbackWorkflowPO flow, Todo todo, boolean handoffPending, FeedbackMergePreviewVO preview) {
         String status = displayStatus(row);
         return new IssueRow(
                 Ids.text(row.id()),
@@ -550,7 +585,8 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
                             case MERGED -> "查看主事项";
                             default -> "查看结果";
                         },
-                todo == null ? null : todo.task());
+                todo == null ? null : todo.task(),
+                preview);
     }
 
     /**

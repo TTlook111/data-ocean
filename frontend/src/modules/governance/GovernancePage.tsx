@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { inputClear } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
+import { CellTooltip } from '../../shared/CellTooltip';
 import { ReadState } from '../../shared/Records';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
@@ -292,10 +293,9 @@ export function GovernancePage() {
                 {
                   title: '业务用途',
                   dataIndex: 'purpose',
-                  ellipsis: true,
                   width: 170,
-                  // 来源注释不会填成业务用途。
-                  render: (value) => value || '—',
+                  // 只展示已披露的业务用途，不用来源注释补齐缺失内容。
+                  render: (_, row) => (row.purpose ? <CellTooltip text={row.purpose} /> : '—'),
                 },
                 {
                   title: '待处理内容',

@@ -116,6 +116,8 @@ export type StepCode =
 
 /** 队列的基础事项与当前责任。 */
 export type Issue = {
+  /** 仅供有权核对合并的处理人查看。 */
+  preview?: FeedbackMergePreview | null;
   /** 反馈事项编号，供队列与详情互相定位。 */
   id: string;
   /** 原问题所属的数据源编号。 */
@@ -554,12 +556,21 @@ export const statusLabels: Record<string, string> = {
   CLOSED_OTHER: '其他结案',
   MERGED: '已合并',
 };
+
 /**
- * 同源相似候选，顺序由当前许可的向量模型确定。
+ * 同源候选和合并核对共用的获准原问信息。
  */
-export type FeedbackSimilarityCandidate = {
-  /** 待人工核对的事项编号。 */
-  id: string;
+export type FeedbackMergePreview = {
   /** 当前权限允许回看的原问题。 */
   question: string;
+  /** 原提问人的可见姓名。 */
+  asker: string | null;
+  /** 问数请求的创建时间。 */
+  askedAt: string;
 };
+
+/**
+ * 相似候选独立携带反馈类型和状态，顺序由当前许可的向量模型确定。
+ */
+export type FeedbackSimilarityCandidate = FeedbackMergePreview &
+  Pick<Issue, 'id' | 'summary' | 'status'>;

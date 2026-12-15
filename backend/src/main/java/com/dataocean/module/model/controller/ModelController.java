@@ -9,6 +9,7 @@ import com.dataocean.module.iam.security.RequirePermission;
 import com.dataocean.module.model.entity.dto.ModelAssignmentDTO;
 import com.dataocean.module.model.entity.dto.ModelSaveDTO;
 import com.dataocean.module.model.entity.dto.ModelStateDTO;
+import com.dataocean.module.model.entity.query.ModelCallQuery;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO;
 import com.dataocean.module.model.entity.vo.ModelCallVO;
 import com.dataocean.module.model.entity.vo.ModelConfigVO;
@@ -151,7 +152,7 @@ public class ModelController {
      */
     @GetMapping("/calls")
     @RequirePermission("diagnostics.view")
-    public Result<PageVO<ModelCallVO>> calls(OverviewQuery query) {
+    public Result<PageVO<ModelCallVO>> calls(@Valid ModelCallQuery query) {
         return Result.success(callOverview.calls(query));
     }
 

@@ -327,10 +327,8 @@ export function Application() {
   // 只根据真实注册路由识别未知地址，独立 404 无需等待或发起身份核验。
   const activePath = matchRoutes(workspaceRoutes, location)?.at(-1)?.route.path;
   const isSourceOverview = sourceOverviewPaths.includes(activePath ?? '');
-  const missing =
-    !activePath &&
-    !matchPath('/account', location.pathname) &&
-    !entryPaths.some((path) => matchPath(path, location.pathname));
+  const isEntry = entryPaths.some((path) => matchPath(path, location.pathname));
+  const missing = !activePath && !matchPath('/account', location.pathname) && !isEntry;
 
   const pageContexts = useRef<Record<string, string>>({});
 
@@ -354,7 +352,12 @@ export function Application() {
   useEffect(() => {
     // 各管理列表独立保留已应用条件与页码，编辑子页不覆盖原列表上下文。
     if (navigation.some((item) => item.key === location.pathname)) {
-      if (location.pathname === '/releases' || location.pathname === '/test-cases') {
+      if (location.pathname === '/collections') {
+        // 浏览器历史保留采集详情，侧栏只恢复该源的列表和已应用条件。
+        const search = new URLSearchParams(location.search);
+        search.delete('task');
+        pageContexts.current[location.pathname] = search.size ? '?' + search.toString() : '';
+      } else if (location.pathname === '/releases' || location.pathname === '/test-cases') {
         // 同一路径下的旧绑定和标准题详情不覆盖侧栏的列表入口。
         const search = new URLSearchParams(location.search);
         search.delete('bindingId');
@@ -460,19 +463,76 @@ export function Application() {
     void identity.refetch({ cancelRefetch: false });
   }
 
+  // 已注册的子页继承所属模块的菜单位置和页面权限。
+  const session = identity.data;
+  const checkingIdentity = identity.isPending && !identity.isFetched;
+  const identityUnavailable =
+    !session && !checkingIdentity && (identity.isError || identity.isPending);
+  const selected = navigation.find(
+    (item) => activePath && matchPath({ path: item.key, end: false }, activePath),
+  );
+  const pageLabel = selected?.label ?? '账号信息';
+  const granted = !selected || Boolean(session?.permissionCodes.includes(selected.permission));
+  const breadcrumb =
+    session && !session.mustChangePassword && granted
+      ? workspaceParent(activePath, location, session.permissionCodes)
+      : undefined;
+
+  // 独立编辑页和结构变化页复用面包屑文案，标签页不带来源名称、筛选文本或事项编号。
+  const creatingRole = activePath === '/iam/roles/new';
+  const editingRole = activePath === '/iam/roles/:id/edit';
+  const roleTitle = creatingRole ? '新增角色' : editingRole ? '编辑角色' : undefined;
+  const collectionOrigin = location.state as {
+    /** 进入采集详情前的列表筛选和页码。 */
+    collectionSearch?: string;
+  } | null;
+  const readingCollectionChanges =
+    activePath === '/collections/changes' ||
+    (activePath === '/catalog' && Boolean(collectionOrigin?.collectionSearch));
+  const changeSearch = new URLSearchParams(location.search);
+  const noteMode = activePath === '/business-notes' ? changeSearch.get('edit') : null;
+  const noteTitle = noteMode ? (noteMode === 'new' ? '新增业务说明' : '编辑业务说明') : undefined;
+  const detailTitle = activePath === '/feedback/:id' ? '反馈详情' : breadcrumb?.current;
+  const adminTitle =
+    roleTitle ?? noteTitle ?? (readingCollectionChanges ? '结构变化' : detailTitle) ?? pageLabel;
+
+  useEffect(() => {
+    // 先按实际登录与错误页面确定标题，身份尚未确认时沿用入口文件的产品名。
+    let name: string | undefined;
+    if (missing) name = '页面不存在';
+    else if (identityUnavailable) name = '暂时无法核验登录';
+    else if (session === null) name = '登录';
+    else if (session?.mustChangePassword) name = '设置新密码';
+    else if (session && activePath === '/query') name = '问数工作台';
+    else if (session && !isEntry) {
+      // 后台重连时故障页遮挡原内容，恢复后继续使用原页面标题。
+      name = identity.error ? '暂时无法核验登录' : granted ? adminTitle : '无权访问';
+    }
+    document.title = name ? `${name} · DataOcean` : 'DataOcean';
+  }, [
+    activePath,
+    adminTitle,
+    granted,
+    identity.error,
+    identityUnavailable,
+    isEntry,
+    missing,
+    session,
+  ]);
+
   if (missing) {
     // 独立状态页直接回到正式入口，由入口继续检查登录和首页权限。
     return <NotFoundPage onHome={() => navigate('/', { replace: true })} />;
   }
 
-  if (identity.isPending && !identity.isFetched) {
+  if (checkingIdentity) {
     // 初次核验保持加载，失败后的重试则留在原故障场景。
     return sessionLoading;
   }
   const connectionDetail = identity.error
     ? readErrorMessage(identity.error)
     : '服务连接暂不可用，请检查连接后重试';
-  if (!identity.data && (identity.error || identity.isPending)) {
+  if (identityUnavailable) {
     // 身份尚未确认时只显示故障页，不构建受限工作区。
     return (
       <ConnectionFailure
@@ -483,7 +543,6 @@ export function Application() {
     );
   }
 
-  const session = identity.data;
   if (!session || session.mustChangePassword) {
     // 保持身份入口原有分流，表单模块按当前身份状态加载。
     return (
@@ -504,7 +563,7 @@ export function Application() {
   );
   const home = visible[0]?.key ?? '/account';
 
-  if (entryPaths.some((path) => matchPath(path, location.pathname))) {
+  if (isEntry) {
     // 有效会话从正式入口进入问数，首次改密仍由前面的认证分流处理。
     return <Navigate to="/query" replace />;
   }
@@ -512,7 +571,9 @@ export function Application() {
   if (activePath === '/query') {
     return (
       <Suspense fallback={sessionLoading}>
+        {/* 账号变更时一并销毁原用户的问数草稿。 */}
         <QueryWorkbench
+          key={session.userId}
           session={session}
           department={account.data?.primaryDepartment?.name}
           onBack={() => openPage(home)}
@@ -523,40 +584,19 @@ export function Application() {
     );
   }
 
-  // 已注册的子页继承所属模块的菜单位置和页面权限。
-  const selected = navigation.find(
-    (item) => activePath && matchPath({ path: item.key, end: false }, activePath),
-  );
-  const pageLabel = selected?.label ?? '账号信息';
   // 反馈队列和事项使用各自的页面及顶栏样式，导航沿用共用规则。
   const feedbackView = activePath === '/feedback' || activePath === '/feedback/:id';
-  const creatingRole = activePath === '/iam/roles/new';
-  const editingRole = activePath === '/iam/roles/:id/edit';
-  const collectionOrigin = location.state as {
-    /** 进入采集详情前的列表筛选和页码。 */
-    collectionSearch?: string;
-  } | null;
-  const readingCollectionChanges =
-    activePath === '/collections/changes' ||
-    (activePath === '/catalog' && Boolean(collectionOrigin?.collectionSearch));
-  const changeSearch = new URLSearchParams(location.search);
   // 由采集任务进入时，上级仍定位到发现变化的同一任务。
   const collectionsUrl =
     '/collections' +
     (collectionOrigin?.collectionSearch ??
       sourceListSearch(changeSearch, { task: changeSearch.get('taskId') }));
-  const noteMode =
-    activePath === '/business-notes' ? new URLSearchParams(location.search).get('edit') : null;
   const noteSource = (
     location.state as {
       /** 进入资料页时预选的数据源。 */
       noteSource?: string;
     } | null
   )?.noteSource;
-
-  const granted = !selected || session.permissionCodes.includes(selected.permission);
-  const detailBreadcrumb = workspaceParent(activePath, location, session.permissionCodes);
-  const breadcrumb = granted ? detailBreadcrumb : undefined;
 
   /**
    * 后续模块保留原型导航位置，只给已落地页面提供实际入口。
@@ -763,15 +803,13 @@ export function Application() {
                   pageLabel
                 ),
               },
-              ...(creatingRole || editingRole
-                ? [{ title: creatingRole ? '新增角色' : '编辑角色' }]
-                : []),
+              ...(roleTitle ? [{ title: roleTitle }] : []),
               ...(readingCollectionChanges ? [{ title: '结构变化' }] : []),
               ...(breadcrumb ? [{ title: breadcrumb.current }] : []),
-              ...(noteMode
+              ...(noteTitle
                 ? [
                     {
-                      title: `${noteMode === 'new' ? '新增' : '编辑'}业务说明${noteSource ? ' · ' + noteSource : ''}`,
+                      title: noteTitle + (noteSource ? ' · ' + noteSource : ''),
                     },
                   ]
                 : []),

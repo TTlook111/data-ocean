@@ -1,7 +1,7 @@
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
-import { Avatar, Button, Descriptions, Drawer, Form, Input, Select, Space } from 'antd';
+import { Avatar, Button, Descriptions, Drawer, Flex, Form, Input, Select, Space } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
@@ -128,16 +128,19 @@ export function UsersPage() {
    */
   function rowActions(person: Person, inDetail = false) {
     const active = person.displayStatus !== 'ARCHIVED';
+    // 以会话人员编号识别本人，同名或同角色的其他人员仍可正常办理。
+    const self = person.id === session.userId;
 
     const extras = [
       { key: 'transfer', label: '调整归属', code: 'users.transfer', visible: active },
       { key: 'password-reset', label: '重置密码', code: 'users.password', visible: active },
       {
         key: 'disable',
-        label: '停用人员',
+        label: self ? '停用人员（不能停用自己）' : '停用人员',
+        disabled: self,
         code: 'users.disable',
         visible: active && person.displayStatus !== 'DISABLED',
-        danger: true,
+        danger: !self,
       },
       {
         key: 'enable',
@@ -169,22 +172,31 @@ export function UsersPage() {
     const more =
       extras.length === 1 ? (
         <Button
-          type={inDetail ? 'default' : 'link'}
+          // 行内停用使用文字按钮，保留组件库的危险色与禁用态。
+          type={inDetail ? 'default' : extras[0].key === 'disable' ? 'text' : 'link'}
           danger={extras[0].danger}
+          disabled={extras[0].disabled}
           onClick={() => {
             // 详情办理先返回列表上下文，不叠加两层对象编辑浮层。
             if (inDetail) setDetailId(null);
             setAction({ person, name: extras[0].key });
           }}
         >
-          {extras[0].label}
+          {/* 单一低频操作不经过菜单，同样保留本人停用限制和原因。 */}
+          {extras[0].disabled ? '不能停用自己' : extras[0].label}
         </Button>
       ) : extras.length > 1 ? (
         <ActionMenuButton
           type={inDetail ? 'default' : 'link'}
           placement={inDetail ? 'topLeft' : 'bottomLeft'}
           menu={{
-            items: extras,
+            // 资格字段仅供筛选，避免把权限编码和可见性透传到菜单节点。
+            items: extras.map(({ key, label, danger, disabled }) => ({
+              key,
+              label,
+              danger,
+              disabled,
+            })),
             onClick: ({ key }) => {
               // 低频动作保持同一对象及当前版本，离开回看后再填写提案。
               if (inDetail) setDetailId(null);
@@ -362,14 +374,18 @@ export function UsersPage() {
               width: 210,
               render: (_, person) => (
                 <div>
-                  <Button
-                    type="link"
-                    className="cell-title"
-                    title={person.displayName}
-                    onClick={() => setDetailId(person.id)}
-                  >
-                    {person.displayName}
-                  </Button>
+                  {/* 姓名较长时仅截断姓名，当前账号标记始终可见。 */}
+                  <Flex align="center">
+                    <Button
+                      type="link"
+                      className="cell-title"
+                      title={person.displayName}
+                      onClick={() => setDetailId(person.id)}
+                    >
+                      {person.displayName}
+                    </Button>
+                    {person.id === session.userId && <span style={{ flexShrink: 0 }}>（我）</span>}
+                  </Flex>
                   <span className="table-secondary" title={person.username}>
                     {person.username}
                   </span>
@@ -494,6 +510,7 @@ export function PersonDetailsDrawer({
   afterOpenChange?: (open: boolean) => void;
 }) {
   useReturnFocus();
+  const session = useSession();
 
   const detail = useQuery({
     queryKey: ['user', id],
@@ -521,7 +538,11 @@ export function PersonDetailsDrawer({
       <ReadState error={detail.error} retry={detail.refetch} loading={detail.isPending}>
         <div className="detail-heading person-overview">
           <Avatar size={48}>{detail.data?.displayName.slice(0, 1)}</Avatar>
-          <h2>{detail.data?.displayName}</h2>
+          {/* 从人员列表或部门成员进入详情时都标明当前登录账号。 */}
+          <h2>
+            {detail.data?.displayName}
+            {detail.data?.id === session.userId && '（我）'}
+          </h2>
           {detail.data && <Status value={detail.data.displayStatus} />}
         </div>
         <Descriptions

@@ -8,6 +8,7 @@ import com.dataocean.common.overview.OverviewPeriod.Window;
 import com.dataocean.common.overview.OverviewQuery;
 import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.PermissionService;
+import com.dataocean.module.model.entity.query.ModelCallQuery;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO.Point;
 import com.dataocean.module.model.entity.vo.ModelCallOverviewVO.Rank;
@@ -106,11 +107,12 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
      */
     @Override
     @Transactional(isolation = Isolation.REPEATABLE_READ)
-    public PageVO<ModelCallVO> calls(OverviewQuery query) {
+    public PageVO<ModelCallVO> calls(ModelCallQuery query) {
         guard.lockShared();
         permissions.require("diagnostics.view");
         String metric = query.getMetric();
         if (metric != null && !METRICS.contains(metric)) {
+            // 未知状态不能退化为查询全部记录。
             throw BizIllegalException.invalid("无效的调用结果指标");
         }
         Window window = null;
@@ -118,6 +120,15 @@ public class ModelCallOverviewServiceImpl implements ModelCallOverviewService {
             // 图表中的起止业务日和截止时刻直接用于明细边界。
             window = OverviewPeriod.resolve(query, overview.now(), true).bounds();
         }
-        return PageVO.from(models.calls(query.toFixedOrderMpPage(), window, metric), row -> row);
+        // 空白关键字不限制历史名称缺失的记录，筛选在数据库计数与分页前完成。
+        String keyword = query.getKeyword();
+        return PageVO.from(
+                models.calls(
+                        query.toFixedOrderMpPage(),
+                        window,
+                        metric,
+                        keyword == null || keyword.isBlank() ? null : keyword.strip(),
+                        query.getNodeCode()),
+                row -> row);
     }
 }

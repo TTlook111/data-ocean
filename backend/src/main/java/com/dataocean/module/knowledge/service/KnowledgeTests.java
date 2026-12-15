@@ -17,6 +17,7 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeRevisionConfirmDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestUpdateDTO;
+import com.dataocean.module.knowledge.entity.query.KnowledgeTestQuery;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
@@ -95,9 +96,11 @@ public class KnowledgeTests {
      * 读取本源题目，文档定位不扩展来源。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PageVO<KnowledgeTestVO.Row> list(long source, Long document, PageQuery query) {
+    public PageVO<KnowledgeTestVO.Row> list(long source, KnowledgeTestQuery query) {
         catalog.source(source, false);
-        return PageVO.from(tests.list(query.toFixedOrderMpPage(), source, document), this::row);
+        Long document = Ids.nullable(query.getDocumentId());
+        Long testId = Ids.nullable(query.getTestId());
+        return PageVO.from(tests.list(query.toFixedOrderMpPage(), source, document, testId, query), this::row);
     }
 
     /**
@@ -285,15 +288,9 @@ public class KnowledgeTests {
     }
 
     /**
-     * 草稿和当前审核各自跟踪实际修订。
+     * 题单与详情沿用查询时按实际修订判定的状态。
      */
     private KnowledgeTestVO.Row row(Test current) {
-        String status = "DRAFT";
-        if (Objects.equals(current.reviewedRevisionId(), current.headRevisionId())) {
-            // 题目审核与文档确认不再一致时，必须先显式重新绑定依据。
-            status =
-                    Objects.equals(current.confirmedRevisionId(), current.documentRevisionId()) ? "REVIEWED" : "REVIEW";
-        }
         // 列表与独立详情都从本次题目查询回读确认身份，不披露正文或草稿标题。
         String documentId = Long.toString(current.documentId());
         var confirmed = current.confirmedRevisionId() == null || current.confirmedTitle() == null
@@ -307,7 +304,7 @@ public class KnowledgeTests {
                 current.question(),
                 current.version(),
                 Long.toString(current.headRevisionId()),
-                status);
+                current.state());
     }
 
     /**

@@ -1,8 +1,8 @@
 import { ReloadOutlined } from '@ant-design/icons';
-import { Button, ConfigProvider, Segmented, Select } from 'antd';
+import { Button, ConfigProvider, Segmented, Select, Typography } from 'antd';
 import type { ThemeConfig } from 'antd';
 import dayjs from 'dayjs';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { QueryDateRange } from '../../shared/QueryDateRange';
 import { displayTime } from '../../shared/Records';
 import type { DashboardRange, DashboardReport, OverviewReport } from './types';
@@ -54,6 +54,16 @@ export function OverviewToolbar<
 }) {
   const { data, report, refresh, range, period, today, apply, chooseSource } = view;
   const [refreshing, setRefreshing] = useState(false);
+  const [invalidRange, setInvalidRange] = useState(false);
+  // 拒绝倒置输入时整组丢弃控件暂存的两个端点，避免收起时二次提交。
+  const [pickerVersion, setPickerVersion] = useState(0);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const setOpen = datePicker?.onOpenChange ?? setCalendarOpen;
+  // 保持已应用区间的引用稳定，后台定时核权不能把正在编辑的日期重置。
+  const appliedDates = useMemo<[dayjs.Dayjs, dayjs.Dayjs]>(
+    () => [dayjs(range.fromDate), dayjs(range.toDate)],
+    [range.fromDate, range.toDate],
+  );
 
   /**
    * 手动刷新给出局部等待反馈；后台核权过程保持安静。
@@ -103,38 +113,61 @@ export function OverviewToolbar<
               { label: '自定义', value: 'custom' },
             ]}
             onChange={(value) => {
-              // 打开自定义时保留当前区间供编辑。
+              // 切换期间时清除上一轮错误，打开自定义时保留当前区间供编辑。
+              setInvalidRange(false);
               if (value === 'custom') {
                 // 调用看板在选择自定义时直接打开起止日期。
                 if (datePicker) datePicker.onOpenChange(true);
                 else apply(range.sourceId, value, range.fromDate, range.toDate);
               } else {
-                datePicker?.onOpenChange(false);
+                setOpen(false);
                 apply(range.sourceId, value);
               }
             }}
           />
         </ConfigProvider>
-        <QueryDateRange
-          label="统计日期"
-          value={[dayjs(range.fromDate), dayjs(range.toDate)]}
-          allowClear={false}
-          maxDate={today}
-          open={datePicker?.open}
-          onOpenChange={datePicker?.onOpenChange}
-          onChange={(dates) => {
-            // 成对选择由日期控件校验后应用。
-            if (dates?.[0] && dates[1]) {
-              datePicker?.onOpenChange(false);
+        {/* 日期按原顺序校验，错误区间不能改变地址、下钻或当前报表。 */}
+        <div className="overview-dates">
+          <QueryDateRange
+            label="统计日期"
+            key={pickerVersion}
+            value={appliedDates}
+            allowClear={false}
+            order={false}
+            maxDate={today}
+            status={invalidRange ? 'error' : undefined}
+            open={datePicker?.open ?? calendarOpen}
+            onOpenChange={(open) => {
+              // 重新编辑时移除上一轮提示。
+              if (open) setInvalidRange(false);
+              setOpen(open);
+            }}
+            onChange={(dates) => {
+              // 只应用完整的有序区间，允许用户明确选择同一天。
+              if (!dates?.[0] || !dates[1]) return;
+              setOpen(false);
+              if (dates[0].isAfter(dates[1], 'day')) {
+                // 保留已生效值，让关闭后的输入框和日历回到同一区间。
+                setPickerVersion((version) => version + 1);
+                setInvalidRange(true);
+                return;
+              }
+              setInvalidRange(false);
               apply(
                 range.sourceId,
                 'custom',
                 dates[0].format('YYYY-MM-DD'),
                 dates[1].format('YYYY-MM-DD'),
               );
-            }
-          }}
-        />
+            }}
+          />
+          {/* 错误紧邻日期，并由读屏主动播报恢复结果。 */}
+          {invalidRange && (
+            <Typography.Text type="danger" role="alert">
+              开始日期不能晚于结束日期，已恢复原范围
+            </Typography.Text>
+          )}
+        </div>
         <Button
           type="text"
           aria-label={refreshing ? '正在刷新统计' : refreshLabel}
