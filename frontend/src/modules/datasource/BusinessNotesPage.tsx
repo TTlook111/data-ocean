@@ -110,9 +110,9 @@ interface NoteDetail {
  * 资料状态动作类型及其原有能力。
  */
 const noteActions = {
-  WITHDRAW: { label: '撤下资料', permission: 'business-notes.withdraw' },
-  RESTORE: { label: '恢复资料', permission: 'business-notes.restore' },
-  DELETE: { label: '删除资料', permission: 'business-notes.delete' },
+  WITHDRAW: { label: '撤下', permission: 'business-notes.withdraw' },
+  RESTORE: { label: '恢复', permission: 'business-notes.restore' },
+  DELETE: { label: '删除', permission: 'business-notes.delete' },
 } as const;
 
 /**
@@ -180,7 +180,7 @@ export function BusinessNotesPage() {
       session,
       editing === 'new' ? 'business-notes.submit' : 'business-notes.replace',
     );
-    if (!hasPermission) return <Alert type="error" title="当前没有编辑资料的权限" />;
+    if (!hasPermission) return <Alert type="error" title="当前没有编辑业务说明的权限" />;
     if (editing === 'new') {
       // 新资料固定归属从列表页选中的当前数据源。
       return selected.lifecycle === 'ENABLED' ? (
@@ -251,7 +251,7 @@ export function BusinessNotesPage() {
           rowKey="id"
           empty="暂无企业业务说明"
           filters={[
-            { name: 'keyword', placeholder: '资料标题' },
+            { name: 'keyword', placeholder: '说明标题' },
             {
               name: 'author',
               placeholder: '提交人',
@@ -260,7 +260,7 @@ export function BusinessNotesPage() {
             },
             {
               name: 'state',
-              placeholder: '全部资料状态',
+              placeholder: '全部说明状态',
               options: [
                 { value: 'ACTIVE', label: '有效' },
                 { value: 'WITHDRAWN', label: '已撤下' },
@@ -277,7 +277,7 @@ export function BusinessNotesPage() {
           }
           columns={[
             {
-              title: '资料标题',
+              title: '说明标题',
               width: 235,
               render: (_, row) => (
                 <div className="access-cell-summary">
@@ -303,7 +303,7 @@ export function BusinessNotesPage() {
             },
             { title: '更新时间', width: 145, render: (_, row) => displayTime(row.updatedAt) },
             {
-              title: '资料状态',
+              title: '说明状态',
               width: 96,
               render: (_, row) => (
                 <Tag color={row.state === 'ACTIVE' ? 'success' : 'default'}>
@@ -418,7 +418,7 @@ function NoteDrawer({
             <Space wrap>
               <Typography.Text type="secondary">{row.note.sourceName}</Typography.Text>
               <Select
-                aria-label="资料修订"
+                aria-label="说明修订"
                 value={row.content.revision}
                 onChange={setRevision}
                 options={row.revisions.map((rev) => ({
@@ -428,7 +428,7 @@ function NoteDrawer({
               />
             </Space>
             {row.note.state === 'WITHDRAWN' && (
-              <Alert type="warning" title="资料已撤下" description={row.withdrawalReason} />
+              <Alert type="warning" title="业务说明已撤下" description={row.withdrawalReason} />
             )}
             {row.content.body && <p className="detail-text">{row.content.body}</p>}
             {row.content.attachments.length > 0 && (
@@ -495,7 +495,7 @@ function NoteEditor({
     if (busy) {
       // 已提交的原件上传继续等待明确结果。
       blocker.reset();
-      void message.info('资料正在保存');
+      void message.info('业务说明正在保存');
       return;
     }
     const dialog = modal.confirm({
@@ -592,7 +592,7 @@ function NoteEditor({
         <div className="note-editor-body">
           <div className="note-editor-inner">
             {error && <Alert type="error" title={error} showIcon />}
-            <Form.Item name="title" label="资料标题" rules={[{ required: true, whitespace: true }]}>
+            <Form.Item name="title" label="说明标题" rules={[{ required: true, whitespace: true }]}>
               <Input maxLength={120} autoFocus />
             </Form.Item>
             <Form.Item name="body" label="业务说明">
@@ -699,6 +699,8 @@ function NoteStateDialog({
   const [busy, setBusy] = useState(false);
   const [submission, setSubmission] = useState<ReviewSubmission>();
   const config = noteActions[action];
+  // 同一操作的原因录入、确认和结果反馈共用业务名称。
+  const title = config.label + '业务说明';
 
   /**
    * 状态预览读取确切引用情况及目标状态。
@@ -716,10 +718,14 @@ function NoteStateDialog({
         method: 'POST',
         operation: config.permission,
         body,
-        title: config.label,
+        title,
         context: row.title,
         danger: action !== 'RESTORE',
-        confirmText: '确认' + config.label,
+        confirmText: '确认' + title,
+        // 仅撤下允许退回填写原因，恢复和删除取消后直接回到列表。
+        cancelText: action === 'WITHDRAW' ? '返回修改' : '取消',
+        afterTitle: config.label + '后',
+        successText: '已' + title,
         done: close,
       });
     } catch (error) {
@@ -750,7 +756,7 @@ function NoteStateDialog({
   if (action !== 'WITHDRAW') return null;
   return (
     <FormNoteWithdraw
-      title={config.label}
+      title={title}
       row={row}
       reason={reason}
       setReason={setReason}

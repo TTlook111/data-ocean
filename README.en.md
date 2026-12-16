@@ -81,7 +81,7 @@ Open the [local workbench](http://127.0.0.1:5173) in a desktop browser. Start th
 
 ## System architecture
 
-The browser connects to the Java backend. Python retrieves published definitions and proposes SQL. Java checks permissions, SQL, and output rules before running a read-only query. The business database credentials stay with Java.
+The browser connects to the Java backend. For a single-source query, Python retrieves published definitions and proposes a structured query plan. Java checks the business definitions, permissions, and output restrictions, compiles the plan into parameterized SQL, and executes it over a read-only connection. Only Java holds the business database credentials.
 
 [![The React workbench connects through Java. The Python API and worker handle model calls, retrieval, and background tasks.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
 

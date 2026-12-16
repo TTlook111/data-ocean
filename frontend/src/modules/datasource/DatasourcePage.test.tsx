@@ -14,6 +14,48 @@ vi.mock('../../shared/api', async (original) => ({
 }));
 
 /**
+ * 同一次成功采集只显示一次时间，失败时保留上次成功和最新任务的各自时间。
+ */
+it('数据源列表精简版本与重复时间，详情保留完整发行版', async () => {
+  const lastSuccessfulAt = '2026-12-14T11:00:00+08:00';
+  const source = {
+    // 数据源与完整检测结果。
+    id: '1',
+    name: '商品库',
+    databaseType: 'MYSQL',
+    detectedVersion: '8.0.46-0ubuntu0.24.04.3',
+    lifecycle: 'ENABLED',
+    // 快照提交后隔数秒才登记任务结束，列表仍只显示一次该分钟。
+    latestTaskState: 'SUCCEEDED',
+    latestTaskEndedAt: '2026-12-14T11:00:03+08:00',
+    lastSuccessfulAt,
+  };
+  /**
+   * 第二个来源在成功后又发生了失败，不能丢失任意一次时间。
+   */
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/datasources/1')
+      return { source, configuration: { databaseType: 'MYSQL' }, schedule: { state: 'DISABLED' } };
+    const failed = {
+      ...source,
+      id: '2',
+      name: '库存库',
+      latestTaskState: 'FAILED',
+      latestTaskEndedAt: '2026-12-15T12:00:00+08:00',
+    };
+    return { items: [source, failed], pageNum: 1, pageSize: 10, total: 2 };
+  });
+  renderPage(<DatasourcePage />, '/datasources', ['sources.view']);
+  const entry = await screen.findByText('商品库');
+  expect(screen.getAllByText('8.0.46')).toHaveLength(2);
+  expect(screen.getAllByText(/2026-12-14/)).toHaveLength(2);
+  expect(screen.getByText(/2026-12-15/)).toBeVisible();
+  fireEvent.click(entry);
+  const detail = within(await screen.findByRole('dialog'));
+  await waitFor(() => expect(detail.getByText(source.detectedVersion)).toBeVisible());
+});
+
+/**
  * 进入新建连接，记录测试与预览提交的实际参数。
  */
 async function openEditor() {

@@ -160,6 +160,8 @@ it.each([
 
   const picker = await screen.findByRole('combobox', { name: `为${label}分配模型` });
   await waitFor(() => expect(picker).toBeEnabled());
+  // 打开下拉框之前即可得知保存时机。
+  expect(screen.getByRole('columnheader', { name: '分配模型（确认后保存）' })).toBeVisible();
   expect(screen.getByText('暂无独立调用')).toBeInTheDocument();
   expect(
     screen.queryByRole('combobox', { name: '为反馈问题向量化分配模型' }),

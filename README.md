@@ -81,7 +81,7 @@
 
 ## 系统结构
 
-浏览器统一访问 Java 后端。Python 检索已发布的知识并生成候选 SQL。Java 核对当前权限、SQL 和输出限制，通过只读连接查询业务库。Python 不持有业务库凭据。
+浏览器统一访问 Java 后端。单源问数时，Python 检索已发布的知识，提出结构化查询计划。Java 核对业务口径、权限和输出限制，将计划编译为参数化 SQL，通过只读连接查询业务库。业务库凭据只由 Java 持有。
 
 [![React 工作台通过 Java 后端访问业务数据，Python API 和 Worker 负责模型调用、知识检索和后台任务。](docs/assets/system-architecture.svg)](docs/assets/system-architecture.svg)
 

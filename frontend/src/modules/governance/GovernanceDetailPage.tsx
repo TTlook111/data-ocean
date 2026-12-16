@@ -509,8 +509,8 @@ export function GovernanceDetailPage() {
                     <nav className="gov-column-nav" aria-label="字段导航">
                       <Input
                         ref={fieldSearch}
-                        aria-label="搜索字段名称或原注释"
-                        placeholder="搜索字段或注释"
+                        aria-label="字段名或原注释"
+                        placeholder="字段名或原注释"
                         allowClear={inputClear}
                         prefix={<SearchOutlined aria-hidden />}
                         value={fieldTerm}

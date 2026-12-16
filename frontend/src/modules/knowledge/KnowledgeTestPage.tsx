@@ -366,7 +366,7 @@ export function KnowledgeTestPage() {
   }
 
   return (
-    <main className="record-page" aria-label="标准题单">
+    <div className="record-page">
       {!open && source && selected && (
         <>
           {/* 当前来源和主操作与知识文档列表沿用同一布局。 */}
@@ -663,7 +663,7 @@ export function KnowledgeTestPage() {
           <SourceUnavailable {...unavailable} choose={chooseSource} />
         )}
       </ReadState>
-    </main>
+    </div>
   );
 }
 

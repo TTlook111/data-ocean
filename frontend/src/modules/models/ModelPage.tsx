@@ -253,7 +253,8 @@ export function ModelPage() {
       render: (_, node) => modelNodeInfo[node.code]?.description ?? '—',
     },
     {
-      title: '分配模型',
+      // 下拉只准备变更，确认后保存分配，索引生效时机单独展示。
+      title: allowed(session, 'models.assign') ? '分配模型（确认后保存）' : '分配模型',
       width: 228,
       className: 'model-node-assignment',
       render: (_, node) => {
