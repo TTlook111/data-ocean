@@ -1888,10 +1888,14 @@ h3 {
 }
 /* 功能用途紧邻选择项。 */
 .permission-operations p {
-  margin: 4px 0 0 24px;
+  margin: 4px 0 0;
   color: #5b6575;
   font-size: 12px;
   line-height: 18px;
+}
+/* 只有编辑态需要为复选框留出缩进，查看态的用途与权限名称对齐。 */
+.permission-operations .ant-checkbox-wrapper ~ p {
+  margin-inline-start: 24px;
 }
 /* 必要的受保护反馈采用克制色彩。 */
 .role-protected.ant-tag {

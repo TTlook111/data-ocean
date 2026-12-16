@@ -188,13 +188,19 @@ export function PersonEditor({
             >
               <Input disabled={Boolean(person)} autoComplete="off" />
             </Form.Item>
+            {/* 创建时先展示共用规则，格式错误就近提示，避免重复列出同一规则。 */}
             {!person && (
               <Form.Item
                 className="form-field-wide"
                 name="initialPassword"
                 label="初始密码"
-                extra="首次登录需修改初始密码。"
-                rules={[{ required: true, message: '请输入初始密码' }, passwordFormat]}
+                extra={
+                  <span className="muted">{passwordFormat.message}。首次登录需修改初始密码。</span>
+                }
+                rules={[
+                  { required: true, message: '请输入初始密码' },
+                  { ...passwordFormat, message: '初始密码不符合要求' },
+                ]}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>

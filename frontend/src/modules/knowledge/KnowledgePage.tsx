@@ -198,9 +198,9 @@ export function KnowledgePage() {
                     <Tag
                       color={
                         row.state === 'CONFIRMED'
-                          ? 'green'
+                          ? 'success'
                           : row.state === 'REVIEW'
-                            ? 'orange'
+                            ? 'warning'
                             : undefined
                       }
                     >

@@ -83,6 +83,17 @@ export const appTheme: ThemeConfig = {
   },
   // 通过公开主题接口统一各组件，不修改组件库的交互实现。
   components: {
+    // 状态徽标采用后台审批列表的浅底深字，仅覆盖标签，不改变警告框和按钮。
+    Tag: {
+      /** 未配置、待复核等需要处理的状态。 */
+      colorWarning: '#825b24',
+      /** 提醒标签的浅黄底色。 */
+      colorWarningBg: '#fbf2dd',
+      /** 处理中状态的蓝色文字。 */
+      colorInfo: '#2157aa',
+      /** 处理中标签的浅蓝底色。 */
+      colorInfoBg: '#e8effa',
+    },
     // 中文双月日历使用紧凑网格，避免在较窄桌面挡住整个工作区。
     DatePicker: {
       /** 日期列保持整周均匀排布。 */
