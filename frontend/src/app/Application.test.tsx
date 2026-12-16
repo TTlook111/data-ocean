@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../shared/api';
@@ -52,13 +52,13 @@ vi.mock('../shared/api', async (importOriginal) => ({
       return {
         userId: '1',
         username: 'test',
-        displayName: '验收人员',
+        displayName: '𠮷明',
         version: 1,
         mustChangePassword: false,
         permissionCodes: ['roles.view'],
       };
     }
-    return { displayName: '验收人员', primaryDepartment: null };
+    return { displayName: '𠮷明', primaryDepartment: null };
   }),
 }));
 
@@ -164,7 +164,10 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   expect(api).toHaveBeenCalledWith('/auth/me');
   expect(await screen.findByText('当前账号暂无问数权限。', undefined, pageLoad)).toBeVisible();
   expect(api).not.toHaveBeenCalledWith('/query/sources');
-  fireEvent.click(await screen.findByRole('button', { name: /用户菜单/ }));
+  // 同一账号从问数切换到后台时，两处头像都要保留完整的生僻姓氏。
+  const queryMenu = await screen.findByRole('button', { name: /用户菜单/ });
+  expect(within(queryMenu).getByText('𠮷')).toBeVisible();
+  fireEvent.click(queryMenu);
   fireEvent.click(await screen.findByRole('menuitem', { name: '后台管理' }));
   await waitFor(() => expect(router.state.location.pathname).toBe('/iam/roles'));
 
@@ -181,7 +184,9 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
 
   // 从后台账号菜单返回问数，继续使用当前账号的问数权限。
   expect(screen.queryByRole('button', { name: '问数工作台' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+  const adminMenu = screen.getByRole('button', { name: /用户菜单/ });
+  expect(within(adminMenu).getByText('𠮷')).toBeVisible();
+  fireEvent.click(adminMenu);
   const workbench = await screen.findByRole('menuitem', { name: '问数工作台' });
   await waitFor(() => {
     // 菜单浮层完成挂载后，三个入口同时可操作。

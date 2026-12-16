@@ -8,6 +8,7 @@ import { useSearchParams } from 'react-router';
 import { useEffect, useRef, useState } from 'react';
 import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
+import { avatarInitial } from '../../shared/avatarInitial';
 import {
   DetailFooter,
   displayTime,
@@ -537,7 +538,7 @@ export function PersonDetailsDrawer({
     >
       <ReadState error={detail.error} retry={detail.refetch} loading={detail.isPending}>
         <div className="detail-heading person-overview">
-          <Avatar size={48}>{detail.data?.displayName.slice(0, 1)}</Avatar>
+          <Avatar size={48}>{avatarInitial(detail.data?.displayName)}</Avatar>
           {/* 从人员列表或部门成员进入详情时都标明当前登录账号。 */}
           <h2>
             {detail.data?.displayName}
