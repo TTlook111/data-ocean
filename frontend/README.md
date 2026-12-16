@@ -6,6 +6,17 @@
 
 项目工作约定见根目录 [AGENTS.md](../AGENTS.md)。
 
+## 登录帮助配置
+
+「登录帮助」和「忘记密码」共用 `VITE_LOGIN_SUPPORT`。构建前在环境变量或 `frontend/.env.production.local` 中设置一个公开入口，二选一即可。
+
+| 入口 | 配置示例 |
+| --- | --- |
+| HTTPS 服务台 | `VITE_LOGIN_SUPPORT=https://support.example.org/help` |
+| 公共支持邮箱 | `VITE_LOGIN_SUPPORT=support@example.org` |
+
+该值会写入前端构建产物，未登录也可见。只填写允许公开的地址，勿填个人联系方式、密码或含令牌的链接。修改后重新构建并发布前端。本地开发可在 `frontend/.env.development.local` 设置，重启开发服务后验证。未配置或格式不受支持时，页面提示联系发放账号的部门。
+
 ## 源码导览
 
 ### 应用入口

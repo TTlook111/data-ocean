@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkQueryModels } from './query-models.mjs';
+import { checkQueryStorage } from './query-storage.mjs';
 
 // 复用已有验收入口，所有写入只面向调用者明确指定的本机隔离 Java 服务。
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,6 +18,8 @@ const { values } = parseArgs({
     'data-access': { type: 'string', default: 'none' },
     // 可脱离业务样例单独核对部署机至提供方的实际模型连接。
     'query-models': { type: 'boolean' },
+    // 仅使用本机 Milvus 管理端口，不向业务 SDK 端口发送 HTTP 探测。
+    'milvus-url': { type: 'string' },
     'retail-source': { type: 'string' },
     'retail-user': { type: 'string' },
     'retail-oracle': { type: 'string' },
@@ -52,6 +55,10 @@ function origin(value, name) {
 const java = origin(values['java-url'], 'java-url');
 const python = origin(values['python-url'], 'python-url');
 const web = origin(values['web-url'], 'web-url');
+const retail = [values['retail-source'], values['retail-user'], values['retail-oracle']];
+const milvus = values['milvus-url'] !== undefined || retail.some(Boolean)
+  ? origin(values['milvus-url'] ?? 'http://127.0.0.1:9091', 'milvus-url')
+  : null;
 const report = { checkedAt: new Date().toISOString(), endpoints: { java, python, web }, steps: [] };
 
 /**
@@ -164,7 +171,15 @@ if (values['data-access'] === 'none') {
   });
 }
 
-const retail = [values['retail-source'], values['retail-user'], values['retail-oracle']];
+const storageCheck = '问数向量存储及日志状态';
+let storageReady = false;
+if (milvus) {
+  // 单独报告向量服务，即使模型或应用不可用也能定位存储故障。
+  report.endpoints.milvus = milvus;
+  storageReady = await check(storageCheck, () => checkQueryStorage(milvus));
+} else {
+  await record(storageCheck, 'not_run', { reason: '未选择向量存储或真实问数验收' });
+}
 const modelCheck = '问数关键模型连接';
 let modelsReady = false;
 if (!values['query-models'] && !retail.some(Boolean)) {
@@ -173,11 +188,17 @@ if (!values['query-models'] && !retail.some(Boolean)) {
 } else if (!javaReady || !pythonReady) {
   // 避免在服务未启动时将故障误报成提供方连接失败。
   await record(modelCheck, 'blocked', { reason: 'Java 或 Python 未就绪' });
+} else if (!values['query-models'] && !storageReady) {
+  // 存储异常时跳过零售场景附带的模型调用，显式选择的独立连接测试仍可执行。
+  await record(modelCheck, 'blocked', { reason: '向量存储检查未通过，跳过零售场景的模型调用' });
 } else {
   modelsReady = await check(modelCheck, () => checkQueryModels(java));
 }
 if (!retail.some(Boolean)) {
   await record('零售真实问数', 'not_run', { reason: '未提供已发布的零售合成来源' });
+} else if (!storageReady) {
+  // 即使独立模型连接成功，也不能越过向量存储故障继续提交问数。
+  await record('零售真实问数', 'blocked', { reason: '向量存储检查未通过' });
 } else if (
   !modelsReady ||
   !retail.every(Boolean) ||

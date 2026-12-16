@@ -80,7 +80,7 @@ export function GrantsPage() {
           ) : undefined
         }
         filters={[
-          { name: 'applicant', placeholder: '被授权人', ariaLabel: '被授权人姓名或登录名' },
+          { name: 'applicant', placeholder: '被授权人姓名或登录名' },
           { name: 'sourceId', placeholder: '数据源', kind: 'source' },
           {
             name: fromGrant ? 'grantId' : fromRequest ? 'requestId' : 'keyword',

@@ -117,16 +117,28 @@ export function RecordTable<T extends object>({
     typeof props.scroll?.x === 'number' ? props.scroll.x : 0,
   );
   const distributeWidth = Boolean(config || flexibleColumns);
+  // 固定列也可能参与伸缩，先按实际表宽分配余量，再判断两侧是否放得下。
+  const widths = budgets.map((width, index) =>
+    stretchColumns.includes(index)
+      ? width + ((tableWidth - minimumWidth) * width) / flexibleWidth
+      : width,
+  );
+  const fixedWidth = widths.reduce(
+    (sum, width, index) => sum + (props.columns?.[index].fixed ? width : 0),
+    0,
+  );
+  const pinColumns =
+    !availableWidth ||
+    widths.every(
+      (width, index) => props.columns?.[index].fixed || width + fixedWidth <= availableWidth,
+    );
+  // 不能完整阅读中间列时同时解除两侧固定，保留列宽和全部操作。
   const columns = distributeWidth
-    ? props.columns?.map((column, index) =>
-        stretchColumns.includes(index)
-          ? {
-              ...column,
-              width:
-                budgets[index] + ((tableWidth - minimumWidth) * budgets[index]) / flexibleWidth,
-            }
-          : column,
-      )
+    ? props.columns?.map((column, index) => ({
+        ...column,
+        ...(stretchColumns.includes(index) && { width: widths[index] }),
+        fixed: pinColumns && column.fixed,
+      }))
     : props.columns;
   // 常规列表的表头与表体共享同一张表，显式限高的嵌入表沿用组件的高度。
   const scroll = distributeWidth

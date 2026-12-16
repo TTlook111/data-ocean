@@ -59,15 +59,15 @@
   color: #929aa6;
 }
 
-/* 找回说明位于密码字段下方的右侧。 */
+/* 登录帮助与忘记密码分列两侧，保留原有登录按钮位置关系。 */
 .actions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   margin: -2px 0 14px;
 }
 
-/* 链接文字与右侧输入边缘对齐。 */
-.actions .forgot {
+/* 两侧入口与输入框对齐。 */
+.actions button {
   padding-inline: 0;
   color: var(--do-muted);
 }
@@ -225,6 +225,12 @@
 .recoveryCopy {
   color: var(--do-muted);
   line-height: 1.65;
+}
+
+/* 公开邮箱可直接选取，长地址在弹窗内换行。 */
+.support {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* 大幅缩放后优先保留登录控件宽度及滚动可达性。 */

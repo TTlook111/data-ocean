@@ -1362,7 +1362,7 @@ export function QueryWorkbench({
                   shape="circle"
                   type="primary"
                   htmlType="submit"
-                  icon={<ArrowUpOutlined />}
+                  icon={<ArrowUpOutlined aria-hidden />}
                   aria-label="发送问题"
                   title="发送问题"
                   loading={sending}

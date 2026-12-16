@@ -15,6 +15,7 @@ import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import type { Preview } from '../../shared/contracts';
 import { passwordFormat } from './passwordRules';
+import { phoneFormat } from './phoneRules';
 import type { Department, Person, PersonForm, Role } from './types';
 
 /**
@@ -188,13 +189,19 @@ export function PersonEditor({
             >
               <Input disabled={Boolean(person)} autoComplete="off" />
             </Form.Item>
+            {/* 创建时先展示共用规则，格式错误就近提示，避免重复列出同一规则。 */}
             {!person && (
               <Form.Item
                 className="form-field-wide"
                 name="initialPassword"
                 label="初始密码"
-                extra="首次登录需修改初始密码。"
-                rules={[{ required: true, message: '请输入初始密码' }, passwordFormat]}
+                extra={
+                  <span className="muted">{passwordFormat.message}。首次登录需修改初始密码。</span>
+                }
+                rules={[
+                  { required: true, message: '请输入初始密码' },
+                  { ...passwordFormat, message: '初始密码不符合要求' },
+                ]}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>
@@ -242,7 +249,8 @@ export function PersonEditor({
                 />
               </Form.Item>
             )}
-            <Form.Item name="phone" label="手机号" rules={[{ max: 32 }]}>
+            {/* 手机号单独校验，和邮箱错误一起展示，校验通过后才进入核对。 */}
+            <Form.Item name="phone" label="手机号" rules={[phoneFormat]}>
               <Input autoComplete="tel" />
             </Form.Item>
             <Form.Item

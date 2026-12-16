@@ -291,33 +291,41 @@ export function ModelCallsPage() {
   return (
     <section className="record-page" aria-label="调用记录与故障">
       {/* 已接入的调用记录独立成页签，配置变更和全局测试记录仍需业务接入。 */}
-      <Tabs
-        className="model-call-tabs"
-        activeKey="calls"
-        tabBarExtraContent={
-          params.has('overviewPeriod') || asOf ? (
-            <Space>
-              {asOf && dayjs(asOf).isValid() && (
-                <span className="muted">截至 {displayTime(asOf)}</span>
-              )}
-              <Link to={overview}>返回模型运行概览</Link>
-            </Space>
-          ) : undefined
-        }
-        items={[
-          { key: 'calls', label: '调用记录' },
-          {
-            key: 'connection',
-            label: <span className="muted">连接测试（仅在模型详情查看）</span>,
-            disabled: true,
-          },
-          {
-            key: 'revisions',
-            label: <span className="muted">配置变更（暂未接入）</span>,
-            disabled: true,
-          },
-        ]}
-      />
+      <div className="model-call-tabs">
+        <Tabs
+          activeKey="calls"
+          items={[
+            { key: 'calls', label: '调用记录' },
+            {
+              key: 'connection',
+              label: (
+                <span className="muted">
+                  连接测试<span className="call-tab-reason">（仅在模型详情查看）</span>
+                </span>
+              ),
+              disabled: true,
+            },
+            {
+              key: 'revisions',
+              label: (
+                <span className="muted">
+                  配置变更<span className="call-tab-reason">（暂未接入）</span>
+                </span>
+              ),
+              disabled: true,
+            },
+          ]}
+        />
+        {/* 从概览进入时，返回操作与页签分开布局，窄窗口可独立换行。 */}
+        {(params.has('overviewPeriod') || asOf) && (
+          <Space wrap>
+            {asOf && dayjs(asOf).isValid() && (
+              <span className="muted">截至 {displayTime(asOf)}</span>
+            )}
+            <Link to={overview}>返回模型运行概览</Link>
+          </Space>
+        )}
+      </div>
       {/* 查询条件按表头顺序排列，日期和查询操作在窄窗口成组换行。 */}
       <section className="panel query-panel compact-query" aria-label="调用记录查询">
         <Form form={form} layout="inline" onFinish={apply} scrollToFirstError={{ focus: true }}>

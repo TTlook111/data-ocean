@@ -111,6 +111,21 @@ beforeEach(() => {
 });
 
 /**
+ * 初始密码在提交前就能核对规则，输入修正后应清除错误反馈。
+ */
+it('新增人员预先展示初始密码规则并随输入校验', async () => {
+  renderUsers('admin', ['users.create']);
+  fireEvent.click(await screen.findByText('新增人员'));
+  const input = await screen.findByLabelText('初始密码');
+  expect(input).toHaveAccessibleDescription(/8–32 位，包含字母和数字.*首次登录/);
+  fireEvent.change(input, { target: { value: 'abcdefgh' } });
+  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+  fireEvent.change(input, { target: { value: 'abcdefg8' } });
+  await waitFor(() => expect(input).not.toHaveAttribute('aria-invalid', 'true'));
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+/**
  * 本人标记与禁用行为都取决于登录编号，不依赖姓名或角色名称。
  */
 it('当前账号在列表和详情均标记本人，不能直接停用', async () => {

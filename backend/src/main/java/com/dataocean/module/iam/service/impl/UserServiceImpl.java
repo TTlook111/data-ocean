@@ -263,6 +263,8 @@ public class UserServiceImpl implements UserService {
             reviews.verify("CREATE", null, null, data, data.getReviewToken());
             profile.setUsername(profile.getUsername().trim());
             profile.setDisplayName(profile.getDisplayName().trim());
+            // 核对通过后再归一化，和管理员编辑、本人维护一样将空手机号存为 null。
+            profile.setPhone(blank(profile.getPhone()));
             long id = users.create(profile, UserContext.getUser());
             credentials.create(id, encoder.encode(data.getInitialPassword()));
             assignments.applyMembership(id, data.getMembership());

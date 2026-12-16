@@ -411,10 +411,17 @@ export function FeedbackKnowledgeWorkflow({
       ];
       const assignments = workflow.steps.slice(Math.max(0, index)).filter((item) => item.delegated);
       modal.confirm({
+        // 变更会撤回原分派，沿用居中确认框，默认聚焦取消以免回车误提交。
+        className: 'app-confirm-dialog feedback-route-confirm',
+        centered: true,
+        width: 520,
+        focusable: { autoFocusButton: 'cancel' },
         title: '确认归因变更',
+        okText: '确认变更',
+        cancelText: '取消',
         content: (
           <>
-            {/* 保留现有弹窗布局，在同一位置核对变更前后的归因和对象。 */}
+            {/* 先核对原归因与新归因，再查看撤回影响和保留的任务。 */}
             <dl className="feedback-publication-facts">
               <div>
                 <dt>原归因</dt>
@@ -956,7 +963,9 @@ export function FeedbackKnowledgeWorkflow({
       )}
       {mode === 'review' && showReviewBasis && (
         <>
+          {/* 结论框使用右栏余量，保留三行起点和下方的关联任务选择。 */}
           <Form.Item
+            className="feedback-review-basis"
             name="basis"
             label={route === 'UNLOCATED' ? '已发现的线索' : '核查结论与依据'}
             rules={[{ required: true, whitespace: true }]}

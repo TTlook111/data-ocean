@@ -162,7 +162,9 @@ it.each([
 ])('%s后确认待处理字段仍由用户决定何时切换', async (_, entry) => {
   openColumns(entry);
   await screen.findByRole('heading', { name: 'sku_id' });
-  const search = screen.getByLabelText('搜索字段名称或原注释');
+  const search = screen.getByLabelText('字段名或原注释');
+  // 可见文案和语音操作使用同一名称。
+  expect(search).toHaveAttribute('placeholder', '字段名或原注释');
   fireEvent.change(search, { target: { value: 'sku' } });
   fireEvent.click(screen.getByText('待处理'));
   const confirm = await screen.findByRole('button', { name: '确认治理' });
@@ -183,7 +185,7 @@ it.each([
 it('确认 demo_21 后保留搜索并定位到全部字段的第二页', async () => {
   const names = Array.from({ length: 21 }, (_, index) => 'demo_' + (index + 1));
   openColumns('21', names, ['21']);
-  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  const search = await screen.findByLabelText('字段名或原注释');
   fireEvent.change(search, { target: { value: 'demo_' } });
   fireEvent.click(screen.getByText('待处理'));
   fireEvent.click(await screen.findByRole('button', { name: 'demo_21' }));
@@ -218,7 +220,7 @@ it('确认 demo_21 后保留搜索并定位到全部字段的第二页', async (
  */
 it.each(['store', 'id'])('下一待处理项按目标是否命中处理原搜索 %s', async (keyword) => {
   openColumns('2');
-  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  const search = await screen.findByLabelText('字段名或原注释');
   fireEvent.change(search, { target: { value: keyword } });
   fireEvent.click(await screen.findByRole('button', { name: '下一待处理项' }));
   await screen.findByRole('heading', { name: 'sku_id' });
@@ -233,7 +235,7 @@ it.each(['store', 'id'])('下一待处理项按目标是否命中处理原搜索
  */
 it('取消前往下一项保留命中当前字段的搜索和输入', async () => {
   openColumns('2');
-  const search = await screen.findByLabelText('搜索字段名称或原注释');
+  const search = await screen.findByLabelText('字段名或原注释');
   fireEvent.change(search, { target: { value: 'store' } });
   const input = await screen.findByRole('textbox', { name: '业务名称' });
   fireEvent.change(input, { target: { value: '门店草稿' } });
@@ -252,7 +254,7 @@ it('字段搜索不暴露旧编辑器，也不丢失未提交输入', async () =
   openColumns();
   const field = await screen.findByRole('textbox', { name: '业务名称' });
   fireEvent.change(field, { target: { value: '草稿商品' } });
-  const search = screen.getByLabelText('搜索字段名称或原注释');
+  const search = screen.getByLabelText('字段名或原注释');
   fireEvent.change(search, { target: { value: '不存在字段XYZ' } });
   await screen.findByText('没有匹配的字段');
   expect(screen.queryByText('original_id')).toBeNull();

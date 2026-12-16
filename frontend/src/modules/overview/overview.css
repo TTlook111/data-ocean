@@ -411,6 +411,14 @@
   margin: 0 0 12px;
 }
 
+/* 窄窗口优先让刷新按钮跟在完整日期范围后面。 */
+@media (max-width: 767px) {
+  /* 收紧控件间距，保留原有日期和按钮宽度。 */
+  .overview-filter:has(.overview-dates) {
+    column-gap: 8px;
+  }
+}
+
 /* 窄桌面窗口及放大后按图表顺序下移。 */
 @media (max-width: 1100px) {
   /* 堆叠后恢复趋势图高度，保持窄桌面读数距离。 */

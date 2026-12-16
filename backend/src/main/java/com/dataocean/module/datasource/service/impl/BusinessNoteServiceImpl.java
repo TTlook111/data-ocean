@@ -201,7 +201,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                         .toList();
         if (retained.size() + files.size() > MAX_FILES || id == null && !retained.isEmpty()) {
             // 无法跨资料引用原文件，上传内容按总数限制。
-            throw BizIllegalException.invalid("每份资料最多保留 5 个附件");
+            throw BizIllegalException.invalid("每条业务说明最多保留 5 个附件");
         }
         String body = Objects.toString(input.getBody(), "").strip();
         if (body.isEmpty() && retained.isEmpty() && files.isEmpty()) {
@@ -237,7 +237,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                     }
                     if ("RETIRED".equals(source.getLifecycle()) || !"ACTIVE".equals(note.getState())) {
                         // 退役资料只读，撤下资料须先恢复。
-                        throw BizIllegalException.state("当前资料不可编辑");
+                        throw BizIllegalException.state("当前业务说明不可编辑");
                     }
                     var title = input.getTitle().strip();
                     String beforeTitle = null;
@@ -255,7 +255,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                                 .toList();
                         if (kept.size() != retained.size()) {
                             // 旧版或其他资料的附件不能直接附到当前表单。
-                            throw BizIllegalException.invalid("所保留附件不属于当前资料修订");
+                            throw BizIllegalException.invalid("所保留附件不属于当前业务说明修订");
                         }
                         beforeTitle = current.getTitle();
                         substantive =
@@ -292,7 +292,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                             operation,
                             command,
                             null,
-                            new ChangeVO("revision", "资料修订", beforeTitle, title + " · 第 " + note.getRevision() + " 版"));
+                            new ChangeVO("revision", "说明修订", beforeTitle, title + " · 第 " + note.getRevision() + " 版"));
                 });
 
         var transaction = new TransactionTemplate(transactionManager);
@@ -328,7 +328,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
         var note = requireNote(id);
         if ("RETIRED".equals(sources.selectById(note.getSourceId()).getLifecycle())) {
             // 退役后资料状态不能变更。
-            throw BizIllegalException.state("已退役数据源的资料仅供回看");
+            throw BizIllegalException.state("已退役数据源的业务说明仅供回看");
         }
         checkVersion(note, input.getExpectedVersion());
         int references = reads.references(id);
@@ -339,7 +339,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                 Long.toString(id),
                 note.getVersion(),
                 input,
-                List.of(new ChangeVO("state", "资料状态", label(note.getState()), label(next))),
+                List.of(new ChangeVO("state", "说明状态", label(note.getState()), label(next))),
                 references == 0 ? List.of() : List.of(new ImpactCountVO("引用记录", references)),
                 "DELETED".equals(next) ? List.of("将永久删除正文及附件。") : List.of());
     }
@@ -359,14 +359,14 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                     var note = lockNote(id);
                     if ("RETIRED".equals(source.getLifecycle())) {
                         // 退役资料只供历史回看。
-                        throw BizIllegalException.state("已退役数据源的资料仅供回看");
+                        throw BizIllegalException.state("已退役数据源的业务说明仅供回看");
                     }
                     checkVersion(note, input.getExpectedVersion());
                     int references = reads.references(id);
                     checkState(note, input, references);
                     if (input.getReviewToken() == null || input.getReviewToken().isBlank()) {
                         // 每次状态变更均需明确核对。
-                        throw BizIllegalException.invalid("请先核对资料操作");
+                        throw BizIllegalException.invalid("请先核对业务说明操作");
                     }
                     reviews.verify(
                             input.getAction(), Long.toString(id), note.getVersion(), input, input.getReviewToken());
@@ -398,7 +398,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
                             operation,
                             command,
                             input.getReason(),
-                            new ChangeVO("state", "资料状态", label(before), label(next)));
+                            new ChangeVO("state", "说明状态", label(before), label(next)));
                 });
     }
 
@@ -411,7 +411,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
             case "WITHDRAW" -> "business-notes.withdraw";
             case "RESTORE" -> "business-notes.restore";
             case "DELETE" -> "business-notes.delete";
-            default -> throw BizIllegalException.invalid("不支持的资料操作");
+            default -> throw BizIllegalException.invalid("不支持的业务说明操作");
         };
     }
 
@@ -424,7 +424,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
             case "WITHDRAW" -> "WITHDRAWN";
             case "RESTORE" -> "ACTIVE";
             case "DELETE" -> "DELETED";
-            default -> throw BizIllegalException.invalid("不支持的资料操作");
+            default -> throw BizIllegalException.invalid("不支持的业务说明操作");
         };
     }
 
@@ -435,7 +435,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
         var target = target(input.getAction());
         if ("DELETED".equals(note.getState()) || target.equals(note.getState())) {
             // 同一内容状态不能重复提交。
-            throw BizIllegalException.state("当前资料状态不支持此操作");
+            throw BizIllegalException.state("当前业务说明状态不支持此操作");
         }
         if ("WITHDRAWN".equals(target)
                 && (input.getReason() == null || input.getReason().isBlank())) {
@@ -444,7 +444,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
         }
         if ("DELETED".equals(target) && references > 0) {
             // 历史及在途引用均保护原资料。
-            throw BizIllegalException.state("资料已有引用，不能删除");
+            throw BizIllegalException.state("业务说明已被引用，不能删除");
         }
     }
 

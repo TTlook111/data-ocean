@@ -2,11 +2,13 @@ import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
+import { renderPage } from '../../shared/test/renderPage';
 import { RolesPage } from './RolesPage';
 
-// 查询响应只控制列表结果，筛选、路由与表单继续使用正式组件。
+// 只替换角色请求，筛选、路由与表单继续使用正式组件。
 vi.mock('../../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../shared/api')>()),
   /**
@@ -23,6 +25,13 @@ vi.mock('../../shared/api', async (importOriginal) => ({
     total: 0,
   })),
 }));
+
+/**
+ * 清理详情场景的目录数据，避免干扰其他列表用例。
+ */
+afterEach(() => {
+  vi.mocked(api).mockReset();
+});
 
 /**
  * 浏览器历史恢复已应用条件，翻页时保留用户尚未提交的查询输入。
@@ -79,4 +88,56 @@ describe('角色列表查询上下文', () => {
     });
     expect(input).toHaveValue('尚未提交');
   });
+});
+
+/**
+ * 查看者可以核对部分授权和整页未授权的功能，不能直接改动授权。
+ */
+it('角色详情保留未授予的操作及页面，搜索后仍可区分受保护项', async () => {
+  const role = {
+    // 只授予入口权限。
+    permissionCodes: ['query.view'],
+    // 列表与详情指向同一个启用角色。
+    id: '1',
+    // 角色查看入口。
+    name: '普通用户',
+    // 角色当前状态。
+    lifecycle: 'ENABLED',
+    // 无人员分配。
+    memberCount: 0,
+  };
+  /**
+   * 分别返回角色事实和完整目录，成员页保留空列表。
+   */
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/iam/roles/1') return role;
+    if (path === '/iam/permissions') {
+      // 首个页面部分授权，第二页无任何授权。
+      return [
+        {
+          pageCode: 'query.view',
+          name: '问数工作台',
+          operations: [
+            { code: 'query.view', name: '进入问数工作台' },
+            { code: 'query.export', name: '导出结果' },
+          ],
+        },
+        {
+          pageCode: 'users.view',
+          name: '人员管理',
+          operations: [{ code: 'users.view', name: '查看人员', protected: true }],
+        },
+      ];
+    }
+    const items = path.startsWith('/iam/roles?') ? [role] : [];
+    return { items, pageNum: 1, total: items.length, pageSize: 10 };
+  });
+  renderPage(<RolesPage />, '/iam/roles', ['roles.view']);
+  fireEvent.click(await screen.findByText('普通用户'));
+  expect((await screen.findByText('进入问数工作台')).closest('li')).toHaveTextContent('已授予');
+  expect(screen.getByText('导出结果').closest('li')).toHaveTextContent('未授予');
+  expect(screen.getByText('人员管理').closest('button')).toHaveTextContent('0 / 1');
+  fireEvent.change(screen.getByLabelText('搜索页面或操作'), { target: { value: '查看人员' } });
+  expect(screen.getByText('查看人员').closest('li')).toHaveTextContent(/未授予.*受保护/);
+  expect(screen.queryByRole('checkbox')).toBeNull();
 });

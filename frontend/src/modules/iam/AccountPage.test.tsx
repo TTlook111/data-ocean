@@ -45,9 +45,32 @@ function renderAccount() {
  */
 describe('本人联系方式', () => {
   /**
+   * 个人中心和后台共用格式，不能借国际前缀绕过大陆号码校验。
+   */
+  it('无效手机号阻止保存，修正为带区号的大陆号码后提交去空格结果', async () => {
+    renderAccount();
+    await screen.findByText('测试人员');
+    fireEvent.click(screen.getByRole('button', { name: '编辑联系方式' }));
+    const phone = screen.getByLabelText('手机号');
+    const save = screen.getByRole('button', { name: /保\s*存/ });
+    fireEvent.change(phone, { target: { value: '+8612345678901' } });
+    fireEvent.click(save);
+    await screen.findByText('请输入正确的手机号');
+    expect(mutation).not.toHaveBeenCalled();
+    fireEvent.change(phone, { target: { value: ' +8613800138000 ' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(mutation).mock.calls[0][2]).toMatchObject({ phone: '+8613800138000' });
+  });
+
+  /**
    * 首次挂载前的回填不能丢失，编辑手机号须保留已有邮箱。
    */
-  it('首次打开显示已有联系方式，单字段保存保留另一字段', async () => {
+  it.each([
+    ['13800138001', '13800138001'],
+    ['', null],
+    ['   ', null],
+  ] as const)('首次打开显示已有联系方式，手机号改为「%s」后保留邮箱', async (input, saved) => {
     vi.mocked(api).mockResolvedValueOnce({
       id: '1',
       version: 1,
@@ -70,13 +93,13 @@ describe('本人联系方式', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑联系方式' }));
     expect(screen.getByLabelText('手机号')).toHaveValue('13800138000');
     expect(screen.getByLabelText('邮箱')).toHaveValue('kept@example.test');
-    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800138001' } });
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: input } });
     await waitFor(() => expect(screen.getByRole('button', { name: /保\s*存/ })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
     await waitFor(() => expect(mutation).toHaveBeenCalled());
     expect(vi.mocked(mutation).mock.calls[0][2]).toEqual({
       expectedVersion: 1,
-      phone: '13800138001',
+      phone: saved,
       email: 'kept@example.test',
     });
   });

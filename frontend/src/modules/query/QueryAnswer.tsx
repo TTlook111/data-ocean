@@ -130,7 +130,7 @@ export function QueryAnswer({
         }
         action={
           row.executionState !== 'UNKNOWN' && onRequery ? (
-            <Button size="small" icon={<ReloadOutlined />} onClick={onRequery}>
+            <Button size="small" icon={<ReloadOutlined aria-hidden />} onClick={onRequery}>
               重新查询
             </Button>
           ) : undefined

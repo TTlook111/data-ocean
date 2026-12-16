@@ -170,7 +170,7 @@ h3 {
   flex: 1;
   min-height: 0;
 }
-/* 菜单维持 216px 宽度和相同内距。 */
+/* 常规窗口维持 216px 侧栏，窄窗口只缩减导航留白。 */
 .admin-sidebar {
   --sidebar-open-duration: 380ms;
   --sidebar-close-duration: 260ms;
@@ -588,6 +588,25 @@ h3 {
   }
 }
 
+/* 人员列表三项条件放不下时，姓名、登录名并列，状态独占下一行。 */
+@container registry-query-panel (max-width: 448px) {
+  /* 两列均为输入控件预留基本阅读宽度，进一步缩小时按顺序改为单列。 */
+  .query-panel > .registry-query {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  }
+
+  /* 状态下拉不占用后续操作区。 */
+  .registry-query-three-fields > .status-query {
+    grid-column: 1 / -1;
+  }
+
+  /* 更多筛选挂在触发器旁，按实际查询区宽度扣除弹层内距。 */
+  .registry-query .query-more-fields {
+    width: calc(100cqi - 24px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 将浮层放在触发器旁，Tab 可继续遍历展开的输入。 */
 .query-more-anchor {
   position: relative;
@@ -602,7 +621,7 @@ h3 {
 
 /* 模型列表和节点列表共用原型的紧凑页签工具条。 */
 .model-tabs > .ant-tabs-nav,
-.model-call-tabs > .ant-tabs-nav {
+.model-call-tabs {
   flex: none;
   margin: 0 0 24px;
   padding: 0 16px;
@@ -610,12 +629,46 @@ h3 {
   border-radius: 8px;
   background: white;
 }
-/* 调用、测试与配置历史沿原型共享顶部导航位置。 */
+/* 页签与概览返回入口分组换行，避免额外操作挤掉禁用原因。 */
 .model-call-tabs {
-  flex: none;
-}
-.model-call-tabs > .ant-tabs-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
   margin-bottom: 0;
+  container: call-tabs / inline-size;
+}
+
+/* 宽度不足时让三个页签独占一行，组件按实际可用宽度计算溢出。 */
+.model-call-tabs > .ant-tabs {
+  flex: 1 1 496px;
+  min-width: 0;
+}
+
+/* 页签间距由外层工作区统一控制。 */
+.model-call-tabs .ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+/* 截止时间和返回链接在另起一行时保留操作高度。 */
+.model-call-tabs > .ant-space {
+  margin-inline-start: auto;
+  min-height: 40px;
+}
+
+/* 诊断区放不下横排说明时，直接在对应页签下方显示禁用原因。 */
+@container call-tabs (max-width: 540px) {
+  /* 缩短页签间距，保留点击区域。 */
+  .model-call-tabs .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: 16px;
+  }
+
+  /* 原因与页签名称同属一个可访问标签。 */
+  .model-call-tabs .call-tab-reason {
+    display: block;
+    font-size: 12px;
+    line-height: 18px;
+  }
 }
 
 /* 按原型独立显示模型条件，结果和分页共用下方卡片。 */
@@ -1888,10 +1941,14 @@ h3 {
 }
 /* 功能用途紧邻选择项。 */
 .permission-operations p {
-  margin: 4px 0 0 24px;
+  margin: 4px 0 0;
   color: #5b6575;
   font-size: 12px;
   line-height: 18px;
+}
+/* 只有编辑态需要为复选框留出缩进，查看态的用途与权限名称对齐。 */
+.permission-operations .ant-checkbox-wrapper ~ p {
+  margin-inline-start: 24px;
 }
 /* 必要的受保护反馈采用克制色彩。 */
 .role-protected.ant-tag {
@@ -2154,14 +2211,14 @@ h3 {
 .app-dialog .ant-modal-footer .ant-btn {
   min-width: 88px;
 }
-/* 未保存确认在正文内提供独立的提示区和操作带。 */
-.discard-changes-dialog .ant-modal-confirm-body {
+/* 短确认弹窗在正文内提供独立的提示区和操作带。 */
+.app-confirm-dialog .ant-modal-confirm-body {
   align-items: flex-start;
   gap: 12px;
   padding: 24px;
 }
 /* 警示图标与文字形成一组，浅色底衬出警示符号。 */
-.discard-changes-dialog.ant-modal-confirm .ant-modal-confirm-body > .anticon {
+.app-confirm-dialog.ant-modal-confirm .ant-modal-confirm-body > .anticon {
   display: grid;
   width: 36px;
   height: 36px;
@@ -2173,21 +2230,21 @@ h3 {
   font-size: 18px;
 }
 /* 主标题和修改后果上下对齐，窄窗口可在提示区内换行。 */
-.discard-changes-dialog .ant-modal-confirm-paragraph {
+.app-confirm-dialog .ant-modal-confirm-paragraph {
   min-width: 0;
   row-gap: 4px;
 }
 /* 标题采用后台区块标题尺度。 */
-.discard-changes-dialog .ant-modal-confirm-title {
+.app-confirm-dialog .ant-modal-confirm-title {
   font-size: 16px;
   line-height: 24px;
 }
 /* 后果说明放在标题下方，使用可读的辅助色。 */
-.discard-changes-dialog .ant-modal-confirm-content {
+.app-confirm-dialog .ant-modal-confirm-content {
   color: var(--do-muted);
 }
 /* 操作带与正文共享阅读轴，按钮在窄窗口内完整换行。 */
-.discard-changes-dialog .ant-modal-confirm-btns {
+.app-confirm-dialog .ant-modal-confirm-btns {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -2198,7 +2255,7 @@ h3 {
   background: var(--do-subtle);
 }
 /* 相邻按钮间距由操作带统一管理。 */
-.discard-changes-dialog .ant-modal-confirm-btns .ant-btn + .ant-btn {
+.app-confirm-dialog .ant-modal-confirm-btns .ant-btn + .ant-btn {
   margin-inline-start: 0;
 }
 /* 短任务标题表达动作，完整对象名称由下方摘要承接，减少重复分隔。 */
@@ -2316,6 +2373,40 @@ h3 {
     gap: 16px;
   }
 }
+/* 窄 PC 分屏仍保留完整文字菜单和桌面表格，让出查询与数据阅读空间。 */
+@media (max-width: 767px) {
+  /* 品牌、面包屑和账号维持原有次序。 */
+  .admin-shell .topbar {
+    gap: 12px;
+    padding-inline: 16px;
+  }
+
+  /* 侧栏宽度交由 Sider 同步应用于弹性基准和上下限。 */
+  .admin-sidebar {
+    --admin-sidebar-width: 168px;
+    padding-inline: 4px;
+  }
+
+  /* 保留层级导线和当前页定位点，减少二级入口缩进。 */
+  .admin-sidebar .ant-menu-inline .ant-menu-sub .ant-menu-item {
+    padding-inline-start: 28px !important;
+    padding-inline-end: 22px;
+  }
+
+  /* 工作区与查询面板的阅读轴同步收紧。 */
+  .workspace,
+  .query-panel {
+    padding: 16px;
+    gap: 16px;
+  }
+
+  /* 日期范围与按钮放不下时整组换行。 */
+  .query-tail {
+    flex-wrap: wrap;
+    row-gap: 12px;
+  }
+}
+
 /* 极矮桌面窗口中的部门页由工作区滚动承接，角色页仍保持正文与底栏分离。 */
 @media (max-height: 700px) {
   .departments-workspace {

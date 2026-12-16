@@ -1,11 +1,13 @@
 import { App, ConfigProvider, Form, Input } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import { PersonEditor } from './UserDialogs';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
+import { renderPage } from '../../shared/test/renderPage';
+import { PersonEditor } from './UserDialogs';
 
-// 选项请求使用空数据，测试只核对标签、控件及校验目标的关联。
+// 默认使用空选项，手机号场景再补齐部门和预览数据。
 vi.mock('../../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../shared/api')>()),
   /**
@@ -13,6 +15,72 @@ vi.mock('../../shared/api', async (importOriginal) => ({
    */
   api: vi.fn(async () => []),
 }));
+
+/**
+ * 还原部门与预览模拟，避免影响其他表单场景。
+ */
+afterEach(() => {
+  vi.mocked(api).mockReset();
+});
+
+/**
+ * 新增和编辑均在核对前检查手机号，邮箱有效时也不能放行无效号码。
+ */
+it.each(['新增', '编辑'])('%s人员独立校验手机号并保留合法国际号码', async (mode) => {
+  const department = { id: '1', code: 'A', name: '测试部门', lifecycle: 'ENABLED' };
+  const person = {
+    // 现有人员的版本和身份。
+    id: '7',
+    version: 1,
+    displayName: '测试人员',
+    username: 'demo',
+    displayStatus: 'ENABLED',
+    // 当前归属不发生变化。
+    primaryDepartment: department,
+    secondaryDepartments: [],
+    roles: [],
+  };
+  const creating = mode === '新增';
+  const path = creating ? '/iam/users/impact-preview' : '/iam/users/7/impact-preview';
+  /**
+   * 仅模拟部门选择和非秘密预览，核对框打开后不执行正式提交。
+   */
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url === path) return { changes: [], warnings: [], affected: [] };
+    return [department];
+  });
+  renderPage(<PersonEditor person={creating ? null : person} close={vi.fn()} />, '/iam/users', [
+    'users.view',
+  ]);
+  if (creating) {
+    // 填齐所有必填字段，让手机号成为唯一错误。
+    fireEvent.change(screen.getByLabelText('姓名'), { target: { value: person.displayName } });
+    fireEvent.change(screen.getByLabelText('登录名'), { target: { value: person.username } });
+    fireEvent.change(screen.getByLabelText('初始密码'), { target: { value: 'fixture8' } });
+    fireEvent.mouseDown(screen.getByLabelText('主部门'));
+    fireEvent.click(
+      await screen.findByText(department.name, { selector: '.ant-select-item-option-content' }),
+    );
+  }
+  const phone = screen.getByLabelText('手机号');
+  fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'demo@example.org' } });
+  fireEvent.change(phone, { target: { value: '123' } });
+  fireEvent.click(screen.getByText('核对并保存'));
+  await screen.findByText('请输入正确的手机号');
+  expect(api).not.toHaveBeenCalledWith(path, expect.anything());
+  fireEvent.change(phone, { target: { value: ' +14155552671 ' } });
+  fireEvent.click(screen.getByText('核对并保存'));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      path,
+      expect.objectContaining({
+        body: expect.objectContaining({
+          proposal: expect.objectContaining({ phone: '+14155552671' }),
+        }),
+      }),
+    ),
+  );
+});
 
 /**
  * 页面查询和编辑弹窗同时包含姓名字段，标签必须定位到各自的输入框。

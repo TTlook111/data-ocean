@@ -81,12 +81,11 @@ function PermissionPicker({
       ?.pageCode,
   );
 
-  const filtered = pages.filter(
-    (page) =>
-      (!readOnly || page.operations.some((operation) => value.includes(operation.code))) &&
-      `${page.name} ${page.operations.map((operation) => `${operation.name} ${operation.purpose}`).join(' ')}`.includes(
-        keyword.trim(),
-      ),
+  // 完整保留服务端返回的目录，零授权页面也可按名称或操作检索。
+  const filtered = pages.filter((page) =>
+    `${page.name} ${page.operations.map((operation) => `${operation.name} ${operation.purpose}`).join(' ')}`.includes(
+      keyword.trim(),
+    ),
   );
 
   const active =
@@ -199,16 +198,22 @@ function PermissionPicker({
                   {active.operations.length} 项
                 </span>
               </div>
-              <ul className="permission-operations">
-                {active.operations
-                  .filter((operation) => !readOnly || value.includes(operation.code))
-                  .map((operation) => (
+              <ul className="permission-operations" aria-label={active.name}>
+                {active.operations.map((operation) => {
+                  // 两种模式共用同一授权事实，查看时只展示状态。
+                  const granted = value.includes(operation.code);
+                  return (
                     <li key={operation.code}>
                       {readOnly ? (
-                        <strong>{operation.name}</strong>
+                        <Space size={8} wrap>
+                          <strong>{operation.name}</strong>
+                          <Tag color={granted ? 'success' : undefined}>
+                            {granted ? '已授予' : '未授予'}
+                          </Tag>
+                        </Space>
                       ) : (
                         <Checkbox
-                          checked={value.includes(operation.code)}
+                          checked={granted}
                           disabled={
                             disabled ||
                             (!protectedMode &&
@@ -226,7 +231,8 @@ function PermissionPicker({
                       {operation.protected && <Tag className="role-protected">受保护</Tag>}
                       <p>{operation.purpose}</p>
                     </li>
-                  ))}
+                  );
+                })}
               </ul>
               {!protectedMode && active.operations.some((operation) => operation.protected) && (
                 <p className="permission-hint">受保护管理能力需单独核验。</p>
@@ -234,7 +240,7 @@ function PermissionPicker({
             </>
           ) : (
             <div className="permission-empty">
-              {readOnly && !keyword ? '暂无已配置功能' : '没有匹配的页面或操作'}
+              {keyword.trim() ? '没有匹配的页面或操作' : '暂无功能权限'}
             </div>
           )}
         </section>

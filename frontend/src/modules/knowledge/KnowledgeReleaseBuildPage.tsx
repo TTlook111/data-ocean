@@ -1,4 +1,16 @@
-import { Alert, Button, Collapse, Form, Grid, Input, Modal, Steps, Table, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Collapse,
+  Descriptions,
+  Form,
+  Grid,
+  Input,
+  Modal,
+  Steps,
+  Table,
+  Tag,
+} from 'antd';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -103,17 +115,17 @@ const buildStates: Record<Build['state'], string> = {
   CANCELED: '已取消',
 };
 
-/** 故障说明贴近可以继续办理的操作。 */
+/** 只解释可披露的构建结果，办理指引由当前阶段和权限决定。 */
 const failureReasons: Record<string, string> = {
-  MODEL_AUTH: '向量服务鉴权失败，请检查模型配置。',
-  MODEL_RATE_LIMIT: '向量服务暂时限流，请稍后重新构建。',
-  MODEL_FORMAT: '向量服务返回不完整或维数不一致，请检查模型配置。',
-  MODEL_RESULT_UNKNOWN: '未取得可核实的向量服务响应。',
-  INDEX_UNAVAILABLE: 'Milvus 暂不可用，请恢复连接后重新构建。',
-  INDEX_READBACK_MISMATCH: '索引回读与固定片段或治理依据不一致。',
-  INPUT_STALE: '候选依据或当前权限已变化，请返回重新核对。',
-  BUILD_INTERRUPTED: '工作者执行中断，原尝试结果无法确认。',
-  BUILD_TIMEOUT: '本次构建超过等待时限。',
+  MODEL_AUTH: '模型服务拒绝访问，请先核对模型配置。',
+  MODEL_RATE_LIMIT: '模型服务请求过多，请稍等片刻。',
+  MODEL_FORMAT: '模型返回的数据不完整或格式不一致，请先核对模型配置。',
+  MODEL_RESULT_UNKNOWN: '未能确认模型服务的返回结果。',
+  INDEX_UNAVAILABLE: '知识索引服务暂不可用，请等待连接恢复。',
+  INDEX_READBACK_MISMATCH: '写入索引的内容与本次构建依据不一致，请先核对文档和治理依据。',
+  INPUT_STALE: '构建依据或权限已变化，请先核对发布范围和当前权限。',
+  BUILD_INTERRUPTED: '构建过程中断，无法确认本次结果。',
+  BUILD_TIMEOUT: '本次构建超时。',
 };
 
 /**
@@ -601,9 +613,13 @@ function BuildWorkspace({
   });
   const recovering = canBuild && command.pending;
   const buildLabel = failed ? '重新构建候选' : '构建候选';
-  const description = latest?.failureCode
-    ? (failureReasons[latest.failureCode] ?? '本次构建未完成。')
-    : null;
+  // 在途命令必须先核实结果，不能用历史失败引导重复提交。
+  const failureReason = failureReasons[latest?.failureCode ?? ''] ?? '本次构建未完成。';
+  const guidance = !canBuild
+    ? '请联系有构建权限的人员处理。'
+    : recovering || canPrepareTests || !fingerprint || checking
+      ? ''
+      : `可点击「${buildLabel}」重试。`;
 
   /**
    * 对话框卸载后归还键盘焦点，已变更阶段时回到任务标题。
@@ -620,15 +636,13 @@ function BuildWorkspace({
 
   return (
     <article ref={workspace} className="panel knowledge-build-workspace" aria-label="发布任务">
-      {/* 用业务文档识别发布任务，编号和来源放在标题下方供追溯。 */}
+      {/* 页头以文档和来源识别任务，内部编号在处理记录中按需查看。 */}
       <header className="knowledge-build-heading">
         <div className="knowledge-release-task-identity">
           <h1 id="release-task-heading" tabIndex={-1}>
             {row.title}
           </h1>
-          <small className="knowledge-source-name">
-            发布任务 {row.id} · {data.sourceName}
-          </small>
+          <small className="knowledge-source-name">{data.sourceName}</small>
         </div>
         {/* 构建和逐题验证在任务详情标题处展示在途状态。 */}
         <div className="knowledge-build-header-actions" role="status">
@@ -725,6 +739,8 @@ function BuildWorkspace({
               { title: '切换完成' },
             ]}
           />
+          {/* 当前构建失败时在阶段条下直接说明原因及可行操作。 */}
+          {failed && <Alert type="error" showIcon title={failureReason + guidance} />}
           {!publicationPhase && report && actingOnCurrent && <ValidationSummary data={report} />}
           {!currentRun && !publicationPhase && (
             <section className="knowledge-build-readiness" aria-label="发布准备">
@@ -794,7 +810,6 @@ function BuildWorkspace({
                 },
               ]}
             />
-            {row.candidateId && <p className="muted">固定候选 {row.candidateId}</p>}
           </section>
           {hasValidationArea && (
             <ReadState
@@ -840,9 +855,7 @@ function BuildWorkspace({
                         <strong>
                           {previous.title} · r{previous.documentRevisionNumber}
                         </strong>
-                        <small className="muted">
-                          {previous.id} · {releaseStates[previous.status]}
-                        </small>
+                        <small className="muted">{releaseStates[previous.status]}</small>
                       </div>
                     ),
                     children: (
@@ -865,7 +878,7 @@ function BuildWorkspace({
                             </Button>
                           </div>
                         )}
-                        {previous.builds.length > 0 && <BuildTable builds={previous.builds} />}
+                        <BuildRecords candidateId={previous.id} builds={previous.builds} />
                       </div>
                     ),
                   };
@@ -877,12 +890,7 @@ function BuildWorkspace({
           <section className="knowledge-build-section" aria-label="处理记录">
             <h2>处理记录</h2>
             <p className="knowledge-build-created">创建发布任务 · {displayTime(row.createdAt)}</p>
-            {latest && (
-              <>
-                {description && <Alert type="error" title={description} showIcon />}
-                <BuildTable builds={data.builds} />
-              </>
-            )}
+            <BuildRecords taskId={row.id} candidateId={row.candidateId} builds={data.builds} />
           </section>
           {canBuild && command.note && (
             <Alert type={recovering ? 'warning' : 'error'} title={command.note} showIcon />
@@ -1157,28 +1165,65 @@ function ReleaseProcess({
 }
 
 /**
- * 当前候选与旧候选按相同列位展示实际构建代次。
+ * 按服务端返回的倒序标识每次构建，技术编号与可见轮次一一对应。
  */
-function BuildTable({
+function BuildRecords({
+  taskId,
+  candidateId,
   builds,
 }: {
+  /** 任务编号仅在当前处理记录展示一次。 */
+  taskId?: string;
+  /** 构建受理前尚未生成候选编号。 */
+  candidateId: string | null;
   /** 当前候选下已登记的各次构建。 */
   builds: Build[];
 }) {
   return (
-    <Table<Build>
-      size="middle"
-      rowKey="id"
-      pagination={false}
-      scroll={{ x: 550 }}
-      dataSource={builds}
-      columns={[
-        { title: '构建代次', dataIndex: 'id', ellipsis: true },
-        { title: '状态', width: 105, render: (_, build) => buildStates[build.state] },
-        { title: '核验片段', width: 100, render: (_, build) => build.verifiedChunks ?? '—' },
-        { title: '提交时间', width: 155, render: (_, build) => displayTime(build.createdAt) },
-      ]}
-    />
+    <>
+      {/* 处理记录保留每轮状态和时间，默认不显示内部标识。 */}
+      {builds.length > 0 && (
+        <Table<Build>
+          size="middle"
+          rowKey="id"
+          pagination={false}
+          scroll={{ x: 550 }}
+          dataSource={builds}
+          columns={[
+            { title: '构建轮次', render: (_, __, index) => `第 ${builds.length - index} 次` },
+            { title: '状态', width: 105, render: (_, build) => buildStates[build.state] },
+            { title: '核验片段', width: 100, render: (_, build) => build.verifiedChunks ?? '—' },
+            { title: '提交时间', width: 155, render: (_, build) => displayTime(build.createdAt) },
+          ]}
+        />
+      )}
+      {/* 展开后可完整选择编号，便于与技术人员核对同一任务和构建记录。 */}
+      <Collapse
+        className="knowledge-release-disclosure"
+        items={[
+          {
+            key: 'details',
+            label: '技术详情',
+            children: (
+              <Descriptions column={1} size="small">
+                {taskId && <Descriptions.Item label="发布任务编号">{taskId}</Descriptions.Item>}
+                {candidateId && (
+                  <Descriptions.Item label="候选编号">{candidateId}</Descriptions.Item>
+                )}
+                {builds.map((build, index) => (
+                  <Descriptions.Item
+                    key={build.id}
+                    label={`第 ${builds.length - index} 次构建编号`}
+                  >
+                    {build.id}
+                  </Descriptions.Item>
+                ))}
+              </Descriptions>
+            ),
+          },
+        ]}
+      />
+    </>
   );
 }
 

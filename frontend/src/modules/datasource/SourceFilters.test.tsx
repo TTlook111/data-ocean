@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, mutation } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
 import { GovernancePage } from '../governance/GovernancePage';
+import { KnowledgePage } from '../knowledge/KnowledgePage';
 import { KnowledgeReleasePage } from '../knowledge/KnowledgeReleasePage';
 import { KnowledgeTestPage } from '../knowledge/KnowledgeTestPage';
 import { BusinessNotesPage } from './BusinessNotesPage';
@@ -63,6 +64,7 @@ it.each([true, false])('访问丢失目录项按权限定位原结构和变化�
 vi.mock('../../shared/api', async (original) => ({
   ...(await original<typeof import('../../shared/api')>()),
   api: vi.fn(),
+  mutation: vi.fn(),
 }));
 
 /**
@@ -79,6 +81,80 @@ beforeEach(() => {
       ? { page, currentSnapshotId: '2' }
       : page;
   });
+});
+
+/**
+ * 后台布局提供唯一主区域，知识库各页只渲染工作区内容。
+ */
+it.each([
+  ['/knowledge', <KnowledgePage />],
+  ['/test-cases', <KnowledgeTestPage />],
+  ['/releases', <KnowledgeReleasePage />],
+] as const)('%s 不嵌套主内容区域', async (path, page) => {
+  renderPage(<main>{page}</main>, path + '?source=1', [
+    'knowledge.view',
+    'test-cases.view',
+    'releases.view',
+  ]);
+  await screen.findByText('测试源');
+  expect(screen.getAllByRole('main')).toHaveLength(1);
+});
+
+/**
+ * 删除与恢复没有输入步骤，取消只能退回原列表，不能提交状态变更。
+ */
+it.each([
+  ['删除', 'ACTIVE', 'delete'],
+  ['恢复', 'WITHDRAWN', 'restore'],
+  ['撤下', 'ACTIVE', 'withdraw'],
+])('业务说明%s操作核对文案和取消路径', async (action, state, operation) => {
+  /**
+   * 模拟已核验的状态预览，永久删除时保留服务端警告。
+   */
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.startsWith('/datasources/options'))
+      return [{ id: '1', name: '测试源', lifecycle: 'ENABLED' }];
+    if (path.endsWith('/state-preview')) {
+      // 仅返回当前操作对应的变更。
+      return {
+        changes: [{ field: 'state', label: '说明状态', before: state, after: action }],
+        affected: [],
+        warnings: operation === 'delete' ? ['将永久删除正文及附件。'] : [],
+      };
+    }
+    return {
+      items: [{ id: '7', title: '库存口径', state, version: 1, revision: 1 }],
+      total: 1,
+      pageNum: 1,
+      pageSize: 10,
+    };
+  });
+  renderPage(<BusinessNotesPage />, '/business-notes?source=1', [
+    'business-notes.view',
+    'business-notes.' + operation,
+  ]);
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+  if (action === '撤下') {
+    // 撤下先填原因，返回后仍可修订原内容。
+    fireEvent.change(within(await screen.findByRole('dialog')).getByRole('textbox'), {
+      target: { value: '口径变化' },
+    });
+    fireEvent.click(screen.getByText('核对影响'));
+  }
+  const confirm = await screen.findByRole('button', { name: '确认' + action + '业务说明' });
+  const dialog = within(confirm.closest<HTMLElement>('[role="dialog"]')!);
+  await waitFor(() => expect(dialog.getByText(action + '后')).toBeVisible());
+  expect(dialog.queryByText('保存后')).toBeNull();
+  if (action === '删除') expect(dialog.getByText('将永久删除正文及附件。')).toBeVisible();
+  fireEvent.click(dialog.getByText(action === '撤下' ? '返回修改' : '取消'));
+  if (action === '撤下') {
+    // 回到可编辑的撤下原因。
+    await waitFor(() => expect(screen.getByDisplayValue('口径变化')).toBeVisible());
+  } else {
+    // 无前置表单的操作直接关闭。
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  }
+  expect(mutation).not.toHaveBeenCalled();
 });
 
 /**

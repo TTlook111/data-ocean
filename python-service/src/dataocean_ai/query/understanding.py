@@ -5,6 +5,7 @@
 import asyncio
 import json
 import re
+from datetime import date
 
 from dataocean_ai.adapters.chat import (
     ChatConfiguration,
@@ -39,6 +40,9 @@ APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE �
 整列撤销仅填原样 field，不填 value 或 mode。字段在片段未出现时，field 留空。
 同一 value 或 field 在同段出现多次时，额外提供 occurrence，含义为该词第几次出现，从 1 数起。
 只有日期、趋势、指标、结果分组或排行榜组数变化时，edits 返回 []。
+“沿用已确认口径”仅说明计算依据，不得把口径、单位、计算方式或日期提取为业务值。
+一个片段含多个独立取值时，逐个复制实际值并使用同一片段编号，不能把维度词拼入值。
+并列排除多个明确状态时逐项 EXCLUDE，不可遗漏或把排除理解成撤销筛选。
 不引入历史过滤、发布默认值或假设的字段。
 区分独立筛选动作与对同一指标的定义、计算过程、日期、完整范围和比较基准的说明。
 重述已有条件不产生新的筛选；只有明确同时生效的筛选才可拆成多个动作。
@@ -171,6 +175,49 @@ def repeats_natural_month(term: RequestedTerm) -> bool:
     return 1 <= month <= 12 and term.value in (stated.group(), f"{year}-{month:02d}")
 
 
+def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
+    """
+    只去掉与句首独立日期区间完全对应的重复等值条件，保留原问供日期和语义核验。
+    """
+    if term.field or term.mode != "INCLUDE" or term.action or not term.value:
+        # 明确维度、否定和变更动作仍按业务范围处理。
+        return False
+    window = re.split("[，,]", clause, maxsplit=1)[0].strip()
+    if term.phrase not in (window, clause):
+        # 不接受只引用一端或来自其他短语的值。
+        return False
+
+    def bounds(text: str) -> tuple[date, date] | None:
+        """
+        比对中文与标准日期的完整起止日，不推测省略的年、月或日。
+        """
+        ends = re.split("[至到]", text)
+        if len(ends) != 2:
+            # 单日、多个区间或非日期原话不参与归一。
+            return None
+        days = []
+        for end in ends:
+            # 校验日历，拒绝把格式相似的业务编号或无效日期当作窗口。
+            part = end.strip()
+            match = re.fullmatch(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日", part)
+            if not match:
+                # 数字日期只接受完整的标准格式。
+                match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", part)
+            if not match:
+                # 业务值必须留在原有的条件核验路径上。
+                return None
+            try:
+                # 确保起止日期都真实存在。
+                days.append(date(*map(int, match.groups())))
+            except ValueError:
+                # 不修正或忽略无效日期。
+                return None
+        return (days[0], days[1]) if days[0] <= days[1] else None
+
+    stated = bounds(window)
+    return stated is not None and stated == bounds(term.value)
+
+
 def reference_value_echo(result: Intent, term: RequestedTerm, memory: dict | None) -> bool:
     """
     识别模型误抄到原问筛选中的唯一旧等值参数，供 Java 重新绑定实际回指。
@@ -219,8 +266,10 @@ def restore_question_clauses(
         fragment = quoted[0] if len(quoted) == 1 else ""
         matches = [clause for clause in clauses if fragment and fragment in clause]
         unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
-        if len(matches) == 1 and repeats_natural_month(term):
-            # 同一个自然月被模型写为规范年月时，不应阻止实际日期规划。
+        if len(matches) == 1 and (
+            repeats_natural_month(term) or repeats_date_range(term, matches[0])
+        ):
+            # 原话日期仍由时间规划处理，避免规范化后的日期被误认为未指明业务值。
             continue
         if (
             unique_reference_quote
@@ -361,6 +410,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
         "明确两个统计月份和同一指标的比较，月份与基准由时间逻辑处理，不属于业务范围歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
+        "明确的起止日是一个时间窗口，即使横跨两个完整日期，也不代表两个备选条件。"
+        "例如“2026 年 3 月 2 日至 2026 年 3 月 8 日，北站每天的用电量”仅提取北站，"
+        "日期区间仅保留在 retrievalQuery 中，不产生筛选歧义。"
         "用户明确要求沿用上轮某一个业务筛选维度时，在 scopeReference 逐字复制该维度名称，"
         "例如‘同一个产品’填‘产品’，‘沿用刚才的班次’填‘班次’。不要把指代词或历史值写入 conditions。"
         "例如原问只说‘同一个渠道，上周的总量’，历史计划的渠道为 WEB，"
@@ -384,6 +436,16 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     user_input = job.model_dump(exclude={"model"}, exclude_none=True)
     # 句边界用于禁止截断否定上下文，实际方向由理解模型判断。
     clauses = [part.strip() for part in QUESTION_BOUNDARY.split(job.question) if part.strip()]
+    if len(clauses) > 1:
+        # 多句反复提到同一对象时，单独的取值无法定位到唯一原句。
+        prompt += (
+            "\n多句输入必须从 clauses 中整句复制 phrase，不能只填 value 或截取逗号前后的半句。"
+            "同一个取值在不同句子重复时，按每次实际筛选所在的完整原句引用，"
+            "重复确认同一取值不构成歧义，不可忽略后句新增的条件或相反的否定。"
+            "例如 clauses 为「北站每天用电多少」「只统计北站运行中的设备，排除停机设备」，"
+            "后一句对应的各项 phrase 都必须是「只统计北站运行中的设备，排除停机设备」，"
+            "北站、运行中用 INCLUDE，停机用 EXCLUDE，不能只引用「北站」。"
+        )
     user_input["clauses"] = clauses
     data = json.dumps(user_input, ensure_ascii=False)
     try:

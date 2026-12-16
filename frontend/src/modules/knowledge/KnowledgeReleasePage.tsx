@@ -180,7 +180,7 @@ export function KnowledgeReleasePage() {
   }
 
   return (
-    <main className="record-page knowledge-release-page" aria-label="发布与版本">
+    <div className="record-page knowledge-release-page">
       <ReadState
         loading={sources.isPending}
         error={sources.error}
@@ -459,6 +459,6 @@ export function KnowledgeReleasePage() {
           />
         )}
       </Modal>
-    </main>
+    </div>
   );
 }

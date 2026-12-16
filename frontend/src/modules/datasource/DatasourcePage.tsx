@@ -1,5 +1,5 @@
 import { DetailDialog } from '../../shared/DetailDialog';
-import { Alert, Button, Descriptions, Form, Input, Modal, Select, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Grid, Input, Modal, Select, Space } from 'antd';
 import {
   DatabaseOutlined,
   DownOutlined,
@@ -327,7 +327,8 @@ export function DatasourcePage({
                   {datasourceLabel(item.databaseType)}
                   {item.detectedVersion && (
                     <small className="table-secondary" title={item.detectedVersion}>
-                      {item.detectedVersion}
+                      {/* 列表仅去掉数字版本后的发行版后缀，原文保留在详情中。 */}
+                      {item.detectedVersion.match(/^\d+(?:\.\d+)+/)?.[0] ?? item.detectedVersion}
                     </small>
                   )}
                 </div>
@@ -345,7 +346,7 @@ export function DatasourcePage({
               render: (_, item) => <DatasourceStatus value={item.lifecycle} />,
             },
             {
-              title: '最近结构采集',
+              title: '最近一次采集',
               width: 170,
               render: (_, item) => (
                 <>
@@ -354,14 +355,20 @@ export function DatasourcePage({
                   ) : (
                     <span className="muted">尚无采集记录</span>
                   )}
-                  {item.latestTaskEndedAt && (
-                    <small className="table-secondary">{displayTime(item.latestTaskEndedAt)}</small>
-                  )}
+                  {/* 任务结束与快照提交可能相差数秒，仅在成功且显示为同一分钟时合并。 */}
+                  {item.latestTaskEndedAt &&
+                    (item.latestTaskState !== 'SUCCEEDED' ||
+                      displayTime(item.latestTaskEndedAt) !==
+                        displayTime(item.lastSuccessfulAt)) && (
+                      <small className="table-secondary">
+                        {displayTime(item.latestTaskEndedAt)}
+                      </small>
+                    )}
                 </>
               ),
             },
             {
-              title: '最近采集成功',
+              title: '最近成功时间',
               width: 160,
               render: (_, item) => displayTime(item.lastSuccessfulAt),
             },
@@ -588,13 +595,15 @@ function SourceInformation({
   detail: SourceDetail;
 }) {
   const { configuration, schedule: plan, source } = detail;
+  // 窗口不足以并排阅读两组标签和值时，连接和采集详情一起改为单列。
+  const columns = Grid.useBreakpoint().md ? 2 : 1;
   return (
     <div className="ds-source-detail">
       <Descriptions
         title="数据库连接"
         className="ds-detail-facts"
         colon={false}
-        column={2}
+        column={columns}
         size="small"
         items={[
           {
@@ -603,23 +612,30 @@ function SourceInformation({
             children: <DatasourceStatus value={source.lifecycle} />,
           },
           { key: 'version', label: '配置修订', children: detail.configurationRevision },
+          // 完整识别结果单独占行，便于核对数据库发行版。
+          {
+            key: 'databaseVersion',
+            label: '数据库版本',
+            children: source.detectedVersion || '—',
+            span: columns,
+          },
           {
             key: 'database',
             label: '数据库',
             children: configuration.databaseName ?? '—',
-            span: 2,
+            span: columns,
           },
           {
             key: 'address',
             label: '连接地址',
             children: configuration.host ? configuration.host + ':' + configuration.port : '—',
-            span: 2,
+            span: columns,
           },
           {
             key: 'account',
             label: '只读账号',
             children: configuration.account ?? '—',
-            span: 2,
+            span: columns,
           },
           ...(configuration.databaseType === 'POSTGRESQL'
             ? [
@@ -627,12 +643,19 @@ function SourceInformation({
                   key: 'schema',
                   label: 'Schema 范围',
                   children: configuration.schemas?.join('、') || '—',
-                  span: 2,
+                  span: columns,
                 },
               ]
             : []),
           ...(configuration.purpose
-            ? [{ key: 'purpose', label: '用途说明', children: configuration.purpose, span: 2 }]
+            ? [
+                {
+                  key: 'purpose',
+                  label: '用途说明',
+                  children: configuration.purpose,
+                  span: columns,
+                },
+              ]
             : []),
         ]}
       />
@@ -640,7 +663,7 @@ function SourceInformation({
         className="ds-detail-block ds-detail-facts"
         colon={false}
         title="定时采集"
-        column={2}
+        column={columns}
         size="small"
         items={[
           { key: 'plan', label: '状态', children: <DatasourceStatus value={plan.state} /> },

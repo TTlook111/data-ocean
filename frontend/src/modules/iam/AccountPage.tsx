@@ -6,6 +6,7 @@ import { api, ApiError, mutation, resetCsrf } from '../../shared/api';
 import { useFormClose } from '../../shared/useFormClose';
 import { ReadState, Status } from '../../shared/Records';
 import { confirmPasswordRules, passwordFormat } from './passwordRules';
+import { phoneFormat } from './phoneRules';
 import type { Person } from './types';
 
 /**
@@ -237,11 +238,8 @@ export function AccountPage({
         >
           {mode === 'contact' ? (
             <>
-              <Form.Item
-                name="phone"
-                label="手机号"
-                rules={[{ max: 32, message: '手机号最多 32 字符' }]}
-              >
+              {/* 本人修改和清空手机号沿用人员管理的校验规则。 */}
+              <Form.Item name="phone" label="手机号" rules={[phoneFormat]}>
                 <Input autoComplete="tel" />
               </Form.Item>
               <Form.Item

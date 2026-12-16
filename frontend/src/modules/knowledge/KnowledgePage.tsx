@@ -88,7 +88,7 @@ export function KnowledgePage() {
 
   const canEditDocument = selected?.lifecycle === 'ENABLED' && allowed(session, 'knowledge.edit');
   return (
-    <main className="record-page" aria-label="知识文档">
+    <div className="record-page">
       {/* 按原型先选来源及办理入口，再在下方查询文档。 */}
       <div className="panel ds-toolbar knowledge-source-toolbar">
         <SourcePicker withLabel sources={sources.data} selected={selected} choose={reset} />
@@ -198,9 +198,9 @@ export function KnowledgePage() {
                     <Tag
                       color={
                         row.state === 'CONFIRMED'
-                          ? 'green'
+                          ? 'success'
                           : row.state === 'REVIEW'
-                            ? 'orange'
+                            ? 'warning'
                             : undefined
                       }
                     >
@@ -237,6 +237,6 @@ export function KnowledgePage() {
           <SourceUnavailable {...unavailable} />
         )}
       </ReadState>
-    </main>
+    </div>
   );
 }

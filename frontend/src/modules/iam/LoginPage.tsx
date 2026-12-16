@@ -1,4 +1,10 @@
-import { EyeInvisibleOutlined, EyeOutlined, KeyOutlined } from '@ant-design/icons';
+import {
+  ExportOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
+  KeyOutlined,
+  QuestionCircleOutlined,
+} from '@ant-design/icons';
 import { Alert, App, Button, Form, Input, Modal } from 'antd';
 import { useRef, useState } from 'react';
 import { api, resetCsrf } from '../../shared/api';
@@ -14,6 +20,36 @@ type Credentials = {
   /** 只提交给认证接口的密码。 */
   password: string;
 };
+
+/**
+ * 两个登录前入口只展示部署方提供的公开服务台或邮箱，不带入表单内容。
+ */
+function LoginSupport() {
+  const contact = import.meta.env.VITE_LOGIN_SUPPORT?.trim() ?? '';
+  // 邮件只允许单个收件地址，避免把额外参数交给邮件客户端。
+  if (/^[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}$/i.test(contact)) {
+    return <a href={`mailto:${contact}`}>{contact}</a>;
+  }
+
+  // 未配置或地址无效时也要给出可执行的联系路径。
+  const fallback = '需要协助时，请联系发放账号的部门。';
+  if (!/^https:\/\/[^/\s]/i.test(contact)) return fallback;
+
+  try {
+    // 不接受在服务台地址中嵌入账号或密码的配置。
+    const url = new URL(contact);
+    if (url.username || url.password) return fallback;
+    // 外部服务台在新标签页打开，登录页保留用户已输入的内容。
+    return (
+      <a href={url.href} target="_blank" rel="noopener noreferrer">
+        前往服务台 <ExportOutlined aria-hidden />
+      </a>
+    );
+  } catch {
+    // 服务台配置错误不能影响登录。
+    return fallback;
+  }
+}
 
 /**
  * 登录只收集凭据，不读取或选择角色来模拟身份。
@@ -33,7 +69,8 @@ export function LoginPage({
 
   const [passwordVisible, setPasswordVisible] = useState(false);
 
-  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  // 入口决定说明内容，关闭时交由弹窗恢复原按钮焦点。
+  const [help, setHelp] = useState<'登录帮助' | '忘记密码' | null>(null);
 
   const hasPassword = Boolean(Form.useWatch('password', form));
   const showPassword = hasPassword && passwordVisible;
@@ -132,9 +169,17 @@ export function LoginPage({
               }
             />
           </Form.Item>
-          {/* 忘记密码时查看管理员重置流程。 */}
+          {/* 两个说明入口都不触发表单提交。 */}
           <div className={styles.actions}>
-            <Button type="link" className={styles.forgot} onClick={() => setRecoveryOpen(true)}>
+            <Button
+              type="link"
+              htmlType="button"
+              icon={<QuestionCircleOutlined aria-hidden />}
+              onClick={() => setHelp('登录帮助')}
+            >
+              登录帮助
+            </Button>
+            <Button type="link" htmlType="button" onClick={() => setHelp('忘记密码')}>
               忘记密码
             </Button>
           </div>
@@ -154,7 +199,7 @@ export function LoginPage({
       <Modal
         centered
         width={376}
-        open={recoveryOpen}
+        open={help !== null}
         mask={{ closable: false }}
         rootClassName={styles.recovery}
         styles={{
@@ -167,24 +212,43 @@ export function LoginPage({
           // 浅色遮罩弱化背景，同时保留水面轮廓。
           mask: { background: '#243b552e', backdropFilter: 'blur(2px)' },
         }}
-        onCancel={() => setRecoveryOpen(false)}
-        onOk={() => setRecoveryOpen(false)}
+        onCancel={() => setHelp(null)}
+        onOk={() => setHelp(null)}
         okText="知道了"
         okButtonProps={{ style: { minWidth: 82, height: 36 } }}
         footer={(_, { OkBtn }) => <OkBtn />}
         title={
           <span className={styles.recoveryHeading}>
             <span className={styles.recoveryIcon}>
-              <KeyOutlined aria-hidden />
+              {help === '忘记密码' ? (
+                <KeyOutlined aria-hidden />
+              ) : (
+                <QuestionCircleOutlined aria-hidden />
+              )}
             </span>
-            忘记密码
+            {help}
           </span>
         }
       >
+        {/* 账号重置仍由管理员核实身份后办理。 */}
         <p className={styles.recoveryCopy}>
-          请联系管理员核实身份并重置密码。
-          <br />
-          重置后首次登录需设置新密码。
+          {help === '忘记密码' ? (
+            <>
+              管理员核实身份后可为你重置密码。
+              <br />
+              重置后首次登录需设置新密码。
+            </>
+          ) : (
+            <>
+              请使用所在组织分配的登录名和密码。
+              <br />
+              登录名区分大小写。
+            </>
+          )}
+        </p>
+        {/* 两种说明提供同一联系入口。 */}
+        <p className={styles.support}>
+          <LoginSupport />
         </p>
       </Modal>
     </main>

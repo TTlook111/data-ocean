@@ -189,7 +189,12 @@ export function AdminSidebar({
   );
 
   return (
-    <Layout.Sider ref={sidebar} width={216} theme="light" className="admin-sidebar">
+    <Layout.Sider
+      ref={sidebar}
+      width="var(--admin-sidebar-width, 216px)"
+      theme="light"
+      className="admin-sidebar"
+    >
       {/* 分组与菜单项继续使用组件库的键盘处理和可访问名称。 */}
       <ConfigProvider theme={sidebarTheme}>
         <Menu

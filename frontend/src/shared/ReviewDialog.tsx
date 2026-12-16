@@ -55,6 +55,14 @@ export interface ReviewSubmission {
    */
   confirmText?: string;
   /**
+   * 没有前置编辑步骤时直接取消，其他操作默认回到表单。
+   */
+  cancelText?: string;
+  /**
+   * 状态操作按实际动作命名结果列，普通表单默认显示保存后。
+   */
+  afterTitle?: string;
+  /**
    * 异步任务已接收时说明实际结果。
    */
   successText?: string;
@@ -77,7 +85,7 @@ export function ReviewDialog({
 }: {
   /** 包含预览凭据和确认动作的提交快照。 */
   submission: ReviewSubmission;
-  /** 取消本次核对并返回原表单。 */
+  /** 取消本次核对，返回原表单或列表。 */
   close: () => void;
 }) {
   useReturnFocus();
@@ -136,7 +144,7 @@ export function ReviewDialog({
       width={submission.context ? 640 : 760}
       footer={[
         <Button key="back" onClick={close} disabled={busy}>
-          返回修改
+          {submission.cancelText ?? '返回修改'}
         </Button>,
         <Button
           key="save"
@@ -166,7 +174,7 @@ export function ReviewDialog({
             render: (value, change) => displayChangeValue(value, change.field, change.label),
           },
           {
-            title: '保存后',
+            title: submission.afterTitle ?? '保存后',
             dataIndex: 'after',
             className: 'review-change-after',
             render: (value, change) => displayChangeValue(value, change.field, change.label),

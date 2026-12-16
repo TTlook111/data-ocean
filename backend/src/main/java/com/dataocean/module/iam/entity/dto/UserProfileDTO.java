@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 
 import org.hibernate.validator.constraints.CodePointLength;
 
@@ -18,6 +19,16 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class UserProfileDTO implements UserProposalDTO {
+
+    /**
+     * 选填联系号码允许首尾空白。大陆号码可带 +86，其他国际号码包含区号共 8 至 15 位数字。
+     */
+    static final String PHONE_PATTERN = "\\s*+(?:(?:\\+86)?1[3-9][0-9]{9}|\\+(?!86)[1-9][0-9]{7,14})?\\s*";
+
+    /**
+     * 人员核对、提交和本人维护使用同一字段提示。
+     */
+    static final String PHONE_MESSAGE = "请输入正确的手机号";
 
     /**
      * 人员当前显示姓名，不作为登录或授权依据。
@@ -36,7 +47,7 @@ public class UserProfileDTO implements UserProposalDTO {
     /**
      * 本人联系手机号，不作为独立登录或认证方式。
      */
-    @CodePointLength(max = 32)
+    @Pattern(regexp = PHONE_PATTERN, message = PHONE_MESSAGE)
     private String phone;
 
     /**

@@ -36,6 +36,8 @@ export function QueryDateRange({
         {label}（结束）
       </label>
       <DatePicker.RangePicker
+        // 双月面板无法向任一侧完整展开时，横向移回可见窗口。
+        popupAlign={{ overflow: { adjustX: true, adjustY: true, shiftX: true } }}
         {...props}
         id={{ start, end }}
         className="query-range-picker"

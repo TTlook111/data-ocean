@@ -1689,7 +1689,9 @@ it('单次问数失败在重复通知与详情回读后只显示一份失败和�
   await screen.findByText('反馈进度');
   await act(() => client.invalidateQueries({ queryKey: turnKey('1', 'only') }));
   expect(screen.getByText('模型服务中断')).toBeVisible();
-  expect(screen.getByRole('button', { name: /重新查询/ })).toBeVisible();
+  // 重查和发送按钮以中文命名，装饰图标不参与读屏。
+  expect(screen.getByRole('button', { name: '重新查询' })).toBeVisible();
+  expect(screen.queryByRole('img', { name: /^(reload|arrow-up)$/ })).toBeNull();
   expect(screen.getByText('反馈进度')).toBeVisible();
   expect(screen.queryByRole('region', { name: '历史问答' })).toBeNull();
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/query/requests')).toHaveLength(1);
