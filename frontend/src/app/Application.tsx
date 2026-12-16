@@ -24,6 +24,7 @@ import {
 import { sourceListSearch, workspaceParent } from './workspaceParent';
 import { useAppFeedback } from '../shared/controlAccessibility';
 import { api, ApiError, resetCsrf } from '../shared/api';
+import { avatarInitial } from '../shared/avatarInitial';
 import { SessionContext } from '../shared/session';
 import { ReadAccessDenied, readErrorMessage } from '../shared/Records';
 import { ActionMenuButton } from '../shared/ActionMenuButton';
@@ -838,7 +839,7 @@ export function Application() {
             }}
           >
             {/* 头像、姓名和部门共同形成账号菜单的触发区。 */}
-            <Avatar size={feedbackView ? 30 : 32}>{session.displayName.slice(0, 1)}</Avatar>
+            <Avatar size={feedbackView ? 30 : 32}>{avatarInitial(session.displayName)}</Avatar>
             <span className="identity-text">
               {session.displayName}
               <small>{account.data?.primaryDepartment?.name ?? '—'}</small>

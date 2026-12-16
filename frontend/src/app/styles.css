@@ -1349,81 +1349,6 @@ h3 {
   align-items: center;
   justify-content: space-between;
 }
-/* 本人资料沿用原型的一块连续全宽面板。 */
-.account-panel {
-  padding: 0 24px;
-  flex: none;
-}
-/* 各组标题、资料和操作分别沿固定列对齐。 */
-.account-section {
-  display: grid;
-  grid-template-columns: 128px minmax(0, 1fr) 128px;
-  gap: 24px;
-  align-items: start;
-  padding: 24px 0;
-  border-bottom: 1px solid #e5e7eb;
-}
-/* 首组基本资料不增加额外上留白。 */
-.account-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px 40px;
-  min-width: 0;
-  max-width: 1040px;
-  margin: 0;
-}
-/* 最后一组不保留重复底边线。 */
-.account-section:last-child {
-  border-bottom: 0;
-}
-/* 宽桌面按原型将标签和值放在同一行。 */
-.account-fields > div {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-}
-/* 窄窗保留完整标签和值，允许上下排列。 */
-@media (max-width: 1040px) {
-  .account-fields > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
-}
-/* 资料组各行保留清楚的阅读间隔。 */
-.account-fields dt {
-  color: var(--do-muted);
-  font-size: var(--do-font-meta);
-}
-/* 角色标签使用克制中性样式。 */
-.account-role.ant-tag {
-  padding: 4px 12px;
-  background: #f5f7fa;
-  border-color: #e5e7eb;
-}
-/* 本人资料值与原型保持同一固定阅读轴。 */
-.account-fields dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-weight: 500;
-}
-/* 姓名与状态同组展示。 */
-.account-name-field dd {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-/* 个人角色跨越资料区两列。 */
-.account-role-field {
-  grid-column: 1 / -1;
-}
-/* 简短资料组与操作按钮垂直对齐。 */
-.account-contact-section,
-.account-section:last-child {
-  align-items: center;
-}
 /* 表单双列布局沿用原型短任务容器。 */
 .form-grid {
   display: grid;
@@ -2361,16 +2286,6 @@ h3 {
   .ant-drawer * {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
-  }
-}
-/* 较窄 PC 窗口保留侧栏和组织结构，不切换为移动布局。 */
-@media (max-width: 1200px) {
-  .account-section {
-    grid-template-columns: 104px minmax(0, 1fr) 128px;
-  }
-  .account-fields {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
   }
 }
 /* 窄 PC 分屏仍保留完整文字菜单和桌面表格，让出查询与数据阅读空间。 */

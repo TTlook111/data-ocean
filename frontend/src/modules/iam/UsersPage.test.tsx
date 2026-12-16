@@ -35,8 +35,8 @@ vi.mock('../../shared/api', async (importOriginal) => ({
       id: '1',
       // 测试资料版本。
       version: 1,
-      // 人员查看入口名称。
-      displayName: '核对人员',
+      // 以扩展区汉字开头，核对详情头像与名单上的完整姓名。
+      displayName: '𠮷明',
       // 稳定登录名。
       username: 'ux-user',
       // 当前账号正常可用。
@@ -135,9 +135,10 @@ it('当前账号在列表和详情均标记本人，不能直接停用', async (
   expect(disabled).toBeDisabled();
   fireEvent.click(disabled);
   expect(screen.queryByLabelText('停用原因')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '核对人员' }));
+  fireEvent.click(screen.getByRole('button', { name: '𠮷明' }));
   const detail = (await screen.findByText('人员详情')).closest<HTMLElement>('[role="dialog"]')!;
-  expect(await within(detail).findByRole('heading', { name: /核对人员（我）/ })).toBeVisible();
+  expect(await within(detail).findByRole('heading', { name: /𠮷明（我）/ })).toBeVisible();
+  expect(within(detail).getByText('𠮷')).toBeVisible();
   expect(within(detail).getByRole('button', { name: '不能停用自己' })).toBeDisabled();
 });
 
@@ -185,7 +186,7 @@ describe('人员详情的角色分配往返', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '姓名' }), {
       target: { value: '查询草稿' },
     });
-    fireEvent.click(await screen.findByRole('button', { name: '核对人员' }));
+    fireEvent.click(await screen.findByRole('button', { name: '𠮷明' }));
     // 组件库在 test 环境统一使用 test-id，按真实标题定位对应浮层以避开替身 ID 冲突。
     const detail = (await screen.findByText('人员详情')).closest<HTMLElement>('[role="dialog"]')!;
     fireEvent.click(await within(detail).findByRole('button', { name: '分配角色' }));
@@ -205,7 +206,7 @@ describe('人员详情的角色分配往返', () => {
    */
   it('保存分配后在原详情回看最新角色', async () => {
     renderUsers();
-    fireEvent.click(await screen.findByRole('button', { name: '核对人员' }));
+    fireEvent.click(await screen.findByRole('button', { name: '𠮷明' }));
     // 浏览器实际名称由正常唯一 ID 关联，此处只核对保存后的上下文与事实刷新。
     const detail = (await screen.findByText('人员详情')).closest<HTMLElement>('[role="dialog"]')!;
     fireEvent.click(await within(detail).findByRole('button', { name: '分配角色' }));

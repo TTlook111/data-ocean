@@ -16,6 +16,7 @@ import { Alert, Button, Empty, Input, Select, Spin, type RefSelectProps } from '
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { api, ApiError, queryString } from '../../shared/api';
+import { avatarInitial } from '../../shared/avatarInitial';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { allowed } from '../../shared/session';
@@ -1031,7 +1032,7 @@ export function QueryWorkbench({
             }}
           >
             <span className={styles.avatar} aria-hidden>
-              {session.displayName.slice(0, 1)}
+              {avatarInitial(session.displayName)}
             </span>
             <span className={styles.profileName}>
               <strong>{session.displayName}</strong>

@@ -1,9 +1,10 @@
 import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountPage } from './AccountPage';
-import { api, mutation } from '../../shared/api';
+import type { Person } from './types';
+import { api, ApiError, mutation } from '../../shared/api';
 
 // 本组组件测试只模拟本人读取，不执行真实账号写入。
 vi.mock('../../shared/api', async (importOriginal) => ({
@@ -24,12 +25,12 @@ vi.mock('../../shared/api', async (importOriginal) => ({
 }));
 
 /**
- * 每个场景使用独立查询缓存，核对联系方式的草稿保护行为。
+ * 每个场景使用独立查询缓存，避免名片和编辑状态跨用例保留。
  */
 function renderAccount() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // jsdom 不执行原生动画，关闭动效以核对表单状态和卸载结果。
-  return render(
+  render(
     <ConfigProvider theme={{ token: { motion: false } }}>
       <App>
         <QueryClientProvider client={cache}>
@@ -38,12 +39,153 @@ function renderAccount() {
       </App>
     </ConfigProvider>,
   );
+  return cache;
 }
+
+/**
+ * 姓名首字可能占两个 UTF-16 码元，名片还需完整展示本人归属和全部角色。
+ */
+it('头像保留生僻姓氏，名片同时展示主兼任部门和多个角色', async () => {
+  // 使用扩展区汉字开头的姓名，区分头像首字和完整姓名。
+  vi.mocked(api).mockResolvedValueOnce({
+    displayName: '𠮷明',
+    username: 'jiming',
+    displayStatus: 'ENABLED',
+    primaryDepartment: { id: '1', name: '研发部' },
+    secondaryDepartments: [{ id: '2', name: '运营部' }],
+    roles: [
+      { id: '1', name: '数据管理员' },
+      { id: '2', name: '业务审核员' },
+    ],
+  });
+  renderAccount();
+
+  // 只检查名片内的独立文本，防止完整姓名或其他区域误命中。
+  const profile = within(await screen.findByRole('region', { name: '基本信息' }));
+  expect(profile.getByText('𠮷')).toBeVisible();
+  expect(profile.getByRole('heading', { name: '𠮷明' })).toBeVisible();
+  expect(profile.getByText('登录名 jiming')).toBeVisible();
+  expect(profile.getByText('正常')).toBeVisible();
+  expect(profile.getByText('研发部')).toBeVisible();
+  expect(profile.getByText('运营部')).toBeVisible();
+  expect(profile.getByText('数据管理员')).toBeVisible();
+  expect(profile.getByText('业务审核员')).toBeVisible();
+});
+
+/**
+ * 没有额外组织、角色和联系资料时，区分未分配与未填写。
+ */
+it('名片和联系方式保留各自的空值提示', async () => {
+  renderAccount();
+  const profile = within(await screen.findByRole('region', { name: '基本信息' }));
+  expect(profile.getByText('无兼任部门')).toBeVisible();
+  expect(profile.getByText('未分配角色')).toBeVisible();
+  const contact = within(screen.getByRole('region', { name: '联系方式' }));
+  expect(contact.getAllByText('未填写')).toHaveLength(2);
+});
+
+/**
+ * 从安全区进入改密时只显示密码字段，取消后再次打开不应带出上次输入。
+ */
+it('修改密码入口打开专用弹窗，取消后清空输入', async () => {
+  renderAccount();
+  const security = within(await screen.findByRole('region', { name: '账号安全' }));
+  const edit = security.getByRole('button', { name: '修改密码' });
+  fireEvent.click(edit);
+  const dialog = within(await screen.findByRole('dialog', { name: '修改密码' }));
+  // 弹窗挂载后才完成定位，等输入框可见再操作。
+  await waitFor(() => expect(dialog.getByLabelText('新密码')).toBeVisible());
+  expect(dialog.getByLabelText('确认新密码')).toBeVisible();
+  fireEvent.change(dialog.getByLabelText('原密码'), { target: { value: '取消前的临时输入' } });
+  fireEvent.click(dialog.getByRole('button', { name: /取\s*消/ }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+  // 再次通过同一入口打开，核对表单清理结果。
+  fireEvent.click(edit);
+  expect(await screen.findByLabelText('原密码')).toHaveValue('');
+});
 
 /**
  * 联系方式没有实际变化时不能提交，放弃提示默认保留草稿。
  */
 describe('本人联系方式', () => {
+  /**
+   * 断线重读失败不丢输入，恢复后不能把旧草稿当成基于新版本的修改。
+   */
+  it('资料重读失败后原位重试，保留草稿和打开时的版本', async () => {
+    const cache = renderAccount();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑联系方式' }));
+    fireEvent.change(dialog.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
+    const save = dialog.getByRole('button', { name: /保\s*存/ });
+    await waitFor(() => expect(save).toBeEnabled());
+
+    // 模拟后台自动刷新失败，原弹窗应继续可见且不能提交。
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(503001, '服务暂时不可用'));
+    await act(() => cache.invalidateQueries({ queryKey: ['account'] }));
+    const retry = await screen.findByRole('button', { name: '重新加载' });
+    expect(dialog.getByLabelText('邮箱')).toHaveValue('draft@example.test');
+    expect(save).toBeDisabled();
+
+    // 重新读取时服务端已有新版本，保存请求仍使用原版本接受并发校验。
+    vi.mocked(api).mockResolvedValueOnce({
+      ...cache.getQueryData<Person>(['account']),
+      version: 2,
+      email: 'updated@example.test',
+    });
+    fireEvent.click(retry);
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(dialog.getByLabelText('邮箱')).toHaveValue('draft@example.test');
+    fireEvent.click(save);
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(vi.mocked(mutation).mock.calls[0][2]).toMatchObject({
+      expectedVersion: 1,
+      email: 'draft@example.test',
+    });
+  });
+
+  /**
+   * 失权后即使再次取得本人资料，也不能重新显示旧弹窗或草稿。
+   */
+  it('读取被拒时销毁草稿，恢复权限后重新打开显示当前值', async () => {
+    const cache = renderAccount();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+    fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(403003, '无权读取'));
+    await act(() => cache.invalidateQueries({ queryKey: ['account'] }));
+    expect(await screen.findByText('当前无权查看这些内容')).toBeVisible();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // 模拟恢复权限后的正常读取。
+    await act(() => cache.invalidateQueries({ queryKey: ['account'] }));
+    const edit = await screen.findByRole('button', { name: '编辑联系方式' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(edit);
+    expect(screen.getByLabelText('邮箱')).toHaveValue('');
+  });
+
+  /**
+   * 切换登录人员时，即使两人资料版本相同也不能继承上一人的草稿。
+   */
+  it('切换账号后只显示新账号的联系方式', async () => {
+    const cache = renderAccount();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+    fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
+
+    // 本人查询更新为另一账号，旧表单必须随原人员一起卸载。
+    vi.mocked(api).mockResolvedValueOnce({
+      ...cache.getQueryData<Person>(['account']),
+      id: '2',
+      displayName: '另一人员',
+      email: 'other@example.test',
+    });
+    await act(() => cache.invalidateQueries({ queryKey: ['account'] }));
+    expect(await screen.findByText('另一人员')).toBeVisible();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '编辑联系方式' }));
+    expect(screen.getByLabelText('邮箱')).toHaveValue('other@example.test');
+  });
+
   /**
    * 个人中心和后台共用格式，不能借国际前缀绕过大陆号码校验。
    */
