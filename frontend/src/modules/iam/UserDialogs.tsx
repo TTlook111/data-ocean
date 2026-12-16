@@ -15,6 +15,7 @@ import { Status } from '../../shared/Records';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import type { Preview } from '../../shared/contracts';
 import { passwordFormat } from './passwordRules';
+import { phoneFormat } from './phoneRules';
 import type { Department, Person, PersonForm, Role } from './types';
 
 /**
@@ -248,7 +249,8 @@ export function PersonEditor({
                 />
               </Form.Item>
             )}
-            <Form.Item name="phone" label="手机号" rules={[{ max: 32 }]}>
+            {/* 手机号单独校验，和邮箱错误一起展示，校验通过后才进入核对。 */}
+            <Form.Item name="phone" label="手机号" rules={[phoneFormat]}>
               <Input autoComplete="tel" />
             </Form.Item>
             <Form.Item

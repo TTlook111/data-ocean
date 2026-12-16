@@ -3,6 +3,7 @@ package com.dataocean.module.iam.entity.dto;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 
 import org.hibernate.validator.constraints.CodePointLength;
 
@@ -28,7 +29,7 @@ public final class UpdateContactDTO {
     /**
      * 本人联系手机号，不作为独立登录或认证方式。
      */
-    @CodePointLength(max = 32)
+    @Pattern(regexp = UserProfileDTO.PHONE_PATTERN, message = UserProfileDTO.PHONE_MESSAGE)
     private String phone;
 
     /**
