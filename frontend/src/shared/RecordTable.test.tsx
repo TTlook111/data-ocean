@@ -113,6 +113,51 @@ describe('列表结果状态', () => {
   });
 
   /**
+   * 操作列固定后必须还能完整阅读数据列，缩窄时保留全部列与操作入口。
+   */
+  it.each([
+    [346, false, 760, false],
+    [450, false, 760, true],
+    [620, false, 760, true],
+    [620, true, 760, false],
+    [650, true, 760, true],
+    // 指定更宽的滚动区域时，按伸缩后的列宽核对相同临界值。
+    [650, true, 840, false],
+  ] as const)(
+    '表体 %ipx、首列固定 %s、表宽 %ipx 时核对两侧固定状态',
+    (width, fixName, tableWidth, pinned) => {
+      const geometry = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+      try {
+        // 覆盖普通列表和反馈队列中首列既参与伸缩又靠左固定的场景。
+        render(
+          <RecordTable
+            rowKey="name"
+            flexibleColumns={fixName ? [0, 1] : undefined}
+            scroll={{ x: tableWidth }}
+            columns={[
+              { title: '姓名', dataIndex: 'name', width: 210, fixed: fixName ? 'left' : undefined },
+              { title: '部门', dataIndex: 'department', width: 200 },
+              { title: '状态', dataIndex: 'status', width: 110 },
+              { title: '操作', dataIndex: 'action', width: 240, fixed: 'right' },
+            ]}
+            dataSource={[
+              { name: '测试人员', department: '财务部', status: '正常', action: '分配角色' },
+            ]}
+            pagination={{ total: 1, onChange: vi.fn() }}
+          />,
+        );
+        const name = screen.getByText('测试人员').closest('td');
+        const action = screen.getByText('分配角色').closest('td');
+        expect(name?.classList.contains('ant-table-cell-fix-start')).toBe(fixName && pinned);
+        expect(action?.classList.contains('ant-table-cell-fix-end')).toBe(pinned);
+      } finally {
+        // 恢复其他表格场景的真实测量入口。
+        geometry.mockRestore();
+      }
+    },
+  );
+
+  /**
    * 大量页和不同容器宽度都通过页码控制翻页，避免快速输入悄悄恢复。
    */
   it.each([1200, 620])('宽度 %ipx 时翻页不显示页码输入', (width) => {

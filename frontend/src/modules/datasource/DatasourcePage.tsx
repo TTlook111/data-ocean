@@ -1,5 +1,5 @@
 import { DetailDialog } from '../../shared/DetailDialog';
-import { Alert, Button, Descriptions, Form, Input, Modal, Select, Space } from 'antd';
+import { Alert, Button, Descriptions, Form, Grid, Input, Modal, Select, Space } from 'antd';
 import {
   DatabaseOutlined,
   DownOutlined,
@@ -595,13 +595,15 @@ function SourceInformation({
   detail: SourceDetail;
 }) {
   const { configuration, schedule: plan, source } = detail;
+  // 窗口不足以并排阅读两组标签和值时，连接和采集详情一起改为单列。
+  const columns = Grid.useBreakpoint().md ? 2 : 1;
   return (
     <div className="ds-source-detail">
       <Descriptions
         title="数据库连接"
         className="ds-detail-facts"
         colon={false}
-        column={2}
+        column={columns}
         size="small"
         items={[
           {
@@ -615,25 +617,25 @@ function SourceInformation({
             key: 'databaseVersion',
             label: '数据库版本',
             children: source.detectedVersion || '—',
-            span: 2,
+            span: columns,
           },
           {
             key: 'database',
             label: '数据库',
             children: configuration.databaseName ?? '—',
-            span: 2,
+            span: columns,
           },
           {
             key: 'address',
             label: '连接地址',
             children: configuration.host ? configuration.host + ':' + configuration.port : '—',
-            span: 2,
+            span: columns,
           },
           {
             key: 'account',
             label: '只读账号',
             children: configuration.account ?? '—',
-            span: 2,
+            span: columns,
           },
           ...(configuration.databaseType === 'POSTGRESQL'
             ? [
@@ -641,12 +643,19 @@ function SourceInformation({
                   key: 'schema',
                   label: 'Schema 范围',
                   children: configuration.schemas?.join('、') || '—',
-                  span: 2,
+                  span: columns,
                 },
               ]
             : []),
           ...(configuration.purpose
-            ? [{ key: 'purpose', label: '用途说明', children: configuration.purpose, span: 2 }]
+            ? [
+                {
+                  key: 'purpose',
+                  label: '用途说明',
+                  children: configuration.purpose,
+                  span: columns,
+                },
+              ]
             : []),
         ]}
       />
@@ -654,7 +663,7 @@ function SourceInformation({
         className="ds-detail-block ds-detail-facts"
         colon={false}
         title="定时采集"
-        column={2}
+        column={columns}
         size="small"
         items={[
           { key: 'plan', label: '状态', children: <DatasourceStatus value={plan.state} /> },

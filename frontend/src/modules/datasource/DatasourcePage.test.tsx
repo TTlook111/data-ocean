@@ -53,6 +53,13 @@ it('数据源列表精简版本与重复时间，详情保留完整发行版', a
   fireEvent.click(entry);
   const detail = within(await screen.findByRole('dialog'));
   await waitFor(() => expect(detail.getByText(source.detectedVersion)).toBeVisible());
+  // 测试视口未达到桌面双列断点，状态与修订、完整日期分别占行。
+  expect(detail.getByText('配置状态').closest('tr')).not.toBe(
+    detail.getByText('配置修订').closest('tr'),
+  );
+  expect(detail.getByText('状态').closest('tr')).not.toBe(
+    detail.getByText('下次采集').closest('tr'),
+  );
 });
 
 /**

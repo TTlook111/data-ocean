@@ -1138,6 +1138,35 @@
   margin-inline-end: 8px;
 }
 
+/* PC 分屏保留会话导航和账号入口，给提问区域留出可用宽度。 */
+@media (max-width: 767px) {
+  /* 缩减会话区两侧留白，外层不接管弹窗焦点引起的滚动。 */
+  .workspace {
+    --thread-width: calc(100% - 32px);
+    grid-template-columns: 160px minmax(0, 1fr);
+    overflow: clip;
+  }
+
+  /* 会话列表仍在侧栏内独立滚动。 */
+  .sidebar {
+    min-width: 0;
+    padding-inline: 8px;
+  }
+
+  /* 品牌保留图标和完整名称。 */
+  .brand {
+    margin-inline: 4px;
+    gap: 6px;
+    font-size: 18px;
+  }
+
+  /* 顶栏与输入区对齐，数据源和回告按钮不遮挡工作台标题。 */
+  .header {
+    gap: 8px;
+    padding-inline: 16px;
+  }
+}
+
 @media (max-height: 640px) {
   .thread {
     padding: 23px 0;
