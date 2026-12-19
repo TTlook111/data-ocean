@@ -12,7 +12,6 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -244,8 +243,8 @@ class QueryEvidenceRetrieval {
             QueryProtocol.Memory memory,
             List<QueryCorpus.Basis> recalled) {
         if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 普通问法保留原召回和规划路径。
-            return new Scope(recalled, Set.of());
+            // 完整名称取自原话，不接受模型扩写的指标名。
+            return QueryTableSelection.metricScope(recalled, row.question(), row.supplement());
         }
         var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
         if (matching.isPresent()) {

@@ -172,7 +172,7 @@ public class QueryCorpus {
         var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
             // 例如版本号等普通点分文本，继续沿用首轮召回。
-            return new Scope(recalled, Set.of());
+            return QueryTableSelection.metricScope(recalled, question, supplement);
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))

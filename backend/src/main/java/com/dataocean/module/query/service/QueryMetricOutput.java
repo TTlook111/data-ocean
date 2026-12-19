@@ -23,10 +23,9 @@ final class QueryMetricOutput {
     private static final Pattern TOTAL = Pattern.compile("(?:所有|全部)[^，,。；;！？?]{1,60}(?:合计|汇总|总额|总计)");
 
     /**
-     * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
+     * 规划限额与交付复核共用原文显式点名的完整指标，不从召回正文推断名称。
      */
-    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
-        var plan = chosen.plan();
+    static List<String> explicitNames(String question, List<Basis> candidates) {
         var names = candidates.stream()
                 .flatMap(basis -> basis.facts().values().stream())
                 .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
@@ -35,10 +34,18 @@ final class QueryMetricOutput {
                 .filter(name -> QuerySql.mentionsText(question, name))
                 .toList();
         // 嵌套名称只保留完整项，例如“净能耗”不能只匹配“能耗”。
-        var explicit = names.stream()
+        return names.stream()
                 .filter(name ->
                         names.stream().noneMatch(other -> other.length() > name.length() && other.contains(name)))
                 .toList();
+    }
+
+    /**
+     * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
+     */
+    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
+        var plan = chosen.plan();
+        var explicit = explicitNames(question, candidates);
         if (explicit.size() == 1
                 && chosen.compiled().columns().stream()
                         .noneMatch(column -> "value".equals(column.getName())

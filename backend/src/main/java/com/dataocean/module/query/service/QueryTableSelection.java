@@ -6,6 +6,7 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -51,6 +52,33 @@ final class QueryTableSelection {
      * 用两个独立标识比对用户指定的对象和目录中的对象。
      */
     record Name(String schema, String table) {}
+
+    /**
+     * 普通查询限额前保留明确点名的指标。只使用已核验的召回集合，同一优先级沿用原顺序。
+     */
+    static Scope metricScope(List<Basis> bases, String question, String supplement) {
+        if (bases.size() <= QueryCorpus.MAX_PLAN_EVIDENCE) {
+            // 无截断时不影响既有重排和回放。
+            return new Scope(bases, Set.of());
+        }
+        var names = QueryMetricOutput.explicitNames(supplement == null ? question : question + " " + supplement, bases);
+        if (names.isEmpty()) {
+            return new Scope(bases, Set.of());
+        }
+        var named = bases.stream()
+                .filter(basis -> basis.facts().values().stream()
+                        .anyMatch(
+                                fact -> "METRIC".equals(fact.getTarget().getKind()) && names.contains(fact.getLabel())))
+                .toList();
+        if (named.size() > QueryCorpus.MAX_PLAN_EVIDENCE) {
+            // 同名口径超过规划容量时，不允许用排序静默排除冲突依据。
+            throw QueryFailure.resource();
+        }
+        var prioritized = bases.stream()
+                .sorted(Comparator.comparing(basis -> !named.contains(basis)))
+                .toList();
+        return new Scope(prioritized, Set.of());
+    }
 
     /**
      * 规划只能读取限定后的候选，派发前再次核对实际使用对象。
