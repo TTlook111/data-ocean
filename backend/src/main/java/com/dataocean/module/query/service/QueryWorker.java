@@ -493,7 +493,7 @@ class QueryWorker {
                             evidence,
                             rules,
                             memory,
-                            terms);
+                            retrieval.intent());
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
@@ -1108,6 +1108,10 @@ class QueryWorker {
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
             plan = compiler.withHistoricalMetric(plan, followup.previous());
+        }
+        if (followup == null) {
+            // 在查找物理列之前对齐用户明确指定的完整名称，不切换追问沿用的原指标。
+            plan = QueryMetricOutput.restoreFullName(question, plan, scope.bases());
         }
         plan = compiler.completeMetricFields(plan, scope.bases());
         var candidates = matchingBases(scope, plan);

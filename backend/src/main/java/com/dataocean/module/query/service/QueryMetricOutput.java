@@ -70,6 +70,37 @@ final class QueryMetricOutput {
     }
 
     /**
+     * 原话只点名一个完整指标而模型截短名称时，丢弃短名称对应的计算列。
+     * 后续仍由同一发布的唯一修订恢复输入，保留原有的单位、时间、筛选和分组校验。
+     */
+    static Plan restoreFullName(String question, Plan plan, List<Basis> candidates) {
+        if (!"READY".equals(plan.decision())
+                || plan.metric() == null
+                || plan.metric().isBlank()
+                || "VALUES".equals(plan.operation())) {
+            return plan;
+        }
+        var names = explicitNames(question, candidates);
+        if (names.size() != 1
+                || matchesName(plan, names.get(0))
+                || !names.get(0).contains(plan.metric())) {
+            // 并列指标、其他含义和已匹配的输入不参与名称恢复。
+            return plan;
+        }
+        return new Plan(
+                plan.decision(),
+                plan.clarification(),
+                plan.binding(),
+                plan.operation(),
+                names.get(0),
+                plan.unit(),
+                List.of(),
+                plan.filters(),
+                plan.time(),
+                plan.grouping());
+    }
+
+    /**
      * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
      */
     static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {

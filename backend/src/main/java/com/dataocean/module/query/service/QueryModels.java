@@ -351,7 +351,8 @@ class QueryModels {
                 intent.ambiguous(),
                 intent.ambiguity(),
                 dimension,
-                clarification == null || originalQuestion == null ? null : intent.resolvesClarification());
+                clarification == null || originalQuestion == null ? null : intent.resolvesClarification(),
+                intent.goal());
     }
 
     /**
@@ -452,8 +453,8 @@ class QueryModels {
             List<QueryEvidenceSnippetDTO> evidence,
             List<OutputRuleVO> rules,
             Memory memory,
-            List<QueryProtocol.RequestedTerm> terms) {
-        return step(run, "plan", revision, seconds, question, evidence, rules, null, memory, terms, null, Plan.class);
+            Intent intent) {
+        return step(run, "plan", revision, seconds, question, evidence, rules, null, memory, intent, null, Plan.class);
     }
 
     /**
@@ -586,7 +587,7 @@ class QueryModels {
             List<OutputRuleVO> rules,
             Plan plan,
             Memory memory,
-            List<QueryProtocol.RequestedTerm> terms,
+            Intent intent,
             QueryProtocol.SelectionReview selection,
             Class<T> type) {
         var step = run.key(kind);
@@ -595,8 +596,11 @@ class QueryModels {
                 .map(OutputRuleVO::getContent)
                 .filter(content -> OutputRuleSupport.protectedColumn(content) == null)
                 .toList();
+        // 首次派发和恢复使用同一个经原文核对的目标，避免更换检查点输入。
+        var terms = intent == null ? null : intent.conditions();
+        var goal = intent == null ? null : intent.goal();
         var reference = new QueryModelInputDTO<>(
-                models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection);
+                models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection, goal);
         if (lookup) {
             // 旧回执使用原输入和修订匹配指纹。
             return call(run.id(), step, true, "/model/" + kind, reference, type);
@@ -609,7 +613,8 @@ class QueryModels {
                 plan,
                 memory,
                 terms,
-                selection);
+                selection,
+                goal);
         return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 

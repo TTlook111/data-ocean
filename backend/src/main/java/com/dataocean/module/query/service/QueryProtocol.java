@@ -119,6 +119,13 @@ public final class QueryProtocol {
     public record SummaryDecision(List<String> requestIds, boolean applied) {}
 
     /**
+     * 独立于检索扩写的统计目标。物理字段和可执行公式仍由当前发布提供。
+     *
+     * @param measure 原话中的完整度量短语
+     */
+    public record QueryGoal(@JsonInclude(JsonInclude.Include.NON_NULL) String measure) {}
+
+    /**
      * 检索前的问题理解回执，查询计划继续使用原问题和核验后的正式证据。
      *
      * @param retrievalQuery 归一化的业务检索表述
@@ -127,6 +134,7 @@ public final class QueryProtocol {
      * @param ambiguity 区分指标缺失和业务范围歧义，允许旧回执省略
      * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
      * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
+     * @param goal 用户明确提出的统计目标，历史回执可缺省
      */
     public record Intent(
             String retrievalQuery,
@@ -134,7 +142,20 @@ public final class QueryProtocol {
             Boolean ambiguous,
             @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity,
             @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification,
+            @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal) {
+        /**
+         * 保留没有统计目标的既有回执。
+         */
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference,
+                Boolean resolvesClarification) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, resolvesClarification, null);
+        }
         /**
          * 原问的回执没有澄清答复。
          */

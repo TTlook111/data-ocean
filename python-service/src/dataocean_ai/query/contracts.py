@@ -305,6 +305,16 @@ class RequestedTerm(BaseModel):
         return data
 
 
+class QueryGoal(BaseModel):
+    """
+    用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 完整度量短语。名称不明确时可以只填写其他有证据的属性。
+    measure: str | None = Field(default=None, min_length=1, max_length=120)
+
+
 class Intent(BaseModel):
     """
     检索表述和独立于任何发布定义的明确用户筛选。
@@ -313,6 +323,8 @@ class Intent(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     # 去掉无关口语后的业务检索表述。
     retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
+    # 与检索改写分离，供规划核对用户想要的输出。
+    goal: QueryGoal | None = None
     # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
     conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
@@ -330,6 +342,9 @@ class Intent(BaseModel):
         普通回执及历史回读保留原字段形状。
         """
         data = handler(self)
+        if self.goal is None:
+            # 历史回执不增加空目标。
+            data.pop("goal", None)
         if self.ambiguity is None:
             data.pop("ambiguity", None)
         if self.scopeReference is None:
@@ -510,6 +525,8 @@ class ModelJob(BaseModel):
     memory: dict | None = Field(default=None, repr=False)
     # 问题理解节点先于召回提取的原话条件。
     requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
+    # 当前问题理解节点提取的目标，不得代替已发布指标。
+    goal: QueryGoal | None = Field(default=None, repr=False)
     # 仅语义复核读取服务端核对过的选路。
     selection: SelectionReview | None = Field(default=None, repr=False)
 
@@ -519,7 +536,7 @@ class ModelJob(BaseModel):
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
         data = handler(self)
-        for name in ("requestedTerms", "selection"):
+        for name in ("requestedTerms", "selection", "goal"):
             # 明确的空条件列表属于新请求，仍保留。
             if data.get(name) is None:
                 data.pop(name, None)

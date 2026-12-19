@@ -102,6 +102,60 @@ class QuerySqlTest {
     }
 
     /**
+     * 用能耗指标复现长名称被截短后选错度量表的情形。真实字段只从同版正式指标恢复。
+     */
+    @Test
+    void restoresOnlyTheExplicitLongerMeasureBeforeResolvingInputs() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "指标", data.tables(), data.fields(), data.facts(), data.labels());
+        var total = data.facts().get("80");
+        total.setLabel("能耗");
+        var net = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "99"),
+                "99",
+                1,
+                "10",
+                "净能耗",
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+                {"rule":"SUM(orders.gross_amount)","metricRules":{"dateMode":"NONE","fixedFilters":[],"unitMode":"FIXED","unit":"度"}}
+                """),
+                List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
+        data.facts().put("99", net);
+        var bases = List.of(basis);
+        var question = "北站每日净能耗是多少度？";
+        var time = new TimeSelection(data.fields().get("16"), "TREND", "2026-11-01", "2026-11-02", false);
+        var filters = List.of(new Condition(data.fields().get("15"), "北站"));
+        var proposal = new Plan(
+                "READY", null, "1", "SUM", "能耗", "度", List.of(data.fields().get("13")), filters, time);
+        var sql = new QuerySql();
+        var full = QueryMetricOutput.restoreFullName(question, proposal, bases);
+        var actual = sql.completeMetricFields(full, bases);
+        assertThat(actual.metric()).isEqualTo("净能耗");
+        assertThat(actual.fields()).containsExactly(data.fields().get("17"));
+        assertThat(actual.filters()).isEqualTo(filters);
+        assertThat(actual.time()).isEqualTo(time);
+        assertThat(sql.compile(basis, actual, true, "sales").sql()).contains("SUM(t0.`gross_amount`)", "GROUP BY");
+        assertThat(QueryMetricOutput.restoreFullName(question, actual, bases)).isSameAs(actual);
+        assertThat(QueryMetricOutput.restoreFullName("北站的趋势", proposal, bases)).isSameAs(proposal);
+        // 既有口径语义不一致、明确明细及缺少发布时绝不补写另一套公式。
+        for (var name : new String[] {null, "", "用量"}) {
+            var other = new Plan("READY", null, "1", "SUM", name, null, proposal.fields(), filters);
+            assertThat(QueryMetricOutput.restoreFullName(question, other, bases))
+                    .isSameAs(other);
+        }
+        var detail = new Plan("READY", null, "1", "VALUES", "能耗", null, proposal.fields(), filters);
+        assertThat(QueryMetricOutput.restoreFullName(question, detail, bases)).isSameAs(detail);
+        var unclear = new Plan("CLARIFY", "范围？", "1", "SUM", "能耗", null, proposal.fields(), filters);
+        assertThat(QueryMetricOutput.restoreFullName(question, unclear, bases)).isSameAs(unclear);
+        assertThat(sql.completeMetricFields(full, List.of()).fields()).isEmpty();
+    }
+
+    /**
      * 固定单位属于确认指标，不能因为公式输入含数量、单价或价格就接受错误的分母。
      */
     @Test

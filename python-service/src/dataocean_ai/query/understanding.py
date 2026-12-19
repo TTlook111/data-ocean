@@ -441,7 +441,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         return await understand_supplement(job, job.model)
     prompt = (
         "你负责在知识检索前理解用户问题。只返回 JSON 对象。"
-        "输出包含 retrievalQuery、conditions、ambiguous，以及可选的 ambiguity、scopeReference。"
+        "输出 retrievalQuery、goal、conditions、ambiguous，可选 ambiguity、scopeReference。"
+        "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
+        "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
@@ -524,6 +526,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
+            if result.goal and result.goal.measure and result.goal.measure not in job.question:
+                # 检索可以改写，目标不能凭改写补出用户未提及的指标名。
+                result = result.model_copy(update={"goal": None})
             result = separate_share_operands(result, hint)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)

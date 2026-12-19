@@ -156,7 +156,9 @@ class QueryEvidenceRetrieval {
                     conditions,
                     stated.ambiguous(),
                     stated.ambiguity(),
-                    stated.scopeReference());
+                    stated.scopeReference(),
+                    null,
+                    stated.goal());
         }
         var original = models.understand(
                 new QueryModels.Run(run.id(), run.version(), false),
@@ -176,7 +178,9 @@ class QueryEvidenceRetrieval {
                                     .toList(),
                             original.ambiguous(),
                             original.ambiguity(),
-                            scopeReference);
+                            scopeReference,
+                            null,
+                            original.goal());
         }
         runAccess.requireRules(row, signature);
         var amendment = scopeReference == null

@@ -115,6 +115,28 @@ def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
     assert plan.decision == "NO_KNOWLEDGE"
 
 
+@pytest.mark.parametrize("measure", ["净能耗", "编造的能耗"])
+def test_preserves_only_verbatim_goal_through_planning(monkeypatch, http, measure):
+    """
+    检索措辞可以改写，结构化统计目标必须来自原话。旧回执不增加空字段。
+    """
+    question = "北站逐日净能耗是多少度"
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(
+        retrievalQuery="每日用电净值", conditions=[], goal={"measure": measure}
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    result = http.post("/internal/v1/query/intent", json=job).json()
+    expected = {"measure": measure} if measure in question else None
+    assert result.get("goal") == expected
+    planning_job = contracts.ModelJob(**job, goal=result.get("goal"))
+    generate = AsyncMock(return_value=(contracts.Plan(decision="NO_KNOWLEDGE"), None))
+    monkeypatch.setattr(planning, "generate", generate)
+    asyncio.run(planning.decide("plan", planning_job))
+    assert json.loads(generate.await_args.args[2]).get("goal") == expected
+    assert "goal" not in contracts.ModelJob(**job).model_dump()
+
+
 def model_config(kind: str, revision: str = "21") -> dict:
     """
     在当前测试进程构造合成模型配置。
