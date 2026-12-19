@@ -725,13 +725,13 @@ async def verify_coverage(job: ContextJob, result: Intent, clauses: list[str]) -
     if len(candidates) != 1:
         return result
     term = candidates[0]
-    remaining = [item for item in terms if item is not term]
     if term.value.startswith(("全部", "所有")):
         # 仅提升原文的独立全量短语，保留同名业务值，交给 Java 核实。
-        if term.phrase not in (term.value, "含" + term.value, "包含" + term.value):
+        fragment = re.split(r"[,，]", term.phrase)[-1].strip()
+        if fragment not in (term.value, "含" + term.value, "包含" + term.value):
             return result
         return result.model_copy(update={"goal": goal.model_copy(update={"whole": term.value})})
-    if len(clauses) < 2 or term.phrase != clauses[-1] or remaining:
+    if len(clauses) < 2 or term.phrase != clauses[-1] or len(terms) != 1:
         # 追加成员、有其他条件或同句限定时，不能把其中一项当作独立的总体声明。
         return result
     unresolved = result.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
@@ -1006,6 +1006,20 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         async with asyncio.timeout(job.model.timeout):
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
+                if (
+                    not result.ambiguous
+                    and not result.scopeReference
+                    and any(
+                        term.field
+                        and term.field not in job.question
+                        and term.value
+                        and term.value not in job.question
+                        and term.phrase in job.question
+                        for term in result.conditions or []
+                    )
+                ):
+                    # 物理列和编码均不在本轮原话中，不能把历史计划或模型改写当成原文引用。
+                    raise StructuredOutputError("MODEL_FORMAT", ("conditions.field/value",))
                 rank = result.goal.ranking if result.goal else None
                 if rank and rank.limit is not None and rank.limit not in numbers.values():
                     # JSON 模式可能不遵守枚举。复用一次结构纠错，仍不符时继续走原澄清。
@@ -1014,6 +1028,12 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
                 fields = "、".join(error.issues) or "JSON 结构"
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                if "conditions.field/value" in error.issues:
+                    # 只纠正原文定位格式，第二份仍由同一原文和方向校验决定是否澄清。
+                    correction += (
+                        "conditions 的 value 必须逐字取自本轮原话，不能用编码替换。"
+                        "没有说出字段名则 field 为 null，日期范围不列为等值筛选。"
+                    )
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
             if result.conditions is None:
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
@@ -1031,10 +1051,11 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 result = result.model_copy(update={"ambiguous": True})
             result = member_scope(result, job.question, numbers)
             result = separate_share_operands(result, hint)
-            result = await verify_coverage(job, result, clauses)
             result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
+            # 先还原原句并移走复述的纯日期，避免短引文漏掉范围说明或把时间误判成追加成员。
+            restored = await verify_coverage(job, restored, clauses)
             verified = await verify_reference_ambiguity(job, restored, clauses, removed_condition)
             if result.objectScope == "UNRESOLVED" or (
                 result.objectScope == "MEMBERS"

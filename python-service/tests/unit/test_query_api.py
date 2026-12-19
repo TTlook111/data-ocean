@@ -696,6 +696,62 @@ def test_group_coverage_needs_confirmation(monkeypatch, ambiguous):
     assert generate.await_count == 1
 
 
+def test_coverage_uses_restored_clause_and_ignores_date_echo(monkeypatch, http):
+    """
+    首问把月份复述成条件且只抄了例子的名称，必须在恢复末句之后再确认覆盖范围。
+    """
+    question = "2026年8月按区域统计设备数。停机的也计入。"
+    initial = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        goal={"dimension": "区域"},
+        conditions=[
+            {"phrase": "2026年8月", "value": "2026年8月", "mode": "INCLUDE"},
+            {"phrase": "停机", "value": "停机", "mode": "INCLUDE"},
+        ],
+    )
+    checked = contracts.ReferenceScopeReview(ambiguous=False)
+    generate = AsyncMock(side_effect=[(initial, None), (checked, None)])
+    monkeypatch.setattr(understanding, "generate", generate)
+    reply = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    ).json()
+    assert reply["conditions"] == []
+    assert reply["goal"]["whole"] == "停机的也计入"
+    assert generate.await_count == 2
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_unquoted_field_and_code_share_the_original_retry(monkeypatch, corrected):
+    """
+    模型把历史中的列名和编码抄作条件时只纠正一次，仍无原文就暂停。
+    """
+    question = "改按产线汇总运行中的设备数量"
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        ambiguous=False,
+        conditions=[
+            {"phrase": "运行中的设备", "field": "state", "value": "ACTIVE", "mode": "INCLUDE"}
+        ],
+    )
+    second = first.model_copy(deep=True)
+    if corrected:
+        # 第二次只提供原话，实际数据库编码仍交给 Java 核准。
+        second.conditions = [
+            contracts.RequestedTerm(phrase=question, value="运行中", mode="INCLUDE")
+        ]
+    generate = AsyncMock(side_effect=[(first, None), (second, None)])
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.understand_question(job))
+    assert generate.await_count == 2
+    assert result.ambiguous is not corrected
+    if corrected:
+        assert result.conditions[0].value == "运行中" and result.conditions[0].field is None
+
+
 def test_goal_keeps_dimension_separate_from_the_measure():
     """
     未从用户原话定位到的内容不影响其他已核对字段，分组属性可独立传给规划。
