@@ -2484,6 +2484,11 @@ class QueryServiceTest {
             delimiter = '|',
             value = {
                 "按线路汇总实收运费，取前三名|实收运费|线路|true",
+                "实收运费排在最前面的三条线路|实收运费|城市|false",
+                "实收运费最高的三条线路|实收运费|线路|true",
+                "实收运费排在最前面的三条线路|实收运费|无|true",
+                "实收运费最低的三条线路|实收运费|线路|false",
+                "实收运费排名前五的线路|实收运费|线路|false",
                 "按实际结算规则统计实收运费，按线路分组|实收运费|线路|true",
                 "实收运费排名前三的线路|实收运费|线路|true",
                 "按线路汇总运输优惠，取前三名|实收运费|线路|false",
@@ -2555,7 +2560,8 @@ class QueryServiceTest {
         worker.work();
         if (valid) {
             // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
-            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> dimension.equals(p.grouping())));
+            var expected = dimension == null ? new Grouping(label, "DESC", 3) : dimension;
+            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> expected.equals(p.grouping())));
             verify(models)
                     .check(
                             any(),
@@ -2565,7 +2571,7 @@ class QueryServiceTest {
                             anyString(),
                             anyList(),
                             anyList(),
-                            argThat(p -> p.fields().equals(proposal.fields()) && dimension.equals(p.grouping())),
+                            argThat(p -> p.fields().equals(proposal.fields()) && expected.equals(p.grouping())),
                             any());
         } else {
             // 口径冲突在派发前要求用户确认。

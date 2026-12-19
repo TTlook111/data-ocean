@@ -476,26 +476,24 @@ class QueryWorker {
         if (generated) {
             // 当前问题仍由正常规划节点识别意图和业务参数。
             verifyEarlier(row, signature, memory);
-            proposed = QuerySql.normalize(
-                    terms == null
-                            ? models.plan(
-                                    run,
-                                    generation,
-                                    QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    planningQuestion,
-                                    evidence,
-                                    rules,
-                                    memory)
-                            : models.plan(
-                                    run,
-                                    generation,
-                                    QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    planningQuestion,
-                                    evidence,
-                                    rules,
-                                    memory,
-                                    terms),
-                    terms != null);
+            proposed = terms == null
+                    ? models.plan(
+                            run,
+                            generation,
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            planningQuestion,
+                            evidence,
+                            rules,
+                            memory)
+                    : models.plan(
+                            run,
+                            generation,
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            planningQuestion,
+                            evidence,
+                            rules,
+                            memory,
+                            terms);
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
@@ -588,7 +586,7 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             checked = compile(
                     scope,
-                    QuerySql.normalize(revised, terms != null),
+                    revised,
                     historicalFollowup,
                     memory,
                     question,
@@ -1095,6 +1093,16 @@ class QueryWorker {
             String answeredDimension,
             String signature) {
         var compiler = new QuerySql();
+        // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
+        if (followup == null || plan != followup.previous()) {
+            // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
+            plan = QueryRanking.align(plan, question, scope.bases());
+            if (plan == null) {
+                waitForAnswer(row, "请确认按哪个维度排名、排序方向和要取的组数。");
+                return null;
+            }
+            plan = QuerySql.normalize(plan, terms != null);
+        }
         var comparison = terms == null && referenced == null ? null : textComparison(row, signature);
         if (followup != null
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {

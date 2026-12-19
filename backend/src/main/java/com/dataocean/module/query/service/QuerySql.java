@@ -346,7 +346,8 @@ final class QuerySql {
                     .filter(filter -> !businessDay.equals(filter.field()))
                     .toList();
             // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
-            boolean total = WINDOW_TOTAL.matcher(question).find()
+            boolean total = plan.grouping() != null
+                    || WINDOW_TOTAL.matcher(question).find()
                     || plan.time() != null && "RANGE".equals(plan.time().mode());
             var mode = total && !requestsDailyBreakdown(question) ? "RANGE" : "TREND";
             return withTime(

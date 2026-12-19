@@ -406,6 +406,14 @@ class QuerySqlTest {
         var grounded = sql.groundIndependentFilters(basis, proposal, question, anchor);
         var resolved = sql.resolveTime(basis, grounded, anchor, question, false);
         var aggregate = sql.compile(basis, resolved, true, "warehouse");
+        // 明确的整月排行不会因模型遗漏 RANGE 丢失分组或退化为每日趋势。
+        var ranked = new Plan(
+                "READY", null, "1", "SUM", "净实收", "元", List.of(amount), List.of(), null, new Grouping(flow, "DESC", 5));
+        var rankedMonth = sql.resolveTime(basis, ranked, anchor, "2026年11月净实收排在最前面的五个区域", false);
+        assertThat(rankedMonth.time().mode()).isEqualTo("RANGE");
+        var ranking = sql.compile(basis, rankedMonth, true, "warehouse");
+        assertThat(ranking.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), 5);
+        assertThat(ranking.sql()).contains("GROUP BY").endsWith("2 DESC, 1 ASC LIMIT ?");
         assertThat(aggregate.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
         assertThat(aggregate.sql()).contains("BETWEEN ? AND ?").doesNotContain("GROUP BY", "`locked`");
         assertThat(aggregate.series()).isNull();
@@ -455,6 +463,90 @@ class QuerySqlTest {
                     .containsExactly("comparison_month", "value");
             assertThat(grouped.series()).isNull();
         }
+    }
+
+    /**
+     * 排名对象由同版已确认别名定位，计算列只保留指标输入。
+     */
+    @Test
+    void restoresNamedRankingUsingOnlyTheSelectedPublication() {
+        var basis = orderBasis();
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(7L);
+        var amount = new Field("orders", "amount");
+        var product = new Field("orders", "outlet_label");
+        var category = new Field("orders", "region_id");
+        var name = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "15"),
+                "15",
+                1,
+                "10",
+                "商品名称",
+                JsonMapper.builder().build().readTree("""
+                {"queryAliases":"单品；产品"}
+                """),
+                List.of());
+        var published = new Basis(
+                null,
+                binding,
+                0,
+                "",
+                basis.tables(),
+                basis.fields(),
+                Map.of("COLUMN:15", name),
+                Map.of(product, "商品名称", category, "商品品类", amount, "数量"));
+        var missing = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of());
+        var candidates = List.of(published);
+        // 原样明细与业务排名不能相互替代，原有分档的值仍需通过正常范围校验。
+        var detail = new Plan("READY", null, "7", "VALUES", null, null, List.of(product), List.of());
+        assertThat(QueryRanking.align(detail, "净销量前十的商品有哪些", candidates)).isNull();
+        var band = new QuerySql().withTime(detail, List.of(new Condition(category, "TOP10")), null);
+        assertThat(QueryRanking.align(band, "净销量前十的商品有哪些", candidates)).isSameAs(band);
+        assertThat(QueryRanking.align(detail, "销量最高的五种单品", candidates)).isNull();
+        for (var question : List.of("帮我找出2026年11月销量排在最前面的五种单品，附上卖出的件数。", "2026年11月销量最高的五种单品是什么？", "销量排名前 5 名的产品有哪些？")) {
+            // 两种中文问法与数字名次使用同一个已确认列。
+            var aligned = QueryRanking.align(missing, question, candidates);
+            assertThat(aligned.grouping()).isEqualTo(new Grouping(product, "DESC", 5));
+            assertThat(aligned.fields()).containsExactly(amount);
+            assertThat(aligned.filters()).isEmpty();
+        }
+        assertThat(QueryRanking.align(missing, "2026年11月按已支付订单售出件数列出销量前三的商品品类", candidates)
+                        .grouping())
+                .isEqualTo(new Grouping(category, "DESC", 3));
+        assertThat(QueryRanking.align(missing, "销量最低的十二种产品", candidates).grouping())
+                .isEqualTo(new Grouping(product, "ASC", 12));
+        assertThat(QueryRanking.align(missing, "从少到多取前二十种产品", candidates).grouping())
+                .isEqualTo(new Grouping(product, "ASC", 20));
+        assertThat(QueryRanking.align(missing, "最高的两种产品", candidates).grouping().limit())
+                .isEqualTo(2);
+
+        // 缺少原发布、维度有歧义、超限和多项排名都不能静默退化为总量。
+        when(binding.id()).thenReturn(8L);
+        assertThat(QueryRanking.align(missing, "销量最高的五种单品", candidates)).isNull();
+        when(binding.id()).thenReturn(7L);
+        for (var text : List.of("销量最高的三种规格", "销量最高的0种产品", "销量最高的2001种产品", "销量最高的三种产品，销量最低的两种产品")) {
+            assertThat(QueryRanking.align(missing, text, candidates)).isNull();
+        }
+        for (var text : List.of("前一天", "前一个月", "前五个工作日", "查询设备编号")) {
+            assertThat(QueryRanking.align(missing, text, candidates)).isSameAs(missing);
+        }
+        // 已给出分组列但遗漏方向或数量时，仅补全排名参数。
+        var partial = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "销量",
+                "件",
+                List.of(amount),
+                List.of(),
+                null,
+                new Grouping(product, null, null));
+        assertThat(QueryRanking.align(partial, "销量最高的五种单品", candidates).grouping())
+                .isEqualTo(new Grouping(product, "DESC", 5));
+        // 已给出正式分组列但未匹配到简称，保留该列供同版公式与独立语义复核。
+        assertThat(QueryRanking.align(partial, "销量最高的十个货品", candidates).grouping())
+                .isEqualTo(new Grouping(product, "DESC", 10));
     }
 
     /**

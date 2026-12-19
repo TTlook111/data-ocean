@@ -72,6 +72,8 @@ fields 只填写聚合公式所需列，分组列不放入 fields，也不把维
 例如 SUM(runs.duration) 按设备组汇总时，fields 是 runs.duration，grouping.field 是 group.name。
 排序是对分组后的聚合值进行。高到低设 grouping.order=DESC，低到高设 ASC。
 用户明确要求取前几组时，设置排序方向和 grouping.limit 为要求的正整数；数量不能从正文示例猜测。
+“排在最前面的五个对象”和“最高的五个对象”按所问对象分组，降序取五组；最低则升序。
+据当前确认依据确定对象名称列，不用它所属的上级分类代替。整月排名使用 RANGE，不逐日分组。
 没有显式排序或个数要求则省略对应字段；普通合计和 VALUES 不填 grouping。
 同一个计划的非时间业务分组可以与 DAY 或 RANGE 共用时间窗口，不与 TREND 或 MONTH_COMPARE 叠加。
 已发布口径明确提供所问的状态或预计算分组时，用其确认字段和值筛选。
