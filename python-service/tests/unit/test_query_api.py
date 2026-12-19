@@ -270,6 +270,22 @@ def test_intent_discards_only_an_unspoken_dimension():
     assert understanding.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
+@pytest.mark.parametrize("value", ["2026-11", "2026年11月"])
+def test_detached_month_instruction_does_not_create_scope_ambiguity(value):
+    """
+    独立时间句只提供自然月，模型额外填入的字段名不应使占比原问重复澄清。
+    """
+    clause = "看2026年11月"
+    term = contracts.RequestedTerm(phrase=clause, value=value, field="date", mode="INCLUDE")
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    result = understanding.restore_question_clauses(intent, ["所有任务中，延期的占几成", clause])
+    assert not result.ambiguous and result.conditions == []
+    assert not understanding.repeats_natural_month(term, "不" + clause)
+    for change in ({"value": "2026-10"}, {"mode": "EXCLUDE"}, {"action": "REPLACE"}):
+        # 冲突值、排除和显式编辑不能作为重复日期消去。
+        assert not understanding.repeats_natural_month(term.model_copy(update=change), clause)
+
+
 def test_intent_keeps_natural_month_out_of_business_filters():
     """
     规范年月不阻断分组规划，同时保留明确的业务范围和歧义。

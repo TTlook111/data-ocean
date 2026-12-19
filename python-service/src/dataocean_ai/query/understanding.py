@@ -157,14 +157,22 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
     return Intent(retrievalQuery=job.question[:600], conditions=[], ambiguous=True)
 
 
-def repeats_natural_month(term: RequestedTerm) -> bool:
+def repeats_natural_month(term: RequestedTerm, clause: str) -> bool:
     """
     判断条件是否仅重复一个明确的自然月，日期窗口仍由 Java 的业务日期规则绑定。
     """
-    if term.field is not None or term.mode != "INCLUDE":
-        # 明示字段或排除月份可能是实际业务筛选，不在这里改写。
+    if term.mode != "INCLUDE" or term.action:
+        # 排除月份或编辑动作必须保留。
         return False
     month_pattern = r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月"
+    request = re.fullmatch(r"(?:看|查看|查|查询)\s*(" + month_pattern + ")", clause)
+    if request and term.phrase in (clause, request[1]):
+        # 独立的时间指令没有业务列，模型自行补写的字段不能使标准年月变成未定位的筛选。
+        year, month = request[2], int(request[3])
+        return 1 <= month <= 12 and term.value in (request[1], f"{year}-{month:02d}")
+    if term.field is not None:
+        # 有具体业务维度时继续执行原有范围核对。
+        return False
     stated = re.fullmatch(month_pattern, term.phrase)
     if stated is None and term.value is not None and term.phrase.startswith(term.value):
         # 模型有时把整句作为短语，仍可核实句首原样年月没有额外条件。
@@ -272,7 +280,7 @@ def restore_question_clauses(
         matches = [clause for clause in clauses if fragment and fragment in clause]
         unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
         if len(matches) == 1 and (
-            repeats_natural_month(term) or repeats_date_range(term, matches[0])
+            repeats_natural_month(term, matches[0]) or repeats_date_range(term, matches[0])
         ):
             # 原话日期仍由时间规划处理，避免规范化后的日期被误认为未指明业务值。
             continue
