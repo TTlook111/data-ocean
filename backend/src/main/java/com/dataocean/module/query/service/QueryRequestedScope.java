@@ -675,7 +675,10 @@ record QueryRequestedScope(
             return false;
         }
         String phrase = dimension.isEmpty() ? value + name : value;
-        var clause = Pattern.compile("(?:^|[，,])\\s*(?:按|统计|查询)?" + Pattern.quote(phrase) + "[^，,]*(?:合计|汇总|总额|总计)");
+        // 仅允许明确年月作为分句前缀。不能从任意名称或否定条件中间截取全量表达。
+        var clause = Pattern.compile("(?:^|[，,])\\s*(?:按|统计|查询)?\\s*"
+                + "(?:\\d{4}\\s*年\\s*(?:0?[1-9]|1[0-2])\\s*月(?:份)?\\s*)?"
+                + Pattern.quote(phrase) + "[^，,]*(?:合计|汇总|总额|总计)");
         if (!clause.matcher(term.phrase()).find()
                 || bases.stream()
                         .anyMatch(basis -> !governedValues(basis, value).isEmpty())) {

@@ -64,6 +64,12 @@ class QueryRequestedScopeTest {
                 List.of(basis), plan, List.of(all, repeat, excluded), question, supplement, exact);
         assertThat(scope).isNotNull();
         assertThat(scope.conditions()).containsExactly(new Condition(PAY, "REFUNDED", true));
+        // 补充中的年月可直接接全量维度，不要求在“月”后输入逗号。
+        var dated = "2026 年 10 月所有支付状态的订单数合计，单位笔";
+        var full = new RequestedTerm(dated, "所有支付状态", null, "INCLUDE", "SUPPLEMENT", "APPEND");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(full), "那10月呢", dated, exact))
+                .isNotNull()
+                .satisfies(result -> assertThat(result.conditions()).isEmpty());
         // 只有量词而没有可核实维度，不能直接查询全量。
         var incomplete = new RequestedTerm(question, "所有", null, "INCLUDE");
         assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(incomplete), question, null, exact))
