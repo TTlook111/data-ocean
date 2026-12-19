@@ -42,6 +42,18 @@ public final class QueryProtocol {
     public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {}
 
     /**
+     * 原轮次内一次已接受的澄清。按数组位置确定补充序号，接管不增加序号。
+     *
+     * @param command 本次补充的幂等编号
+     * @param prompt 用户实际回答的追问
+     * @param answer 本次原文，不包含更早的补充
+     * @param intent 本次统一理解回执，保留可继续使用的实际成员与筛选
+     * @param rerank 这一阶段已落盘的重排或回退决定
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Clarification(String command, String prompt, String answer, Intent intent, RerankDecision rerank) {}
+
+    /**
      * 首次派发前固化许可及模型修订，任何凭据都不保存。
      *
      * @param repairRevision 修正节点固定修订，零表示本轮未配置，空值用于旧版已冻结输入
@@ -52,6 +64,7 @@ public final class QueryProtocol {
      * @param rerank 首次理解后的候选排序或回退
      * @param clarifiedRerank 同轮补充后生成的独立顺序
      * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
+     * @param clarifications 原请求内按答复顺序追加的澄清记录
      */
     public record RunInput(
             String signature,
@@ -67,7 +80,15 @@ public final class QueryProtocol {
             Long rerankRevision,
             RerankDecision rerank,
             RerankDecision clarifiedRerank,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications) {
+        /**
+         * 用空列表读取旧快照，不改变旧回执形状。
+         */
+        public RunInput {
+            clarifications = clarifications == null ? List.of() : List.copyOf(clarifications);
+        }
+
         /**
          * 旧版冻结输入缺少流程选择，恢复时沿用原规则和回执。
          */
@@ -99,6 +120,7 @@ public final class QueryProtocol {
                     rerankRevision,
                     rerank,
                     clarifiedRerank,
+                    null,
                     null);
         }
     }
@@ -182,6 +204,34 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification,
             @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal) {
         /**
+         * 只统计来自已回复名单的不同原文，排除项和原问题中的其他筛选不占名额。
+         */
+        static int suppliedMembers(List<RequestedTerm> terms) {
+            return terms == null
+                    ? 0
+                    : (int) terms.stream()
+                            .filter(term -> "SUPPLEMENT".equals(term.source())
+                                    && "INCLUDE".equals(term.mode())
+                                    && term.value() != null
+                                    && !"REMOVE".equals(term.action()))
+                            .map(RequestedTerm::value)
+                            .distinct()
+                            .count();
+        }
+
+        /**
+         * 只提示仍需回答的数量，不展示历史值或未授权名称。
+         */
+        String memberPrompt() {
+            var count = goal == null ? null : goal.memberCount();
+            int supplied = suppliedMembers(conditions);
+            if (count != null && supplied > 0 && supplied < count) {
+                return "还差 " + (count - supplied) + " 个，请补充剩余的名称或编号。";
+            }
+            return "请列出要统计的对象名称或编号。";
+        }
+
+        /**
          * 保留没有统计目标的既有回执。
          */
         public Intent(
@@ -263,6 +313,14 @@ public final class QueryProtocol {
          */
         RequestedTerm from(String origin) {
             return new RequestedTerm(phrase, value, field, mode, origin, action, through);
+        }
+
+        /**
+         * 恢复补充原文的累计位置。未提供位置的旧回执仍由完整句子定位。
+         */
+        RequestedTerm after(String prefix) {
+            return new RequestedTerm(
+                    phrase, value, field, mode, "SUPPLEMENT", action, through == null ? null : prefix + through);
         }
     }
 

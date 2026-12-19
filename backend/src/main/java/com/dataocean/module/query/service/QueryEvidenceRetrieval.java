@@ -84,13 +84,11 @@ class QueryEvidenceRetrieval {
             verifyHistory(row, signature, memory);
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
-                intent = readIntent(
-                        row,
-                        frozen.intentRevision(),
-                        run,
-                        memory,
-                        signature,
-                        Boolean.TRUE.equals(frozen.scopedFollowups()));
+                intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen);
+                if (Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity())) {
+                    // 还缺少名单时不调用向量和重排，保留原问与已识别的部分成员继续等待。
+                    return new RetrievedBasis(List.of(), null, intent);
+                }
                 var understood = intent.retrievalQuery();
                 if (!question.equals(understood)) {
                     // 原样返回时已有本轮原话，避免重复加入同一句。
@@ -139,7 +137,7 @@ class QueryEvidenceRetrieval {
             QueryModels.Run run,
             QueryProtocol.Memory memory,
             String signature,
-            boolean scopedFollowups) {
+            RunInput frozen) {
         if (memory.recent().isEmpty()
                 && memory.earlier().isEmpty()
                 && QueryDates.restatesMonth(row.question(), row.supplement())) {
@@ -161,12 +159,12 @@ class QueryEvidenceRetrieval {
                     stated.goal());
         }
         var original = models.understand(
-                new QueryModels.Run(run.id(), run.version(), false),
+                new QueryModels.Run(run.id(), run.version(), 0),
                 revision,
                 QueryModels.MODEL_TIMEOUT_SECONDS,
                 row.question(),
                 memory);
-        var scopeReference = scopedFollowups ? original.scopeReference() : null;
+        var scopeReference = Boolean.TRUE.equals(frozen.scopedFollowups()) ? original.scopeReference() : null;
         if (row.supplement() == null) {
             // 原问的条件和回指都保留原始来源。
             return original.conditions() == null
@@ -183,32 +181,57 @@ class QueryEvidenceRetrieval {
                             original.goal());
         }
         runAccess.requireRules(row, signature);
-        // 新版排行的补充需要原问作为依据，旧轮次仍保持既有检查点指纹。
+        // 新版补充只解析最新答复，较早的条件从本轮已核权回执还原。
         boolean structured = original.goal() != null && original.goal().ranking() != null;
         boolean needsMembers = "MEMBERS".equals(original.ambiguity());
         boolean includeContext = scopeReference != null || structured;
-        var amendment = models.understandSupplement(
-                run,
-                revision,
-                QueryModels.MODEL_TIMEOUT_SECONDS,
-                row.supplement(),
-                memory,
-                includeContext ? row.clarification() : null,
-                includeContext ? row.question() : null,
-                needsMembers && structured ? original.goal().memberCount() : null);
-        if (original.conditions() == null && amendment.conditions() == null && scopeReference == null) {
-            // 同轮次的旧回执可以只有检索表述，保留其原始计划输入形状。
-            return amendment;
-        }
         var terms = new ArrayList<QueryProtocol.RequestedTerm>();
         if (original.conditions() != null) {
             // 旧回执可只有检索文字，完整回执保留原问条件。
             original.conditions().forEach(term -> terms.add(term.from("QUESTION")));
         }
-        if (amendment.conditions() != null) {
-            // 补充的条件仅以用户实际补充为依据。
-            amendment.conditions().forEach(term -> terms.add(term.from("SUPPLEMENT")));
+        var answers = frozen.clarifications();
+        var current = answers.isEmpty() ? null : answers.get(answers.size() - 1);
+        var prefix = new StringBuilder();
+        var goal = structured ? original.goal() : null;
+        for (int i = 0; i < answers.size() - 1; i++) {
+            // 原始位置按同一分隔符平移，不能用后一次回复重解释前一次的排除和覆盖。
+            var past = answers.get(i);
+            if (past.intent() != null) {
+                addTerms(terms, past.intent(), prefix.toString());
+                if (!needsMembers && past.intent().goal() != null) {
+                    goal = past.intent().goal();
+                }
+            }
+            prefix.append(past.answer()).append('；');
         }
+        var expected = needsMembers && goal != null ? goal.memberCount() : null;
+        int received = QueryProtocol.Intent.suppliedMembers(terms);
+        var amendment = current == null ? null : current.intent();
+        if (amendment == null) {
+            // 初次补充和接管共用步骤编号。已解析的名单人数只决定剩余槽位，不改变原始意图。
+            amendment = models.understandSupplement(
+                    run,
+                    revision,
+                    QueryModels.MODEL_TIMEOUT_SECONDS,
+                    current == null ? row.supplement() : current.answer(),
+                    memory,
+                    includeContext ? row.clarification() : null,
+                    includeContext ? row.question() : null,
+                    expected == null || expected <= received ? null : expected - received);
+            if (current != null
+                    && requests.freezeDecision(
+                                    row.id(), row.runVersion(), run.answerPath("intent"), json.write(amendment))
+                            != 1) {
+                // 旧代次不得覆盖已经冻结的补充。
+                throw QueryFailure.technical();
+            }
+        }
+        if (original.conditions() == null && amendment.conditions() == null && scopeReference == null) {
+            // 不改变旧检索回执的形状。
+            return amendment;
+        }
+        addTerms(terms, amendment, prefix.toString());
         // 只有当前补充实际消解了原歧义，才用新判断取代原状态。
         boolean resolved = Boolean.FALSE.equals(amendment.ambiguous())
                 && Boolean.TRUE.equals(amendment.resolvesClarification())
@@ -218,7 +241,10 @@ class QueryEvidenceRetrieval {
         // 名单和回指都须得到有效补充，空回答不能把已限定的集合放宽到全体。
         boolean originalAmbiguous =
                 (scopeReference != null || needsMembers) && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
-        var goal = structured ? original.goal() : null;
+        if (expected != null && QueryProtocol.Intent.suppliedMembers(terms) != expected) {
+            // 跨答复重复的同名成员不能抵扣数量。真实源列等价仍在范围核验时去重。
+            originalAmbiguous = true;
+        }
         if (!needsMembers && amendment.goal() != null && amendment.goal().ranking() != null) {
             // 只有补充节点给出的完整目标可以替换此前排行，不能从检索改写恢复。
             goal = amendment.goal();
@@ -234,6 +260,15 @@ class QueryEvidenceRetrieval {
                 scopeReference,
                 null,
                 goal);
+    }
+
+    /**
+     * 所有补充共用来源与原文位置核验，未提供条件的旧回执不产生筛选。
+     */
+    private static void addTerms(List<QueryProtocol.RequestedTerm> terms, QueryProtocol.Intent intent, String prefix) {
+        if (intent.conditions() != null) {
+            intent.conditions().forEach(term -> terms.add(term.after(prefix)));
+        }
     }
 
     /**
@@ -308,7 +343,12 @@ class QueryEvidenceRetrieval {
             // 旧快照、单候选和未配置模型都沿用现有召回路径。
             return new RetrievedBasis(bases, null);
         }
-        var decision = run.clarified() ? frozen.clarifiedRerank() : frozen.rerank();
+        var answers = frozen.clarifications();
+        var decision = !run.clarified()
+                ? frozen.rerank()
+                : answers.isEmpty()
+                        ? frozen.clarifiedRerank()
+                        : answers.get(answers.size() - 1).rerank();
         if (decision == null) {
             RerankOrder order = null;
             try {
@@ -329,8 +369,9 @@ class QueryEvidenceRetrieval {
             }
             bases = verifiedBasis(row, signature, memory, hits);
             decision = QueryReranking.decide(hits, order);
-            var path = run.clarified() ? "$.clarifiedRerank" : "$.rerank";
-            if (requests.freezeRerank(row.id(), row.runVersion(), path, json.write(decision)) != 1) {
+            var path =
+                    !run.clarified() ? "$.rerank" : answers.isEmpty() ? "$.clarifiedRerank" : run.answerPath("rerank");
+            if (requests.freezeDecision(row.id(), row.runVersion(), path, json.write(decision)) != 1) {
                 // 结果和回退都需要固定，迟到结果不能改变已发出的规划输入。
                 throw QueryFailure.technical();
             }

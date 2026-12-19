@@ -231,9 +231,9 @@ public interface QueryRequestMapper {
     int freezeSummary(String id, int run, String summary);
 
     /**
-     * 规划前保存每个阶段采用的候选顺序，澄清和租约接管不能重放外发。
+     * 保存每个阶段的理解或重排回执，租约接管不能重复外发。
      */
-    int freezeRerank(String id, int run, String path, String decision);
+    int freezeDecision(String id, int run, String path, String decision);
 
     /**
      * 状态变化只允许属于本次活动且未取消的在途请求。
@@ -248,7 +248,7 @@ public interface QueryRequestMapper {
     /**
      * 等待有效期内原轮次恢复并保留当次补充防重键。
      */
-    int answer(String id, String command, String answer);
+    int answer(String id, String command, String answer, String clarifications);
 
     /**
      * 派发事实在业务数据库执行之前提交，进程接管时不得重复执行。

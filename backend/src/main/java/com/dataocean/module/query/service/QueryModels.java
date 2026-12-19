@@ -121,14 +121,32 @@ class QueryModels {
     }
 
     /**
-     * 同一次查询的节点由真实请求、执行代次及是否完成澄清确定。
+     * 处理代次只控制租约，补充序号决定同一请求中的回执身份。
      */
-    record Run(String id, int version, boolean clarified) {
+    record Run(String id, int version, int round) {
+        /**
+         * 首次补充继续沿用既有步骤名和检查点。
+         */
+        boolean clarified() {
+            return round > 0;
+        }
+
+        /**
+         * 只有新答复增加序号。该位置只写入内部步骤决定，不使用用户输入拼接路径。
+         */
+        String answerPath(String property) {
+            return "$.clarifications[" + (round - 1) + "]." + property;
+        }
+
         /**
          * 恢复新代次保持原外发动作，用户补充才形成新阶段内容。
          */
         String key(String step) {
-            return clarified ? step + "-clarified" : step;
+            return switch (round) {
+                case 0 -> step;
+                case 1 -> step + "-clarified";
+                default -> step + "-clarified-" + round;
+            };
         }
     }
 

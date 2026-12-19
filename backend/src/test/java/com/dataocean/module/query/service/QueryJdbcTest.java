@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -22,6 +23,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.impl.QuerySourceConnectionsServiceImpl;
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceJdbc;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
@@ -31,13 +33,17 @@ import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
+import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -286,19 +292,56 @@ class QueryJdbcTest {
         assertThat(query.compile(basis, plan).sql()).contains("FROM `energy`.`meter`");
 
         when(sourceJdbc.open(any(), any(), eq("do-query-compare"))).thenReturn(connection);
-        when(sourceJdbc.compareText(connection, Type.MYSQL, object, "site", "华东", "華東", 3))
-                .thenReturn(true)
+        var pair = new TextPair("华东", "華東");
+        when(sourceJdbc.compareText(connection, Type.MYSQL, object, "site", List.of(pair), 3))
+                .thenReturn(Map.of(pair, true))
                 .thenThrow(new SQLException("no confirmed collation"));
-        assertThat(query.sameTextValue(basis, site, "华东", "華東", 3)).isTrue();
-        assertThatThrownBy(() -> query.sameTextValue(basis, site, "华东", "華東", 3))
+        assertThat(query.compareText(basis, site, List.of(pair), 3)).containsEntry(pair, true);
+        assertThatThrownBy(() -> query.compareText(basis, site, List.of(pair), 3))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
 
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(false);
-        assertThatThrownBy(() -> query.sameTextValue(basis, site, "华东", "華東", 3))
+        assertThatThrownBy(() -> query.compareText(basis, site, List.of(pair), 3))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("PERMISSION_DENIED");
         verify(statement, never()).executeQuery();
+    }
+
+    /**
+     * 五个名单成员在同列上只访问一次源库。反向比较复用结果，每批前后核权。
+     */
+    @Test
+    void batchesSymmetricMemberComparisonsWithinOneColumn() {
+        var jdbc = mock(QueryJdbc.class);
+        var access = mock(Runnable.class);
+        var site = new Field("meter", "site");
+        var entry = new Entry(1, 1, false, null, List.of(new Column(2, 3, "site", "varchar", false, "", 1)));
+        var table = new Table(entry, Map.of("site", "站点"));
+        var basis = new Basis(source, null, 0, "", Map.of("meter", table), Map.of(), Map.of(), Map.of(site, "站点"));
+        var members = List.of("甲", "乙", "丙", "丁", "戊");
+        var terms = members.stream()
+                .map(value -> new RequestedTerm(value, value, null, "INCLUDE"))
+                .toList();
+        var intent =
+                new Intent("站点", terms, false, null, null, null, new QueryGoal(null, null, null, null, null, null, 5));
+        var compare = new QueryTextComparison(jdbc, access, intent);
+        when(jdbc.compareText(eq(basis), eq(site), any(), eq(30))).thenAnswer(call -> {
+            // 每个无序对只绑定一次。
+            List<TextPair> pairs = call.getArgument(2);
+            assertThat(pairs).hasSize(10).doesNotHaveDuplicates();
+            var answers = new HashMap<TextPair, Boolean>();
+            pairs.forEach(pair -> answers.put(pair, false));
+            return answers;
+        });
+        for (String left : members) {
+            for (String right : members) {
+                // 自身相同不发出请求，不同文本按源端结果决定。
+                assertThat(compare.same(basis, site, left, right)).isEqualTo(left.equals(right));
+            }
+        }
+        verify(jdbc).compareText(eq(basis), eq(site), any(), eq(30));
+        verify(access, times(2)).run();
     }
 
     /**

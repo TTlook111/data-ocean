@@ -433,6 +433,11 @@ export function QueryWorkbench({
   const streamEligible = sourceAvailable && !detail.isError && (isActive || explaining(row));
   const streamRevision = row?.explanation?.revision ?? 1;
   const waiting = row?.state === 'WAITING';
+  // 补充原文合并时保留句界，输入上限与服务端剩余容量一致。
+  const inputLimit =
+    waiting && row?.supplement
+      ? Math.max(0, QUESTION_LIMIT - row.supplement.length - 1)
+      : QUESTION_LIMIT;
   // 收到回执后保留原问题，等目标地址可见再切换等待文案。
   if (submission && acceptedSubmission && !submission.entered) {
     // 与路由首次显示同步交接，旧地址再次出现时不恢复提交预览。
@@ -708,7 +713,7 @@ export function QueryWorkbench({
       // 原轮澄清仍按同一轮次防重。新问、追问和明确重查使用独立的提交回执。
       let accepted: QueryAccepted | null = null;
       if (clarification) {
-        // 澄清接口只允许原轮补充一次。
+        // 每次补充单独防重，受理后清除本次命令，下一次答复使用新编号。
         if (pending.current?.signature !== signature)
           pending.current = { signature, key: crypto.randomUUID() };
       } else {
@@ -1323,7 +1328,7 @@ export function QueryWorkbench({
                   undefined
                 }
                 value={draft}
-                maxLength={QUESTION_LIMIT}
+                maxLength={inputLimit}
                 variant="borderless"
                 autoSize={{ minRows: 1, maxRows: 5 }}
                 placeholder={
@@ -1347,9 +1352,9 @@ export function QueryWorkbench({
                 <span
                   id={countId}
                   className={styles.composerCount}
-                  data-warning={draft.length >= QUESTION_LIMIT * 0.9}
+                  data-warning={draft.length >= inputLimit * 0.9}
                 >
-                  {draft.length} / {QUESTION_LIMIT}
+                  {draft.length} / {inputLimit}
                 </span>
               )}
               {isActive ? (

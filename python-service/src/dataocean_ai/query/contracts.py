@@ -256,8 +256,8 @@ class ContextJob(BaseModel):
     clarification: str | None = Field(default=None, max_length=180, repr=False)
     # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
     originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
-    # 有明确成员数的名单答复只需引用各值，不重新解释原问题。
-    memberCount: int | None = Field(default=None, ge=2)  # noqa: N815
+    # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
+    memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -456,7 +456,7 @@ class MemberList(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 用户明确提及的同一业务属性，仅作已发布字段绑定的依据。
     field: str | None = Field(default=None, min_length=1, max_length=80)
-    # 按原文顺序列出的名称或编号。缺项、有排除或另有条件时留空。
+    # 仅列出本条答复中的名称或编号，部分名单可继续补足。
     values: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(max_length=8)
 
 

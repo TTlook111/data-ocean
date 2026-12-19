@@ -2,6 +2,7 @@
 统一问数内部端点的认证、参数校验与节点回执。
 """
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Literal, override
 
@@ -94,7 +95,9 @@ async def intent(job: ContextJob, request: Request) -> Intent:
     with model_call_scope("QUERY", "intent", request.headers.get("X-Query-Id", "")):
         # 只有首次实际外发进入提供方客户端，回读不会产生新的模型调用记录。
         step = request.headers.get("x-query-step", "")
-        amendment = step in {"supplement-scope", "supplement-scope-clarified"}
+        amendment = (
+            re.fullmatch(r"supplement-scope(?:-clarified(?:-[1-9][0-9]*)?)?", step) is not None
+        )
         return await journal(request, job, lambda: understand_question(job, amendment))
 
 

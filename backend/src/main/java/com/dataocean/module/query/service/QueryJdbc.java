@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.QuerySourceConnections;
 import com.dataocean.module.datasource.source.SourceJdbc;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
@@ -16,6 +17,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -76,7 +78,7 @@ class QueryJdbc {
     /**
      * 根据真实源列比较输入参数，使用同一只读连接和单次超时。
      */
-    boolean sameTextValue(QueryCorpus.Basis basis, Field field, String first, String second, int remaining) {
+    Map<TextPair, Boolean> compareText(QueryCorpus.Basis basis, Field field, List<TextPair> pairs, int remaining) {
         var source = basis.source();
         var object = basis.tables()
                 .get(field.table())
@@ -93,7 +95,7 @@ class QueryJdbc {
                     throw QueryFailure.denied();
                 }
                 return jdbc.compareText(
-                        connection, target.type(), object, field.column(), first, second, target.queryTimeoutSeconds());
+                        connection, target.type(), object, field.column(), pairs, target.queryTimeoutSeconds());
             }
         } catch (SQLException unavailable) {
             // 无法校验当前源的实际规则时，不能武断排除或采用候选。

@@ -121,6 +121,13 @@ export interface Snapshot extends Turn {
   cancelRequested: boolean;
   /** 模型确认的缺项。 */
   clarification: string | null;
+  /** 已答复的追问和本次答复。旧快照仅提供单个补充。 */
+  clarifications?: {
+    /** 依据当前权限可见的追问。 */
+    prompt: string | null;
+    /** 仅本次补充原文。 */
+    answer: string;
+  }[];
   /** 服务端限量结果及实际查询口径。 */
   result: QueryResult | null;
   /** 使用的正式文档与确切版本。 */

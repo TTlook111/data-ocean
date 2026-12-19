@@ -1,6 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Spin } from 'antd';
-import type { ComponentProps } from 'react';
+import { Fragment, type ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { QueryAnswer, activeState, statusText } from './QueryAnswer';
@@ -75,6 +75,7 @@ export function QueryTurn({
 }) {
   const cache = useQueryClient();
   const waiting = row.state === 'WAITING';
+  const replies = row.clarifications ?? [];
   const running = activeState(row.state);
   const progress = running
     ? row.cancelRequested
@@ -95,13 +96,20 @@ export function QueryTurn({
       ) : (
         <p className={styles.question}>{row.question}</p>
       )}
-      {/* 澄清正文与结果左对齐，当前等待补充时播报追问。 */}
-      {row.clarification && (
+      {/* 每次答复只展示一次，保留原来问答顺序，历史追问不重复播报。 */}
+      {replies.map(({ prompt, answer }, index) => (
+        <Fragment key={index}>
+          {prompt && <p className={styles.clarification}>{prompt}</p>}
+          <p className={styles.question}>{answer}</p>
+        </Fragment>
+      ))}
+      {/* 当前等待的追问单独播报。旧快照继续读取单个追问和补充。 */}
+      {row.clarification && (waiting || !replies.length) && (
         <p className={styles.clarification} role={waiting && !onSelect ? 'status' : undefined}>
           {row.clarification}
         </p>
       )}
-      {row.supplement && <p className={styles.question}>{row.supplement}</p>}
+      {!replies.length && row.supplement && <p className={styles.question}>{row.supplement}</p>}
       {/* 动效和实际阶段放在同一行，当前轮次只播报阶段文字。 */}
       {progress && (
         <QueryProgress announce={!onSelect} animate={animateProgress}>

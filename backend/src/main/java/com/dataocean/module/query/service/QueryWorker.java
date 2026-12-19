@@ -15,7 +15,6 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
-import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryProtocol.SummaryDecision;
@@ -29,7 +28,6 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -59,11 +57,6 @@ class QueryWorker {
      * 仅为确定的语义复核格式错误保留一次限时复核。
      */
     private static final int SEMANTIC_RETRY_SECONDS = 12;
-
-    /**
-     * 源端文本比较沿用独立的来源查询超时。
-     */
-    private static final int COMPARISON_TIMEOUT_SECONDS = 30;
 
     /**
      * 只补充物理表时，恢复同一轮的日期计算。
@@ -346,7 +339,9 @@ class QueryWorker {
         boolean onlyFieldRules =
                 rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
         var frozen = prepare(row, signature, onlyFieldRules);
-        var run = new QueryModels.Run(row.id(), row.runVersion(), row.clarificationCommand() != null);
+        var round = frozen.clarifications().size();
+        var run = new QueryModels.Run(
+                row.id(), row.runVersion(), round == 0 && row.clarificationCommand() != null ? 1 : round);
         var history = history(row, signature, frozen, run);
         var memory = history.memory();
         var recent = memory.recent();
@@ -414,7 +409,7 @@ class QueryWorker {
                             // 只追问尚未确定的对象或要求。
                         case "METRIC" -> evidenceRetrieval.metricClarification(retrieval.bases());
                         case "RANKING" -> RANKING_CLARIFICATION;
-                        case "MEMBERS" -> "请列出要统计的对象名称或编号。";
+                        case "MEMBERS" -> retrieval.intent().memberPrompt();
                         default -> SCOPE_CLARIFICATION;
                     };
             waitForAnswer(row, output.readableClarification(rules, clarification));
@@ -1097,7 +1092,10 @@ class QueryWorker {
             }
             plan = QuerySql.normalize(plan, terms != null);
         }
-        var comparison = terms == null && referenced == null ? null : textComparison(row, signature);
+        // 复用本次意图已核对的名单，比较结果仅在这一份候选编译期间有效。
+        ValueComparison comparison = terms == null && referenced == null
+                ? null
+                : new QueryTextComparison(jdbc, () -> runAccess.requireRules(row, signature), intent);
         if (followup != null
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
@@ -1601,42 +1599,6 @@ class QueryWorker {
     }
 
     /**
-     * 同轮复用同一物理列的比较结果，外发前后核对原发起人当前资格。
-     */
-    private ValueComparison textComparison(Request row, String signature) {
-        var values = new HashMap<TextComparison, Boolean>();
-        return (basis, field, first, second) -> {
-            if (Objects.equals(first, second)) {
-                // 同一参数无需重复联系源库。
-                return true;
-            }
-            if (!(first instanceof String left) || !(second instanceof String right)) {
-                // 数值和日期已经由编译器按 JDBC 类型规范化。
-                return false;
-            }
-            var entry = basis.tables().get(field.table()).entry();
-            var key = new TextComparison(
-                    entry.id(), entry.generation(), basis.source().configurationId(), field, left, right);
-            return values.computeIfAbsent(key, ignored -> {
-                runAccess.verifyBinding(
-                        row, basis.binding().id(), signature, basis.source().configurationId());
-                try {
-                    return jdbc.sameTextValue(basis, field, left, right, COMPARISON_TIMEOUT_SECONDS);
-                } finally {
-                    // 等待源库期间发生撤权时不能继续选路。
-                    runAccess.requireRules(row, signature);
-                }
-            });
-        };
-    }
-
-    /**
-     * 缓存按实际源连接、对象和参数区分，只在当前运行中使用。
-     */
-    private record TextComparison(
-            long object, long generation, long configuration, Field field, String left, String right) {}
-
-    /**
      * 只把用户改变的时间或维度合并到上一轮实际执行的计划。
      */
     private QueryProtocol.Plan resolveHistoricalFollowup(
@@ -1792,7 +1754,8 @@ class QueryWorker {
                     models.rerankRevision(),
                     null,
                     null,
-                    true);
+                    true,
+                    List.of());
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();

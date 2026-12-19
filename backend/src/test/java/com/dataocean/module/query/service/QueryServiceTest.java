@@ -35,6 +35,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceConnectionProperties;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
@@ -61,6 +62,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.History;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.mapper.QueryRequestMapper.SavedResult;
+import com.dataocean.module.query.service.QueryProtocol.Clarification;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Grouping;
@@ -99,6 +101,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1004,11 +1007,38 @@ class QueryServiceTest {
     }
 
     /**
+     * 每条答复单独防重，合并文本仅用于核对原文与现有历史展示。
+     */
+    @Test
+    void remembersEachClarificationEvenAfterAnotherAnswer() {
+        var next = UUID.randomUUID().toString();
+        var history = List.of(new Clarification(command, "哪些线路？", "甲、乙", null, null));
+        var base = new RunInput(
+                "rules", null, List.of(BINDING), 1L, 2L, null, null, 31L, null, null, null, null, null, true, history);
+        when(row.runInput()).thenReturn(json.write(base));
+        when(row.supplement()).thenReturn("甲、乙");
+        when(row.clarification()).thenReturn("还差一个");
+        when(requests.answer(eq(id), eq(next), eq("甲、乙；丙"), anyString())).thenReturn(1);
+        assertThat(service.answer(id, next, "丙").getId()).isEqualTo(id);
+        verify(requests)
+                .answer(
+                        eq(id),
+                        eq(next),
+                        eq("甲、乙；丙"),
+                        eq(json.write(List.of(history.get(0), new Clarification(next, "还差一个", "丙", null, null)))));
+        // 回到第一次命令时不得错误对比累计文本，也不能重复入队。
+        assertThat(service.answer(id, command, "甲、乙").getId()).isEqualTo(id);
+        assertThatThrownBy(() -> service.answer(id, command, "丁")).isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).answer(eq(id), eq(command), anyString(), anyString());
+        assertThatThrownBy(() -> service.answer(id, next, "丙".repeat(600))).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
      * 初次补充、重放及取消都保持原请求编号，交付后停止动作只影响解释。
      */
     @Test
     void clarificationAndCancellationStayOnOriginalRequest() {
-        when(requests.answer(id, command, "三号线")).thenReturn(1, 0);
+        when(requests.answer(eq(id), eq(command), eq("三号线"), anyString())).thenReturn(1, 0);
         assertThat(service.answer(id, command, "三号线").getId()).isEqualTo(id);
         assertThatThrownBy(() -> service.answer(id, command, "三号线")).isInstanceOf(BizIllegalException.class);
         when(row.clarificationCommand()).thenReturn(command);
@@ -1728,7 +1758,8 @@ class QueryServiceTest {
             case "target" -> ranker.thenThrow(QueryFailure.technical("MODEL_RATE_LIMIT"));
             default -> ranker.thenReturn(new RerankOrder(order));
         }
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         if (applied) {
             // 只有被提到首位的第十条包含实际投影。独立语义复核仍可阻止源端执行。
             when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
@@ -1778,7 +1809,7 @@ class QueryServiceTest {
         var decision =
                 new RerankDecision(applied ? order.stream().map(hits::get).toList() : hits, applied);
         verify(requests)
-                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                .freezeDecision(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
                         .equals(decision)));
         // 恢复时只回读已保存的次序，避免重新发送排序请求。
         var input = new RunInput(
@@ -1823,7 +1854,8 @@ class QueryServiceTest {
         var hitsInOrder = applied ? List.of(hits.get(1), hits.get(0)) : hits;
         var snippets = applied ? List.of(second, first) : List.of(first, second);
         var decision = new RerankDecision(hitsInOrder, applied);
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenThrow(QueryFailure.knowledge());
 
@@ -1832,7 +1864,7 @@ class QueryServiceTest {
         var ordered = inOrder(requests, models);
         ordered.verify(models).rerank(any(), eq(51L), anyInt(), anyString(), eq(List.of("第一段", "第二段")));
         ordered.verify(requests)
-                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                .freezeDecision(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
                         .equals(decision)));
         ordered.verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(snippets), anyList(), any(), isNull());
         var input = new RunInput(
@@ -1880,8 +1912,96 @@ class QueryServiceTest {
             // 失效候选未触达模型客户端。
             verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
         }
-        verify(requests, never()).freezeRerank(anyString(), anyInt(), anyString(), anyString());
+        verify(requests, never()).freezeDecision(anyString(), anyInt(), anyString(), anyString());
         verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull());
+    }
+
+    /**
+     * 无须再次调用模型解释前四项。新答复只提供最后一项，仍按原始意图确定总数。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void completesMemberListOnTheSameRequest(boolean duplicate) throws SQLException {
+        ready();
+        var question = "五条线路的运费合计";
+        var first = "甲、乙、丙、丁";
+        var last = duplicate ? "丁" : "戊";
+        var terms = List.of("甲", "乙", "丙", "丁").stream()
+                .map(value -> new RequestedTerm(
+                        first, value, null, "INCLUDE", null, "APPEND", first.substring(0, first.indexOf(value) + 1)))
+                .toList();
+        var partial = new Intent(first, terms, true, "MEMBERS", null, false);
+        var current = new Intent(
+                last,
+                List.of(new RequestedTerm(last, last, null, "INCLUDE", null, "APPEND", last)),
+                false,
+                null,
+                null,
+                true);
+        var goal = new QueryGoal("运费", null, null, null, null, new Ranking("NONE", null), 5);
+        var original = new Intent(question, List.of(), true, "MEMBERS", null, null, goal);
+        var frozen = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                0L,
+                null,
+                null,
+                true,
+                List.of(
+                        new Clarification(command, "列出线路", first, partial, null),
+                        new Clarification("second", "还差一个", last, null, null)));
+        when(row.runInput()).thenReturn(json.write(frozen));
+        when(row.question()).thenReturn(question);
+        when(row.supplement()).thenReturn(first + "；" + last);
+        when(row.clarification()).thenReturn("还差一个");
+        when(row.clarificationCommand()).thenReturn("second");
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(original);
+        when(models.understandSupplement(
+                        argThat(run -> run.round() == 2),
+                        eq(31L),
+                        anyInt(),
+                        eq(last),
+                        any(),
+                        eq("还差一个"),
+                        eq(question),
+                        eq(1)))
+                .thenReturn(current);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifications[1].intent"), anyString()))
+                .thenReturn(1);
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
+                .thenThrow(QueryFailure.knowledge());
+        worker.work();
+        if (duplicate) {
+            // 同一值重复补充时继续追问，不为不完整名单调用索引或 SQL。
+            verify(requests).waitForAnswer(id, 2, "还差 1 个，请补充剩余的名称或编号。");
+            verify(models, never()).retrieve(any(), anyString(), anyList(), anyInt());
+        } else {
+            // 规划得到五项和正确的原话偏移，并使用独立的可回放步骤。
+            var captured = ArgumentCaptor.forClass(Intent.class);
+            verify(models)
+                    .plan(
+                            argThat(run -> "plan-clarified-2".equals(run.key("plan"))),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            captured.capture());
+            var result = captured.getValue();
+            assertThat(result.goal()).isEqualTo(goal);
+            assertThat(result.conditions()).extracting(RequestedTerm::value).containsExactly("甲", "乙", "丙", "丁", "戊");
+            assertThat(result.conditions().get(4).through()).isEqualTo(first + "；" + last);
+        }
     }
 
     /**
@@ -1912,7 +2032,7 @@ class QueryServiceTest {
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("妥投线路"));
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(List.of(0, 1)));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.clarifiedRerank"), anyString()))
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifiedRerank"), anyString()))
                 .thenReturn(1);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenThrow(QueryFailure.knowledge());
@@ -1920,7 +2040,7 @@ class QueryServiceTest {
         worker.work();
 
         verify(models).rerank(argThat(QueryModels.Run::clarified), eq(51L), anyInt(), anyString(), anyList());
-        verify(requests).freezeRerank(eq(id), eq(2), eq("$.clarifiedRerank"), argThat(value -> json.read(
+        verify(requests).freezeDecision(eq(id), eq(2), eq("$.clarifiedRerank"), argThat(value -> json.read(
                         value, RerankDecision.class)
                 .equals(new RerankDecision(hits, true))));
     }
@@ -1949,7 +2069,8 @@ class QueryServiceTest {
                 .thenReturn(filtered);
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(List.of(1, 0)));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
@@ -3052,8 +3173,9 @@ class QueryServiceTest {
         }
         if (collated) {
             // 源端实际比较规则视两个不同大小写的参数为同值。
-            when(jdbc.sameTextValue(eq(candidates.get(0)), eq(field), eq("paid"), eq("PAID"), anyInt()))
-                    .thenReturn(true);
+            var equivalent = new TextPair("paid", "PAID");
+            when(jdbc.compareText(eq(candidates.get(0)), eq(field), eq(List.of(equivalent)), anyInt()))
+                    .thenReturn(Map.of(equivalent, true));
         }
         when(models.plan(
                         any(),
@@ -3321,7 +3443,7 @@ class QueryServiceTest {
                 .thenAnswer(call -> compiler.compile(second, call.getArgument(1), false, "logistics"));
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(reverse ? List.of(1, 0) : List.of(0, 1)));
-        when(requests.freezeRerank(eq(id), eq(2), eq(clarified ? "$.clarifiedRerank" : "$.rerank"), anyString()))
+        when(requests.freezeDecision(eq(id), eq(2), eq(clarified ? "$.clarifiedRerank" : "$.rerank"), anyString()))
                 .thenReturn(1);
         return List.of(first, second);
     }
@@ -3657,7 +3779,8 @@ class QueryServiceTest {
         when(context.adjacentDay(question)).thenReturn(-1);
         var order = partialFirst ? List.of(1, 0) : List.of(0, 1);
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList())).thenReturn(new RerankOrder(order));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         when(requests.waitForAnswer(id, 2, clarification)).thenReturn(1);
 
         worker.work();
@@ -4073,6 +4196,11 @@ class QueryServiceTest {
      * 已领取请求的同版来源、构造计划、合法审核和 JDBC 结果复用同一夹具。
      */
     private void ready() throws SQLException {
+        // 测试源默认区分不同的文本，大小写等价等场景另行绑定明确的返回结果。
+        when(jdbc.compareText(any(), any(), anyList(), anyInt())).thenAnswer(call -> {
+            List<TextPair> pairs = call.getArgument(2);
+            return pairs.stream().collect(Collectors.toMap(pair -> pair, pair -> false));
+        });
         when(context.adjacentDay(anyString())).thenReturn(null);
         when(requests.candidates()).thenReturn(List.of(id));
         when(requests.next(id)).thenReturn(row);

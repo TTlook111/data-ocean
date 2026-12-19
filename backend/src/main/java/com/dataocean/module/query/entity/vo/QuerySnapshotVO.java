@@ -1,6 +1,7 @@
 package com.dataocean.module.query.entity.vo;
 
 import java.time.Instant;
+import java.util.List;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -58,6 +59,29 @@ public class QuerySnapshotVO {
      * 当前轮需要用户确认的业务问题。
      */
     private String clarification;
+
+    /**
+     * 按原有顺序展示已答复的追问，不包含内部回执和防重键。
+     */
+    private List<ClarificationVO> clarifications;
+
+    /**
+     * 当前权限下可见的一次澄清往返。
+     */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ClarificationVO {
+        /**
+         * 已按现行输出规则过滤的追问。
+         */
+        private String prompt;
+
+        /**
+         * 提问者当次提交的补充原文。
+         */
+        private String answer;
+    }
 
     /**
      * 经当前授权复核的有限结果。

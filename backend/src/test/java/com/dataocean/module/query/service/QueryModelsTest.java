@@ -57,7 +57,7 @@ class QueryModelsTest {
     /**
      * 固定请求与执行代次，区分同一轮次的调用。
      */
-    private final Run run = new Run("query-a", 3, false);
+    private final Run run = new Run("query-a", 3, 0);
 
     /**
      * 使用固定参考时间和空历史隔离本轮模型输入。
@@ -192,7 +192,7 @@ class QueryModelsTest {
         Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory, null);
         assertThat(plan.decision()).isEqualTo("READY");
         assertThat(models.repairParameter(
-                                new Run("query-a", 3, true), 9, 10, "净能耗", List.of(), List.of(), plan, memory, null)
+                                new Run("query-a", 3, 1), 9, 10, "净能耗", List.of(), List.of(), plan, memory, null)
                         .decision())
                 .isEqualTo("READY");
         assertThat(models.check(
@@ -221,7 +221,7 @@ class QueryModelsTest {
     @Test
     void semanticRetryHasAnIndependentResumableReceipt() {
         var key = "semantic-retry";
-        var resumed = new Run("query-a", 4, false);
+        var resumed = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 3, key)).thenReturn(1);
         when(steps.canLookup("query-a", 4, key)).thenReturn(true);
         var lookups = new ArrayList<String>();
@@ -266,7 +266,7 @@ class QueryModelsTest {
      */
     @Test
     void defersConfirmedUnstartedStepUntilItCanBeDispatchedAgain() {
-        var resumed = new Run("query-a", 4, false);
+        var resumed = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 3, "intent")).thenReturn(1);
         when(steps.issue("query-a", 4, "intent")).thenReturn(1);
         var lookups = new ArrayList<String>();
@@ -311,7 +311,7 @@ class QueryModelsTest {
      */
     @Test
     void expiredGenerationCannotReserveAnUnissuedStepInRedis() {
-        var owner = new Run("query-a", 4, false);
+        var owner = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 4, "retrieve")).thenReturn(1);
         var calls = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
@@ -589,7 +589,7 @@ class QueryModelsTest {
         assertThatThrownBy(() -> models.retrieve(run, "物流状态", List.of(), 19))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
-        assertThat(models.retrieve(new Run("query-a", 4, false), "物流状态", List.of(), 19))
+        assertThat(models.retrieve(new Run("query-a", 4, 0), "物流状态", List.of(), 19))
                 .isEmpty();
         assertThat(calls).containsExactly("false", "true", "true");
     }
@@ -707,7 +707,7 @@ class QueryModelsTest {
         });
 
         assertThat(models.summarize(run, 31, 60, "那上周呢？", memory).requestIds()).containsExactly("old");
-        var clarified = new QueryModels.Run("query-a", 3, true);
+        var clarified = new QueryModels.Run("query-a", 3, 1);
         assertThat(models.summarize(clarified, 31, 60, "那上周呢？", memory).requestIds())
                 .containsExactly("old");
         assertThat(seen).containsExactly("false", "true");

@@ -440,8 +440,40 @@ def test_named_member_reply_requires_distinct_original_values(monkeypatch, value
         assert all(
             term.mode == "INCLUDE" and term.field == "站点名称" for term in result.conditions
         )
+    elif values == ["甲", "乙"]:
+        # 缺一项时只返回本轮确切成员，标记为继续等待。
+        assert result.ambiguous and not result.resolvesClarification
+        assert [term.value for term in result.conditions] == values
     else:
         assert result.ambiguous and not result.conditions
+
+
+@pytest.mark.parametrize("field", [None, "丙"])
+def test_later_member_answer_only_reads_remaining_slot(monkeypatch, http, field):
+    """
+    第二次补充沿用独立检查点，原问的数量不会覆盖本轮还缺的数量。
+    """
+    reply = contracts.MemberList(field=field, values=["丙"])
+    generate = AsyncMock(return_value=(reply, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    request = {
+        "model": model_config("OPENAI_CHAT_COMPLETIONS"),
+        "originalQuestion": "查询三个站点合计",
+        "clarification": "还缺一个站点",
+        "question": "丙",
+        "memberCount": 1,
+    }
+    data = http.post(
+        "/internal/v1/query/intent",
+        json=request,
+        headers={"x-query-step": "supplement-scope-clarified-2"},
+    ).json()
+    assert data["resolvesClarification"] and not data["ambiguous"]
+    assert data["conditions"][0]["value"] == "丙"
+    assert data["conditions"][0]["field"] is None
+    assert generate.await_args.args[3] is contracts.MemberList
+    assert generate.await_args.args[2] == "丙"
+    generate.assert_awaited_once()
 
 
 def test_members_keep_their_position_and_common_field(monkeypatch):

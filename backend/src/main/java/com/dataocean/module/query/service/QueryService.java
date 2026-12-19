@@ -29,6 +29,7 @@ import com.dataocean.module.query.entity.vo.QueryConversationVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QuerySnapshotVO;
+import com.dataocean.module.query.entity.vo.QuerySnapshotVO.ClarificationVO;
 import com.dataocean.module.query.entity.vo.QueryTurnVO;
 import com.dataocean.module.query.entity.vo.QueryWorkbenchCheckVO;
 import com.dataocean.module.query.entity.vo.QueryWorkbenchSourceVO;
@@ -38,6 +39,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryProtocol.Clarification;
 import com.dataocean.module.query.service.QueryProtocol.RatingAnswer;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
@@ -658,7 +660,7 @@ public class QueryService {
     }
 
     /**
-     * 补充在原轮次内仅接受一次，重放返回同一回执。
+     * 每个补充命令只接受一次。重试任意历史命令不覆盖此后用户确认的内容。
      */
     public QueryAcceptedVO answer(String id, String header, String answer) {
         String command = uuid(header);
@@ -667,13 +669,34 @@ public class QueryService {
             guard.lockShared();
             var row = ownedRow(requests.lock(uuid(id)), UserContext.getUser());
             runAccess.actorScope(row);
-            if (command.equals(row.clarificationCommand())) {
+            var answers = new ArrayList<Clarification>();
+            if (row.runInput() != null) {
+                // 锁住原请求后取最新的历史，避免并发答复覆盖新阶段。
+                answers.addAll(json.read(row.runInput(), RunInput.class).clarifications());
+            }
+            for (var previous : answers) {
+                if (command.equals(previous.command())) {
+                    // 同一防重键只能重放相同内容。
+                    if (!value.equals(previous.answer())) {
+                        throw BizIllegalException.conflict();
+                    }
+                    return new QueryAcceptedVO(row.id());
+                }
+            }
+            if (answers.isEmpty() && command.equals(row.clarificationCommand())) {
+                // 兼容只有一个补充字段的旧请求。
                 if (!value.equals(row.supplement())) {
                     throw BizIllegalException.conflict();
                 }
                 return new QueryAcceptedVO(row.id());
             }
-            if (requests.answer(row.id(), command, value) == 1) {
+            var combined = row.supplement() == null ? value : row.supplement() + "；" + value;
+            if (combined.length() > 600) {
+                // 不截断旧答案或超出既有原文、定位与模型输入容量。
+                throw BizIllegalException.invalid("本轮补充内容合计不能超过 600 个字符，请精简后重试。");
+            }
+            answers.add(new Clarification(command, row.clarification(), value, null, null));
+            if (requests.answer(row.id(), command, combined, json.write(answers)) == 1) {
                 return new QueryAcceptedVO(row.id());
             }
             throw BizIllegalException.state("当前轮次已结束等待，请重新提问");
@@ -722,6 +745,12 @@ public class QueryService {
                 // 历史说明正文仍按当前客户电话规则复核。
                 explanation.setText(null);
             }
+            var answers = row.supplement() == null || row.runInput() == null
+                    ? List.<ClarificationVO>of()
+                    : json.read(row.runInput(), RunInput.class).clarifications().stream()
+                            .map(item -> new ClarificationVO(
+                                    output.readableClarification(scope.getRules(), item.prompt()), item.answer()))
+                            .toList();
             return new QuerySnapshotVO(
                     row.id(),
                     Ids.text(row.sourceId()),
@@ -732,6 +761,7 @@ public class QueryService {
                     failureDetail(row),
                     row.cancelRequested(),
                     output.readableClarification(scope.getRules(), row.clarification()),
+                    answers,
                     data,
                     reasoning == null ? null : reasoning.evidence(),
                     sql && reasoning != null ? reasoning.sql() : null,
