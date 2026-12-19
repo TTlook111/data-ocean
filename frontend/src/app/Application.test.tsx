@@ -47,6 +47,9 @@ vi.mock('../shared/api', async (importOriginal) => ({
   api: vi.fn(async (path: string) => {
     // 注销失败不能先清空身份或静默吞掉界面反馈。
     if (path === '/auth/logout' && service.logoutFailure) throw new Error('退出暂不可用');
+    // 返回后台前查看的来源已撤回，仅保留另一个可用来源。
+    if (path === '/query/sources') return [{ id: '1', name: '订单' }];
+    if (path.startsWith('/query/conversations?')) return [];
     if (path === '/auth/me') {
       if (service.unavailable) throw new Error('服务连接暂不可用');
       return {
@@ -198,6 +201,55 @@ it('404 保留未知地址并可经问数首页进入有权访问的后台', asy
   await waitFor(() => expect(router.state.location.pathname).toBe('/query'));
   expect(await screen.findByText('当前账号暂无问数权限。')).toBeVisible();
   expect(api).not.toHaveBeenCalledWith('/query/sources');
+});
+
+/**
+ * 经过后台再返回时仅恢复本人问数定位，来源已撤回时继续执行工作台核权。
+ */
+it.each([false, true])('从后台菜单返回问数，切换账号为 %s', async (switchUser) => {
+  const session = {
+    userId: '1',
+    displayName: '测试用户',
+    permissionCodes: ['roles.view', 'query.view'],
+  };
+  vi.mocked(api).mockResolvedValueOnce(session);
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const position = '?source=2&request=17&conversation=9';
+  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
+    initialEntries: ['/query' + position + '&extra=ignored'],
+  });
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={cache}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+
+  // 两次真实菜单点击之间模拟身份重新核验，不通过地址直接跳回工作台。
+  const revoked = '当前数据源已不可访问，请选择其他数据源。';
+  await screen.findByText(revoked, undefined, pageLoad);
+  fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: '后台管理' }));
+  await screen.findByRole('menu', { name: '后台管理菜单' });
+  if (switchUser) {
+    // 新身份有同样的功能权限，也不能继承原用户的来源和轮次。
+    await act(async () => {
+      cache.setQueryData(['session'], { ...session, userId: '2', displayName: '其他用户' });
+    });
+    await screen.findByRole('button', { name: /其他用户.*用户菜单/ });
+  }
+  fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: '问数工作台' }));
+  await waitFor(() =>
+    expect(router.state.location.search).toBe(switchUser ? '?source=1' : position),
+  );
+  if (!switchUser) expect(await screen.findByText(revoked)).toBeVisible();
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/query/requests'))).toBe(
+    false,
+  );
 });
 
 /** 登录完成后以问数为落点，权限只限制实际操作。 */
