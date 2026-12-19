@@ -766,6 +766,34 @@ it('保留正常正文修订入口和实际改动校验', async () => {
   );
 });
 
+/**
+ * 标题直达证据，不带入待办动作。返回时焦点应回到实际使用的入口。
+ */
+it('待分派事项可单独查看原问题与证据，保留队列条件和标题焦点', async () => {
+  const summary = '常温饮料还有多少库存？';
+  const queue = '?scope=MINE&sourceId=17&pageNum=2&pageSize=10';
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 同行保留可执行的分派入口，区分读证据和去办理。
+    if (path === '/feedback/issues/21') return pending;
+    return page([{ ...issue, summary, nextAction: '分派负责人' }], 2, 11);
+  });
+  const { router } = mount('/feedback' + queue);
+  const link = await screen.findByRole('link', { name: /常温饮料.*#21/ });
+  expect(link).toHaveAttribute('href', '/feedback/21' + queue + '&tab=evidence');
+  expect(screen.getByRole('button', { name: '分派负责人，事项 #21' })).toBeVisible();
+  fireEvent.click(link);
+  expect(await screen.findByRole('tab', { name: '原问题与证据', selected: true })).toBeVisible();
+  expect(screen.getByText('数量与台账不一致')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(mutation).not.toHaveBeenCalled();
+
+  // 切换页签后仍回到标题，不误聚焦下一步。
+  fireEvent.click(screen.getByRole('tab', { name: '记录与回告' }));
+  fireEvent.click(screen.getByRole('button', { name: '返回队列' }));
+  expect(router.state.location.search).toBe(queue);
+  await waitFor(() => expect(screen.getByRole('link', { name: /常温饮料.*#21/ })).toHaveFocus());
+});
+
 /** 分组、查询和换页均交给服务端，查看后返回原筛选、页码和焦点。 */
 it('在队列筛选、分页并通过同一编号返回', async () => {
   vi.mocked(api).mockImplementation(async (path) => {

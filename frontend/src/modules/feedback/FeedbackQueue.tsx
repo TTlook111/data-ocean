@@ -2,7 +2,7 @@ import { CheckCircleOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Form, Grid, Input, Select, Space, Tabs } from 'antd';
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { MoreFilters } from '../../shared/MoreFilters';
@@ -69,6 +69,9 @@ export function FeedbackQueue() {
   // 常规桌面横滚时保留事项标识，更窄的缩放视口为中间列留出可读空间。
   const pinIssue = Grid.useBreakpoint().lg;
   const [params, setParams] = useSearchParams();
+  // 标题直达证据页签，保留分组、筛选及分页，不改变当前队列地址。
+  const evidenceParams = new URLSearchParams(params);
+  evidenceParams.set('tab', 'evidence');
   const navigate = useNavigate();
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -76,10 +79,13 @@ export function FeedbackQueue() {
   const origin = location.state as {
     /** 从详情返回后恢复焦点的行。 */
     feedbackFocus?: string;
+    /** 从问题标题进入时，将键盘焦点还给标题链接。 */
+    feedbackFromTitle?: boolean;
     /** 原详情入口对应的导航记录。 */
     feedbackDetailKey?: string;
   } | null;
   const focus = origin?.feedbackFocus;
+  const focusPrefix = origin?.feedbackFromTitle ? 'feedback-title-' : 'feedback-issue-';
   const detailKey = origin?.feedbackDetailKey;
   // 只有同一登录会话内从详情主动返回时，才读取已确认的办理结果。
   const change =
@@ -166,7 +172,7 @@ export function FeedbackQueue() {
     if (completed && listing.isFetching) return;
     // 办理后等待列表刷新，再按原规则回到事项入口或查询框。
     restored.current = location.key;
-    const trigger = document.getElementById('feedback-issue-' + focus);
+    const trigger = document.getElementById(focusPrefix + focus);
     (trigger ?? document.getElementById('feedback-issue-filter'))?.focus({ preventScroll: true });
     if (trigger) {
       // 等待分页栏按容器宽度完成换行，再让焦点所在整行进入表头与分页之间。
@@ -177,7 +183,7 @@ export function FeedbackQueue() {
         }
       });
     }
-  }, [completed, focus, listing.data, listing.isFetching, location.key]);
+  }, [completed, focus, focusPrefix, listing.data, listing.isFetching, location.key]);
 
   /**
    * 详情 URL 保留当前列表条件，面包屑和返回按钮使用相同回程。
@@ -345,9 +351,15 @@ export function FeedbackQueue() {
             width: 248,
             fixed: pinIssue ? 'left' : undefined,
             render: (_, row) => (
-              <div className="feedback-table-value">
+              // 问题和编号共用一个键盘入口，与右侧办理动作分开。
+              <Link
+                id={'feedback-title-' + row.id}
+                className="feedback-table-value"
+                to={`/feedback/${row.id}?${evidenceParams}`}
+                state={{ feedbackFromTitle: true }}
+              >
                 <span className="feedback-table-primary" title={row.summary}>
-                  {row.summary ?? '事项 #' + row.id}
+                  {row.summary || '查看原问题与证据'}
                 </span>
                 <small
                   title={
@@ -367,7 +379,7 @@ export function FeedbackQueue() {
                   </span>
                   {row.referenceCount ? ` · ${row.referenceCount} 个关联问数` : ''}
                 </small>
-              </div>
+              </Link>
             ),
           },
           {
