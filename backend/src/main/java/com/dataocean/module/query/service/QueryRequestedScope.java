@@ -359,6 +359,10 @@ record QueryRequestedScope(
                             term.action(),
                             term.through())
                     : term;
+            if (locatedTerm == term && describesWholeDimension(bases, plan, term)) {
+                // 全量汇总不是对名为“所有”的值做等值筛选，也不撤销其他已确认条件。
+                continue;
+            }
             var matches = new LinkedHashMap<PhysicalField, MatchedField>();
             for (var basis : bases) {
                 // 字面相同的治理值不需要请求源库比较。
@@ -650,6 +654,37 @@ record QueryRequestedScope(
                         .allMatch(basis -> basis.source() != null
                                 && basis.source().name() != null
                                 && basis.source().name().equals(term.value()));
+    }
+
+    /**
+     * 仅识别汇总句中已确认维度的全称量词，具体编码、排除、撤销及未确认的维度仍按常规条件处理。
+     */
+    private static boolean describesWholeDimension(List<Basis> bases, Plan plan, RequestedTerm term) {
+        if (!"INCLUDE".equals(term.mode()) || "REMOVE".equals(term.action()) || "VALUES".equals(plan.operation())) {
+            // 明细查询和负向条件不做范围推断。
+            return false;
+        }
+        var value = term.value();
+        var dimension = value.replaceFirst("^(?:全部|所有)", "");
+        if (dimension.equals(value)) {
+            return false;
+        }
+        String name = dimension.isEmpty() ? term.field() : dimension;
+        if (name == null || name.isBlank() || term.field() != null && !name.equals(term.field())) {
+            // 拆成量词和字段的模型回执也要在同一分句逐字对上维度。
+            return false;
+        }
+        String phrase = dimension.isEmpty() ? value + name : value;
+        var clause = Pattern.compile("(?:^|[，,])\\s*(?:按|统计|查询)?" + Pattern.quote(phrase) + "[^，,]*(?:合计|汇总|总额|总计)");
+        if (!clause.matcher(term.phrase()).find()
+                || bases.stream()
+                        .anyMatch(basis -> !governedValues(basis, value).isEmpty())) {
+            // 如存在同名的真实业务值，继续走条件绑定和歧义核查。
+            return false;
+        }
+        return bases.stream().anyMatch(basis -> basis.labels().keySet().stream()
+                .anyMatch(field ->
+                        identifiesDimension(basis, field, name) || identifiesDimension(basis, field, name + "名称")));
     }
 
     /**
