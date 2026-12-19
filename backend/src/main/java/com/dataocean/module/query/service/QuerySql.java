@@ -1246,8 +1246,9 @@ final class QuerySql {
                 projection.add(unitField);
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {
-                // 已确认固定单位优先，不由模型重新提议。
+                // 模型可以省略单位，但不能把不同分母的提议改贴成已确认单位。
                 unit = rules.getUnit();
+                QueryMetricOutput.requireUnit(plan.unit(), unit);
             }
             // 实际分组或额外筛选可能改变指标默认描述的统计范围，不能把默认范围拼进本轮说明。
             var fixed = fixedFilters(basis, rules);
@@ -1454,8 +1455,10 @@ final class QuerySql {
                 .toList();
         var named =
                 metrics.stream().filter(f -> f.getLabel().equals(plan.metric())).toList();
+        // 没有确切同名项时，只兼容原有的求和表述和未提供名称的旧计划。
         var matches = (named.isEmpty() ? metrics : named)
                 .stream()
+                        .filter(f -> QueryMetricOutput.matchesName(plan, f.getLabel()))
                         .filter(f -> matchesFormula(
                                 basis,
                                 plan,

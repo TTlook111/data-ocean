@@ -456,6 +456,42 @@ class QueryServiceTest {
     }
 
     /**
+     * 源端按参与行返回的单位与用户要求不一致时，禁止把数据写进结果快照。
+     */
+    @Test
+    void rejectsAnIncompatibleMeasuredUnitBeforeCapture() throws SQLException {
+        ready();
+        when(row.question()).thenReturn("查看线路运费，单位美元");
+        data.setUnit("元");
+        var compiled = new Compiled(
+                "SELECT fee",
+                List.of(),
+                data.getColumns(),
+                List.of(label),
+                "",
+                "",
+                true,
+                null,
+                new QueryUsage(1, List.of(), List.of(), List.of(), List.of()),
+                Set.of());
+        when(jdbc.compile(any(), any())).thenReturn(compiled);
+        doAnswer(call -> {
+                    // 模拟 JDBC 已完成单位列一致性核验，进入工作者的交付检查。
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), eq(compiled), any(), any());
+
+        worker.work();
+
+        verify(jdbc).execute(eq(source), anyString(), eq(compiled), any(), any());
+        verify(requests)
+                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), anyString(), anyString(), anyString(), any());
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
+    }
+
+    /**
      * 问数详情显示有效失败类别，旧的通用失败码仍可回看。
      */
     @Test

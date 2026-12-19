@@ -51,6 +51,76 @@ import tools.jackson.databind.node.ObjectNode;
 class QuerySqlTest {
 
     /**
+     * 输出单位以用户明确的指令为准。输入字段、排序和展示要求都不推断为单位。
+     */
+    @Test
+    void checksRequestedUnitsWithoutGuessingFromInputNames() {
+        QueryMetricOutput.checkQuestion("按品类列出折前成交额，用当时成交单价乘售出数量，单位元。", "元");
+        QueryMetricOutput.checkQuestion("按日期从早到晚展示。", "吨");
+        QueryMetricOutput.checkQuestion("按每月展示", "件");
+        QueryMetricOutput.checkQuestion("各分店的客单价，按元每笔报。", "元/笔");
+        QueryMetricOutput.checkQuestion("每人耗时，单位为小时／人。", "小时/人");
+        QueryMetricOutput.requireUnit(" ", "吨");
+        QueryMetricOutput.checkMeasured(null, "运费", null, "元");
+        QueryMetricOutput.checkMeasured(null, "运费", "单位元", "元");
+        QueryMetricOutput.checkMeasured("元", "运费", null, "");
+        QueryMetricOutput.checkMeasured("元", "运费", null, null);
+        assertThatThrownBy(() -> QueryMetricOutput.checkMeasured(null, "运费", "单位美元", "元"))
+                .isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryMetricOutput.checkMeasured("美元", "运费", null, "元"))
+                .isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("只计付款成功的订单，按元每笔报。", "元/件"))
+                .isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("按实际卖出的数量加权，单位元/件。", "元"))
+                .isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("输出单位：kWh", null))
+                .isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("单位为MW", "mW")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 即使命中了唯一的求和公式，未确认的均值名称也不能借用总额的字段。
+     */
+    @Test
+    void rejectsUnconfirmedMetricWithSamePhysicalInput() {
+        var total = new Field("orders", "amount");
+        var average = new Plan("READY", null, "1", "SUM", "每单均额", "元/笔", List.of(total), List.of());
+        assertThatThrownBy(() -> new QuerySql().compile(orderBasis(), average, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+        // 旧计划没有指定名称时仍须通过唯一公式和字段核验，去重计数不接受求和后缀。
+        for (var name : new String[] {null, " "}) {
+            var legacy = new Plan("READY", null, "1", "SUM", name, null, List.of(total), List.of());
+            assertThat(new QuerySql()
+                            .compile(orderBasis(), legacy, true, "sales")
+                            .columns()
+                            .get(0)
+                            .getLabel())
+                    .isEqualTo("订单金额");
+        }
+        var count = new Plan("READY", null, "1", "COUNT_DISTINCT", "设备总量", null, List.of(total), List.of());
+        assertThat(QueryMetricOutput.matchesName(count, "设备")).isFalse();
+    }
+
+    /**
+     * 固定单位属于确认指标，不能因为公式输入含数量、单价或价格就接受错误的分母。
+     */
+    @Test
+    void keepsConfirmedOutputUnitSeparateFromInputUnits() {
+        var compiler = new QuerySql();
+        var amount = new Field("orders", "amount");
+        var basis = orderBasis();
+        var metric = basis.facts().get("80");
+        metric.setLabel("设备能耗强度");
+        var rules = (ObjectNode) metric.getContent().path("metricRules");
+        rules.put("unitMode", "FIXED").put("unit", "千瓦时/台");
+        var conflict = new Plan("READY", null, "1", "SUM", "设备能耗强度", "千瓦时/次", List.of(amount), List.of());
+        assertThatThrownBy(() -> compiler.compile(basis, conflict, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+        var equivalent = new Plan("READY", null, "1", "SUM", "设备能耗强度", "千瓦时每台", List.of(amount), List.of());
+        assertThat(compiler.compile(basis, equivalent, true, "sales").unit()).isEqualTo("千瓦时/台");
+    }
+
+    /**
      * 使用已确认的维度列编译聚合，校验方言、参数顺序和结果投影。
      */
     @ParameterizedTest

@@ -601,6 +601,10 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
+        if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
+            // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
+            QueryMetricOutput.checkQuestion(question, compiled.unit());
+        }
         var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
         if (requestedComparison != null) {
             // 复核应覆盖实际两期的归属，而非只接受一个跨度合计。
@@ -861,6 +865,14 @@ class QueryWorker {
                                     prepared.reasoning().plan().time());
                             if (periods != null) {
                                 periods.orderRows(data);
+                            }
+                            if (compiled.verifiesUnit()) {
+                                // 动态单位取源端核验值，明确不相容时不捕获结果。
+                                QueryMetricOutput.checkMeasured(
+                                        prepared.reasoning().plan().unit(),
+                                        row.question(),
+                                        row.supplement(),
+                                        data.getUnit());
                             }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
