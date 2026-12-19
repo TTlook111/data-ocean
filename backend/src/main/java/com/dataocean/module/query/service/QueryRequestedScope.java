@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -853,6 +854,31 @@ record QueryRequestedScope(
      */
     private static boolean clearsField(RequestedTerm term) {
         return "REMOVE".equals(term.action()) && term.value() == null;
+    }
+
+    /**
+     * 一份名单必须对应唯一物理列。按源库规则去重后再核对成员数，避免缺项、重复值和跨列拼凑。
+     */
+    QueryRequestedScope withMembers(int count) {
+        var groups = verified.stream()
+                .filter(item -> !item.condition().excluded())
+                .collect(Collectors.groupingBy(VerifiedCondition::field));
+        var sets = groups.values().stream().filter(values -> values.size() > 1).toList();
+        if (count < 2 || count > 8 || sets.size() != 1 || sets.get(0).size() != count) {
+            // 只有多个明确列出的成员才可放宽同一列的等值条件。
+            return null;
+        }
+        var marked = new ArrayList<VerifiedCondition>();
+        for (var item : verified) {
+            // 排除项及其他实际条件的交集语义保持不变。
+            var value = item.condition();
+            marked.add(
+                    sets.get(0).contains(item)
+                            ? new VerifiedCondition(
+                                    item.field(), new Condition(value.field(), value.value(), null, true))
+                            : item);
+        }
+        return new QueryRequestedScope(terms, List.copyOf(marked), governed, edited);
     }
 
     /**

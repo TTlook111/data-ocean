@@ -409,9 +409,14 @@ class QueryWorker {
                 && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
-            var clarification = "METRIC".equals(retrieval.intent().ambiguity())
-                    ? evidenceRetrieval.metricClarification(retrieval.bases())
-                    : "RANKING".equals(retrieval.intent().ambiguity()) ? RANKING_CLARIFICATION : SCOPE_CLARIFICATION;
+            var clarification =
+                    switch (Objects.toString(retrieval.intent().ambiguity(), "")) {
+                            // 只追问尚未确定的对象或要求。
+                        case "METRIC" -> evidenceRetrieval.metricClarification(retrieval.bases());
+                        case "RANKING" -> RANKING_CLARIFICATION;
+                        case "MEMBERS" -> "请列出要统计的对象名称或编号。";
+                        default -> SCOPE_CLARIFICATION;
+                    };
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }
@@ -471,7 +476,7 @@ class QueryWorker {
         }
         var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
         // 修正和复核复用新契约的决定，旧任务不改变原检查点输入。
-        var rankIntent = goal != null && goal.ranked() ? retrieval.intent() : null;
+        var scopeIntent = goal != null && (goal.ranked() || goal.memberCount() != null) ? retrieval.intent() : null;
         var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
         var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
         if (month != null) {
@@ -482,26 +487,17 @@ class QueryWorker {
         boolean followsWeek = asksPreviousWeek;
         boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
         if (generated) {
-            // 当前问题仍由正常规划节点识别意图和业务参数。
+            // 只有当前回执携带原话条件时才向规划传递目标和筛选，历史输入保持原状。
             verifyEarlier(row, signature, memory);
-            proposed = terms == null
-                    ? models.plan(
-                            run,
-                            generation,
-                            QueryModels.MODEL_TIMEOUT_SECONDS,
-                            planningQuestion,
-                            evidence,
-                            rules,
-                            memory)
-                    : models.plan(
-                            run,
-                            generation,
-                            QueryModels.MODEL_TIMEOUT_SECONDS,
-                            planningQuestion,
-                            evidence,
-                            rules,
-                            memory,
-                            retrieval.intent());
+            proposed = models.plan(
+                    run,
+                    generation,
+                    QueryModels.MODEL_TIMEOUT_SECONDS,
+                    planningQuestion,
+                    evidence,
+                    rules,
+                    memory,
+                    terms == null ? null : retrieval.intent());
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
@@ -590,7 +586,7 @@ class QueryWorker {
                     rules,
                     proposed,
                     memory,
-                    rankIntent);
+                    scopeIntent);
             usedRepair = repair;
             runAccess.requireRules(row, signature);
             checked = compile(
@@ -679,9 +675,8 @@ class QueryWorker {
         output.checkDisclosure(rules, basis.binding().title(), compiled.scope());
         updateStage(row, "CHECKING");
         long semantic = frozen.semanticRevision();
-        var selected = List.of(basis.snippet());
         verifyEarlier(row, signature, memory);
-        var reviewQuestion = question;
+        var review = new QueryModels.Review(question, List.of(basis.snippet()), rules, plan, memory);
         var selection = checked.selection();
         Runnable outputReview = outputRevision == null
                 ? null
@@ -694,11 +689,9 @@ class QueryWorker {
                                     "output",
                                     outputRevision,
                                     QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    reviewQuestion,
-                                    selected,
-                                    rules,
-                                    plan,
-                                    memory))) {
+                                    review,
+                                    null,
+                                    null))) {
                         // 没有明确披露许可就不进入源端。
                         throw QueryFailure.denied();
                     }
@@ -708,28 +701,14 @@ class QueryWorker {
                     // 两个节点读取同一份已编译计划，语义复核继续使用原候选证据。
                     String decision;
                     try {
-                        decision = selection == null && rankIntent == null
-                                ? models.check(
-                                        run,
-                                        "semantic",
-                                        semantic,
-                                        QueryModels.MODEL_TIMEOUT_SECONDS,
-                                        reviewQuestion,
-                                        selected,
-                                        rules,
-                                        plan,
-                                        memory)
-                                : models.checkSelection(
-                                        run,
-                                        semantic,
-                                        QueryModels.MODEL_TIMEOUT_SECONDS,
-                                        reviewQuestion,
-                                        selected,
-                                        rules,
-                                        plan,
-                                        memory,
-                                        selection,
-                                        rankIntent);
+                        decision = models.check(
+                                run,
+                                "semantic",
+                                semantic,
+                                QueryModels.MODEL_TIMEOUT_SECONDS,
+                                review,
+                                selection,
+                                scopeIntent);
                     } catch (QueryFailure failure) {
                         if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
                             // 结果未知或其他故障保留原轮次的核实路径。
@@ -742,17 +721,14 @@ class QueryWorker {
                                 signature,
                                 basis.source().configurationId());
                         verifyEarlier(row, signature, memory);
-                        decision = models.retrySemantic(
+                        decision = models.check(
                                 run,
+                                "semantic-retry",
                                 semantic,
                                 SEMANTIC_RETRY_SECONDS,
-                                reviewQuestion,
-                                selected,
-                                rules,
-                                plan,
-                                memory,
+                                review,
                                 selection,
-                                rankIntent);
+                                scopeIntent);
                     }
                     if (!"ALLOW".equals(decision)) {
                         // 语义复核无法证明适用时仍按知识不足处理。
@@ -1163,6 +1139,10 @@ class QueryWorker {
             }
             requested = QueryRequestedScope.resolve(
                     relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);
+            if (requested != null && intent.goal() != null && intent.goal().memberCount() != null) {
+                // 只有意图声明的名单才允许无分组集合查询，模型自报的参数数量不能决定范围。
+                requested = requested.withMembers(intent.goal().memberCount());
+            }
             if (requested == null) {
                 waitForAnswer(row, SCOPE_CLARIFICATION);
                 return null;

@@ -585,9 +585,33 @@ class QuerySqlTest {
                 .doesNotContain("WEST", "EAST");
         assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE", 3);
 
-        // 没有分组意图时继续执行原始范围的交集。
+        // 只有重复等值、没有名单依据时保持交集，不把任意模型条件放宽为并集。
         var single = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), conditions);
         assertThat(new QuerySql().compile(basis, single, mysql, "sales").sql()).doesNotContain(" IN (");
+    }
+
+    /**
+     * 无分组的名单合计只合并用户确定的同列成员，排除项和其他列仍独立生效。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void sumsOnlyTheVerifiedMembers(boolean mysql) {
+        var basis = orderBasis();
+        var amount = basis.fields().get("13");
+        var group = basis.fields().get("15");
+        var filters = List.of(
+                new Condition(group, "WEST", null, true),
+                new Condition(group, "EAST", null, true),
+                new Condition(group, "NORTH", true),
+                new Condition(basis.fields().get("18"), "DONE"));
+        var plan = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), filters);
+        var compiled = new QuerySql().compile(basis, plan, mysql, "sales");
+        assertThat(compiled.sql())
+                .contains(" IN (?, ?)", " <> ?", " = ?")
+                .doesNotContain("GROUP BY", "LIMIT", "WEST", "EAST");
+        assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE");
+        // 模型无权给未验证提议设置名单标记。
+        assertThatThrownBy(() -> QuerySql.normalize(plan)).isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -969,7 +993,7 @@ class QuerySqlTest {
                 Map.of(),
                 Map.of(product, "商品名称", category, "品类名称", amount, "数量"));
         var candidates = List.of(published);
-        var goal = new QueryGoal("销量", "商品", null, null, null, new Ranking("ASC", 5));
+        var goal = new QueryGoal("销量", "商品", null, null, null, new Ranking("ASC", 5), null);
         var plan = new Plan(
                 "READY",
                 null,
@@ -984,7 +1008,7 @@ class QuerySqlTest {
         assertThat(QueryRanking.matches(plan, goal, candidates)).isTrue();
         assertThat(QueryRanking.matches(plan, goal, List.of())).isFalse();
         var total = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of());
-        var none = new QueryGoal("销量", null, null, null, null, new Ranking("NONE", null));
+        var none = new QueryGoal("销量", null, null, null, null, new Ranking("NONE", null), null);
         assertThat(QueryRanking.matches(total, none, candidates)).isTrue();
         assertThat(QueryRanking.matches(plan, none, candidates)).isFalse();
         assertThat(QueryRanking.matches(total, goal, candidates)).isFalse();

@@ -319,6 +319,160 @@ def test_selected_objects_cannot_silently_expand_to_all(monkeypatch, scope):
     assert "objectScope" not in result.model_dump()
 
 
+def test_initial_intent_hides_edit_fields_and_limits_count_choices(monkeypatch):
+    """
+    首问不引入补充动作，数量越出真实数值集合时只纠正一次，不接受偏移计算。
+    """
+    q = "2026年11月按产量选最多的五个机组"
+    job = contracts.ContextJob(question=q, model=model_config("OPENAI_CHAT_COMPLETIONS"))
+    schema = json.loads(
+        understanding.schema_prompt(
+            contracts.QuestionIntent, understanding.stated_numbers(q)
+        ).split("：", 1)[1]
+    )
+    assert set(schema["$defs"]["RequestedTerm"]["properties"]) == {
+        "value",
+        "field",
+        "mode",
+        "phrase",
+    }
+    assert schema["$defs"]["Ranking"]["properties"]["limit"]["enum"] == [5, 11, None]
+    replies = [
+        (
+            contracts.QuestionIntent(
+                objectScope="QUERY",
+                retrievalQuery=q,
+                ambiguous=False,
+                goal={
+                    "dimension": "机组",
+                    "measure": "产量",
+                    "ranking": {"order": "DESC", "limit": n},
+                },
+                conditions=[
+                    {
+                        "phrase": "2026年11月",
+                        "value": "2026-11",
+                        "mode": "INCLUDE",
+                        "action": "APPEND",
+                    }
+                ],
+            ),
+            None,
+        )
+        for n in (6, 5)
+    ]
+    generate = AsyncMock(side_effect=replies)
+    monkeypatch.setattr(understanding, "generate", generate)
+    intent = asyncio.run(understanding.understand_question(job))
+    assert generate.await_count == 2 and not intent.ambiguous
+    assert intent.goal.ranking.limit == 5 and intent.conditions == []
+
+
+@pytest.mark.parametrize("value", ["四", "四个", "四组设备"])
+def test_declared_count_is_not_a_single_member(monkeypatch, value):
+    """
+    即使模型声称名单已经完整，也不能将数量短语当成一个真实对象。
+    """
+    question = f"本次选中的{value}合计用电多少"
+    first = contracts.QuestionIntent(
+        objectScope="MEMBERS",
+        retrievalQuery=question,
+        goal={"memberCount": 4},
+        conditions=[{"phrase": question, "value": value, "mode": "INCLUDE"}],
+        ambiguous=False,
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(first, None)))
+    job = contracts.ContextJob(question=question, model=model_config("OPENAI_CHAT_COMPLETIONS"))
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.conditions == [] and result.goal.memberCount == 4
+    assert result.ambiguous and result.ambiguity == "MEMBERS"
+
+
+def test_member_count_and_placeholder_are_not_filters():
+    """
+    同一问题保留独立状态条件，移除未确认名单的指代和人数。
+    """
+    q = "所选的五个站点合计处理多少件，只统计完成的"
+    draft = contracts.QuestionIntent(
+        objectScope="UNRESOLVED",
+        memberReference="所选的五个站点",
+        retrievalQuery=q,
+        goal={"memberCount": 5},
+        ambiguous=True,
+        conditions=[
+            {"phrase": q, "mode": "INCLUDE", "value": v} for v in ["五", "五个站点", "完成"]
+        ],
+    )
+    checked = understanding.member_scope(draft, q, understanding.stated_numbers(q))
+    assert checked.goal.memberCount == 5
+    assert [term.value for term in checked.conditions] == ["完成"]
+    assert "memberReference" not in checked.model_dump()
+
+
+@pytest.mark.parametrize(
+    "values", [["甲", "乙", "丙"], ["甲", "乙"], ["甲", "乙", "乙"], ["甲", "乙", "丁"]]
+)
+def test_named_member_reply_requires_distinct_original_values(monkeypatch, values):
+    """
+    只补名单时，错数、重复或答复中不存在的名称不得进入后续范围。
+    """
+    job = contracts.ContextJob(
+        question="站点名称是甲、乙、丙。只算这些站点的合计。",
+        originalQuestion="选中的三个站点合计多少",
+        clarification="请列出要统计的对象名称或编号。",
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        memberCount=3,
+    )
+    reply = contracts.MemberList(field="站点名称", values=values)
+    generate = AsyncMock(return_value=(reply, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.understand_question(job, amendment=True))
+    assert generate.await_args.args[3] == contracts.MemberList
+    if values == ["甲", "乙", "丙"]:
+        # 程序恢复的每个位置都要能指向原始成员。
+        assert result.resolvesClarification is True
+        assert [term.value for term in result.conditions] == values
+        assert [term.through for term in result.conditions] == [
+            "站点名称是甲",
+            "站点名称是甲、乙",
+            "站点名称是甲、乙、丙",
+        ]
+        assert all(
+            term.mode == "INCLUDE" and term.field == "站点名称" for term in result.conditions
+        )
+    else:
+        assert result.ambiguous and not result.conditions
+
+
+def test_members_keep_their_position_and_common_field(monkeypatch):
+    """
+    同句名单的字段可以在句首，多个成员和否定条件不能共用位置或改变方向。
+    """
+    job = contracts.ContextJob(
+        question="站点名称是甲、乙、丙。排除撤销。",
+        originalQuestion="选中的三个站点合计多少",
+        clarification="请列出要统计的对象名称或编号。",
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+    )
+    edits = [
+        dict(segment=i, action="APPEND", value=v, field="站点名称", mode="INCLUDE")
+        for i, v in enumerate("甲乙丙", 1)
+    ]
+    edits.append(dict(segment=4, action="APPEND", value="撤销", mode="EXCLUDE"))
+    reply = contracts.SupplementIntent(
+        retrievalQuery="站点合计", edits=edits, ambiguous=False, resolvesClarification=True
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(reply, None)))
+    result = asyncio.run(understanding.understand_question(job, amendment=True))
+    assert [term.field for term in result.conditions] == ["站点名称"] * 3 + [None]
+    assert [term.through for term in result.conditions[:3]] == [
+        "站点名称是甲",
+        "站点名称是甲、乙",
+        "站点名称是甲、乙、丙",
+    ]
+    assert result.conditions[-1].mode == "EXCLUDE"
+
+
 def test_rank_binding_requires_evidence_and_respects_explicit_no_rank():
     """
     限量提议不能覆盖普通合计。缺列、跨版本、未确认指标和旧回执分开处理。

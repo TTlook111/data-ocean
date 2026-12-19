@@ -136,15 +136,22 @@ public final class QueryProtocol {
      * @param subset 占比分子独有的原话，不含总体限定
      * @param weight 明确要求加权平均时的权重名词原文
      * @param ranking 新回执的排行决定，旧回执不含该字段
+     * @param memberCount 已选集合的明确成员数，与汇总后截取的组数独立
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryGoal(
-            String measure, String dimension, String qualifier, String subset, String weight, Ranking ranking) {
+            String measure,
+            String dimension,
+            String qualifier,
+            String subset,
+            String weight,
+            Ranking ranking,
+            Integer memberCount) {
         /**
          * 历史目标缺少独立排行决定，保留其原始序列化形状。
          */
         public QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {
-            this(measure, dimension, qualifier, subset, weight, null);
+            this(measure, dimension, qualifier, subset, weight, null, null);
         }
 
         /**
@@ -392,9 +399,22 @@ public final class QueryProtocol {
     public record Field(String table, String column) {}
 
     /**
-     * 业务值由 JDBC 参数绑定，排除操作仅由服务端范围核对产生。
+     * 业务值由 JDBC 参数绑定，排除和名单成员标记只由服务端范围核对产生。
+     *
+     * @param field 同版目录列
+     * @param value 核实后的单个参数
+     * @param exclude 是否排除此值
+     * @param member 是否属于已核实名单，同列成员按集合绑定
      */
-    public record Condition(Field field, String value, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean exclude) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Condition(Field field, String value, Boolean exclude, Boolean member) {
+        /**
+         * 已有的单值条件不声明集合语义。
+         */
+        public Condition(Field field, String value, Boolean exclude) {
+            this(field, value, exclude, null);
+        }
+
         /**
          * 沿用等值条件的既有回执形状。
          */

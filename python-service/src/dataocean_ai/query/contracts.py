@@ -256,6 +256,8 @@ class ContextJob(BaseModel):
     clarification: str | None = Field(default=None, max_length=180, repr=False)
     # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
     originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
+    # 有明确成员数的名单答复只需引用各值，不重新解释原问题。
+    memberCount: int | None = Field(default=None, ge=2)  # noqa: N815
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -263,12 +265,10 @@ class ContextJob(BaseModel):
         省略未使用的澄清问题，保持既有节点的回执指纹。
         """
         data = handler(self)
-        if self.clarification is None:
-            # 历史摘要和旧版问数沿用原输入形状。
-            data.pop("clarification", None)
-        if self.originalQuestion is None:
-            # 既有节点的原始输入不增加空键。
-            data.pop("originalQuestion", None)
+        for key in ("clarification", "originalQuestion", "memberCount"):
+            # 新旧可选字段都不改变既有节点的回读指纹。
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
@@ -342,6 +342,8 @@ class QueryGoal(BaseModel):
     weight: str | None = Field(default=None, min_length=1, max_length=80)
     # 与分组原词共同确定业务排行，旧检查点不增加空对象。
     ranking: Ranking | None = None
+    # 用户限定的输入名单规模，不能用作结果行上限。
+    memberCount: StrictInt | None = Field(default=None, ge=1)  # noqa: N815
 
     @model_serializer(mode="wrap")
     def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -378,7 +380,7 @@ class Intent(BaseModel):
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
     ambiguous: bool | None = None
     # 区分没有选定指标与明确维度内的范围歧义。
-    ambiguity: Literal["METRIC", "SCOPE", "RANKING"] | None = None
+    ambiguity: Literal["METRIC", "SCOPE", "RANKING", "MEMBERS"] | None = None
     # 原问题明确要求沿用的单个业务维度，逐字引用用户原话。
     scopeReference: str | None = Field(default=None, min_length=1, max_length=80)  # noqa: N815
     # 只有补充节点确认当前缺项已明确时给出判断。
@@ -411,6 +413,8 @@ class QuestionIntent(Intent):
 
     # 按条件计算出的集合、逐一给定的对象、仍缺少身份的对象集合。
     objectScope: Literal["QUERY", "MEMBERS", "UNRESOLVED"] = Field(exclude=True)  # noqa: N815
+    # 尚未落实为实际成员的指代原词，用于核对占位范围，不作为业务值传给规划。
+    memberReference: str | None = Field(default=None, exclude=True, max_length=120)  # noqa: N815
 
 
 class ScopeEdit(BaseModel):
@@ -442,6 +446,18 @@ class ReferenceScopeReview(BaseModel):
     ambiguous: bool
     # 只有确认无值字段是分组指令时才引用其原文，不能提出新筛选或生成列名。
     dimension: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class MemberList(BaseModel):
+    """
+    补齐名单只提取原始成员，无权修改问数目标、给成员分配字段或生成 SQL。
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    # 用户明确提及的同一业务属性，仅作已发布字段绑定的依据。
+    field: str | None = Field(default=None, min_length=1, max_length=80)
+    # 按原文顺序列出的名称或编号。缺项、有排除或另有条件时留空。
+    values: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(max_length=8)
 
 
 class SupplementIntent(BaseModel):

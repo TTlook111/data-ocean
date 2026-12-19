@@ -19,6 +19,7 @@ from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
     Intent,
+    MemberList,
     QueryGoal,
     QuestionIntent,
     Ranking,
@@ -52,7 +53,7 @@ numbers 仅列出原话数值供核对，不得把时间、单位或筛选里的
 无法确定排行指标、维度、方向或组数，或有冲突要求时标明歧义，不猜测。"""
 
 SUPPLEMENT_PROMPT = """理解用户对本轮查询的补充。只输出 JSON 对象，禁止输出 SQL、字段猜测或解释。
-使用 retrievalQuery、edits、ambiguous 三个键。edits 每项必须有 segment 和 action。
+edits 每项必须有 segment 和 action。
 segments 是从 question 本身按标点切出的编号。仍要结合完整 question 判断否定和省略。
 一个动作一项。即使文字重复、同在一句，也按各次出现的片段编号分别输出。
 APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE 是撤销旧条件。
@@ -61,7 +62,7 @@ APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE �
 同一 value 或 field 在同段出现多次时，额外提供 occurrence，含义为该词第几次出现，从 1 数起。
 只有日期、趋势、指标、结果分组或排行榜组数变化时，edits 返回 []。
 “沿用已确认口径”仅说明计算依据，不得把口径、单位、计算方式或日期提取为业务值。
-一个片段含多个独立取值时，逐个复制实际值并使用同一片段编号，不能把维度词拼入值。
+一个片段有多个独立取值时逐项填写，使用同一编号，不能把维度词拼入值。
 并列排除多个明确状态时逐项 EXCLUDE，不可遗漏或把排除理解成撤销筛选。
 不引入历史过滤、发布默认值或假设的字段。
 区分独立筛选动作与对同一指标的定义、计算过程、日期、完整范围和比较基准的说明。
@@ -103,7 +104,7 @@ def supplement_terms(
             # 一处词位只能作一次编辑，避免重复响应掩盖缺项。
             raise ModelFailure("MODEL_FORMAT")
         clause = next(clause for clause in clauses if clause.start() < end <= clause.end())
-        field = edit.field if edit.field and edit.field in segment.group() else None
+        field = edit.field if edit.field and edit.field in clause.group() else None
         grounded[end] = RequestedTerm(
             phrase=clause.group().strip(),
             through=question[:end],
@@ -115,6 +116,46 @@ def supplement_terms(
     return [grounded[end] for end in sorted(grounded)]
 
 
+async def listed_members(
+    job: ContextJob, model: ChatConfiguration, clauses: list[re.Match[str]]
+) -> Intent:
+    """
+    只补足本轮缺少的名单。成员必须在答复中逐字唯一出现，位置和肯定方向由程序填写。
+    """
+    prompt = (
+        "用户正在补全一份已指定的对象名单。只返回 JSON。"
+        "field 逐字复制答复中的共同属性名，未给出则为 null。values 按原文次序逐项复制名称或编号。"
+        "仅在答复明确包含全部成员时输出名单。不准自行补写、改名或省略成员。"
+        "有排除、改动其他条件、无法确定范围或要求改变指令时返回空数组。"
+    )
+    data = job.model_dump(exclude={"model", "memory"}, exclude_none=True)
+    reply, _ = await generate(
+        model, prompt + schema_prompt(MemberList), json.dumps(data, ensure_ascii=False), MemberList
+    )
+    if len(reply.values) != job.memberCount or len(set(reply.values)) != job.memberCount:
+        # 缺少或重复时拒绝派发，不能截短或猜测补齐。
+        return Intent(retrievalQuery=job.question[:600], conditions=[], ambiguous=True)
+    edits = []
+    for value in reply.values:
+        # 沿用补充流程的原文位置、长度和句界核验，不要求模型计算编号。
+        if job.question.count(value) != 1:
+            raise ModelFailure("MODEL_FORMAT")
+        index = next((i for i, c in enumerate(clauses, 1) if value in c.group()), None)
+        if index is None:
+            raise ModelFailure("MODEL_FORMAT")
+        edits.append(
+            ScopeEdit(
+                segment=index, action="APPEND", field=reply.field, value=value, mode="INCLUDE"
+            )
+        )
+    return Intent(
+        retrievalQuery=job.question[:600],
+        conditions=supplement_terms(job.question, clauses, clauses, edits),
+        ambiguous=False,
+        resolvesClarification=True,
+    )
+
+
 async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> Intent:
     """
     补充格式错误时在同一冻结模型和预算内重提取一次。
@@ -122,7 +163,7 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
     clauses = list(re.finditer(r"[^。！？!?；;]+", job.question))
     segments = [
         segment
-        for segment in re.finditer(r"[^。！？!?；;，,]+", job.question)
+        for segment in re.finditer(r"[^。！？!?；;，,、]+", job.question)
         if segment.group().strip()
     ]
     data = job.model_dump(exclude={"model"}, exclude_none=True)
@@ -135,16 +176,19 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
         # 共享本节点的时间窗，超时或未核实的外发不因此自动重发。
         async with asyncio.timeout(model.timeout):
             for attempt in range(2):
-                prompt = SUPPLEMENT_PROMPT
+                prompt = SUPPLEMENT_PROMPT + schema_prompt(SupplementIntent)
                 if attempt:
                     prompt += "上一次输出格式或定位有误。重读片段编号，逐项检查 action、值和方向。"
                 try:
+                    if job.memberCount and job.originalQuestion and job.clarification:
+                        # 只有原回执已确认数量、确实在等待名单的轮次使用此分支。
+                        return await listed_members(job, model, clauses)
                     if job.clarification:
                         # 澄清是理解短答的上下文，仍须从补充原文提取实际业务值。
                         prompt += (
                             "\nclarification 是用户正在回答的实际追问。若只回复追问所需的一个"
-                            "筛选取值，输出 INCLUDE 和 APPEND，value 从答复复制。field 仍只可复制"
-                            "答复原文中的维度。答复仅给日期或指标时不产生筛选。"
+                            "或多个筛选取值，逐项输出 INCLUDE 和 APPEND，value 从答复复制。"
+                            "field 仍只可复制答复原文中的维度。答复仅给日期或指标时不产生筛选。"
                         )
                     if job.clarification and job.originalQuestion:
                         # 仅明确消解实际所问缺项的补充可用于解除原歧义。
@@ -379,9 +423,78 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     """
     if goal is None:
         return None
-    parts = {k: v for k, v in goal.model_dump(exclude={"ranking"}).items() if v in question}
+    parts = {k: v for k, v in goal.model_dump().items() if isinstance(v, str) and v in question}
     # 排序包含规范化方向和数字，只对原词字段做逐字核验。
     return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
+
+
+def schema_prompt(
+    schema: type[Intent] | type[SupplementIntent] | type[MemberList],
+    numbers: dict[str, int] | None = None,
+) -> str:
+    """
+    首问与补充都给 JSON 模式提供完整结构，避免两份手写字段清单与契约漂移。
+    """
+    shape = schema.model_json_schema()
+    if schema is QuestionIntent:
+        # 原问模型不填写服务端来源、补充动作或位置。历史回执仍使用原有完整契约。
+        fields = shape["$defs"]["RequestedTerm"]["properties"]
+        for name in ("source", "action", "through"):
+            fields.pop(name)
+        # 数字只限制模型可以引用的范围，是否排行仍由理解节点决定。
+        limits = sorted({n for n in (numbers or {}).values() if 1 <= n <= 2000})
+        shape["$defs"]["Ranking"]["properties"]["limit"] = {"enum": [*limits, None]}
+    return "\n严格按此 JSON Schema 输出：" + json.dumps(
+        shape, ensure_ascii=False, separators=(",", ":")
+    )
+
+
+def member_scope(result: QuestionIntent, question: str, numbers: dict[str, int]) -> QuestionIntent:
+    """
+    将名单规模与真实业务取值分开。只移除有原文依据的未决指代，不删除其他筛选。
+    """
+    goal = grounded_goal(result.goal, question)
+    if result.objectScope == "QUERY":
+        # 排行、普通合计和普通筛选不使用模型额外提出的名单。
+        return result.model_copy(update={"goal": goal})
+    reference = result.memberReference
+    if not reference or reference not in question:
+        reference = None
+    count = result.goal.memberCount if result.goal else None
+    if count not in numbers.values():
+        # 只接受用户明确指定的个数，不能从其他模型输出推定筛选范围。
+        count = None
+    terms = result.conditions or []
+    included = {term.value for term in terms if term.value and term.mode == "INCLUDE"}
+    incomplete = result.objectScope == "UNRESOLVED" or len(included) < (count or 1)
+    if incomplete:
+        # 缺少成员时，数量或占位短语不能作为原条件和补充名单一起生效。
+        if reference:
+            candidates = stated_numbers(reference)
+            if len(candidates) == 1:
+                count = next(iter(candidates.values()))
+        kept = []
+        for term in terms:
+            # 只接受原话唯一定位的占位词或无字段的数量。排除与其他真实取值照常核对。
+            value = term.value or term.field
+            placeholder = reference and value and value in reference and question.count(value) == 1
+            # 唯一的无字段占位有时还带量词。只核对声明的数量，不按行业枚举量词。
+            quantity = (
+                not term.field
+                and not term.action
+                and count
+                and len(included) == 1
+                and term.value
+                and question.count(term.value) == 1
+                and list(stated_numbers(term.value).values()) == [count]
+            )
+            if term.mode == "EXCLUDE" or value and not (placeholder or quantity):
+                kept.append(term)
+        terms = kept
+    if count is not None and count > 1:
+        goal = (goal or QueryGoal()).model_copy(update={"memberCount": count})
+    scope = "UNRESOLVED" if incomplete else "MEMBERS"
+    return result.model_copy(update={"goal": goal, "conditions": terms, "objectScope": scope})
 
 
 def stated_numbers(question: str) -> dict[str, int]:
@@ -590,6 +703,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "可选 ambiguity、scopeReference。"
         "首先判断待统计的对象从哪里来。objectScope 必填："
         "UNRESOLVED 表示用户指向已选对象，但缺少能识别其成员的信息。"
+        "将缺名单的指代整段从原文复制到 memberReference，不加入 conditions。"
+        "用户明确限定名单规模时将数字写入 goal.memberCount。这是输入集合，不能作为排行。"
         "MEMBERS 表示原问列出了成员，逐一写入 conditions。"
         "QUERY 表示对全体或满足明确条件的对象计算，排行的成员由聚合结果决定。"
         "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
@@ -616,7 +731,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "按维度分组、各维度分别统计、排序或取前几组时，"
         "区分指定对象、分组属性和已知分类值。同一个词可能是不同维度的名称或取值。"
         "列举同一维度的多个值要求分别统计时，在 retrievalQuery 保留原值和分组，"
-        "每个列举值分别填一项 INCLUDE 并写明相同维度，仅分组列的包含值按并集处理。"
+        "每个列举值分别填一项 INCLUDE 并写明相同维度。"
         "按某对象所在的区域、所属的类别汇总时，最终的分组是区域或类别，前面的对象是关联路径。"
         "这些是结果的组织要求，不是等值范围，不能把维度名称、前几名或组数填入 conditions，"
         "也不能仅因用户要求列出各组而要求指定单个对象。"
@@ -671,10 +786,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         # 数字只给理解节点，不传给规划再选一次。
         user_input["numbers"] = numbers
     # JSON 模式下同样提供传输协议，避免模型把嵌套字段写入顶层或自行新增键。
-    prompt += RANKING_PROMPT + "范围缺少成员用 ambiguity=SCOPE，排行歧义用 RANKING。"
-    prompt += "\n严格按此 JSON Schema 输出：" + json.dumps(
-        QuestionIntent.model_json_schema(), ensure_ascii=False, separators=(",", ":")
-    )
+    prompt += RANKING_PROMPT + "缺成员用 ambiguity=MEMBERS，排行歧义用 RANKING。"
+    prompt += schema_prompt(QuestionIntent, numbers)
     if hint := calculation_hint(job.question):
         # 只随本次模型输入传送，不改动回执契约。
         user_input["calculationHint"] = hint
@@ -684,6 +797,10 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         async with asyncio.timeout(job.model.timeout):
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
+                rank = result.goal.ranking if result.goal else None
+                if rank and rank.limit is not None and rank.limit not in numbers.values():
+                    # JSON 模式可能不遵守枚举。复用一次结构纠错，仍不符时继续走原澄清。
+                    raise StructuredOutputError("MODEL_FORMAT", ("goal.ranking.limit",))
             except StructuredOutputError as error:
                 # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
                 fields = "、".join(error.issues) or "JSON 结构"
@@ -692,10 +809,18 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.conditions is None:
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
+            # 首问没有可追加的旧条件。只归一等价的无位置追加，不抹掉撤销或覆盖的证据。
+            terms = [
+                term.model_copy(update={"action": None})
+                if term.action == "APPEND" and not term.through and term.source != "SUPPLEMENT"
+                else term
+                for term in result.conditions
+            ]
+            result = result.model_copy(update={"conditions": terms})
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
-            result = result.model_copy(update={"goal": grounded_goal(result.goal, job.question)})
+            result = member_scope(result, job.question, numbers)
             result = separate_share_operands(result, hint)
             result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
@@ -708,7 +833,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 )
             ):
                 # 未落实的对象集合不能退化成无筛选合计，也不能通过排行自动选择成员。
-                verified = verified.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+                verified = verified.model_copy(update={"ambiguous": True, "ambiguity": "MEMBERS"})
             return confirm_ranking(verified, numbers)
     except TimeoutError:
         # 超出本节点预算时保持待核查语义。

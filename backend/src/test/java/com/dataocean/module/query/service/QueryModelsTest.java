@@ -95,7 +95,7 @@ class QueryModelsTest {
     @Test
     void keepsRankingThroughRepairAndSemanticReview() {
         var rank = new QueryProtocol.Ranking("ASC", 5);
-        var goal = new QueryProtocol.QueryGoal("销量", "商品", null, null, null, rank);
+        var goal = new QueryProtocol.QueryGoal("销量", "商品", null, null, null, rank, null);
         var intent = new QueryProtocol.Intent("检索内容", List.of(), false, null, null, null, goal);
         for (var stage : List.of("plan", "repair-parameter", "semantic", "semantic-retry")) {
             // 首发与回读必须使用相同的键和目标。
@@ -115,9 +115,23 @@ class QueryModelsTest {
             var q = "按销量由少到多取前五种商品";
             models.plan(run, 9, 10, q, List.of(), List.of(), memory, intent);
             models.repairParameter(run, 9, 10, q, List.of(), List.of(), null, memory, intent);
-            assertThat(models.checkSelection(run, 11, 10, q, List.of(), List.of(), null, memory, null, intent))
+            assertThat(models.check(
+                            run,
+                            "semantic",
+                            11,
+                            10,
+                            new QueryModels.Review(q, List.of(), List.of(), null, memory),
+                            null,
+                            intent))
                     .isEqualTo("ALLOW");
-            assertThat(models.retrySemantic(run, 11, 12, q, List.of(), List.of(), null, memory, null, intent))
+            assertThat(models.check(
+                            run,
+                            "semantic-retry",
+                            11,
+                            12,
+                            new QueryModels.Review(q, List.of(), List.of(), null, memory),
+                            null,
+                            intent))
                     .isEqualTo("ALLOW");
         }
     }
@@ -134,9 +148,9 @@ class QueryModelsTest {
                         """
                 {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
                 """));
-        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null);
+        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null);
         assertThat(missing.resolvesClarification()).isNull();
-        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗");
+        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null);
         assertThat(complete.resolvesClarification()).isTrue();
         assertThat(complete.goal().measure()).isEqualTo("净能耗");
     }
@@ -175,13 +189,20 @@ class QueryModelsTest {
         models.requireWorker();
         assertThat(models.revision("sql-generate")).isEqualTo(9);
         assertThat(models.retrieve(run, "净能耗", List.of(), 10).get(0).binding()).isEqualTo("6");
-        Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory);
+        Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory, null);
         assertThat(plan.decision()).isEqualTo("READY");
         assertThat(models.repairParameter(
                                 new Run("query-a", 3, true), 9, 10, "净能耗", List.of(), List.of(), plan, memory, null)
                         .decision())
                 .isEqualTo("READY");
-        assertThat(models.check(run, "semantic", 11, 12, "净能耗", List.of(), List.of(), plan, memory))
+        assertThat(models.check(
+                        run,
+                        "semantic",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), plan, memory),
+                        null,
+                        null))
                 .isEqualTo("ALLOW");
         assertThat(models.explain("query-a", 2, 11, 8, "末轮范围", List.of("妥投量为 4 件。")))
                 .containsExactly(1);
@@ -218,9 +239,23 @@ class QueryModelsTest {
             }
             return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
         });
-        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null, null))
+        assertThat(models.check(
+                        run,
+                        "semantic-retry",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("DENY");
-        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null, null))
+        assertThat(models.check(
+                        resumed,
+                        "semantic-retry",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("DENY");
         assertThat(lookups).containsExactly("false", "true");
         verify(registry).invocation(11L, 12);
@@ -380,7 +415,7 @@ class QueryModelsTest {
 
         assertThat(models.rerank(run, 31, 26, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
         assertThat(models.rerank(run, 31, 6, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
-        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory))
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
         assertThat(seen).containsExactly("rag-rerank:false", "rag-rerank:true", "supplement-scope:true");
@@ -465,7 +500,7 @@ class QueryModelsTest {
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         var models = client((request, bytes, execution) ->
                 response(HttpStatus.FAILED_DEPENDENCY, "{\"detail\":\"MODEL_RATE_LIMIT\"}"));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, error -> {
                     // 诊断应保留限流类别和原规划阶段。
                     assertThat(error.diagnostic()).isEqualTo("MODEL_RATE_LIMIT");
@@ -483,7 +518,7 @@ class QueryModelsTest {
 
         // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
         var models = client((request, bytes, execution) -> response(HttpStatus.FAILED_DEPENDENCY, body));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, error -> assertThat(error.diagnostic())
                         .isEqualTo(diagnostic));
     }
@@ -608,13 +643,21 @@ class QueryModelsTest {
             };
         });
 
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         offline.set(false);
-        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision())
+        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null)
+                        .decision())
                 .isEqualTo("READY");
-        assertThat(models.check(run, "semantic", 31, 10, "库存", List.of(), List.of(), null, memory))
+        assertThat(models.check(
+                        run,
+                        "semantic",
+                        31,
+                        10,
+                        new QueryModels.Review("库存", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("ALLOW");
         assertThat(models.retrieve(run, "库存", List.of(index), 10)).isEmpty();
         verify(registry, never()).invocation(anyLong(), anyInt());
@@ -628,7 +671,7 @@ class QueryModelsTest {
         when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
         var models = client(
                 (request, bytes, execution) -> response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> {
                     // 台账使用原规划阶段而不是接管前推进到的阶段。
                     assertThat(failure.phase()).isEqualTo("GENERATING");

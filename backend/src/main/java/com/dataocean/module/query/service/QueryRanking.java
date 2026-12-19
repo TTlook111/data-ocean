@@ -23,7 +23,11 @@ final class QueryRanking {
         var group = plan.grouping();
         if (!goal.ranked()) {
             // 非排名问题不能凭规划示例得到排序或截取。
-            return rank.limit() == null && (group == null || group.order() == null && group.limit() == null);
+            return rank.limit() == null
+                    && (group == null
+                            || (goal.memberCount() == null || goal.dimension() != null)
+                                    && group.order() == null
+                                    && group.limit() == null);
         }
         if (group == null
                 || group.field() == null

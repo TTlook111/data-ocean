@@ -185,17 +185,17 @@ class QueryEvidenceRetrieval {
         runAccess.requireRules(row, signature);
         // 新版排行的补充需要原问作为依据，旧轮次仍保持既有检查点指纹。
         boolean structured = original.goal() != null && original.goal().ranking() != null;
-        var amendment = scopeReference == null && !structured
-                ? models.understandSupplement(
-                        run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory)
-                : models.understandSupplement(
-                        run,
-                        revision,
-                        QueryModels.MODEL_TIMEOUT_SECONDS,
-                        row.supplement(),
-                        memory,
-                        row.clarification(),
-                        row.question());
+        boolean needsMembers = "MEMBERS".equals(original.ambiguity());
+        boolean includeContext = scopeReference != null || structured;
+        var amendment = models.understandSupplement(
+                run,
+                revision,
+                QueryModels.MODEL_TIMEOUT_SECONDS,
+                row.supplement(),
+                memory,
+                includeContext ? row.clarification() : null,
+                includeContext ? row.question() : null,
+                needsMembers && structured ? original.goal().memberCount() : null);
         if (original.conditions() == null && amendment.conditions() == null && scopeReference == null) {
             // 同轮次的旧回执可以只有检索表述，保留其原始计划输入形状。
             return amendment;
@@ -215,9 +215,11 @@ class QueryEvidenceRetrieval {
                 && ("METRIC".equals(original.ambiguity())
                         || amendment.conditions() != null
                                 && !amendment.conditions().isEmpty());
-        boolean originalAmbiguous = scopeReference != null && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
+        // 名单和回指都须得到有效补充，空回答不能把已限定的集合放宽到全体。
+        boolean originalAmbiguous =
+                (scopeReference != null || needsMembers) && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
         var goal = structured ? original.goal() : null;
-        if (amendment.goal() != null && amendment.goal().ranking() != null) {
+        if (!needsMembers && amendment.goal() != null && amendment.goal().ranking() != null) {
             // 只有补充节点给出的完整目标可以替换此前排行，不能从检索改写恢复。
             goal = amendment.goal();
         } else if ("RANKING".equals(original.ambiguity())) {

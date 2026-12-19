@@ -43,4 +43,10 @@ public class QueryContextInputDTO<T> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String originalQuestion;
+
+    /**
+     * 只在补充已确认规模的名单时传入，其他调用与旧回读不包含此字段。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer memberCount;
 }

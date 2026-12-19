@@ -40,6 +40,32 @@ import tools.jackson.databind.node.ObjectNode;
 class QueryRequestedScopeTest {
 
     /**
+     * 名单按已确认的列和值去重。原文重复的同一成员不能凭两个写法凑足要求数量。
+     */
+    @Test
+    void marksOnlyACompleteSetOfBoundMembers() {
+        var question = "统计两种支付状态合计";
+        var supplement = "支付状态是未支付、已退款、未支付";
+        var plan = new Plan("READY", null, "1", "SUM", "金额", "元", List.of(new Field("orders", "amount")), List.of());
+        var terms = List.of(
+                new RequestedTerm(supplement, "未支付", "支付状态", "INCLUDE", "SUPPLEMENT", "APPEND", "支付状态是未支付"),
+                new RequestedTerm(supplement, "已退款", "支付状态", "INCLUDE", "SUPPLEMENT", "APPEND", "支付状态是未支付、已退款"),
+                new RequestedTerm(supplement, "未支付", "支付状态", "INCLUDE", "SUPPLEMENT", "APPEND", supplement));
+        var scope = QueryRequestedScope.resolve(
+                List.of(orderStatus()),
+                plan,
+                terms,
+                question,
+                supplement,
+                (source, field, first, second) -> first.equals(second));
+        assertThat(scope.withMembers(3)).isNull();
+        assertThat(scope.withMembers(2).conditions())
+                .containsExactlyInAnyOrder(
+                        new Condition(PAY, "UNPAID", null, true), new Condition(PAY, "REFUNDED", null, true));
+        assertThat(scope.conditions()).allMatch(condition -> condition.member() == null);
+    }
+
+    /**
      * 已确认的分组属性只决定展示维度，不能因模型重复输出而过滤成零行。
      */
     @Test

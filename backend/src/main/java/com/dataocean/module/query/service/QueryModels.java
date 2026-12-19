@@ -273,6 +273,7 @@ class QueryModels {
                 memory,
                 null,
                 null,
+                null,
                 HistorySummary.class);
     }
 
@@ -280,14 +281,7 @@ class QueryModels {
      * 使用问题理解自己的配置整理检索表述，恢复时回读同一阶段的已登记结果。
      */
     Intent understand(Run run, long revision, int seconds, String question, Memory memory) {
-        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null);
-    }
-
-    /**
-     * 单独核对澄清原文，使用独立回执避免与拼接式旧请求混用。
-     */
-    Intent understandSupplement(Run run, long revision, int seconds, String supplement, Memory memory) {
-        return understandSupplement(run, revision, seconds, supplement, memory, null, null);
+        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null, null);
     }
 
     /**
@@ -300,7 +294,8 @@ class QueryModels {
             String supplement,
             Memory memory,
             String clarification,
-            String originalQuestion) {
+            String originalQuestion,
+            Integer memberCount) {
         return understood(
                 run,
                 run.key("supplement-scope"),
@@ -309,7 +304,8 @@ class QueryModels {
                 supplement,
                 memory,
                 clarification,
-                originalQuestion);
+                originalQuestion,
+                memberCount);
     }
 
     /**
@@ -323,7 +319,8 @@ class QueryModels {
             String text,
             Memory memory,
             String clarification,
-            String originalQuestion) {
+            String originalQuestion,
+            Integer memberCount) {
         var intent = contextStep(
                 run,
                 step,
@@ -334,6 +331,7 @@ class QueryModels {
                 memory,
                 clarification,
                 originalQuestion,
+                memberCount,
                 Intent.class);
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
@@ -368,16 +366,17 @@ class QueryModels {
             Memory memory,
             String clarification,
             String originalQuestion,
+            Integer memberCount,
             Class<T> type) {
         boolean lookup = lookupIssuedStep(run, step);
         var reference = new QueryContextInputDTO<>(
-                models.revisionReference(revision), question, memory, clarification, originalQuestion);
+                models.revisionReference(revision), question, memory, clarification, originalQuestion, memberCount);
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
         var input = new QueryContextInputDTO<>(
-                invocation(revision, seconds, path), question, memory, clarification, originalQuestion);
+                invocation(revision, seconds, path), question, memory, clarification, originalQuestion, memberCount);
         return callFirst(run, step, path, input, reference, type);
     }
 
@@ -429,20 +428,6 @@ class QueryModels {
     }
 
     /**
-     * 生成受控运算与业务条件。
-     */
-    Plan plan(
-            Run run,
-            long revision,
-            int seconds,
-            String question,
-            List<QueryEvidenceSnippetDTO> evidence,
-            List<OutputRuleVO> rules,
-            Memory memory) {
-        return step(run, "plan", revision, seconds, question, evidence, rules, null, memory, null, null, Plan.class);
-    }
-
-    /**
      * 新轮次向规划节点提供与发布证据分开的用户条件。
      */
     Plan plan(
@@ -469,7 +454,7 @@ class QueryModels {
             List<OutputRuleVO> rules,
             Plan previous,
             Memory memory,
-            Intent rankIntent) {
+            Intent scopeIntent) {
         return step(
                 run,
                 "repair-parameter",
@@ -480,83 +465,49 @@ class QueryModels {
                 rules,
                 previous,
                 memory,
-                rankIntent,
+                scopeIntent,
                 null,
                 Plan.class);
     }
 
     /**
-     * 从独立节点取得语义与当前输出条件的明确判断。
+     * 三种复核共享的实际编译事实。候选排除与意图只在语义复核时单独传递。
+     *
+     * @param question 已核实日期和回指的本轮问题
+     * @param evidence 被选中的同版依据
+     * @param rules 当前生效的输出限制
+     * @param plan 绑定条件后的实际计划
+     * @param memory 已核权的会话上下文
+     */
+    record Review(
+            String question,
+            List<QueryEvidenceSnippetDTO> evidence,
+            List<OutputRuleVO> rules,
+            Plan plan,
+            Memory memory) {}
+
+    /**
+     * 首次审核和格式重试复用原始输入，只有步骤、修订与时限由各节点决定。
      */
     String check(
             Run run,
             String kind,
             long revision,
             int seconds,
-            String question,
-            List<QueryEvidenceSnippetDTO> evidence,
-            List<OutputRuleVO> rules,
-            Plan plan,
-            Memory memory) {
-        return step(run, kind, revision, seconds, question, evidence, rules, plan, memory, null, null, Check.class)
-                .decision();
-    }
-
-    /**
-     * 独立复核实际查询范围与未采用候选的排除原因。
-     */
-    String checkSelection(
-            Run run,
-            long revision,
-            int seconds,
-            String question,
-            List<QueryEvidenceSnippetDTO> evidence,
-            List<OutputRuleVO> rules,
-            Plan plan,
-            Memory memory,
+            Review review,
             QueryProtocol.SelectionReview selection,
-            Intent rankIntent) {
+            Intent intent) {
         return step(
                         run,
-                        "semantic",
+                        kind,
                         revision,
                         seconds,
-                        question,
-                        evidence,
-                        rules,
-                        plan,
-                        memory,
-                        rankIntent,
-                        selection,
-                        Check.class)
-                .decision();
-    }
-
-    /**
-     * 首次语义复核确有格式错误时，以原修订和原证据登记一份独立回执。
-     */
-    String retrySemantic(
-            Run run,
-            long revision,
-            int seconds,
-            String question,
-            List<QueryEvidenceSnippetDTO> evidence,
-            List<OutputRuleVO> rules,
-            Plan plan,
-            Memory memory,
-            QueryProtocol.SelectionReview selection,
-            Intent rankIntent) {
-        return step(
-                        run,
-                        "semantic-retry",
-                        revision,
-                        seconds,
-                        question,
-                        evidence,
-                        rules,
-                        plan,
-                        memory,
-                        rankIntent,
+                        review.question(),
+                        review.evidence(),
+                        review.rules(),
+                        review.plan(),
+                        review.memory(),
+                        intent,
                         selection,
                         Check.class)
                 .decision();
