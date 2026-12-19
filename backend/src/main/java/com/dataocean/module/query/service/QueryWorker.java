@@ -502,7 +502,8 @@ class QueryWorker {
         }
         switch (proposed.decision()) {
             case "READY" -> {
-                // 后续独立语义与输出核对使用已固定的提议。
+                // 即使模型误选了可执行的单个数量，也不能代替用户请求的复合运算。
+                QueryCalculation.check(question, proposed, requestedComparison != null);
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
@@ -510,7 +511,11 @@ class QueryWorker {
                 return null;
             }
             case "DENIED" -> throw QueryFailure.denied();
-            case "NO_KNOWLEDGE" -> throw QueryFailure.knowledge();
+            case "NO_KNOWLEDGE" -> {
+                // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
+                QueryCalculation.check(question, proposed, requestedComparison != null);
+                throw QueryFailure.knowledge();
+            }
             case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
             default -> throw QueryFailure.technical();
         }

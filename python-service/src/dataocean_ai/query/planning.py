@@ -15,6 +15,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
+from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.contracts import Check, ModelJob, Plan
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,10 @@ start 是基准月月初，end 是对比月月末，同一指标分别按月汇�
 计价、计量等输入单位不能当作结果单位。每单位指标必须核对分母与粒度，不能用总量代替均值。
 只认当前来源已确认的定义；同一称呼存在多种有效分母且原问无法区分时返回 CLARIFY。
 没有可执行的同义指标时返回 NO_KNOWLEDGE，不能改答相似指标或拼凑字段计算。
+calculationHint 仅标出原文运算。分别核实分子、分母的范围、去重键、粒度及权重。
+占比中的子集条件只属于分子，总体不能一并过滤。占几成按比值乘十，百分比按比值乘百。
+分母为零或无记录时不可默认零。并列的两个量不是相除，不能只交付其中一项。
+无法用已发布依据和受控运算完整表达时返回 NO_KNOWLEDGE，歧义影响结果才澄清。
 指标的 rule 是纯计算公式，metricRules 是已确认的执行规则。
 dateField 和 unitField 是 tables 中的实际表列。
 BUSINESS_DAY 使用 dateField；fixedFilters 是指标强制等值条件，由服务端绑定，不能改值或用示例值替换。
@@ -293,6 +298,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    if kind != "output" and (hint := calculation_hint(job.question)):
+        # 规划和语义复核看到相同的原话关系，不把额外业务文本送入输出权限节点。
+        data["calculationHint"] = hint
     if kind == "semantic":
         # 区分服务端固定条件和用户选择，避免把前者当成规划越界。
         _prepare_semantic_scope(data)

@@ -3343,6 +3343,76 @@ class QueryServiceTest {
     }
 
     /**
+     * 已知的复合运算没有合法执行计划时，模型即使给出可读字段也不能偷换为单项结果。
+     */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "当月所有下单记录中，后来被取消的占几成？看2026年11月。|TENTHS|1 成",
+                "取消订单占全部订单的百分之几？|PERCENT|百分比",
+                "卖出的商品件数除以付款成功的订单笔数，结果是多少？|DIVISION|分母",
+                "平均每个工单消耗多少材料？|AVERAGE|平均",
+                "各设备的平均温度，按运行时间加权|AVERAGE|平均",
+                "每段工时乘以该段费率再求和|PRODUCT|乘积",
+                "完成的工单数和维修总时长分别是多少？|PARALLEL|分别提问"
+            })
+    void neverReturnsOnlyOneOperand(String question, String kind, String detail) throws SQLException {
+        ready();
+        when(row.question()).thenReturn(question);
+        worker.work();
+        String code = "UNSUPPORTED_" + kind;
+        verify(requests)
+                .stop(
+                        id,
+                        2,
+                        "KNOWLEDGE_INSUFFICIENT",
+                        "NOT_SUBMITTED",
+                        code,
+                        new QueryOutput().signature(List.of()),
+                        null);
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        // 回看时只公开固定原因，不回显用户条件或模型响应。
+        when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
+        when(row.failureCode()).thenReturn(code);
+        assertThat(service.read(id).getFailureDetail()).contains(detail).doesNotContain(question);
+    }
+
+    /**
+     * 并列对照、分组统计与多列明细可以继续核验。权限或通用知识错误不披露内部诊断。
+     */
+    @Test
+    void permitsComparableOutputsWithoutInventingDivision() {
+        var question = "甲和乙分别是多少？";
+        var other = new Field("deliveries", "distance");
+        var values = new Plan("READY", null, "6", "VALUES", null, null, List.of(label, other), List.of());
+        var grouped = new Plan(
+                "READY",
+                null,
+                "6",
+                "SUM",
+                "里程",
+                "公里",
+                List.of(other),
+                List.of(),
+                null,
+                new QueryProtocol.Grouping(label, null, null));
+        QueryCalculation.check(question, values, false);
+        QueryCalculation.check(question, grouped, false);
+        QueryCalculation.check("上个月和这个月分别是多少？", plan, true);
+        QueryCalculation.check("列出每个设备的能耗", plan, false);
+        QueryCalculation.check("除以下线路外，哪些已到达？", plan, false);
+        QueryCalculation.check("排除以前的记录", plan, false);
+        QueryCalculation.check("用户乘车次数", plan, false);
+        assertThatThrownBy(() -> QueryCalculation.check("当月用电除以上月用电", plan, false))
+                .isInstanceOf(QueryFailure.class);
+        assertThat(QueryCalculation.detail("INSUFFICIENT_KNOWLEDGE")).isNull();
+        var count = new Plan("READY", null, "6", "COUNT_DISTINCT", "线路数", null, List.of(label), List.of());
+        assertThatThrownBy(() -> QueryCalculation.check(question, count, false)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 各规划判定必须转成封闭的任务状态，并且不能触发 JDBC。
      */
     @ParameterizedTest

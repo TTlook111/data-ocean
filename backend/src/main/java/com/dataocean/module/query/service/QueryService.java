@@ -750,6 +750,10 @@ public class QueryService {
      * 只按预定义阶段和原因生成用户可见提示，避免回显源端或模型响应。
      */
     private String failureDetail(Request row) {
+        if ("KNOWLEDGE_INSUFFICIENT".equals(row.state())) {
+            // 只披露已知的运算限制，不直接透传内部原因。
+            return QueryCalculation.detail(row.failureCode());
+        }
         if (!"TECHNICAL_FAILURE".equals(row.state()) || row.failurePhase() == null) {
             // 历史记录可能没有诊断，其他终态由现有文案表达。
             return null;

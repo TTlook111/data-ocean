@@ -15,7 +15,66 @@ from pydantic import ValidationError
 from dataocean_ai.adapters import model_receipts
 from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError, structured_issues
 from dataocean_ai.query import api, contracts, explanation, planning, retrieval, understanding
+from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.journal import stable
+
+
+@pytest.mark.parametrize(
+    ("question", "numerator", "denominator", "display"),
+    [
+        ("所有下单记录中，后来被取消的占几成？", "后来被取消的", "所有下单记录", "成"),
+        ("停机设备占全部设备的百分之几？", "停机设备", "全部设备", "%"),
+        (
+            "卖出的商品件数除以付款成功的订单笔数，结果是多少？",
+            "卖出的商品件数",
+            "付款成功的订单笔数",
+            None,
+        ),
+        ("已验收工单数除以有效工时", "已验收工单数", "有效工时", None),
+        ("有效工时÷已验收工单数", "有效工时", "已验收工单数", None),
+        ("当月用电除以上月用电", "当月用电", "上月用电", None),
+    ],
+)
+def test_calculation_preserves_order_and_display(question, numerator, denominator, display):
+    """
+    对照交换方向、限定状态和展示尺度，不预设行业公式。
+    """
+    hint = calculation_hint(question)
+    assert hint["numerator"] == numerator
+    assert hint["denominator"] == denominator
+    assert hint.get("display") == display
+
+
+def test_average_and_parallel_are_not_explicit_division():
+    """
+    平均值需要确认粒度，并列量和普通过滤都不能拆成分子、分母。
+    """
+    assert calculation_hint("平均每个批次的损耗") == {"operation": "average"}
+    assert calculation_hint("交付件数和签收笔数分别是多少？") == {"operation": "parallel"}
+    assert calculation_hint("除以下班次外的工时") is None
+
+
+def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
+    """
+    真实内部接口只把分子和分母原话交给理解与规划，不向调用方暴露额外协议字段。
+    """
+    question = "有效工时除以完成的工单数，结果是多少？"
+    expected = {"operation": "division", "numerator": "有效工时", "denominator": "完成的工单数"}
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(retrievalQuery=question, conditions=[], ambiguous=False)
+    understand = AsyncMock(return_value=(intent, None))
+    monkeypatch.setattr(understanding, "generate", understand)
+    response = http.post("/internal/v1/query/intent", json=job)
+    assert response.status_code == 200
+    assert json.loads(understand.await_args.args[2])["calculationHint"] == expected
+    assert "calculationHint" not in response.json()
+
+    # 规划缺少可执行依据时沿用知识不足，不能补写数值或切换到单个聚合。
+    model = AsyncMock(return_value=(contracts.Plan(decision="NO_KNOWLEDGE"), None))
+    monkeypatch.setattr(planning, "generate", model)
+    plan = asyncio.run(planning.decide("plan", contracts.ModelJob.model_validate(job)))
+    assert json.loads(model.await_args.args[2])["calculationHint"] == expected
+    assert plan.decision == "NO_KNOWLEDGE"
 
 
 def model_config(kind: str, revision: str = "21") -> dict:
