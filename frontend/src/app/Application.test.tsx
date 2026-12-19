@@ -50,6 +50,18 @@ vi.mock('../shared/api', async (importOriginal) => ({
     // 返回后台前查看的来源已撤回，仅保留另一个可用来源。
     if (path === '/query/sources') return [{ id: '1', name: '订单' }];
     if (path.startsWith('/query/conversations?')) return [];
+    if (path === '/query/requests/17') {
+      // 可读历史独立返回原轮内容，用于区分重新读取与重复发送。
+      return {
+        id: '17',
+        sourceId: '1',
+        conversationId: '9',
+        question: '上周订单数量',
+        state: 'WAIT_EXPIRED',
+        executionState: 'NOT_SUBMITTED',
+      };
+    }
+    if (path === '/query/conversations/9/requests') return [{ id: '17' }];
     if (path === '/auth/me') {
       if (service.unavailable) throw new Error('服务连接暂不可用');
       return {
@@ -61,7 +73,21 @@ vi.mock('../shared/api', async (importOriginal) => ({
         permissionCodes: ['roles.view'],
       };
     }
-    return { displayName: '𠮷明', primaryDepartment: null };
+    // 只提供页面外壳所需的身份和名片，业务读取失败不能破坏导航。
+    if (path.startsWith('/auth/')) return null;
+    if (path === '/account') {
+      // 个人管理入口使用同一份账号资料渲染名片及顶栏。
+      return {
+        id: '1',
+        displayName: '𠮷明',
+        username: 'test',
+        displayStatus: 'ENABLED',
+        primaryDepartment: null,
+        secondaryDepartments: [],
+        roles: [],
+      };
+    }
+    throw new Error('业务服务暂不可用');
   }),
 }));
 
@@ -80,6 +106,26 @@ vi.mock('../modules/iam/RolesPage', () => ({
 }));
 
 /**
+ * 使用正式控件配置和路由隔离各场景的缓存，关闭动画避免浮层残留。
+ */
+function mountApplication(path: string) {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
+    initialEntries: [path],
+  });
+  render(
+    <ConfigProvider {...controlAccessibility} theme={{ token: { motion: false } }}>
+      <App>
+        <QueryClientProvider client={cache}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </App>
+    </ConfigProvider>,
+  );
+  return { cache, router };
+}
+
+/**
  * 一级菜单与分组名称只包含可见中文，图标和展开箭头不参与命名。
  */
 it('后台一级菜单逐项使用完整的中文名称', async () => {
@@ -96,18 +142,7 @@ it('后台一级菜单逐项使用完整的中文名称', async () => {
       'models.view',
     ],
   });
-  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-    initialEntries: ['/iam/roles'],
-  });
-  render(
-    <ConfigProvider {...controlAccessibility} theme={{ token: { motion: false } }}>
-      <App>
-        <QueryClientProvider client={new QueryClient()}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  const { router } = mountApplication('/iam/roles');
   const menu = await screen.findByRole('menu', { name: '后台管理菜单' });
   for (const name of [
     '总览',
@@ -143,19 +178,7 @@ it('后台一级菜单逐项使用完整的中文名称', async () => {
  */
 it('404 保留未知地址并可经问数首页进入有权访问的后台', async () => {
   service.unavailable = false;
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-    initialEntries: ['/iam/users/unknown'],
-  });
-  render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
-      <App>
-        <QueryClientProvider client={cache}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  const { router } = mountApplication('/iam/users/unknown');
   await screen.findByRole('heading', { name: '这条航线走丢了' });
   expect(document.title).toBe('页面不存在 · DataOcean');
   expect(router.state.location.pathname).toBe('/iam/users/unknown');
@@ -213,20 +236,8 @@ it.each([false, true])('从后台菜单返回问数，切换账号为 %s', async
     permissionCodes: ['roles.view', 'query.view'],
   };
   vi.mocked(api).mockResolvedValueOnce(session);
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const position = '?source=2&request=17&conversation=9';
-  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-    initialEntries: ['/query' + position + '&extra=ignored'],
-  });
-  render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
-      <App>
-        <QueryClientProvider client={cache}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  const { cache, router } = mountApplication('/query' + position + '&extra=ignored');
 
   // 两次真实菜单点击之间模拟身份重新核验，不通过地址直接跳回工作台。
   const revoked = '当前数据源已不可访问，请选择其他数据源。';
@@ -252,24 +263,150 @@ it.each([false, true])('从后台菜单返回问数，切换账号为 %s', async
   );
 });
 
+/**
+ * 工作台与个人后台往返时首先核验访问，再读取原问题，主动新建后不能回到旧轮次。
+ */
+it('从本人后台恢复原问题，新建后只保留来源', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    userId: '1',
+    displayName: '问数用户',
+    permissionCodes: ['query.view', 'query.ask'],
+  });
+  const position = '?source=1&request=17&conversation=9';
+  const { router } = mountApplication('/query' + position);
+
+  /**
+   * 没有管理权限的提问人仍可以经账号信息返回原工作台。
+   */
+  async function visitAccount() {
+    fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '后台管理' }));
+    await screen.findByRole('region', { name: '基本信息' }, pageLoad);
+    fireEvent.click(screen.getByRole('button', { name: /用户菜单/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '问数工作台' }));
+  }
+  await screen.findByRole('region', { name: '当前轮次' }, pageLoad);
+  await visitAccount();
+  expect(await screen.findByRole('region', { name: '当前轮次' })).toHaveTextContent('上周订单数量');
+  expect(router.state.location.search).toBe(position);
+  fireEvent.click(screen.getByRole('button', { name: '新建问数' }));
+  await screen.findByText('想查什么数据？');
+  await visitAccount();
+  expect(await screen.findByText('想查什么数据？')).toBeVisible();
+  expect(router.state.location.search).toBe('?source=1');
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/query/requests/17')).toHaveLength(
+    2,
+  );
+  expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+});
+
+/**
+ * 首次核验失败不得渲染问数，恢复后强制改密仍优先于历史地址。
+ */
+it('首次核验失败重连后要求改密，放弃时注销并退回登录页', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new Error('暂时无法连接'));
+  const { router } = mountApplication('/query?source=1&request=17');
+  const retry = await screen.findByRole('button', { name: '重新连接' });
+  vi.mocked(api).mockResolvedValueOnce({
+    userId: '1',
+    displayName: '首次登录用户',
+    mustChangePassword: true,
+    permissionCodes: ['query.view'],
+  });
+  fireEvent.click(retry);
+  expect(await screen.findByRole('heading', { name: '设置新密码' }, pageLoad)).toBeVisible();
+  expect(api).not.toHaveBeenCalledWith('/query/sources');
+  // 注销成功后，身份接口应明确返回未登录，不再恢复退出前的地址。
+  vi.mocked(api)
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new ApiError(401001, '请先登录'));
+  fireEvent.click(screen.getByRole('button', { name: '返回登录' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+  expect(router.state.location.search).toBe('');
+});
+
+/**
+ * 不同详情返回时不能混用上一个页面的搜索参数。
+ */
+it('从反馈详情及角色编辑的面包屑回到各自列表', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    userId: '1',
+    displayName: '管理员',
+    permissionCodes: ['feedback.view', 'roles.view'],
+  });
+  const { router } = mountApplication('/feedback/7?scope=MINE&tab=evidence');
+  const queue = await screen.findByRole('link', { name: '问题队列与处理' });
+  fireEvent.click(queue);
+  await waitFor(() => expect(router.state.location.pathname).toBe('/feedback'));
+  expect(router.state.location.search).toBe('?scope=MINE');
+  expect(router.state.location.state).toMatchObject({ feedbackFocus: '7' });
+  await act(() => router.navigate('/iam/roles/new', { state: { returnSearch: 'pageNum=2' } }));
+  fireEvent.click(await screen.findByRole('link', { name: '角色与功能权限' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe('/iam/roles'));
+  expect(router.state.location.search).toBe('?pageNum=2');
+});
+
+/**
+ * 工作台可切到不同权限下的后台。逐个核对深链使用的最小菜单权限与实际页面标题，
+ * 业务接口故障时仍可使用账号菜单离开，避免只渲染加载占位就判定成功。
+ */
+it.each([
+  ['/dashboard', 'dashboard', '总览'],
+  ['/iam/users', 'users', '人员管理'],
+  ['/iam/departments', 'departments', '部门管理'],
+  ['/iam/audit', 'audit', '权限审计'],
+  ['/iam/output-rules', 'output-rules', '输出限制规则'],
+  ['/iam/grants', 'grants', '授权管理'],
+  ['/iam/access-requests', 'access-requests', '访问申请'],
+  ['/my-access', 'my-access', '我的访问范围'],
+  ['/my-requests', 'my-requests', '我的申请'],
+  ['/datasources', 'sources', '数据源管理'],
+  ['/sources-dashboard', 'sources-dashboard', '接入概览'],
+  ['/collections?source=1&task=7', 'collections', '采集记录'],
+  ['/collections/changes?source=1&taskId=7', 'collections', '结构变化'],
+  ['/catalog', 'catalog', '元数据目录'],
+  ['/catalog/7?source=1', 'catalog', '对象结构'],
+  ['/business-notes?source=1&edit=new', 'business-notes', '新增业务说明'],
+  ['/business-notes?source=1&edit=7', 'business-notes', '编辑业务说明'],
+  ['/governance-dashboard', 'governance-dashboard', '治理概览'],
+  ['/governance', 'governance', '治理工作台'],
+  ['/governance/7?source=1', 'governance', '表治理'],
+  ['/knowledge-dashboard', 'knowledge-dashboard', '知识概览'],
+  ['/knowledge', 'knowledge', '知识文档'],
+  ['/knowledge/plans/new?source=1', 'knowledge', '文档规划'],
+  ['/knowledge/7?source=1', 'knowledge', '文档详情'],
+  ['/test-cases?source=1&testId=7', 'test-cases', '标准题详情'],
+  ['/releases?source=1&bindingId=7', 'releases', '发布与版本'],
+  ['/releases/7?source=1', 'releases', '发布任务'],
+  ['/releases/versions/7?source=1', 'releases', '生效版本'],
+  ['/feedback-dashboard', 'feedback-dashboard', '反馈概览'],
+  ['/feedback', 'feedback', '问题队列与处理'],
+  ['/feedback/7?tab=evidence', 'feedback', '反馈详情'],
+  ['/model-overview', 'diagnostics', '模型运行概览'],
+  ['/models', 'models', '模型配置'],
+  ['/diagnostics', 'diagnostics', '调用记录与故障'],
+])('仅授予 %s 对应页面权限时能进入并保留导航', async (path, permission, title) => {
+  vi.mocked(api).mockResolvedValueOnce({
+    userId: '1',
+    displayName: '测试用户',
+    permissionCodes: [permission + '.view'],
+  });
+  mountApplication(path);
+  await screen.findByRole('menu', { name: '后台管理菜单' });
+  await waitFor(() => {
+    // 深链和主列表分别使用实际页面名称，模块导入出错时外壳不能丢失。
+    expect(document.title).toBe(title + ' · DataOcean');
+    expect(screen.queryByText('正在加载页面')).toBeNull();
+    expect(screen.getByRole('button', { name: /用户菜单/ })).toBeVisible();
+  }, pageLoad);
+});
+
 /** 登录完成后以问数为落点，权限只限制实际操作。 */
 it('普通登录直接进入问数工作台', async () => {
   vi.mocked(api).mockImplementationOnce(async () => {
     throw new ApiError(401001, '请先登录');
   });
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-    initialEntries: ['/login'],
-  });
-  render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
-      <App>
-        <QueryClientProvider client={cache}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  const { router } = mountApplication('/login');
   fireEvent.change(await screen.findByPlaceholderText('请输入登录名', undefined, pageLoad), {
     target: { value: 'test' },
   });
@@ -294,19 +431,7 @@ describe('临时身份服务故障', () => {
   it('退出失败时保留身份并提示原因', async () => {
     service.unavailable = false;
     service.logoutFailure = true;
-    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-      initialEntries: ['/iam/roles'],
-    });
-    render(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <App>
-          <QueryClientProvider client={cache}>
-            <RouterProvider router={router} />
-          </QueryClientProvider>
-        </App>
-      </ConfigProvider>,
-    );
+    const { cache } = mountApplication('/iam/roles');
     fireEvent.click(await screen.findByRole('button', { name: /用户菜单/ }));
     fireEvent.click(await screen.findByText('退出登录'));
     await screen.findByText('退出暂不可用');
@@ -320,19 +445,7 @@ describe('临时身份服务故障', () => {
    */
   it('重新连接后保留原编辑草稿', async () => {
     service.unavailable = false;
-    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const router = createMemoryRouter([{ path: '*', element: <Application /> }], {
-      initialEntries: ['/iam/roles/new'],
-    });
-    render(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <App>
-          <QueryClientProvider client={cache}>
-            <RouterProvider router={router} />
-          </QueryClientProvider>
-        </App>
-      </ConfigProvider>,
-    );
+    const { cache } = mountApplication('/iam/roles/new');
     fireEvent.change(await screen.findByLabelText('角色草稿'), { target: { value: '未保存角色' } });
     expect(document.title).toBe('新增角色 · DataOcean');
     service.unavailable = true;

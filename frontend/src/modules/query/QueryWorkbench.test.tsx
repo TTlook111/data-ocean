@@ -1837,6 +1837,36 @@ it.each(['追问', '重查', '核实回执'])(
 );
 
 /**
+ * 返回工作台时，当前轮和同一会话的历史可以分别重读，任何重试都不能重新执行问题。
+ */
+it('回看原轮次失败时仅重试读取，展开后续问答仍定位原轮', async () => {
+  let detailReads = 0;
+  let historyReads = 0;
+  const ids = ['7', '6', '5', '4', '3', '2', '1'];
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 模拟本人有权读取的来源和一段超过单批长度的对话。
+    if (path === '/query/sources') return [{ id: '1', name: '库存' }];
+    if (path.startsWith('/query/conversations?')) return [];
+    if (path === '/query/conversations/stock/requests') {
+      // 当前轮读取成功后，历史列表仍可能单独失败。
+      if (++historyReads === 1) throw new Error('轮次列表暂不可用');
+      return ids.map((id) => ({ id }));
+    }
+    if (path === '/query/requests/1' && ++detailReads === 1) throw new Error('详情暂不可用');
+    return { ...ended(path.split('/').at(-1)!), conversationId: 'stock' };
+  });
+  const { router } = mount('/query?source=1&request=1&conversation=stock');
+  fireEvent.click(await screen.findByRole('button', { name: /重\s*试/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '重试读取同一对话的历史' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看更多后续问答' }));
+  expect(await screen.findByRole('button', { name: '7原问题' })).toBeVisible();
+  expect(router.state.location.search).toBe('?source=1&request=1&conversation=stock');
+  expect(detailReads).toBe(2);
+  expect(historyReads).toBe(2);
+  expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+});
+
+/**
  * 从二十轮中的第三轮追问时，原窗口不能被末尾同等数量的其他记录替换。
  */
 it('长对话从中间轮次追问后仍能看到原问和已展开的相邻轮次', async () => {
