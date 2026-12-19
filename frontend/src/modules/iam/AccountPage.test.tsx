@@ -1,6 +1,7 @@
 import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountPage } from './AccountPage';
 import type { Person } from './types';
@@ -29,18 +30,49 @@ vi.mock('../../shared/api', async (importOriginal) => ({
  */
 function renderAccount() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // 真实历史栈允许分别验证中止后退、再次后退和前进重访。
+  const router = createMemoryRouter(
+    [
+      { path: '/dashboard', element: <p>总览</p> },
+      { path: '/account', element: <AccountPage expired={vi.fn()} /> },
+    ],
+    { initialEntries: ['/dashboard', '/account'] },
+  );
   // jsdom 不执行原生动画，关闭动效以核对表单状态和卸载结果。
   render(
     <ConfigProvider theme={{ token: { motion: false } }}>
       <App>
         <QueryClientProvider client={cache}>
-          <AccountPage expired={vi.fn()} />
+          <RouterProvider router={router} />
         </QueryClientProvider>
       </App>
     </ConfigProvider>,
   );
-  return cache;
+  return { cache, router };
 }
+
+/**
+ * 取消后退保留输入，明确放弃才回到上一个历史条目，前进不会恢复已放弃的草稿。
+ */
+it('后退时保护联系方式，继续编辑后仍能放弃并返回', async () => {
+  const { router } = renderAccount();
+  fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+  fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
+  await act(() => router.navigate(-1));
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+  expect(screen.getByLabelText('邮箱')).toHaveValue('draft@example.test');
+
+  // 第二次后退应沿原历史方向放行，不能额外压入账号页。
+  await act(() => router.navigate(-1));
+  fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
+  expect(await screen.findByText('总览')).toBeVisible();
+  await act(() => router.navigate(1));
+  fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+  expect(screen.getByLabelText('邮箱')).toHaveValue('');
+  await act(() => router.navigate(-1));
+  expect(await screen.findByText('总览')).toBeVisible();
+  expect(mutation).not.toHaveBeenCalled();
+});
 
 /**
  * 姓名首字可能占两个 UTF-16 码元，名片还需完整展示本人归属和全部角色。
@@ -113,7 +145,7 @@ describe('本人联系方式', () => {
    * 断线重读失败不丢输入，恢复后不能把旧草稿当成基于新版本的修改。
    */
   it('资料重读失败后原位重试，保留草稿和打开时的版本', async () => {
-    const cache = renderAccount();
+    const { cache } = renderAccount();
     fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
     const dialog = within(await screen.findByRole('dialog', { name: '编辑联系方式' }));
     fireEvent.change(dialog.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
@@ -148,7 +180,7 @@ describe('本人联系方式', () => {
    * 失权后即使再次取得本人资料，也不能重新显示旧弹窗或草稿。
    */
   it('读取被拒时销毁草稿，恢复权限后重新打开显示当前值', async () => {
-    const cache = renderAccount();
+    const { cache } = renderAccount();
     fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
     fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
     vi.mocked(api).mockRejectedValueOnce(new ApiError(403003, '无权读取'));
@@ -168,7 +200,7 @@ describe('本人联系方式', () => {
    * 切换登录人员时，即使两人资料版本相同也不能继承上一人的草稿。
    */
   it('切换账号后只显示新账号的联系方式', async () => {
-    const cache = renderAccount();
+    const { cache } = renderAccount();
     fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
     fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
 
