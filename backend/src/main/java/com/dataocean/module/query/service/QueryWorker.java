@@ -606,6 +606,11 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
+        if (!"VALUES".equals(plan.operation()) && !QueryMetricOutput.agreesWithQuestion(question, checked, bases)) {
+            // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
+            waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
+            return null;
+        }
         if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
             // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
             QueryMetricOutput.checkQuestion(question, compiled.unit());
@@ -1304,7 +1309,7 @@ class QueryWorker {
                         candidate.compiled());
             }
         }
-        if (requested != null && viable.stream().anyMatch(other -> !chosen.sameOutcome(other, comparison))) {
+        if (viable.stream().anyMatch(other -> other != chosen && !chosen.sameOutcome(other, comparison))) {
             // 排名不能在同一发布内掩盖已编译口径的差异。
             waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
             return null;
@@ -1362,6 +1367,7 @@ class QueryWorker {
                 addExclusion(requested, basis, exclusions, "PHYSICAL_INPUT_MISMATCH");
                 continue;
             }
+            // 仅切换绑定。聚合维度、排序与行数上限必须与原计划一起重新编译。
             var sibling = new QueryProtocol.Plan(
                     plan.decision(),
                     plan.clarification(),
@@ -1371,7 +1377,8 @@ class QueryWorker {
                     plan.unit(),
                     plan.fields(),
                     plan.filters(),
-                    plan.time());
+                    plan.time(),
+                    plan.grouping());
             try {
                 // 计算公式和源字段保持一致，后备指标需在原问题时间锚点上独立解析自己的业务日期。
                 if (!"VALUES".equals(plan.operation())

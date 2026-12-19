@@ -127,6 +127,13 @@ final class QuerySql {
     private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
 
     /**
+     * 日期绑定与分组复核使用同一份逐日输出判据。
+     */
+    static boolean requestsDailyBreakdown(String question) {
+        return DAILY_BREAKDOWN.matcher(question).find();
+    }
+
+    /**
      * 用户明确要求把整个时间窗口汇总为一个结果。
      */
     private static final Pattern WINDOW_TOTAL = Pattern.compile("合计|汇总|累计|总共|一共|总计|总[额量数]");
@@ -341,7 +348,7 @@ final class QuerySql {
             // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
             boolean total = WINDOW_TOTAL.matcher(question).find()
                     || plan.time() != null && "RANGE".equals(plan.time().mode());
-            var mode = total && !DAILY_BREAKDOWN.matcher(question).find() ? "RANGE" : "TREND";
+            var mode = total && !requestsDailyBreakdown(question) ? "RANGE" : "TREND";
             return withTime(
                     plan,
                     filters,
@@ -365,9 +372,8 @@ final class QuerySql {
             var filters = plan.filters().stream()
                     .filter(filter -> !date.equals(filter.field()))
                     .toList();
-            var mode = DAILY_BREAKDOWN.matcher(question).find() || time != null && "TREND".equals(time.mode())
-                    ? "TREND"
-                    : "RANGE";
+            var mode =
+                    requestsDailyBreakdown(question) || time != null && "TREND".equals(time.mode()) ? "TREND" : "RANGE";
             var selection = new TimeSelection(
                     date, mode, range.start().toString(), range.end().toString(), false);
             var resolved = withTime(plan, filters, selection);
@@ -934,7 +940,7 @@ final class QuerySql {
     /**
      * 对英文标识和代码按完整词记账，允许它们直接贴中文叙述。
      */
-    private boolean mentionsText(String question, String value) {
+    static boolean mentionsText(String question, String value) {
         return value != null
                 && !value.isBlank()
                 && Pattern.compile("(?i)(?<![A-Za-z0-9_$-])" + Pattern.quote(value) + "(?![A-Za-z0-9_$-])")

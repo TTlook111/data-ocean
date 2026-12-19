@@ -63,6 +63,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.mapper.QueryRequestMapper.SavedResult;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.HistorySummary;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Index;
@@ -2476,6 +2477,121 @@ class QueryServiceTest {
     }
 
     /**
+     * 同为元的两个指标来自不同计算列，不能因首个候选可执行就忽略用户的指标和分组。
+     */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "按线路汇总实收运费，取前三名|实收运费|线路|true",
+                "按实际结算规则统计实收运费，按线路分组|实收运费|线路|true",
+                "实收运费排名前三的线路|实收运费|线路|true",
+                "按线路汇总运输优惠，取前三名|实收运费|线路|false",
+                "按城市汇总实收运费，取前三名|实收运费|线路|false",
+                "所有线路的实收运费合计|实收运费|线路|false",
+                "所有线路的实收运费合计|实收运费|城市|false",
+                "按承运线路所在城市汇总实收运费|实收运费|城市|true",
+                "各线路已结算的运输优惠是多少|运输优惠|城市|false",
+                "各线路已结算的运输优惠是多少|运输优惠|线路|true",
+                "北线每天的实收运费是多少，按天列出|实收运费|线路|false",
+                "同城、跨市两种运输方式分别贡献多少实收运费|实收运费|城市|false",
+                "同城、跨市两种运输方式分别贡献多少实收运费|实收运费|运输方式|true",
+                "按线路统计实收运费，再按城市分组|实收运费|线路|false",
+                "按线路汇总实收运费|实收运费|无|false",
+                "按城市汇总运输优惠，取前三名|运输优惠|城市|true"
+            })
+    void checksMetricAndDimensionAcrossPublishedCandidates(String question, String metric, String group, boolean valid)
+            throws SQLException {
+        ready();
+        when(row.question()).thenReturn(question);
+        var candidates = crossBindingCandidates();
+        var fee = new Field("deliveries", "fee");
+        var rebate = new Field("deliveries", "rebate");
+        var city = new Field("deliveries", "city");
+        var mode = new Field("deliveries", "mode");
+        var tables = deliveryTable(
+                "biz_a",
+                11,
+                new Column(13, 13, "fee", "int", false, "", 2),
+                new Column(14, 14, "rebate", "int", false, "", 3),
+                new Column(15, 15, "city", "varchar", false, "", 4),
+                new Column(16, 16, "mode", "varchar", false, "", 5));
+        var facts = Map.of(
+                "METRIC:20",
+                freightMetric("20", "实收运费", "fee"),
+                "METRIC:21",
+                freightMetric("21", "运输优惠", "rebate"),
+                "METRIC:22",
+                freightMetric("22", "运费", "fee"));
+        for (var basis : candidates) {
+            // 两份等价发布均能提供这两类指标，重排不应制造新的分组歧义。
+            when(basis.labels())
+                    .thenReturn(Map.of(fee, "实收运费", rebate, "运输优惠", city, "城市", label, "线路名称", mode, "运输方式"));
+            when(basis.tables()).thenReturn(tables);
+            when(basis.facts()).thenReturn(facts);
+        }
+        var field = Map.of("城市", city, "线路", label, "运输方式", mode).get(group);
+        var dimension = field == null ? null : new Grouping(field, "DESC", 3);
+        var proposal = new Plan(
+                "READY",
+                null,
+                "6",
+                "SUM",
+                metric,
+                "元",
+                List.of(metric.equals("实收运费") ? fee : rebate),
+                List.of(),
+                null,
+                dimension);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(proposal);
+        when(jdbc.compile(any(), any())).thenAnswer(call -> {
+            // 对照真实编译器生成的指标列与分组。
+            return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
+        });
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenReturn("DENY");
+        worker.work();
+        if (valid) {
+            // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
+            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> dimension.equals(p.grouping())));
+            verify(models)
+                    .check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            argThat(p -> p.fields().equals(proposal.fields()) && dimension.equals(p.grouping())),
+                            any());
+        } else {
+            // 口径冲突在派发前要求用户确认。
+            verify(requests).waitForAnswer(eq(id), eq(2), anyString());
+        }
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
+     * 使用同一种金额单位的运费与优惠，计算列分别由确认依据确定。
+     */
+    private GovernanceFactVO freightMetric(String target, String name, String column) {
+        var definition = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
+                {"rule":"SUM(deliveries.%s)","metricRules":{"dateMode":"NONE","fixedFilters":[],
+                 "unitMode":"FIXED","unit":"元"}}
+                """
+                                .formatted(column));
+        return new GovernanceFactVO(
+                new GovernanceTargetVO("11", "METRIC", target), target, 1, "11", name, definition, List.of());
+    }
+
+    /**
      * 复述的固定条件不掩盖冲突，显式业务值、同值数值和已确认 SKU 都按各自依据核对。
      */
     @ParameterizedTest
@@ -3397,7 +3513,7 @@ class QueryServiceTest {
                 List.of(other),
                 List.of(),
                 null,
-                new QueryProtocol.Grouping(label, null, null));
+                new Grouping(label, null, null));
         QueryCalculation.check(question, values, false);
         QueryCalculation.check(question, grouped, false);
         QueryCalculation.check("上个月和这个月分别是多少？", plan, true);

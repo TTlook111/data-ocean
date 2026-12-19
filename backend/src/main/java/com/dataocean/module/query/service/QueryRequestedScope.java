@@ -686,8 +686,14 @@ record QueryRequestedScope(
             return false;
         }
         return bases.stream().anyMatch(basis -> basis.labels().keySet().stream()
-                .anyMatch(field ->
-                        identifiesDimension(basis, field, name) || identifiesDimension(basis, field, name + "名称")));
+                .anyMatch(field -> matchesDimension(basis, field, name)));
+    }
+
+    /**
+     * 全量范围和分组使用同一确认维度，“设备”和“设备名称”都须有实际列依据。
+     */
+    static boolean matchesDimension(Basis basis, Field field, String name) {
+        return identifiesDimension(basis, field, name) || identifiesDimension(basis, field, name + "名称");
     }
 
     /**

@@ -1,13 +1,78 @@
 package com.dataocean.module.query.service;
 
+import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
  * 限定指标输出名称和单位。来源中的指标含义与换算方式始终由其确认修订提供。
  */
 final class QueryMetricOutput {
+
+    /**
+     * 只提取有明确分组动作的维度名，点名对象、日期及物理列仍由各自的证据核验。
+     */
+    private static final Pattern GROUP = Pattern.compile(
+            "(?:按(?:[^，,。；;！？?]{1,32}所在)?|各|每个|每家|[一二两三四五六七八九十0-9]+种)" + "([\\p{L}\\d_]{1,32}?)(?:分组|汇总|分别|统计|的|已|未)");
+
+    /**
+     * 全量限定必须和合计要求出现在同一分句。
+     */
+    private static final Pattern TOTAL = Pattern.compile("(?:所有|全部)[^，,。；;！？?]{1,60}(?:合计|汇总|总额|总计)");
+
+    /**
+     * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
+     */
+    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
+        var plan = chosen.plan();
+        var names = candidates.stream()
+                .flatMap(basis -> basis.facts().values().stream())
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
+                .map(fact -> fact.getLabel())
+                .distinct()
+                .filter(name -> QuerySql.mentionsText(question, name))
+                .toList();
+        // 嵌套名称只保留完整项，例如“净能耗”不能只匹配“能耗”。
+        var explicit = names.stream()
+                .filter(name ->
+                        names.stream().noneMatch(other -> other.length() > name.length() && other.contains(name)))
+                .toList();
+        if (explicit.size() == 1
+                && chosen.compiled().columns().stream()
+                        .noneMatch(column -> "value".equals(column.getName())
+                                && explicit.get(0).equals(column.getLabel()))) {
+            // 以实际编译的结果列为准，不用模型自报的名称代替最终采用的指标。
+            return false;
+        }
+        if (plan.grouping() != null && QuerySql.requestsDailyBreakdown(question)) {
+            // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
+            return false;
+        }
+        boolean grouped = false;
+        var groups = GROUP.matcher(question);
+        while (groups.find()) {
+            // 仅将已确认的业务名称和别名作为约束。单纯出现在筛选里的名称不要求分组。
+            var name = groups.group(1);
+            if (candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
+                    .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)))) {
+                // 每项要求都要匹配，不能只接受第一项后忽略另一项。
+                if (plan.grouping() == null
+                        || !QueryRequestedScope.matchesDimension(
+                                chosen.basis(), plan.grouping().field(), name)) {
+                    return false;
+                }
+                grouped = true;
+            }
+        }
+        var total = TOTAL.matcher(question);
+        if (!grouped && plan.grouping() != null && total.find()) {
+            // 全量合计没有逐组输出要求，不能凭候选示例增加分组。
+            return false;
+        }
+        return true;
+    }
 
     /**
      * 只读取明确的结果单位指令，不从公式里的字段名称或输入单位推测结果。

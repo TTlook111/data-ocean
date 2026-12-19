@@ -415,6 +415,26 @@ class QuerySqlTest {
         var daily = sql.resolveTime(basis, grounded, anchor, "上个月每日净实收走势", false);
         assertThat(sql.compile(basis, daily, true, "warehouse").sql()).contains("GROUP BY");
 
+        // “每天合计”只合并同一天内的记录，不应变成整月一个值。
+        var totalsByDay = sql.resolveTime(basis, grounded, anchor, "上个月每天合计多少？", false);
+        assertThat(totalsByDay.time().mode()).isEqualTo("TREND");
+        var window = new QueryDates.DateSelection(
+                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)));
+        for (var proposed : new String[] {null, "RANGE", "TREND"}) {
+            // 同一时间范围内，明确逐日时按日期输出；未指定粒度时保留有效的趋势提议。
+            var time = proposed == null ? null : new TimeSelection(date, proposed, null, null, false);
+            var requested = sql.withTime(grounded, List.of(), time);
+            for (var wording : List.of("2026年11月9日至15日净实收", "2026年11月9日至15日每天净实收")) {
+                // 核对实际 SQL 的日期、参数和分组，防止仅修改摘要。
+                var bound = sql.resolveTimeWithDates(basis, requested, anchor, wording, false, window);
+                var actual = sql.compile(basis, bound, true, "warehouse");
+                assertThat(actual.parameters())
+                        .containsExactly(window.range().start(), window.range().end());
+                assertThat(actual.sql().contains("GROUP BY"))
+                        .isEqualTo(wording.contains("每天") || "TREND".equals(proposed));
+            }
+        }
+
         // 非相邻月份按两条完整窗口过滤，保持用户指定的倒向基准。
         var compared = sql.resolveTime(basis, grounded, anchor, "2026 年 11 月和 9 月的净实收分别是多少？以 11 月为基准。", false);
         for (boolean mysql : List.of(false, true)) {
