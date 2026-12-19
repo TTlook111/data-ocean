@@ -3,6 +3,23 @@
     PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper">
+    <!-- 只回读当前已确认的正文。禁止使用须同时核对目标及其所属父表。 -->
+    <select id="availableRevisions" resultType="com.dataocean.module.governance.entity.po.GovernanceRevisionPO">
+        SELECT r.id,r.item_id,r.content
+        FROM gov_item i
+        JOIN gov_item_revision r ON r.id=i.last_confirmed_revision_id AND r.item_id=i.id
+        WHERE i.source_id=#{source} AND i.head_revision_id=i.last_confirmed_revision_id AND i.id IN
+        <foreach collection="items" item="item" open="(" separator="," close=")">
+            #{item}
+        </foreach>
+          AND NOT EXISTS (SELECT 1 FROM gov_gap g WHERE g.item_id=i.id AND g.state='OPEN')
+          AND NOT EXISTS (SELECT 1 FROM gov_impact_task p WHERE p.item_id=i.id
+                          AND (p.state&lt;&gt;'REVIEWED' OR p.impact_kind='REMOVAL'))
+          AND NOT EXISTS (SELECT 1 FROM gov_usage_control c JOIN gov_item t ON t.id=c.item_id
+                          WHERE t.source_id=i.source_id AND t.object_id=i.object_id AND c.blocked
+                            AND (t.kind='TABLE' OR t.id=i.id))
+    </select>
+
     <!-- 按数据源、类型及名称读取确认身份，关键字先于分页生效。 -->
     <select id="confirmed" resultType="com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper$Ref">
         SELECT f.object_id, f.kind, f.target_id FROM (

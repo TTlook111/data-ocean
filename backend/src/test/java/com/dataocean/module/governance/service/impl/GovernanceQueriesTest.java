@@ -1,18 +1,25 @@
 package com.dataocean.module.governance.service.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
 import com.dataocean.module.governance.mapper.GovernanceControlMapper;
 import com.dataocean.module.governance.mapper.GovernanceGapMapper;
+import com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper;
 import com.dataocean.module.governance.mapper.GovernanceRevisionMapper;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.impl.GovernanceEntries.Context;
 import com.dataocean.module.iam.service.PermissionService;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -60,6 +67,34 @@ class GovernanceQueriesTest {
      */
     @Mock
     private PermissionService permissions;
+
+    /**
+     * 每次批量核验都要读取现行资格，缺失或已切换的正文不得沿用旧确认。
+     */
+    @Test
+    void rejectsMissingOrReplacedBatchRevision() {
+        var reads = mock(GovernanceKnowledgeMapper.class);
+        var entries = mock(GovernanceEntries.class);
+        var knowledge = new GovernanceKnowledge(reads, entries, queries, null, null);
+        var source = mock(Source.class);
+        when(source.id()).thenReturn(1L);
+        var field = GovernanceTarget.column(1, 2, 3);
+        var item = new GovernanceItemPO();
+        item.setId(4L);
+        item.setHeadRevisionId(7L);
+        item.setLastConfirmedRevisionId(7L);
+        var entry = new Context(field, null, null, item, "AVAILABLE", 0);
+        when(entries.reader(source, List.of(field))).thenReturn(key -> entry);
+        var changed = new GovernanceRevisionPO();
+        changed.setId(8L);
+        changed.setItemId(4L);
+        when(reads.availableRevisions(1L, List.of(4L))).thenReturn(List.of()).thenReturn(List.of(changed));
+        // 重复章节只核验一次，同一条目在下一次授权边界重新取证。
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThatThrownBy(() -> knowledge.requireAll(source, List.of(field, field)))
+                    .isInstanceOf(BizIllegalException.class);
+        }
+    }
 
     /**
      * 逐次改变实时生产资格，不能跨核验复用上一次放行结果。
