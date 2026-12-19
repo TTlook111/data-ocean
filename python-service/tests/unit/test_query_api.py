@@ -338,6 +338,56 @@ def test_daily_plan_uses_one_date_axis(monkeypatch, mode):
         assert asyncio.run(planning.decide("plan", job)) == original
 
 
+@pytest.mark.parametrize(
+    "operation", ["SUM_PRODUCT", "SUM_PER_DISTINCT", "SUM_RATIO", "COUNT_SHARE"]
+)
+def test_confirmed_calculation_preserves_order_and_daily_scope(operation):
+    """
+    计划只携带运算类型和有序列，日期去重不改变公式输入或新增全局条件。
+    """
+    day = contracts.Column(table="runs", column="day")
+    # 使用工序数据验证列顺序和较长的复合单位。
+    inputs = {
+        "SUM_PRODUCT": ("power", "duration", "千瓦时"),
+        "SUM_PER_DISTINCT": ("duration", "job", "分钟/生产任务"),
+        "SUM_RATIO": ("energy", "output", "千瓦时/吨"),
+        "COUNT_SHARE": ("job", "state", "%"),
+    }
+    first, second, unit = inputs[operation]
+    fields = [contracts.Column(table="runs", column=name) for name in (first, second)]
+    plan = contracts.Plan(
+        decision="READY",
+        operation=operation,
+        metric="工序指标",
+        unit=unit,
+        fields=fields,
+        time=contracts.TimeSelection(field=day, mode="RANGE", start="2026-03-02", end="2026-03-08"),
+        grouping=contracts.Grouping(field=day),
+    )
+    actual = planning.normalize_daily_axis(
+        contracts.Plan.model_validate_json(plan.model_dump_json()), "按天查询工序指标"
+    )
+    assert actual.fields == fields and actual.operation == operation and actual.unit == unit
+    assert actual.filters == [] and actual.time.mode == "TREND" and actual.grouping is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"operation": "SUM(a*b)"},
+        {"operation": "AVG"},
+        {"sql": "SELECT 1"},
+        {"operation": "COUNT_SHARE", "subsetValue": "X"},
+    ],
+)
+def test_plan_rejects_model_formulas_and_subset_overrides(payload):
+    """
+    不允许模型自带公式、SQL 或分子取值绕过已发布定义。
+    """
+    with pytest.raises(ValidationError):
+        contracts.Plan.model_validate({"decision": "READY", **payload})
+
+
 def test_plan_preserves_legacy_receipt_when_grouping_is_absent():
     """
     历史计划序列化保持原样，新计划输出明确的分组与名次上限。

@@ -395,7 +395,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
         "保留完整指标名，不把内部子串当成另一指标。计算过程中的输入单位与所问结果的单位分开描述，"
         "用户明确要求的每单位分母、加权依据及结果单位应保留在 retrievalQuery 中，不能拆成筛选值。"
-        "calculationHint 只标记原文运算关系。保留分子和分母方向及各自范围，子集条件不能过滤总体。"
+        "calculationHint 只标记原文运算。保留分子和分母方向及范围，分子独有的条件不列为全局筛选。"
         "平均每个对象要保留该对象与统计粒度。并列请求不做除法，成数和百分数不能混用。"
         "conditions 提取本轮原话中明确包含或排除的业务等值范围，保留区分目标对象所需的限定。"
         "每项包括 phrase、value、field、mode。phrase 要逐字复制 clauses 中的一整句，保留否定语义；"

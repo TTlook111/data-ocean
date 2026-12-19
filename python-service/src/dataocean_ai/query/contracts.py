@@ -139,12 +139,26 @@ class Plan(BaseModel):
     结构化提议不包含原始 SQL 或任何业务库实际结果。
     """
 
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
     clarification: str | None = Field(default=None, max_length=180)
     binding: Identity | None = None
-    operation: Literal["COUNT_DISTINCT", "SUM", "SUM_DIFFERENCE", "VALUES"] | None = None
+    operation: (
+        Literal[
+            "COUNT_DISTINCT",
+            "SUM",
+            "SUM_DIFFERENCE",
+            "SUM_PRODUCT",
+            "SUM_PER_DISTINCT",
+            "SUM_RATIO",
+            "COUNT_SHARE",
+            "VALUES",
+        ]
+        | None
+    ) = None
     metric: str | None = Field(default=None, max_length=120)
-    unit: str | None = Field(default=None, max_length=5)
+    unit: str | None = Field(default=None, max_length=32)
     fields: list[Column] = Field(default_factory=list, max_length=4)
     filters: list[Condition] = Field(default_factory=list, max_length=8)
     time: TimeSelection | None = None

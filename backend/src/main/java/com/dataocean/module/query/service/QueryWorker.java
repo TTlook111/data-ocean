@@ -501,7 +501,7 @@ class QueryWorker {
         switch (proposed.decision()) {
             case "READY" -> {
                 // 即使模型误选了可执行的单个数量，也不能代替用户请求的复合运算。
-                QueryCalculation.check(question, proposed, requestedComparison != null);
+                proposed = QueryCalculation.check(question, proposed, requestedComparison != null);
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
@@ -586,7 +586,7 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             checked = compile(
                     scope,
-                    revised,
+                    QueryCalculation.check(question, revised, requestedComparison != null),
                     historicalFollowup,
                     memory,
                     question,

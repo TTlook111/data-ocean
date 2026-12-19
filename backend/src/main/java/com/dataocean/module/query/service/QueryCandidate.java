@@ -86,7 +86,8 @@ record QueryCandidate(
     boolean sameOutcome(QueryCandidate second, ValueComparison comparison) {
         var left = compiled;
         var right = second.compiled();
-        if (!left.columns().equals(right.columns())
+        if (!Objects.equals(plan.operation(), second.plan().operation())
+                || !left.columns().equals(right.columns())
                 || !left.projection().equals(right.projection())
                 || !Objects.equals(plan.grouping(), second.plan().grouping())
                 || !Objects.equals(left.unit(), right.unit())
@@ -105,8 +106,8 @@ record QueryCandidate(
     private boolean sameFilters(QueryCandidate second, ValueComparison comparison) {
         var leftFilters = QuerySql.boundFilters(basis, plan);
         var rightFilters = QuerySql.boundFilters(second.basis(), second.plan());
-        if (comparison == null) {
-            // 旧回执沿用既有等价性规则。
+        if (comparison == null || "COUNT_SHARE".equals(plan.operation())) {
+            // 旧回执和带分子参数的占比核对全部绑定值，不能只比较 WHERE 条件。
             return compiled.parameters().equals(second.compiled().parameters()) && leftFilters.equals(rightFilters);
         }
         return Objects.equals(

@@ -12,27 +12,27 @@ enum QueryCalculation {
     /**
      * 成数与百分数采用不同的展示尺度。
      */
-    TENTHS("占[^。！？?；;]{0,80}?(?:几成|多少成)", "当前不支持按分子和分母计算占比并换算成数。1 成等于 10%。"),
+    TENTHS("占[^。！？?；;]{0,80}?(?:几成|多少成)", "缺少匹配的条件占比口径，无法换算成数。1 成等于 10%。"),
 
     /**
      * 子集的限制不能被当作整个统计范围的过滤条件。
      */
-    PERCENT("占[^。！？?；;]{0,80}?(?:百分之几|百分之多少|多少[%％]|多少比例|多大比例)|占比(?:是|为)?多少", "当前不支持分别统计子集和总体后计算百分比。"),
+    PERCENT("占[^。！？?；;]{0,80}?(?:百分之几|百分之多少|多少[%％]|多少比例|多大比例)|占比(?:是|为)?多少", "缺少匹配的条件占比口径，无法计算百分比。"),
 
     /**
      * 显式除法不能只交付一个操作数。
      */
-    DIVISION("(?<![排剔去移])除以(?!外|[上下][^，,。；;！？?]{0,30}外)|÷|相除|比值(?:是|为)?多少", "当前不支持将分子和分母分别汇总后相除。"),
+    DIVISION("(?<![排剔去移])除以(?!外|[上下][^，,。；;！？?]{0,30}外)|÷|相除|比值(?:是|为)?多少", "缺少与分子和分母匹配的汇总比值口径。"),
 
     /**
      * 平均每个对象与按权重计算都需要独立确认汇总粒度。
      */
-    AVERAGE("平均每|加权(?:平均|均值|均价)|按[^，,。；;！？?]{1,30}加权|每[^，,。；;！？?]{1,18}平均", "当前不支持按指定分母或权重计算平均值。"),
+    AVERAGE("平均每|加权(?:平均|均值|均价)|按[^，,。；;！？?]{1,30}加权|每[^，,。；;！？?]{1,18}平均", "缺少符合指定分母或权重的平均值口径。"),
 
     /**
      * 行级乘积累加与对其中一个输入列求和不可互换。
      */
-    PRODUCT("乘以|相乘|用[^，,。；;！？?]{1,30}乘(?!坐|车|客|员)[^，,。；;！？?]+", "当前不支持逐行计算乘积后汇总。"),
+    PRODUCT("乘以|相乘|用[^，,。；;！？?]{1,30}乘(?!坐|车|客|员)[^，,。；;！？?]+", "缺少匹配的逐行乘积汇总口径。"),
 
     /**
      * 并列问题保留两个量，不能只交付一项。
@@ -60,22 +60,54 @@ enum QueryCalculation {
     /**
      * 沿用原有权限拒绝和澄清。按组、按月或多列明细并列展示仍由原执行器核验。
      */
-    static void check(String question, Plan plan, boolean comparingMonths) {
+    static Plan check(String question, Plan plan, boolean comparingMonths) {
         for (var calculation : values()) {
             if (!calculation.expression.matcher(question).find()) {
                 continue;
             }
-            if (calculation == PARALLEL
-                    && (comparingMonths
-                            || plan.grouping() != null
-                            || "VALUES".equals(plan.operation())
-                                    && plan.fields() != null
-                                    && plan.fields().size() > 1)) {
-                // 单个指标的分组或多个受控明细字段可以独立交付，不把并列误当除法。
-                return;
+            // 只放行与原文一致的运算类别，具体字段、顺序和条件交由已发布公式核对。
+            if (!calculation.matches(plan, comparingMonths)) {
+                throw QueryFailure.unsupported(calculation);
             }
-            throw QueryFailure.unsupported(calculation);
         }
+        if ("COUNT_SHARE".equals(plan.operation())) {
+            // 缺省沿用治理百分比，只有用户明确要求成数才能换算，拒绝其他单位提议。
+            var unit = TENTHS.expression.matcher(question).find() ? "成" : "%";
+            if (!"%".equals(plan.unit())) {
+                QueryMetricOutput.requireUnit(plan.unit(), unit);
+            }
+            if (!unit.equals(plan.unit())) {
+                return new Plan(
+                        plan.decision(),
+                        plan.clarification(),
+                        plan.binding(),
+                        plan.operation(),
+                        plan.metric(),
+                        unit,
+                        plan.fields(),
+                        plan.filters(),
+                        plan.time(),
+                        plan.grouping());
+            }
+        }
+        return plan;
+    }
+
+    /**
+     * 区分用户要求的运算与多个可独立交付的分组或明细。
+     */
+    private boolean matches(Plan plan, boolean comparingMonths) {
+        var operation = plan.operation();
+        return switch (this) {
+            case PRODUCT -> "SUM_PRODUCT".equals(operation);
+            case DIVISION, AVERAGE -> "SUM_PER_DISTINCT".equals(operation) || "SUM_RATIO".equals(operation);
+            case TENTHS, PERCENT -> "COUNT_SHARE".equals(operation);
+            case PARALLEL -> comparingMonths
+                    || plan.grouping() != null
+                    || "VALUES".equals(operation)
+                            && plan.fields() != null
+                            && plan.fields().size() > 1;
+        };
     }
 
     /**

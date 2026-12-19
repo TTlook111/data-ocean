@@ -64,8 +64,13 @@ BUSINESS_DAY 使用 dateField；fixedFilters 是指标强制等值条件，由�
 requiredFilters 中每个字段需要一个单一取值。只有实际输入或已核验上下文能确定时才绑定，否则明确追问。
 FIXED 使用已确认的 unit，COLUMN 由服务端核验实际参与汇总的行。
 历史说明与 metricRules 不一致时以确认规则为准。
-有去重语义必须用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
+单独去重计数用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
 SUM 只接受一个字段。已确认公式需要两个字段相减后求和时，按被减数、减数的顺序填入 SUM_DIFFERENCE。
+已确认可加的预计算列按其 SUM 口径复用。显式复合计算只选同名同义的已发布公式，metric 填完整名称。
+SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_RATIO 用 SUM(a)/SUM(b)。
+这三种 fields 依次为 a、b，不能调换。COUNT_SHARE 的 fields 依次为去重键、分子条件列，
+分子取值只读已确认公式，禁止把该列加入 filters 或 grouping。默认单位 %，明确问几成时用成。
+公式只供核对，不回传公式、常量、运算片段或 SQL。
 需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
 要求按一个非时间业务维度分别聚合时，用 grouping.field 指向同一片段已确认的分组列。
 fields 只填写聚合公式所需列，分组列不放入 fields，也不把维度名当成 filters 的值。
@@ -97,6 +102,7 @@ CHECK_PROMPTS = {
 ALLOW、DENY 或 INSUFFICIENT。对照已发布内容核对日期、范围、指标、去重键、条件与所需关系。
 判断查询能否按所问口径执行。发布示例中的实值、零值、空值或无记录都是结果示例，由本次数据库执行重新确定。
 核对输出量、计算依据、分母和最终单位。若只匹配输入项或误以总量代替均值，返回 INSUFFICIENT。
+乘积先逐行计算，比值先汇总再除。COUNT_SHARE 分子条件不能限制总体，成数为百分数的十分之一。
 日期、指标、范围及关系有依据时，示例写明当天无记录或未列举这一天都应允许执行。
 存在 selection 时，从当前问题复核每条真实原话、包含或排除方向、绑定值和遗漏的用户条件。
 再检查已选计划如何落实条件，以及 excluded 中的事实和理由是否足以排除对应发布。
@@ -255,7 +261,7 @@ def normalize_daily_axis(plan: Plan, question: str) -> Plan:
     time, group = plan.time, plan.grouping
     if (
         plan.decision != "READY"
-        or plan.operation not in ("SUM", "SUM_DIFFERENCE", "COUNT_DISTINCT")
+        or plan.operation in (None, "VALUES")
         or not time
         or time.mode not in ("TREND", "RANGE")
         or not group
