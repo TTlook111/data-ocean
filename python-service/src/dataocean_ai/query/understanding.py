@@ -315,6 +315,22 @@ def restore_question_clauses(
             return result.model_copy(
                 update={"ambiguous": True, "ambiguity": result.ambiguity or "SCOPE"}
             )
+        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍由 Java 核验列与同名值。
+        if (
+            term.value in {"所有", "全部"}
+            and not term.field
+            and term.mode == "INCLUDE"
+            and not term.action
+        ):
+            total = re.search(
+                r"(?:^|[，,]|月)\s*("
+                + term.value
+                + r"[\w]{1,32}?)的[^，,]*(?:合计|汇总|总额|总计)",
+                fragment,
+            )
+            if total:
+                # 只恢复正向全量词所在的原片段，不猜测未提供的字段或实际编码。
+                term = term.model_copy(update={"value": total[1]})
         # 只恢复原文位置，状态、单位和统计含义由同版治理与独立复核解释。
         clause = matches[0]
         field = term.field if term.field and term.field in clause else None

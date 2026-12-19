@@ -286,6 +286,26 @@ def test_detached_month_instruction_does_not_create_scope_ambiguity(value):
         assert not understanding.repeats_natural_month(term.model_copy(update=change), clause)
 
 
+@pytest.mark.parametrize(
+    ("phrase", "mode", "expected"),
+    [
+        ("2026年11月所有场站的用电量合计", "INCLUDE", "所有场站"),
+        ("所有场站的用电量合计", "EXCLUDE", "所有"),
+        ("不含所有场站的用电量合计", "INCLUDE", "所有"),
+        ("所有场站的用电量分别是多少", "INCLUDE", "所有"),
+    ],
+)
+def test_full_dimension_retains_literal_name_for_authoritative_check(phrase, mode, expected):
+    """
+    量词不能单独定位字段。只有同句明确要求合计才恢复原文供治理核对。
+    """
+    term = contracts.RequestedTerm(phrase=phrase, value="所有", mode=mode)
+    intent = contracts.Intent(retrievalQuery=phrase, conditions=[term], ambiguous=False)
+    restored = understanding.restore_question_clauses(intent, [phrase])
+    assert restored.conditions[0].value == expected
+    assert restored.conditions[0].phrase == phrase
+
+
 def test_intent_keeps_natural_month_out_of_business_filters():
     """
     规范年月不阻断分组规划，同时保留明确的业务范围和歧义。
