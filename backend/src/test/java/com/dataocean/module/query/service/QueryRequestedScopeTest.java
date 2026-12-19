@@ -112,6 +112,17 @@ class QueryRequestedScopeTest {
         when(candidate.basis()).thenReturn(basis);
         when(candidate.plan()).thenReturn(plan);
         var goal = new QueryGoal("处理时长", "支付状态", null, null, null);
+        // 原问和规划同时重复分组角色时都不允许把它变成同列的等值筛选。
+        var repeated = new Condition(PAY, "支付状态");
+        var grouped = compiler.withTime(plan, List.of(repeated), null);
+        assertThat(compiler.groundIndependentFilters(basis, grouped, question, day, goal)
+                        .filters())
+                .isEmpty();
+        var repeatedTerm = new RequestedTerm(question, "支付状态", null, "INCLUDE").from("QUESTION");
+        assertThat(QueryRequestedScope.repeatsScopeRole(List.of(basis), grouped, repeatedTerm, goal, question))
+                .isTrue();
+        assertThat(QueryRequestedScope.structuralValue(List.of(basis), grouped, goal, question + "，支付状态", "支付状态"))
+                .isFalse();
         assertThat(QueryMetricOutput.agreesWithQuestion(average, candidate, List.of(basis), goal))
                 .isTrue();
         var noGroup = new Plan("READY", null, "1", "SUM_PER_DISTINCT", "平均处理时长", "分钟/次", plan.fields(), List.of());

@@ -338,6 +338,14 @@ class QueryGoal(BaseModel):
     qualifier: str | None = Field(default=None, min_length=1, max_length=120)
     # 仅分子成立的状态或子集原文，不是分母的公共条件。
     subset: str | None = Field(default=None, min_length=1, max_length=600)
+    # 占比的共同总体原文，与分子专属条件分开核验。
+    population: str | None = Field(default=None, min_length=1, max_length=600)
+    # 用户明确要展开的时间轴，不参与业务分组的排序或截取。
+    axis: str | None = Field(default=None, min_length=1, max_length=120)
+    # 明确覆盖全体的原词，与逐个指定成员及单值回指互斥。
+    whole: str | None = Field(default=None, min_length=1, max_length=120)
+    # 由理解节点按原文边界确认的独立回指前缀，模型不能填写。
+    referenceClause: str | None = Field(default=None, min_length=1, max_length=120)  # noqa: N815
     # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
     weight: str | None = Field(default=None, min_length=1, max_length=80)
     # 与分组原词共同确定业务排行，旧检查点不增加空对象。
@@ -406,6 +414,22 @@ class Intent(BaseModel):
         return data
 
 
+class ShareOperand(BaseModel):
+    """
+    按原文顺序区分发生背景、状态谓语和计量对象，只有单一肯定状态可以绑定等值公式。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 状态发生前的时间、背景及前置事件。
+    before: str = Field(max_length=600)
+    # 紧接背景、只说明最终业务状态的原词。
+    state: str = Field(min_length=1, max_length=120)
+    # 剩下的计量对象和单位等原文。
+    after: str = Field(max_length=600)
+    # 排除、并列或其他关系不能降级为一个正向等式。
+    relation: Literal["EQUAL", "EXCLUDE", "COMPOUND", "UNKNOWN"]
+
+
 class QuestionIntent(Intent):
     """
     首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
@@ -415,6 +439,8 @@ class QuestionIntent(Intent):
     objectScope: Literal["QUERY", "MEMBERS", "UNRESOLVED"] = Field(exclude=True)  # noqa: N815
     # 尚未落实为实际成员的指代原词，用于核对占位范围，不作为业务值传给规划。
     memberReference: str | None = Field(default=None, exclude=True, max_length=120)  # noqa: N815
+    # 独立的分子定位结果只用于理解阶段的原文校验，后续沿用统一目标。
+    numerator: ShareOperand | None = Field(default=None, exclude=True)
 
 
 class ScopeEdit(BaseModel):

@@ -76,10 +76,10 @@ class QueryEvidenceRetrieval {
             RunInput frozen,
             QueryModels.Run run,
             QueryProtocol.Memory memory,
-            boolean fixedMonthFollowup) {
+            boolean fixedDateFollowup) {
         String search = retrievalText(question, memory);
         QueryProtocol.Intent intent = null;
-        if (frozen.intentRevision() != null && !fixedMonthFollowup) {
+        if (frozen.intentRevision() != null && !fixedDateFollowup) {
             // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
             verifyHistory(row, signature, memory);
             try {

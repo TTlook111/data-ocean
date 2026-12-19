@@ -227,6 +227,36 @@ final class QueryDates {
     }
 
     /**
+     * 去掉理解节点已经定位的独立回指，只有剩余原话完整符合换月要求时才沿用原计划。
+     */
+    static YearMonth referencedMonth(
+            String question, QueryProtocol.Intent intent, QueryProtocol.TimeSelection previous) {
+        if (intent == null
+                || intent.scopeReference() == null
+                || intent.goal() == null
+                || intent.conditions() == null
+                || !intent.conditions().isEmpty()
+                || intent.ambiguity() != null && !"SCOPE".equals(intent.ambiguity())) {
+            // 其他条件、缺少成员或指标歧义必须沿用一般核对。
+            return null;
+        }
+        var prefix = intent.goal().referenceClause();
+        var text = question.strip();
+        if (prefix == null
+                || !prefix.endsWith(intent.scopeReference())
+                || !text.startsWith(prefix)
+                || intent.goal().ranked()
+                || intent.goal().memberCount() != null) {
+            return null;
+        }
+        var tail = text.substring(prefix.length()).stripLeading();
+        // 不从中间截断包含否定、多个维度或其他变更的语句。
+        return !tail.isEmpty() && "，,\n".indexOf(tail.charAt(0)) >= 0
+                ? followupMonth(tail.substring(1), previous)
+                : null;
+    }
+
+    /**
      * 仅有月份的追问，在补充中明确给出同一个完整年月时才可按补充独立理解。
      */
     static boolean restatesMonth(String question, String supplement) {

@@ -1014,7 +1014,22 @@ class QueryServiceTest {
         var next = UUID.randomUUID().toString();
         var history = List.of(new Clarification(command, "哪些线路？", "甲、乙", null, null));
         var base = new RunInput(
-                "rules", null, List.of(BINDING), 1L, 2L, null, null, 31L, null, null, null, null, null, true, history);
+                "rules",
+                null,
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                null,
+                null,
+                null,
+                null,
+                null,
+                true,
+                true,
+                history);
         when(row.runInput()).thenReturn(json.write(base));
         when(row.supplement()).thenReturn("甲、乙");
         when(row.clarification()).thenReturn("还差一个");
@@ -1955,6 +1970,7 @@ class QueryServiceTest {
                 null,
                 null,
                 true,
+                true,
                 List.of(
                         new Clarification(command, "列出线路", first, partial, null),
                         new Clarification("second", "还差一个", last, null, null)));
@@ -2131,6 +2147,11 @@ class QueryServiceTest {
 
         worker.work();
 
+        if (adjacent) {
+            // 日期偏移已经确定，不能让模型再次解释历史列名或覆盖原筛选。
+            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        }
         var snippet = bases.get(0).snippet();
         var day = adjacent ? "2026-11-19" : "2026-11-20";
         var expected = new Plan(

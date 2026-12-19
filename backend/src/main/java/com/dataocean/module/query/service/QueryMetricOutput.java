@@ -115,6 +115,12 @@ final class QueryMetricOutput {
             // 以实际编译的结果列为准，不用模型自报的名称代替最终采用的指标。
             return false;
         }
+        if (goal != null
+                && goal.axis() != null
+                && (plan.time() == null || !"TREND".equals(plan.time().mode()) || plan.grouping() != null)) {
+            // 时间轴必须落实在实际业务日期上，不能退化成区间合计或指标排名。
+            return false;
+        }
         if (plan.grouping() != null && QuerySql.requestsDailyBreakdown(question)) {
             // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
             return false;
@@ -209,13 +215,19 @@ final class QueryMetricOutput {
             return null;
         }
         var basis = chosen.basis();
+        // 原文和意图均已确认该权重短语。保留完整字段词，允许带有原话的前置修饰。
+        var name = goal.weight().substring(goal.weight().lastIndexOf('的') + 1);
+        if (name.length() < 2) {
+            // 不以单个字推定分母。
+            return null;
+        }
         var weights = basis.facts().values().stream()
                 .filter(fact -> "COLUMN".equals(fact.getTarget().getKind()))
                 .filter(fact -> fact.getContent()
                         .path("businessName")
                         .asText("")
                         .strip()
-                        .endsWith(goal.weight()))
+                        .endsWith(name))
                 .map(fact -> basis.fields().get(fact.getTarget().getTargetId()))
                 .toList();
         var denominator = plan.fields().get(1);

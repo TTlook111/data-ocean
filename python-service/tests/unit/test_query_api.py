@@ -95,6 +95,30 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     separated = understanding.separate_share_operands(limited, hint)
     assert separated.conditions == limited.conditions
     assert separated.goal.subset == "后来撤销的"
+    assert separated.goal.population == hint["denominator"]
+    # 独立度量相除不能带上模型误提的子集和总体。
+    ratio = understanding.separate_share_operands(separated, calculation_hint("工时除以人数"))
+    assert ratio.goal.subset is None and ratio.goal.population is None
+    # 只采纳分子原文可定位的完整状态。分母里的值不能挪到分子。
+    term = contracts.ShareOperand(before="后来", state="撤销", after="的", relation="EQUAL")
+    state = intent.model_copy(update={"numerator": term})
+    assert understanding.separate_share_operands(state, hint).goal.subset == "撤销"
+    for change in (
+        {"state": "东区", "before": ""},
+        {"relation": "EXCLUDE"},
+        {"relation": "COMPOUND"},
+    ):
+        # 不能引用总体的词，也不能把排除或组合状态当作单值等式。
+        wrong = intent.model_copy(update={"numerator": term.model_copy(update=change)})
+        assert understanding.separate_share_operands(wrong, hint).goal.subset == hint["numerator"]
+    # 两端边界齐全时只取真实原文，模型自己改写的标准名不能进入下一层。
+    rewritten = intent.model_copy(update={"numerator": term.model_copy(update={"state": "已撤销"})})
+    assert understanding.separate_share_operands(rewritten, hint).goal.subset == "撤销"
+    # 时间修饰未完整抄回时，唯一的原始状态仍可定位。相同状态出现多次须有完整的左右界。
+    single = {**hint, "numerator": "上月登记后撤销的笔数"}
+    repeat = {**hint, "numerator": "撤销再登记后撤销的笔数"}
+    assert understanding.separate_share_operands(state, single).goal.subset == "撤销"
+    assert understanding.separate_share_operands(state, repeat).goal.subset == repeat["numerator"]
     assert (
         understanding.separate_share_operands(
             limited.model_copy(update={"conditions": []}), hint
@@ -505,6 +529,76 @@ def test_members_keep_their_position_and_common_field(monkeypatch):
     assert result.conditions[-1].mode == "EXCLUDE"
 
 
+def test_history_reference_is_neither_a_missing_list_nor_a_literal_filter(monkeypatch):
+    """
+    含空值的独立回指只交给 Java 从上轮核验，同时保留当前时间轴。
+    """
+    question = "同一个站点，逐日展示产量"
+    job = contracts.ContextJob(question=question, model=model_config("OPENAI_CHAT_COMPLETIONS"))
+    first = contracts.QuestionIntent(
+        objectScope="UNRESOLVED",
+        retrievalQuery=question,
+        goal={"measure": "产量", "dimension": "逐日", "axis": "逐日", "ranking": {"order": "ASC"}},
+        conditions=[contracts.RequestedTerm(phrase="同一个站点")],
+        scopeReference="站点",
+        ambiguous=True,
+        ambiguity="MEMBERS",
+    )
+    review = contracts.ReferenceScopeReview(ambiguous=False)
+    monkeypatch.setattr(
+        understanding, "generate", AsyncMock(side_effect=[(first, None), (review, None)])
+    )
+    parsed = asyncio.run(understanding.understand_question(job))
+    assert parsed.conditions == [] and parsed.scopeReference == "站点"
+    assert not parsed.ambiguous and parsed.goal.ranking.order == "NONE"
+    assert parsed.goal.axis == "逐日" and parsed.goal.dimension is None
+    assert parsed.goal.referenceClause == "同一个站点"
+    # 单独的日期范围和未经验证的原文前缀均不能主导后续查询。
+    bad = contracts.QueryGoal(measure="用量", axis="2026年3月", referenceClause="站点")
+    verified = understanding.grounded_goal(bad, "站点2026年3月用量")
+    assert verified.model_dump() == {"measure": "用量"}
+
+
+def test_new_group_is_not_reused_as_a_previous_filter():
+    """
+    用户只提及一次分组维度，不能同时向其索取单个成员。
+    """
+    question = "改按机型列出产量"
+    result = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        goal={"dimension": "机型"},
+        scopeReference="机型",
+        conditions=[],
+    )
+    parsed = understanding.member_scope(result, question, {})
+    assert parsed.scopeReference is None and parsed.goal.dimension == "机型"
+
+
+def test_plain_group_removes_unrequested_order_only_by_correcting_proposal(monkeypatch):
+    """
+    用已有纠错机会修正越权的排序，第二次仍冲突时不能静默删除。
+    """
+    job = contracts.ModelJob(
+        question="按机型列出产量",
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        goal={"dimension": "机型", "ranking": {"order": "NONE"}},
+    )
+    field = contracts.Column(table="plant", column="type")
+    wrong = contracts.Plan(
+        decision="READY",
+        operation="SUM",
+        metric="产量",
+        grouping=contracts.Grouping(field=field, order="ASC"),
+    )
+    right = wrong.model_copy(update={"grouping": contracts.Grouping(field=field)})
+    generate = AsyncMock(side_effect=[(wrong, None), (right, None), (wrong, None), (wrong, None)])
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == right
+    assert asyncio.run(planning.decide("plan", job)).decision == "CLARIFY"
+    assert generate.await_count == 4
+
+
 def test_rank_binding_requires_evidence_and_respects_explicit_no_rank():
     """
     限量提议不能覆盖普通合计。缺列、跨版本、未确认指标和旧回执分开处理。
@@ -672,6 +766,27 @@ def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, 
         assert json.loads(generate.await_args.args[2])["selectedMetric"] == options[1]
     else:
         assert generate.await_count == 1
+
+
+def test_metric_selection_shares_the_plan_format_retry(monkeypatch):
+    """
+    限定口径选择格式出错时只纠正一次。已确认的指标选择不能被规划重试重新改写。
+    """
+    job = contracts.ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="各车间扣除损耗之前共有多少千克",
+        goal={"qualifier": "扣除损耗之前"},
+        evidence=[{"binding": "1", "metrics": [{"name": "毛重", "metricRules": {"unit": "千克"}}]}],
+    )
+    chosen = (contracts.MetricChoice(index=0), None)
+    plan = contracts.Plan(decision="READY", metric="毛重", binding="1", operation="SUM_PRODUCT")
+    error = StructuredOutputError("MODEL_FORMAT")
+    generate = AsyncMock(side_effect=[error, chosen, (plan, None), error, chosen, error])
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == plan
+    with pytest.raises(ModelFailure):
+        asyncio.run(planning.decide("plan", job))
+    assert generate.await_count == 6
 
 
 def test_qualified_measure_requires_source_text_and_authorized_evidence():

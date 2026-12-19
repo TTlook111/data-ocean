@@ -112,7 +112,7 @@ record QueryRequestedScope(
                 continue;
             }
             previous.plan().filters().stream()
-                    .filter(filter -> identifiesDimension(basis, filter.field(), dimension)
+                    .filter(filter -> matchesDimension(basis, filter.field(), dimension)
                             && usage.usedFilter(basis, filter.field()))
                     .forEach(filter -> matches.add(new VerifiedCondition(physical(basis, filter.field()), filter)));
         }
@@ -236,7 +236,7 @@ record QueryRequestedScope(
     /**
      * 从本片段已确认的业务值映射查找候选，按实际源字段类型核验参数。
      */
-    private static List<Condition> governedValues(Basis basis, String value) {
+    static List<Condition> governedValues(Basis basis, String value) {
         var matches = new LinkedHashSet<Condition>();
         for (var field : basis.labels().keySet()) {
             // 日期仍由既有时间绑定处理，维度取值不得模糊匹配商品名。
@@ -659,6 +659,43 @@ record QueryRequestedScope(
                         .allMatch(basis -> basis.source() != null
                                 && basis.source().name() != null
                                 && basis.source().name().equals(term.value()));
+    }
+
+    /**
+     * 区分独立标识的全体和分组角色，具体编码、同名业务值和补充操作继续核验。
+     */
+    static boolean repeatsScopeRole(
+            List<Basis> bases, Plan plan, RequestedTerm term, QueryProtocol.QueryGoal goal, String question) {
+        return term != null
+                && term.field() == null
+                && term.action() == null
+                && "QUESTION".equals(term.source())
+                && "INCLUDE".equals(term.mode())
+                && grounded(term, question, null)
+                && structuralValue(bases, plan, goal, question, term.value());
+    }
+
+    /**
+     * 理解和规划中的重复角色共用同一证明。不得删除另一次出现的同名筛选、已知取值或明确名单。
+     */
+    static boolean structuralValue(
+            List<Basis> bases, Plan plan, QueryProtocol.QueryGoal goal, String question, String value) {
+        if (goal == null
+                || goal.memberCount() != null
+                || value == null
+                || "VALUES".equals(plan.operation())
+                || question.indexOf(value) < 0
+                || question.indexOf(value) != question.lastIndexOf(value)) {
+            return false;
+        }
+        var group = plan.grouping();
+        boolean structural = value.equals(goal.whole())
+                || value.equals(goal.dimension())
+                        && group != null
+                        && group.field() != null
+                        && bases.stream().anyMatch(basis -> matchesDimension(basis, group.field(), value));
+        return structural
+                && bases.stream().allMatch(basis -> governedValues(basis, value).isEmpty());
     }
 
     /**

@@ -15,6 +15,7 @@ import com.dataocean.module.governance.config.GovernanceAiProperties;
 import com.dataocean.module.governance.entity.po.GovernanceConfirmationPO;
 import com.dataocean.module.governance.entity.po.GovernanceGapPO;
 import com.dataocean.module.governance.entity.po.GovernanceImpactPO;
+import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.po.GovernanceNoteChangePO;
 import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
 import com.dataocean.module.governance.entity.query.GovernanceColumnQuery;
@@ -253,13 +254,28 @@ public class GovernanceQueries implements GovernanceQueryService {
     /**
      * 只向受信任模块返回仍然有效的确切确认正文，沿用治理复核和禁止规则。
      */
-    GovernanceRevisionVO confirmedForKnowledge(Context entry, boolean rollback) {
-        var item = current(entry);
-        return "AVAILABLE".equals(item.getAvailability())
-                        && "CONFIRMED".equals(item.getState())
-                        && (rollback || !item.isBlocked())
-                ? item.getCurrentRevision()
-                : null;
+    GovernanceRevisionPO confirmedForKnowledge(Context entry, boolean rollback) {
+        var item = entry.item();
+        if (item == null || !"AVAILABLE".equals(entry.availability()) || !rollback && blocked(entry.target())) {
+            // 仅回退核对允许保留使用限制，实际问数始终复查父表和字段的当前禁止。
+            return null;
+        }
+        boolean pending = impacts.open(item.getId());
+        boolean open = gaps.exists(Wrappers.<GovernanceGapPO>lambdaQuery()
+                .eq(GovernanceGapPO::getItemId, item.getId())
+                .eq(GovernanceGapPO::getState, "OPEN"));
+        // 知识核验只读取已确认的正文，不装配办理权限、历史证据和页面操作。
+        return isConfirmed(item, pending, open) ? revisions.selectById(item.getLastConfirmedRevisionId()) : null;
+    }
+
+    /**
+     * 详情与知识使用共用同一确认判定，未解决的影响、缺口或更新的草稿均使旧确认失效。
+     */
+    private boolean isConfirmed(GovernanceItemPO item, boolean pending, boolean open) {
+        return !pending
+                && !open
+                && item.getHeadRevisionId() != null
+                && item.getHeadRevisionId().equals(item.getLastConfirmedRevisionId());
     }
 
     /**
@@ -521,9 +537,7 @@ public class GovernanceQueries implements GovernanceQueryService {
         boolean open = issues.stream().anyMatch(gap -> "OPEN".equals(gap.getState()));
         String state = item.getHeadRevisionId() == null
                 ? "UNSTARTED"
-                : !pending && !open && Objects.equals(item.getHeadRevisionId(), item.getLastConfirmedRevisionId())
-                        ? "CONFIRMED"
-                        : "DRAFT";
+                : isConfirmed(item, pending, open) ? "CONFIRMED" : "DRAFT";
         Long readable = readDraft ? item.getHeadRevisionId() : item.getLastConfirmedRevisionId();
         var definitions = readable == null ? null : revision(revisions.selectById(readable));
         var latest = confirmations

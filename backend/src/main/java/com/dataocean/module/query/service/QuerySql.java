@@ -584,13 +584,20 @@ final class QuerySql {
      * 只认当前列确认修订里能够唯一指向请求取值的业务词。
      */
     private boolean mentionsMappedValue(Basis basis, Condition filter, String question) {
-        var column = QueryCorpus.confirmedColumn(basis, filter.field());
+        return mappedCodes(basis, filter.field(), question).equals(Set.of(filter.value()));
+    }
+
+    /**
+     * 保留同一短语指向的全部治理编码。冲突不能靠选第一个匹配项消解。
+     */
+    private Set<String> mappedCodes(Basis basis, Field field, String question) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
         var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
         if (fact == null || !fact.getContent().path("valueMappings").isArray()) {
             // 没有审核过的值对照时，不能用指标说明猜测用户指定了哪个值。
-            return false;
+            return Set.of();
         }
-        boolean namesField = mentionsField(basis, question, filter.field());
+        boolean namesField = mentionsField(basis, question, field);
         var mentioned = new LinkedHashSet<String>();
         for (var value : fact.getContent().path("valueMappings")) {
             if (Stream.concat(Stream.of(value.path("meaning").asText()), QueryAliases.names(value))
@@ -600,31 +607,77 @@ final class QuerySql {
                 mentioned.add(value.path("code").asText());
             }
         }
-        return mentioned.equals(Set.of(filter.value()));
+        return mentioned;
+    }
+
+    /**
+     * 已编译的占比必须有独立的分子依据。公共条件由筛选校验负责，去重键与两端字段由公式编译负责。
+     */
+    void requireShareEvidence(Basis basis, Plan plan, String question, QueryGoal goal) {
+        var subset = goal == null ? null : goal.subset();
+        var population = goal == null ? null : goal.population();
+        if (!"COUNT_SHARE".equals(plan.operation())) {
+            if (subset != null || population != null) {
+                // 已明确的占比不能退化成数量或另一个聚合。
+                throw QueryFailure.knowledge();
+            }
+            return;
+        }
+        var fact = metric(basis, plan);
+        var field = plan.fields().get(1);
+        if (population != null
+                && (!question.contains(population)
+                        || !mappedCodes(basis, field, population).isEmpty())) {
+            // 当前公式以所有状态为分母，不接受在分母内另选分子条件列的某个状态。
+            throw QueryFailure.knowledge();
+        }
+        if (approvedSubset(basis, plan, fact, question, subset) == null) {
+            // 缺少映射或只证明了另一个状态时，语义模型无权覆盖拒绝决定。
+            throw QueryFailure.knowledge();
+        }
+    }
+
+    /**
+     * 分子只有一个等值谓词，原值及已确认别名均须唯一匹配。
+     */
+    private Condition approvedSubset(Basis basis, Plan plan, GovernanceFactVO fact, String question, String text) {
+        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+        var field = plan.fields().get(1);
+        var condition = new Condition(field, formula.subsetValue());
+        if (text == null) {
+            // 只有用户明确点名确切的发布指标时才允许省略状态。
+            return mentionsText(question, fact.getLabel()) ? condition : null;
+        }
+        if (!mentionsText(question, text)) {
+            return null;
+        }
+        // 按完整业务值核对，禁止在否定或并列状态内部截取能匹配的短名称。
+        var matches = QueryRequestedScope.governedValues(basis, text).stream()
+                .filter(candidate -> field.equals(candidate.field()))
+                .toList();
+        if (matches.isEmpty()) {
+            // 用户直接写出公式编码时不依赖中文别名。
+            return text.equals(condition.value()) ? condition : null;
+        }
+        return matches.equals(List.of(condition)) ? condition : null;
     }
 
     /**
      * 模型有时重复提交分子等值条件。仅剔除由原话、同版编码映射和正式公式共同证明的重复项。
      */
     Plan separateSubset(Basis basis, Plan plan, String question, QueryGoal goal) {
-        if (!"COUNT_SHARE".equals(plan.operation())
-                || goal == null
-                || goal.subset() == null
-                || !question.contains(goal.subset())
-                || plan.filters() == null) {
+        if (!"COUNT_SHARE".equals(plan.operation()) || goal == null || plan.filters() == null) {
             return plan;
         }
         var fact = metric(basis, plan);
-        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-        var field = plan.fields().get(1);
-        var subset = new Condition(field, formula.subsetValue());
-        if (!mentionsMappedValue(basis, subset, goal.subset()) && !mentionsText(goal.subset(), subset.value())) {
-            // 无法将原话映射到当前子集时，交给原有的冲突和语义核验。
+        var subset = approvedSubset(basis, plan, fact, question, goal.subset());
+        if (subset == null) {
+            // 不能证明是分子重复项时，不剔除任何条件。
             return plan;
         }
         var filters = new ArrayList<Condition>();
         for (var filter : plan.filters()) {
-            if (filter == null || !field.equals(filter.field())) {
+            if (filter == null || !subset.field().equals(filter.field())) {
                 // 其他维度保留原值；非法条件仍由统一校验拒绝。
                 filters.add(filter);
                 continue;
@@ -642,6 +695,13 @@ final class QuerySql {
      * 用户显式条件和指标固定筛选随后分别由各自的现有入口合并。
      */
     Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today) {
+        return groundIndependentFilters(basis, plan, question, today, null);
+    }
+
+    /**
+     * 同一分组原词不能被规划再次用作同列的筛选。用户条件与固定规则仍在候选核验中分别绑定。
+     */
+    Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today, QueryGoal goal) {
         if (plan.filters() == null || plan.fields() == null) {
             // 无效形状仍交由原编译校验拒绝。
             return plan;
@@ -652,7 +712,8 @@ final class QuerySql {
                         || filter.excluded()
                         || plan.grouping() == null
                         || !Objects.equals(plan.grouping().field(), filter.field())
-                        || !QueryRequestedScope.describesGroup(List.of(basis), plan, question, filter.value()))
+                        || !QueryRequestedScope.structuralValue(List.of(basis), plan, goal, question, filter.value())
+                                && !QueryRequestedScope.describesGroup(List.of(basis), plan, question, filter.value()))
                 .filter(filter -> filter == null
                         || filter.field() == null
                         || filter.value() == null

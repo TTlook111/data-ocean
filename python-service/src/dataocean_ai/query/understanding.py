@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import unicodedata
 from datetime import date
@@ -376,7 +377,7 @@ def restore_question_clauses(
                 )
             )
             and term.field in (None, result.scopeReference)
-            and term.mode == "INCLUDE"
+            and (term.mode == "INCLUDE" or term.mode is None and term.value is None)
             and term.action is None
             and sum(clause.count(result.scopeReference) for clause in clauses) == 1
         ):
@@ -431,6 +432,10 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     if goal is None:
         return None
     parts = {k: v for k, v in goal.model_dump().items() if isinstance(v, str) and v in question}
+    # 明确年月、起止日只限定窗口，不能仅凭日期值声明要逐期展开。
+    parts.pop("referenceClause", None)
+    if any(char.isdecimal() for char in parts.get("axis", "")):
+        parts.pop("axis")
     # 排序包含规范化方向和数字，只对原词字段做逐字核验。
     return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
 
@@ -438,12 +443,25 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
 def schema_prompt(
     schema: type[Intent] | type[SupplementIntent] | type[MemberList],
     numbers: dict[str, int] | None = None,
+    share: bool = False,
 ) -> str:
     """
     首问与补充都给 JSON 模式提供完整结构，避免两份手写字段清单与契约漂移。
     """
     shape = schema.model_json_schema()
+    if "QueryGoal" in shape.get("$defs", {}):
+        # 回指边界来自本地定位，不要求模型提供字符偏移或复制前缀。
+        shape["$defs"]["QueryGoal"]["properties"].pop("referenceClause")
     if schema is QuestionIntent:
+        if share:
+            # 已知占比的两个操作数时，模型只定位分子的状态，不能另行改写总体。
+            shape["required"].append("numerator")
+            for name in ("subset", "population"):
+                shape["$defs"]["QueryGoal"]["properties"].pop(name)
+        else:
+            # 其他计算沿用通用意图形状。
+            shape["properties"].pop("numerator")
+            shape["$defs"].pop("ShareOperand")
         # 原问模型不填写服务端来源、补充动作或位置。历史回执仍使用原有完整契约。
         fields = shape["$defs"]["RequestedTerm"]["properties"]
         for name in ("source", "action", "through"):
@@ -461,6 +479,36 @@ def member_scope(result: QuestionIntent, question: str, numbers: dict[str, int])
     将名单规模与真实业务取值分开。只移除有原文依据的未决指代，不删除其他筛选。
     """
     goal = grounded_goal(result.goal, question)
+    dimension = result.scopeReference
+    first = re.split(r"[,，\n]", question, maxsplit=1)[0].strip()
+    if dimension and len(first) <= 120 and reference_only(first, dimension):
+        # 将独立回指的边界交给服务端，剩余原话可以复用已有的短追问处理。
+        goal = (goal or QueryGoal()).model_copy(update={"referenceClause": first})
+        # 独立回指的唯一旧值由 Java 上轮执行血缘核验。不能将其他未落实的成员改成历史值。
+        if (
+            result.ambiguity in (None, "MEMBERS", "SCOPE")
+            and (not result.memberReference or result.memberReference in first)
+            and (not result.goal or result.goal.memberCount in (None, 1))
+            and (result.objectScope == "UNRESOLVED" or result.ambiguity == "MEMBERS")
+        ):
+            # 仍需复核其余筛选。通过后只解除占位歧义，缺失上文仍要追问。
+            return result.model_copy(
+                update={
+                    "goal": goal,
+                    "objectScope": "QUERY",
+                    "ambiguous": True,
+                    "ambiguity": "SCOPE",
+                }
+            )
+    elif (
+        dimension
+        and goal
+        and goal.dimension == dimension
+        and question.count(dimension) == 1
+        and not re.search(REFERENCE_PREFIX + r"\s*" + re.escape(dimension), question, re.I)
+    ):
+        # 同一次分组声明不能再被用作沿用历史值的来源。独立的筛选条件仍按原文复核。
+        result = result.model_copy(update={"scopeReference": None})
     if result.objectScope == "QUERY":
         # 排行、普通合计和普通筛选不使用模型额外提出的名单。
         return result.model_copy(update={"goal": goal})
@@ -534,6 +582,11 @@ def confirm_ranking(result: Intent, numbers: dict[str, int]) -> Intent:
     """
     goal = result.goal or QueryGoal()
     rank = goal.ranking
+    if goal.axis and goal.dimension in (None, goal.axis):
+        # 同一原词表示时间轴时只保留一个角色。限量和反向排序不能当作默认日历顺序。
+        if not rank or rank.limit is None and rank.order in ("NONE", "ASC"):
+            goal = goal.model_copy(update={"dimension": None})
+            rank = None
     if rank is None or (rank.order == "NONE" and rank.limit is None):
         # 只在本次理解结束时标记。反序列化历史回执不会走到这里。
         goal = goal.model_copy(update={"ranking": Ranking(order="NONE")})
@@ -557,11 +610,42 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
+    if hint and hint["operation"] == "division" and result.goal:
+        # 两个独立度量相除不产生条件计数。普通比值的有序输入沿用原来的公式校验。
+        return result.model_copy(
+            update={"goal": result.goal.model_copy(update={"subset": None, "population": None})}
+        )
     if not hint or hint["operation"] != "share":
         return result
-    # 即使没有全局条件，也要向规划明确传递分子角色。独立的原文定位优先于模型重述。
-    goal = (result.goal or QueryGoal()).model_copy(update={"subset": hint["numerator"]})
-    operands = {goal.subset}
+    # 运算提示标记整段操作数。状态必须来自分子一侧，不能将时间、量词一并绑定到状态列。
+    goal = result.goal or QueryGoal()
+    numerator = hint["numerator"]
+    operand = result.numerator if isinstance(result, QuestionIntent) else None
+    # 原文已完整保存。单一状态只需在分子内唯一定位，重复出现时才需要两侧原文消歧。
+    state = numerator
+    if operand and operand.relation == "EQUAL":
+        if numerator.count(operand.state) == 1:
+            # 状态在原始子句中有唯一位置，直接保留原词。
+            state = operand.state
+        elif (
+            operand.before
+            and operand.after
+            and numerator.startswith(operand.before)
+            and numerator.endswith(operand.after)
+            and len(operand.before) + len(operand.after) < len(numerator)
+        ):
+            # 两端都是原样边界时，取原文中间段，禁止拿模型改写的状态词去绑定治理值。
+            state = numerator[len(operand.before) : -len(operand.after)]
+    # 只记封闭关系和是否定位，便于区分理解缺项和发布取值不匹配。
+    logging.getLogger(__name__).info(
+        "占比分子定位，关系=%s，原词命中=%s，独立状态=%s",
+        operand.relation if operand else "MISSING",
+        bool(operand and operand.state in numerator),
+        state != numerator,
+    )
+    # 否定、并列及定位不明的短语只能整体核对发布映射，不能截取其中的正向状态。
+    goal = goal.model_copy(update={"subset": state, "population": hint["denominator"]})
+    operands = {numerator}
     total = hint["denominator"]
     if re.match(r"^(?:当[年月周日])?(?:全部|所有)", total):
         # 只有明示全量的总体才可能被误提为完整的等值条件。
@@ -572,7 +656,15 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
         if term.mode != "INCLUDE"
         or term.field
         or term.action
-        or term.value not in operands
+        or (
+            term.value not in operands
+            and not (
+                term.value
+                and state in term.value
+                and term.value in numerator
+                and term.phrase.count(term.value) == 1
+            )
+        )
         or term.value not in term.phrase
     ]
     return result.model_copy(update={"conditions": remaining, "goal": goal})
@@ -713,13 +805,21 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "将缺名单的指代整段从原文复制到 memberReference，不加入 conditions。"
         "用户明确限定名单规模时将数字写入 goal.memberCount。这是输入集合，不能作为排行。"
         "MEMBERS 表示原问列出了成员，逐一写入 conditions。"
-        "QUERY 表示对全体或满足明确条件的对象计算，排行的成员由聚合结果决定。"
+        "QUERY 表示对全体、满足明确条件的对象或沿用已知范围计算。"
+        "范围覆盖整体时，将表示全体的连续原话单独填进 goal.whole。它没有具体成员名称，"
+        "即使是简称也不得出现在 conditions。独立的状态、地区等实际筛选仍须保留。"
+        "回指已有筛选只填 scopeReference，不能同时当作缺名单。"
         "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
         "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
-        "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
+        "goal.dimension 只填分组维度原词，去掉量词。同一次分组声明不能填入 scopeReference。"
+        "仅在 goal.axis 引用原文中的时间轴要求，日历顺序不进入 dimension 或 ranking。"
+        "只有时间范围、没有逐期展开要求时省略 axis。"
         "goal.qualifier 逐字保留改变度量值的限定，例如‘扣除损耗之前’‘扣减后’。"
         "调整前后的金额、重量、时长等不能混同。无此限定填 null，不能将它放到行筛选。"
-        "goal.subset 仅引用占比中分子独有的原文范围，所有组共同适用的筛选仍保留在 conditions。"
+        "只有同一对象的子集占总体的比值才给出 goal.subset 和 goal.population。"
+        "subset 必须完整引用分子的状态词，保留所有否定、排除和并列成分，"
+        "去掉日期、计数单位及无关修饰。population 是明确的总体原文。"
+        "所有组共同适用的筛选仍保留在 conditions。其他运算均省略这两个字段。"
         "goal.weight 仅在明确要求加权平均时引用权重名词。例如‘按实际生产的吨数加权’填‘吨数’，"
         "普通相除、总量或权重不明确时留空。"
         "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
@@ -794,10 +894,22 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         user_input["numbers"] = numbers
     # JSON 模式下同样提供传输协议，避免模型把嵌套字段写入顶层或自行新增键。
     prompt += RANKING_PROMPT + "缺成员用 ambiguity=MEMBERS，排行歧义用 RANKING。"
-    prompt += schema_prompt(QuestionIntent, numbers)
-    if hint := calculation_hint(job.question):
-        # 只随本次模型输入传送，不改动回执契约。
+    hint = calculation_hint(job.question)
+    share = bool(hint and hint["operation"] == "share")
+    prompt += schema_prompt(QuestionIntent, numbers, share)
+    if hint:
+        # 运算类型只在本节点定位原文，字段的实际值由治理映射确认。
         user_input["calculationHint"] = hint
+        if share:
+            prompt += (
+                "\n本次用顶层 numerator 分解 calculationHint.numerator，按顺序把原文切成三段。"
+                "before 是时间及前置动作背景，state 只含最终状态的动词或形容词，"
+                "after 包括其余助词、统计对象和数量单位。无内容的部分填空字符串。"
+                "三段无缝拼回完整原文，不得改写为标准名称。relation 描述对最终状态的计数条件。"
+                "只要统计进入该状态的对象就是 EQUAL，与状态本身的正面或负面含义无关。"
+                "统计没进入该状态的对象才是 EXCLUDE，多个状态为 COMPOUND，无法判定为 UNKNOWN。"
+                "分子不得写入 conditions。"
+            )
     data = json.dumps(user_input, ensure_ascii=False)
     try:
         # 初审和回指复核共用同一个节点时间窗。
@@ -840,7 +952,16 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 )
             ):
                 # 未落实的对象集合不能退化成无筛选合计，也不能通过排行自动选择成员。
-                verified = verified.model_copy(update={"ambiguous": True, "ambiguity": "MEMBERS"})
+                # 独立回指可能被误标成无数量名单。保留歧义，交由已核实上文和剩余原文判定纯换月。
+                reference = (
+                    verified.goal
+                    and verified.goal.referenceClause
+                    and not verified.goal.memberCount
+                    and not verified.conditions
+                )
+                verified = verified.model_copy(
+                    update={"ambiguous": True, "ambiguity": "SCOPE" if reference else "MEMBERS"}
+                )
             return confirm_ranking(verified, numbers)
     except TimeoutError:
         # 超出本节点预算时保持待核查语义。

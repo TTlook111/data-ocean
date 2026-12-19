@@ -230,6 +230,8 @@ class QuerySqlTest {
                 .isInstanceOf(QueryFailure.class);
         measuredColumn(basis, "102", "成品产量", "吨");
         QueryMetricOutput.checkFixedUnit(question, chosen, goal);
+        // 同一权重的原文修饰语不能改变已确认的分母与量纲。
+        QueryMetricOutput.checkFixedUnit(question, chosen, new QueryGoal(ratio.metric(), null, null, null, "实际生产的产量"));
         QueryMetricOutput.checkFixedUnit("核算指标，按产量加权，单位千瓦时。", chosen, goal);
         QueryMetricOutput.checkFixedUnit("核算指标，单位千瓦时每吨。", chosen, null);
         assertThat(chosen.compiled().unit()).isEqualTo("千瓦时/吨");
@@ -450,6 +452,33 @@ class QuerySqlTest {
         basis.facts().put("COLUMN:18", fact);
         var current = sql.separateSubset(basis, plan, question, goal);
         assertThat(current.filters()).containsExactly(site);
+        // 实际执行门禁独立于去除重复条件。无外层筛选时也必须证明问的就是公式中的分子。
+        sql.requireShareEvidence(basis, current, question, goal);
+        sql.requireShareEvidence(basis, current, share.metric(), null);
+        assertThat(sql.separateSubset(
+                                basis, plan, share.metric(), new QueryGoal(share.metric(), null, null, null, null))
+                        .filters())
+                .containsExactly(site);
+        for (String state : List.of("未撤销", "尚未撤销的", "撤销和完成")) {
+            // 分子状态必须整体命中，不能把排除或并列关系截成某一个正向状态。
+            var requested = new QueryGoal(null, null, null, state, null);
+            assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, state + "占几成", requested))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        var another = "所有任务中已归档的比例";
+        for (var unproven : List.of(
+                new QueryGoal("已归档的比例", null, null, null, null),
+                new QueryGoal(null, null, null, "已归档", null),
+                new QueryGoal(null, null, null, "撤销", null))) {
+            // 错码、缺分子、伪造原文均不可依靠语义复核放行。
+            assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, another, unproven))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, another, null))
+                .isInstanceOf(QueryFailure.class);
+        var restrictedPopulation = new QueryGoal(null, null, null, "撤销", null, null, null, "撤销的任务", null, null, null);
+        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, "撤销的任务中撤销比例", restrictedPopulation))
+                .isInstanceOf(QueryFailure.class);
         var compiled = sql.compile(basis, current, true, "sales");
         assertThat(compiled.unit()).isEqualTo("成");
         assertThat(compiled.parameters()).containsExactly("VOID", "东区");

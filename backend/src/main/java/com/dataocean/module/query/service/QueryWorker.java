@@ -382,13 +382,19 @@ class QueryWorker {
             return null;
         }
         Long outputRevision = frozen.outputRevision();
-        var retrieval =
-                evidenceRetrieval.retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
+        // 仅替换时间的追问已经确定沿用上一份计划，无需模型再次猜测筛选或分组。
+        boolean fixedDate = followupMonth != null
+                || Boolean.TRUE.equals(frozen.sharedGoal()) && (adjacentDay != null || asksPreviousWeek);
+        var retrieval = evidenceRetrieval.retrieveBasis(row, signature, question, frozen, run, memory, fixedDate);
+        if (!fixedDate && previous != null && row.supplement() == null) {
+            // 带独立回指的纯换月仍须在下方核对上一轮真实筛选和执行血缘。
+            followupMonth = QueryDates.referencedMonth(row.question(), retrieval.intent(), previous.time());
+        }
         var shortValue = row.supplement() == null
                         && previous != null
                         && previous.filters() != null
                         && !previous.filters().isEmpty()
-                        && !asksAnotherMonth
+                        && followupMonth == null
                         && !asksPreviousWeek
                         && adjacentDay == null
                 ? QueryRequestedScope.shortFollowupValue(row.question())
@@ -400,6 +406,7 @@ class QueryWorker {
                 ? shortValue
                 : null;
         if (replacement == null
+                && followupMonth == null
                 && retrieval.intent() != null
                 && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
@@ -469,9 +476,13 @@ class QueryWorker {
                     planningQuestion,
                     "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
         }
-        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
-        // 修正和复核复用新契约的决定，旧任务不改变原检查点输入。
-        var scopeIntent = goal != null && (goal.ranked() || goal.memberCount() != null) ? retrieval.intent() : null;
+        var intent = terms == null ? null : retrieval.intent();
+        var goal = intent == null ? null : intent.goal();
+        // 只在恢复旧版任务时保留当时的复核入参。新任务不按问题类型丢弃目标。
+        var scopeIntent = Boolean.TRUE.equals(frozen.sharedGoal())
+                        || goal != null && (goal.ranked() || goal.memberCount() != null)
+                ? intent
+                : null;
         var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
         var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
         if (month != null) {
@@ -492,7 +503,7 @@ class QueryWorker {
                     evidence,
                     rules,
                     memory,
-                    terms == null ? null : retrieval.intent());
+                    intent);
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
@@ -554,7 +565,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms == null ? null : retrieval.intent(),
+                    intent,
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -591,7 +602,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms == null ? null : retrieval.intent(),
+                    intent,
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -604,6 +615,10 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
+        if (generated) {
+            // 各候选及参数修正共用最终公式检查。仅替换日期或单个旧值的追问沿用已验证计划。
+            timeCompiler.requireShareEvidence(basis, plan, question, goal);
+        }
         if (!"VALUES".equals(plan.operation())
                 && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
             // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
@@ -1128,6 +1143,10 @@ class QueryWorker {
             var businessTerms = new ArrayList<QueryProtocol.RequestedTerm>();
             for (var term : terms) {
                 // 明细的业务月份可能是文本列，只有聚合的明确年月交给自然月绑定。
+                if (QueryRequestedScope.repeatsScopeRole(relevant, plan, term, intent.goal(), row.question())) {
+                    // 已由意图和同版映射共同核对的全体或分组声明不再充当业务值。
+                    continue;
+                }
                 if (QueryDates.repeatsMonth(term, month)) {
                     requiredDates.add(month.atDay(1));
                     requiredDates.add(month.atEndOfMonth());
@@ -1181,7 +1200,7 @@ class QueryWorker {
                 if (requested != null && !hasHistory) {
                     // 先分离公式内部子集，再核验普通筛选。显式用户条件由 requested 单独重新施加。
                     var scoped = compiler.separateSubset(basis, plan, question, intent.goal());
-                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day);
+                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day, intent.goal());
                 }
                 if (followup == null) {
                     // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
@@ -1754,6 +1773,7 @@ class QueryWorker {
                     models.rerankRevision(),
                     null,
                     null,
+                    true,
                     true,
                     List.of());
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {

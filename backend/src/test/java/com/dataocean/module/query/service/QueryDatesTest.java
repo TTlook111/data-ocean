@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -261,6 +262,12 @@ class QueryDatesTest {
         assertThat(QueryDates.followupMonth("那先只查 2026年10月，继续用刚才的口径。", prior)).isEqualTo(YearMonth.of(2026, 10));
         assertThat(QueryDates.followupMonth("那11月的退款呢？", prior)).isNull();
         assertThat(QueryDates.followupMonth("那11月呢？", null)).isNull();
+        // 独立回指保留原年份，不允许从有其他要求的句子中截取换月。
+        var goal = new QueryProtocol.QueryGoal(null, null, null, null, null, null, null, null, null, null, "同一个站点");
+        var intent = new QueryProtocol.Intent("查询", List.of(), true, "SCOPE", "站点", null, goal);
+        assertThat(QueryDates.referencedMonth("同一个站点，9 月份呢？", intent, prior)).isEqualTo(YearMonth.of(2025, 9));
+        assertThat(QueryDates.referencedMonth("同一个站点，9 月份的工时呢？", intent, prior)).isNull();
+        assertThat(QueryDates.referencedMonth("不查同一个站点，9 月份呢？", intent, prior)).isNull();
     }
 
     /**

@@ -64,6 +64,7 @@ public final class QueryProtocol {
      * @param rerank 首次理解后的候选排序或回退
      * @param clarifiedRerank 同轮补充后生成的独立顺序
      * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
+     * @param sharedGoal 新任务在规划、参数修正和复核中使用相同的目标，旧任务保留原检查点输入
      * @param clarifications 原请求内按答复顺序追加的澄清记录
      */
     public record RunInput(
@@ -81,6 +82,7 @@ public final class QueryProtocol {
             RerankDecision rerank,
             RerankDecision clarifiedRerank,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean sharedGoal,
             @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications) {
         /**
          * 用空列表读取旧快照，不改变旧回执形状。
@@ -121,6 +123,7 @@ public final class QueryProtocol {
                     rerank,
                     clarifiedRerank,
                     null,
+                    null,
                     null);
         }
     }
@@ -159,6 +162,10 @@ public final class QueryProtocol {
      * @param weight 明确要求加权平均时的权重名词原文
      * @param ranking 新回执的排行决定，旧回执不含该字段
      * @param memberCount 已选集合的明确成员数，与汇总后截取的组数独立
+     * @param population 比例分母对应的总体原文，公共筛选仍由独立条件指定
+     * @param axis 时间序列的原文依据，独立于按业务分组的聚合值排名
+     * @param whole 明确覆盖全体的原文，与具体筛选值分开核对
+     * @param referenceClause 已在本轮原话定位的独立回指前缀
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryGoal(
@@ -168,7 +175,25 @@ public final class QueryProtocol {
             String subset,
             String weight,
             Ranking ranking,
-            Integer memberCount) {
+            Integer memberCount,
+            String population,
+            String axis,
+            String whole,
+            String referenceClause) {
+        /**
+         * 普通指标不要求额外的总体或时间轴。
+         */
+        public QueryGoal(
+                String measure,
+                String dimension,
+                String qualifier,
+                String subset,
+                String weight,
+                Ranking ranking,
+                Integer memberCount) {
+            this(measure, dimension, qualifier, subset, weight, ranking, memberCount, null, null, null, null);
+        }
+
         /**
          * 历史目标缺少独立排行决定，保留其原始序列化形状。
          */

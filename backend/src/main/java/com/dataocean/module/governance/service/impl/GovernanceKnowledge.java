@@ -5,6 +5,7 @@ import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactOptionVO;
@@ -53,6 +54,11 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      * 直接复用治理条目对确认和当前禁止的判断。
      */
     private final GovernanceQueries queries;
+
+    /**
+     * 仅解析已通过使用核验的业务定义。
+     */
+    private final JsonCodec json;
 
     /**
      * 关联及指标的已审核定义与依赖。
@@ -175,11 +181,11 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
                 : List.<GovernanceTargetVO>of();
         return new GovernanceFactVO(
                 target.view(),
-                item.getRevisionId(),
+                Long.toString(item.getId()),
                 entry.entry().generation(),
                 Long.toString(entry.structureRevision()),
                 label,
-                item.getContent(),
+                json.mapper().readTree(item.getContent()),
                 dependencies);
     }
 
