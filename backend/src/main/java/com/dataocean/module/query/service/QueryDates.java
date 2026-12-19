@@ -91,10 +91,10 @@ final class QueryDates {
                     + "(?:上|本|这)(?:周|星期)[一二三四五六日天]");
 
     /**
-     * “截至”及“从某天到某天”表达的是区间或边界，不能当作单日结果。
+     * “截至”及“从某天到某天”表达时间边界，常见的指标排序方向不构成时间区间。
      */
-    private static final Pattern PERIOD =
-            Pattern.compile("截至|从.{0,32}(?:至|到)|同比|环比|对比|比较|相比|(?i:\\b(?:since|until|through)\\b)");
+    private static final Pattern PERIOD = Pattern.compile("截至|从(?!\\s*(?:高到低|低到高|多到少|少到多|大到小|小到大)).{0,32}(?:至|到)"
+            + "|同比|环比|对比|比较|相比|(?i:\\b(?:since|until|through)\\b)");
 
     /**
      * 排除、示例和边界说明中的日期不能直接确定等值条件。

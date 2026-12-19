@@ -14,6 +14,19 @@ import org.junit.jupiter.api.Test;
 class QueryDatesTest {
 
     /**
+     * 数值排序与实际日期范围各自生效，不把月份退化为模型猜测的起止日。
+     */
+    @Test
+    void keepsCalendarBoundariesWhenSortingMeasures() {
+        var today = LocalDate.of(2026, 12, 19);
+        assertThat(QueryDates.requestedMonth("2026 年 11 月，按金额从高到低取前三", today)).isEqualTo(YearMonth.of(2026, 11));
+        assertThat(QueryDates.requestedMonth("2026年11月按件数从少到多", today)).isEqualTo(YearMonth.of(2026, 11));
+        assertThat(QueryDates.requestedDay("2026-11-02 从低到高排名", today)).isEqualTo(LocalDate.of(2026, 11, 2));
+        assertThat(QueryDates.requestedMonth("从2026年11月到今天，金额从高到低", today)).isNull();
+        assertThat(QueryDates.requestedMonth("从2026年11月到12月，按数量从多到少", today)).isNull();
+    }
+
+    /**
      * 中英文的前天一致，周一作为自然周起点，两个日子不会合并。
      */
     @Test
