@@ -100,7 +100,7 @@ final class QueryDates {
      * 排除、示例和边界说明中的日期不能直接确定等值条件。
      */
     private static final Pattern NON_POINT_DATE = Pattern.compile(
-            "(?i)不查|不要|排除|不含|不包括|以前|以后|之前|之后|以外|之外|示例|例如|比如" + "|\\b(?:not|except|excluding|before|after)\\b");
+            "(?i)不查|不要|排除|不含|不包括|([以之][前后])|以外|之外|示例|例如|比如" + "|\\b(?:not|except|excluding|before|after)\\b");
 
     /**
      * 只识别独立改变时间到上一个自然周的短追问。
@@ -296,16 +296,22 @@ final class QueryDates {
      * 只解析用户明确指定的一个自然月，日级及多期比较仍按各自口径处理。
      */
     static YearMonth requestedMonth(String question, LocalDate anchor) {
+        return requestedMonth(question, anchor, null);
+    }
+
+    /**
+     * 原文中的调整前后可能修饰度量。只有意图已指出独立的口径短语时，才按其原文位置区分。
+     */
+    static YearMonth requestedMonth(String question, LocalDate anchor, String qualifier) {
         if (question == null
                 || FULL_DATE.matcher(question).find()
                 || DAY_ONLY.matcher(question).find()
-                || PERIOD.matcher(question).find()
-                || NON_POINT_DATE.matcher(question).find()) {
+                || PERIOD.matcher(question).find()) {
             // 多个统计范围及具体日不能压成整月。
             return null;
         }
         var match = MONTH.matcher(question);
-        if (!match.find()) {
+        if (!match.find() || restrictsMonth(question, qualifier, match.start(), match.end())) {
             return null;
         }
         String reference = match.group();
@@ -324,6 +330,31 @@ final class QueryDates {
         } catch (DateTimeException invalid) {
             throw QueryFailure.invalidParameter();
         }
+    }
+
+    /**
+     * 只豁免一个与月份分离且逐字命中的度量方向词。排除、示例和第二处边界仍保持原有限制。
+     */
+    private static boolean restrictsMonth(String question, String qualifier, int monthStart, int monthEnd) {
+        var modifier = NON_POINT_DATE.matcher(question);
+        if (!modifier.find()) {
+            return false;
+        }
+        if (qualifier == null
+                || modifier.group(1) == null
+                || qualifier.length() <= modifier.group().length()) {
+            // 仅凭“之前”二字不能证明它修饰度量。
+            return true;
+        }
+        var start = modifier.end() - qualifier.length();
+        if (!question.startsWith(qualifier, start)) {
+            return true;
+        }
+        boolean separate = start > monthEnd
+                        && !question.substring(monthEnd, start).isBlank()
+                || modifier.end() < monthStart
+                        && !question.substring(modifier.end(), monthStart).isBlank();
+        return !separate || modifier.find();
     }
 
     /**
@@ -495,8 +526,9 @@ final class QueryDates {
      *
      * @param day 原话指定的单日
      * @param range 原话指定且可唯一绑定的区间
+     * @param month 按原话和意图角色共同核实的自然月
      */
-    record DateSelection(LocalDate day, DayRange range) {
+    record DateSelection(LocalDate day, DayRange range, YearMonth month) {
         /**
          * 只移除完全复述已核日历范围的词条。额外对象、排除词和其他日期仍要单独核验。
          */

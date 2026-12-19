@@ -65,6 +65,50 @@ class QueryModelsTest {
     private final Memory memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
 
     /**
+     * 提交与检查点回读必须携带同一份目标与用户条件。
+     */
+    @Test
+    void passesTheGroundedGoalToPlanning() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
+        var models = client((request, bytes, execution) -> {
+            // 断言正式机器调用中包含意图目标，检索改写没有取代原话。
+            var body = new String(bytes, StandardCharsets.UTF_8);
+            assertThat(body)
+                    .contains("\"measure\":\"净能耗\"", "\"requestedTerms\":[]")
+                    .doesNotContain("改写字样");
+            return response(HttpStatus.OK, "{\"decision\":\"NO_KNOWLEDGE\"}");
+        });
+        var intent = new QueryProtocol.Intent(
+                "改写字样", List.of(), false, null, null, null, new QueryProtocol.QueryGoal("净能耗", null, null, null, null));
+        for (int i = 0; i < 2; i++) {
+            // 第一次登记并发送，第二次回读已有回执。
+            assertThat(models.plan(run, 9, 10, "查询净能耗", List.of(), List.of(), memory, intent)
+                            .decision())
+                    .isEqualTo("NO_KNOWLEDGE");
+        }
+    }
+
+    /**
+     * 补充必须带着原问和实际澄清，才允许更新原来的歧义结论。
+     */
+    @Test
+    void acceptsResolutionOnlyWithAnOriginalQuestion() {
+        when(steps.issue("query-a", 3, "supplement-scope")).thenReturn(1);
+        var models = client(
+                (request, bytes, execution) -> response(
+                        HttpStatus.OK,
+                        """
+                {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
+                """));
+        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null);
+        assertThat(missing.resolvesClarification()).isNull();
+        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗");
+        assertThat(complete.resolvesClarification()).isTrue();
+        assertThat(complete.goal().measure()).isEqualTo("净能耗");
+    }
+
+    /**
      * 每个上传阶段交换自己的编译后协议，且没有部署准入的业务数据不外发。
      */
     @Test

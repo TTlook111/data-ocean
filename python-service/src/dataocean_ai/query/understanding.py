@@ -17,6 +17,7 @@ from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
     Intent,
+    QueryGoal,
     ReferenceScopeReview,
     RequestedTerm,
     ScopeEdit,
@@ -344,28 +345,95 @@ def restore_question_clauses(
     return result.model_copy(update={"conditions": terms})
 
 
+def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
+    """
+    只沿用可在本轮原话中逐字核对的目标。检索改写不能补造度量或维度。
+    """
+    if goal is None:
+        return None
+    parts = {k: v for k, v in goal.model_dump().items() if v in question}
+    return QueryGoal(**parts) if parts else None
+
+
 def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Intent:
     """
     占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
-    if not hint or hint["operation"] != "share" or not result.conditions:
+    if not hint or hint["operation"] != "share":
         return result
-    operands = {hint["numerator"]}
+    # 即使没有全局条件，也要向规划明确传递分子角色。独立的原文定位优先于模型重述。
+    goal = (result.goal or QueryGoal()).model_copy(update={"subset": hint["numerator"]})
+    operands = {goal.subset}
     total = hint["denominator"]
     if re.match(r"^(?:当[年月周日])?(?:全部|所有)", total):
         # 只有明示全量的总体才可能被误提为完整的等值条件。
         operands.add(total)
     remaining = [
         term
-        for term in result.conditions
+        for term in result.conditions or []
         if term.mode != "INCLUDE"
         or term.field
         or term.action
         or term.value not in operands
         or term.value not in term.phrase
     ]
-    return result.model_copy(update={"conditions": remaining})
+    return result.model_copy(update={"conditions": remaining, "goal": goal})
+
+
+async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str]) -> Intent:
+    """
+    复核被误填为缺值筛选的维度。复用理解节点的时限，只允许把一个原话字段移回分组目标。
+    """
+    if result.scopeReference or result.ambiguity == "METRIC":
+        # 真实历史回指仍走专用核对，指标歧义不能靠删除筛选解决。
+        return result
+    missing = [term for term in result.conditions or [] if not term.value]
+    if len(missing) != 1:
+        return result
+    term = missing[0]
+    goal = result.goal or QueryGoal()
+    if (
+        term.mode != "INCLUDE"
+        or term.action
+        or not term.field
+        or term.field not in term.phrase
+        or sum(term.phrase in clause for clause in clauses) != 1
+        or goal.dimension not in (None, term.field)
+    ):
+        # 无法唯一定位、存在方向冲突或缺少字段身份时，仍按原来的澄清规则处理。
+        return result
+    remaining = [item for item in result.conditions if item is not term]
+    prompt = (
+        "判断 missingField 是分组维度还是缺少筛选值。仅当原问明确要求按该字段分组、"
+        "其他筛选均由 conditions 完整表达且无歧义时，返回 ambiguous=false 和原样 dimension。"
+        "如要求指定值、需要澄清、仅提及或有排除歧义，返回 ambiguous=true。禁止新增字段或筛选值。"
+    )
+    payload = json.dumps(
+        {
+            "question": job.question,
+            "missingField": term.field,
+            "phrase": term.phrase,
+            "conditions": [item.model_dump(exclude_none=True) for item in remaining],
+        },
+        ensure_ascii=False,
+    )
+    try:
+        # 不信任首次生成的角色，从原问和全部其余条件单独核实。
+        checked, _ = await generate(job.model, prompt, payload, ReferenceScopeReview)
+    except ModelFailure:
+        # 保留未确认的缺值条件，后续原话检查将触发澄清。
+        return result
+    if checked.ambiguous or checked.dimension != term.field:
+        return result
+    return result.model_copy(
+        update={
+            "goal": goal.model_copy(update={"dimension": term.field}),
+            "conditions": remaining,
+            "ambiguous": False,
+            "ambiguity": None,
+        }
+    )
 
 
 async def verify_reference_ambiguity(
@@ -441,7 +509,16 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         return await understand_supplement(job, job.model)
     prompt = (
         "你负责在知识检索前理解用户问题。只返回 JSON 对象。"
-        "输出包含 retrievalQuery、conditions、ambiguous，以及可选的 ambiguity、scopeReference。"
+        "输出 retrievalQuery、goal、conditions、ambiguous，可选 ambiguity、scopeReference。"
+        "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
+        "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
+        "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
+        "goal.qualifier 逐字保留改变度量值的限定，例如‘扣除损耗之前’‘扣减后’。"
+        "调整前后的金额、重量、时长等不能混同。无此限定填 null，不能将它放到行筛选。"
+        "goal.subset 仅引用占比中分子独有的原文范围，所有组共同适用的筛选仍保留在 conditions。"
+        "goal.weight 仅在明确要求加权平均时引用权重名词。例如‘按实际生产的吨数加权’填‘吨数’，"
+        "普通相除、总量或权重不明确时留空。"
+        "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
@@ -524,7 +601,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
+            result = result.model_copy(update={"goal": grounded_goal(result.goal, job.question)})
             result = separate_share_operands(result, hint)
+            result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
             return await verify_reference_ambiguity(job, restored, clauses, removed_condition)

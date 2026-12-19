@@ -305,6 +305,43 @@ class RequestedTerm(BaseModel):
         return data
 
 
+class QueryGoal(BaseModel):
+    """
+    用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 完整度量短语。名称不明确时可以只填写其他有证据的属性。
+    measure: str | None = Field(default=None, min_length=1, max_length=120)
+    # 分组维度属于结果粒度，不能充当等值参数。
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
+    # 改变度量含义的限定，例如损耗扣除前后，不是筛选组织或日期。
+    qualifier: str | None = Field(default=None, min_length=1, max_length=120)
+    # 仅分子成立的状态或子集原文，不是分母的公共条件。
+    subset: str | None = Field(default=None, min_length=1, max_length=600)
+    # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
+    weight: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @model_serializer(mode="wrap")
+    def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        原问中没有的目标成分不参与后续调用和回执指纹。
+        """
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+
+class MetricChoice(BaseModel):
+    """
+    有口径限定时，规划先从本轮已授权指标中选出有完整依据的一项。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
+    index: StrictInt | None = Field(default=None, ge=0)
+    # 同时存在多种有效解释且用户无法区分时，先向用户确认。
+    ambiguous: bool = False
+
+
 class Intent(BaseModel):
     """
     检索表述和独立于任何发布定义的明确用户筛选。
@@ -313,6 +350,8 @@ class Intent(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     # 去掉无关口语后的业务检索表述。
     retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
+    # 与检索改写分离，供规划核对用户想要的输出。
+    goal: QueryGoal | None = None
     # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
     conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
@@ -330,6 +369,9 @@ class Intent(BaseModel):
         普通回执及历史回读保留原字段形状。
         """
         data = handler(self)
+        if self.goal is None:
+            # 历史回执不增加空目标。
+            data.pop("goal", None)
         if self.ambiguity is None:
             data.pop("ambiguity", None)
         if self.scopeReference is None:
@@ -362,12 +404,14 @@ class ScopeEdit(BaseModel):
 
 class ReferenceScopeReview(BaseModel):
     """
-    判断回指之外是否仍有影响业务范围的歧义。
+    判断回指或分组之外是否仍有影响业务范围的歧义。
     """
 
     model_config = ConfigDict(extra="forbid")
     # 仅判断其他筛选，回指对象由服务端核实并按需询问。
     ambiguous: bool
+    # 只有确认无值字段是分组指令时才引用其原文，不能提出新筛选或生成列名。
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class SupplementIntent(BaseModel):
@@ -510,6 +554,8 @@ class ModelJob(BaseModel):
     memory: dict | None = Field(default=None, repr=False)
     # 问题理解节点先于召回提取的原话条件。
     requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
+    # 当前问题理解节点提取的目标，不得代替已发布指标。
+    goal: QueryGoal | None = Field(default=None, repr=False)
     # 仅语义复核读取服务端核对过的选路。
     selection: SelectionReview | None = Field(default=None, repr=False)
 
@@ -519,7 +565,7 @@ class ModelJob(BaseModel):
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
         data = handler(self)
-        for name in ("requestedTerms", "selection"):
+        for name in ("requestedTerms", "selection", "goal"):
             # 明确的空条件列表属于新请求，仍保留。
             if data.get(name) is None:
                 data.pop(name, None)

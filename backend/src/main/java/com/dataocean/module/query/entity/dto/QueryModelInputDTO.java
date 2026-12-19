@@ -2,6 +2,7 @@ package com.dataocean.module.query.entity.dto;
 
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QueryProtocol.SelectionReview;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -63,4 +64,10 @@ public class QueryModelInputDTO<M> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private SelectionReview selection;
+
+    /**
+     * 仅规划节点使用的原话目标，省略时兼容已有检查点的输入指纹。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private QueryGoal goal;
 }

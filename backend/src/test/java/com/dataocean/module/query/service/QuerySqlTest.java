@@ -25,6 +25,7 @@ import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.LocalDate;
@@ -102,6 +103,60 @@ class QuerySqlTest {
     }
 
     /**
+     * 用能耗指标复现长名称被截短后选错度量表的情形。真实字段只从同版正式指标恢复。
+     */
+    @Test
+    void restoresOnlyTheExplicitLongerMeasureBeforeResolvingInputs() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "指标", data.tables(), data.fields(), data.facts(), data.labels());
+        var total = data.facts().get("80");
+        total.setLabel("能耗");
+        var net = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "99"),
+                "99",
+                1,
+                "10",
+                "净能耗",
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+                {"rule":"SUM(orders.gross_amount)","metricRules":{"dateMode":"NONE","fixedFilters":[],"unitMode":"FIXED","unit":"度"}}
+                """),
+                List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
+        data.facts().put("99", net);
+        var bases = List.of(basis);
+        var question = "北站每日净能耗是多少度？";
+        var time = new TimeSelection(data.fields().get("16"), "TREND", "2026-11-01", "2026-11-02", false);
+        var filters = List.of(new Condition(data.fields().get("15"), "北站"));
+        var proposal = new Plan(
+                "READY", null, "1", "SUM", "能耗", "度", List.of(data.fields().get("13")), filters, time);
+        var sql = new QuerySql();
+        var full = QueryMetricOutput.restoreFullName(question, proposal, bases);
+        var actual = sql.completeMetricFields(full, bases);
+        assertThat(actual.metric()).isEqualTo("净能耗");
+        assertThat(actual.fields()).containsExactly(data.fields().get("17"));
+        assertThat(actual.filters()).isEqualTo(filters);
+        assertThat(actual.time()).isEqualTo(time);
+        assertThat(sql.compile(basis, actual, true, "sales").sql()).contains("SUM(t0.`gross_amount`)", "GROUP BY");
+        assertThat(QueryMetricOutput.restoreFullName(question, actual, bases)).isSameAs(actual);
+        assertThat(QueryMetricOutput.restoreFullName("北站的趋势", proposal, bases)).isSameAs(proposal);
+        // 既有口径语义不一致、明确明细及缺少发布时绝不补写另一套公式。
+        for (var name : new String[] {null, "", "用量"}) {
+            var other = new Plan("READY", null, "1", "SUM", name, null, proposal.fields(), filters);
+            assertThat(QueryMetricOutput.restoreFullName(question, other, bases))
+                    .isSameAs(other);
+        }
+        var detail = new Plan("READY", null, "1", "VALUES", "能耗", null, proposal.fields(), filters);
+        assertThat(QueryMetricOutput.restoreFullName(question, detail, bases)).isSameAs(detail);
+        var unclear = new Plan("CLARIFY", "范围？", "1", "SUM", "能耗", null, proposal.fields(), filters);
+        assertThat(QueryMetricOutput.restoreFullName(question, unclear, bases)).isSameAs(unclear);
+        assertThat(sql.completeMetricFields(full, List.of()).fields()).isEmpty();
+    }
+
+    /**
      * 固定单位属于确认指标，不能因为公式输入含数量、单价或价格就接受错误的分母。
      */
     @Test
@@ -134,6 +189,80 @@ class QuerySqlTest {
         ((ObjectNode) definition.path("metricRules")).put("unitMode", "FIXED").put("unit", unit);
         var fields = Arrays.stream(ids).map(basis.fields()::get).toList();
         return new Plan("READY", null, "1", operation, metric.getLabel(), unit, fields, List.of());
+    }
+
+    /**
+     * 为已编译的物理列提供独立发布的业务名和输入单位。
+     */
+    private void measuredColumn(Basis basis, String id, String name, String unit) {
+        var content = JsonMapper.builder().build().createObjectNode();
+        content.put("businessName", name).put("unit", unit);
+        basis.facts()
+                .put(
+                        "COLUMN:" + id,
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("1", "COLUMN", id), id, 1, "1", name, content, List.of()));
+    }
+
+    /**
+     * 明确指定加权均值并能确认量纲时接受分子简写，展示与 SQL 保持完整的已发布定义。
+     */
+    @Test
+    void permitsOnlyVerifiedWeightedUnitShorthand() {
+        var basis = orderBasis();
+        var ratio = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "千瓦时/吨", "13", "102");
+        var question = "核算指标，按实际生产的产量加权，单位千瓦时。";
+        var goal = new QueryGoal(ratio.metric(), null, null, null, "产量");
+        var compiled = new QuerySql().compile(basis, QueryCalculation.check(question, ratio, false), true, "sales");
+        var chosen = new QueryCandidate(ratio, basis, compiled, false, null, null);
+        // 依次补齐分母、分子，再核对分母的计量尺度。
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "千克");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "13", "用电量", "千瓦时");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "吨");
+        QueryMetricOutput.checkFixedUnit(question, chosen, goal);
+        QueryMetricOutput.checkFixedUnit("核算指标，按产量加权，单位千瓦时。", chosen, goal);
+        QueryMetricOutput.checkFixedUnit("核算指标，单位千瓦时每吨。", chosen, null);
+        assertThat(chosen.compiled().unit()).isEqualTo("千瓦时/吨");
+        // 错误的量级、其他权重、缺少原话或有冲突的指令不能借简写绕过校验。
+        for (var wrong : List.of(
+                "核算指标，按产量加权，单位瓦时。",
+                "核算指标，按产量加权，单位千瓦时/台。",
+                "核算指标，按产量加权，单位千瓦时，单位千瓦时/人。",
+                "核算指标，按时长加权，单位千瓦时。",
+                "核算指标，按原料产量加权，单位千瓦时。",
+                "核算指标，按产量加权，按时长加权，单位千瓦时。",
+                "核算指标，单位千瓦时。",
+                "另一项均值，按产量加权，单位千瓦时。")) {
+            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(wrong, chosen, goal))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var missing : List.of(
+                new QueryGoal(null, null, null, null, "产量"),
+                new QueryGoal("其他均值", null, null, null, "产量"),
+                new QueryGoal(ratio.metric(), null, null, null, null),
+                new QueryGoal(ratio.metric(), null, null, null, "量"))) {
+            // 缺失的原话角色不能由结果反推。
+            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, missing))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        measuredColumn(basis, "17", "半成品产量", "吨");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        // 普通乘积不适用，即使用户写出了加权两字。
+        var product = calculation(basis, "SUM(orders.price * orders.quantity)", "SUM_PRODUCT", "千瓦时/吨", "101", "102");
+        var other = new QueryCandidate(
+                product, basis, new QuerySql().compile(basis, product, true, "sales"), false, null, null);
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, other, goal))
+                .isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -284,6 +413,71 @@ class QuerySqlTest {
         var multiplied = calculation(basis, "SUM(orders.amount * region.rate)", "SUM_PRODUCT", "元", "13", "34");
         assertThatThrownBy(() -> compiler.compile(basis, multiplied, true, "sales"))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 分子用治理编码绑定一次，外层只保留真正的总体限制。改值、排除和独立用户限定仍须拒绝。
+     */
+    @Test
+    void separatesApprovedSubsetFromOuterFilters() {
+        var basis = orderBasis();
+        var sql = new QuerySql();
+        var formula = "COUNT(DISTINCT CASE WHEN orders.payment_state='VOID' THEN orders.order_id END)"
+                + "/COUNT(DISTINCT orders.order_id)";
+        var share = calculation(basis, formula, "COUNT_SHARE", "%", "103", "18");
+        var field = share.fields().get(1);
+        var repeated = new Condition(field, "VOID");
+        var site = new Condition(basis.fields().get("15"), "东区");
+        var question = "东区所有任务中，后来撤销的占几成？";
+        var goal = new QueryGoal(null, null, null, "后来撤销的", null);
+        var plan = QueryCalculation.check(question, sql.withTime(share, List.of(repeated, site), null), false);
+        assertThat(sql.separateSubset(basis, plan, question, goal)).isSameAs(plan);
+        // 只有同版字段的取值含义可以连接原文与公式的分子。
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "18"),
+                "18",
+                1,
+                "1",
+                "状态",
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+                {"valueMappings":[{"code":"VOID","meaning":"撤销","queryAliases":"后来撤销的"}]}
+                """),
+                List.of());
+        basis.facts().put("COLUMN:18", fact);
+        var current = sql.separateSubset(basis, plan, question, goal);
+        assertThat(current.filters()).containsExactly(site);
+        var compiled = sql.compile(basis, current, true, "sales");
+        assertThat(compiled.unit()).isEqualTo("成");
+        assertThat(compiled.parameters()).containsExactly("VOID", "东区");
+        assertThat(compiled.sql()).contains(" * 10.0", "WHERE t0.`outlet_label` = ?");
+        // 代码原值与确认映射等效；没有分子、没有来源原文时不能消除任何条件。
+        var code = new QueryGoal(null, null, null, "VOID", null);
+        assertThat(sql.separateSubset(basis, plan, "VOID 占比多少", code).filters()).containsExactly(site);
+        assertThat(sql.separateSubset(basis, plan, question, null)).isSameAs(plan);
+        assertThat(sql.separateSubset(basis, plan, question, code)).isSameAs(plan);
+        assertThat(sql.separateSubset(basis, plan, question, new QueryGoal(null, null, null, null, null)))
+                .isSameAs(plan);
+        var bad = new Plan("READY", null, "1", share.operation(), share.metric(), "%", share.fields(), null);
+        assertThat(sql.separateSubset(basis, bad, question, goal)).isSameAs(bad);
+        for (var opposite : List.of(new Condition(field, "OTHER"), new Condition(field, "VOID", true))) {
+            // 改变分子或改为排除都不能生成放宽后的查询。
+            var conflict = sql.withTime(plan, List.of(opposite), null);
+            assertThatThrownBy(() -> sql.separateSubset(basis, conflict, question, goal))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        // 独立提出的状态限制仍会再次作用，不能悄悄改变分母。
+        var user = QueryRequestedScope.resolve(
+                List.of(basis),
+                plan,
+                List.of(new QueryProtocol.RequestedTerm("只看撤销", "撤销", null, "INCLUDE")),
+                "只看撤销",
+                null,
+                (source, column, l, r) -> l.equals(r));
+        var narrowed = user.apply(sql, basis, current);
+        assertThatThrownBy(() -> sql.compile(basis, narrowed, true, "sales")).isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -681,6 +875,19 @@ class QuerySqlTest {
         var grounded = sql.groundIndependentFilters(basis, proposal, question, anchor);
         var resolved = sql.resolveTime(basis, grounded, anchor, question, false);
         var aggregate = sql.compile(basis, resolved, true, "warehouse");
+        // 月初和月末不能同时作为两个等值条件。度量中的方向词不改变已确认的整月。
+        var adjusted = "上个月各区域在结算之后的净实收合计";
+        var duplicateDates = sql.withTime(
+                grounded,
+                List.of(new Condition(date, "2026-11-01"), new Condition(date, "2026-11-30")),
+                new TimeSelection(date, "RANGE", "2026-11-01", "2026-11-30", false));
+        assertThatThrownBy(() -> sql.resolveTime(basis, duplicateDates, anchor, adjusted, false))
+                .isInstanceOf(QueryFailure.class);
+        var verified = new QueryDates.DateSelection(null, null, QueryDates.requestedMonth(adjusted, anchor, "结算之后"));
+        var wholeMonth = sql.resolveTimeWithDates(basis, duplicateDates, anchor, adjusted, false, verified);
+        assertThat(wholeMonth.filters()).isEmpty();
+        assertThat(sql.compile(basis, wholeMonth, true, "warehouse").parameters())
+                .containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
         // 明确的整月排行不会因模型遗漏 RANGE 丢失分组或退化为每日趋势。
         var ranked = new Plan(
                 "READY", null, "1", "SUM", "净实收", "元", List.of(amount), List.of(), null, new Grouping(flow, "DESC", 5));
@@ -702,7 +909,7 @@ class QuerySqlTest {
         var totalsByDay = sql.resolveTime(basis, grounded, anchor, "上个月每天合计多少？", false);
         assertThat(totalsByDay.time().mode()).isEqualTo("TREND");
         var window = new QueryDates.DateSelection(
-                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)));
+                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)), null);
         for (var proposed : new String[] {null, "RANGE", "TREND"}) {
             // 同一时间范围内，明确逐日时按日期输出；未指定粒度时保留有效的趋势提议。
             var time = proposed == null ? null : new TimeSelection(date, proposed, null, null, false);

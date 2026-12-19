@@ -69,6 +69,7 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     response = http.post("/internal/v1/query/intent", json=job)
     assert response.status_code == 200
     assert response.json()["conditions"] == []
+    assert response.json()["goal"]["subset"] == "后来撤销的"
     assert response.json()["retrievalQuery"] == question
     # 即使模型重复给出相同字面量，已有维度、排除和补充动作都不能删除。
     keep = [
@@ -89,7 +90,15 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     )
     limited = intent.model_copy(update={"conditions": [region]})
     hint = calculation_hint(region.phrase)
-    assert understanding.separate_share_operands(limited, hint) == limited
+    separated = understanding.separate_share_operands(limited, hint)
+    assert separated.conditions == limited.conditions
+    assert separated.goal.subset == "后来撤销的"
+    assert (
+        understanding.separate_share_operands(
+            limited.model_copy(update={"conditions": []}), hint
+        ).goal
+        == separated.goal
+    )
 
 
 def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
@@ -113,6 +122,172 @@ def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
     plan = asyncio.run(planning.decide("plan", contracts.ModelJob.model_validate(job)))
     assert json.loads(model.await_args.args[2])["calculationHint"] == expected
     assert plan.decision == "NO_KNOWLEDGE"
+
+
+@pytest.mark.parametrize("measure", ["净能耗", "编造的能耗"])
+def test_preserves_only_verbatim_goal_through_planning(monkeypatch, http, measure):
+    """
+    检索措辞可以改写，结构化统计目标必须来自原话。旧回执不增加空字段。
+    """
+    question = "北站逐日净能耗是多少度"
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(
+        retrievalQuery="每日用电净值", conditions=[], goal={"measure": measure}
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    result = http.post("/internal/v1/query/intent", json=job).json()
+    expected = {"measure": measure} if measure in question else None
+    assert result.get("goal") == expected
+    planning_job = contracts.ModelJob(**job, goal=result.get("goal"))
+    generate = AsyncMock(return_value=(contracts.Plan(decision="NO_KNOWLEDGE"), None))
+    monkeypatch.setattr(planning, "generate", generate)
+    asyncio.run(planning.decide("plan", planning_job))
+    assert json.loads(generate.await_args.args[2]).get("goal") == expected
+    assert "goal" not in contracts.ModelJob(**job).model_dump()
+
+
+@pytest.mark.parametrize("weight", ["产量", "额定产量"])
+def test_weight_is_quoted_independently_of_output_unit(monkeypatch, http, weight):
+    """
+    加权字段可以进入规划，但不能凭模型补写原文中不存在的权重或把它当作业务等值条件。
+    """
+    question = "各机组的平均能耗，按实际生产的产量加权，单位千瓦时。"
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(
+        retrievalQuery=question, conditions=[], goal={"measure": "平均能耗", "weight": weight}
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    result = http.post("/internal/v1/query/intent", json=job).json()
+    expected = {"measure": "平均能耗"}
+    if weight in question:
+        # 以原句为准，保留未被改写的度量和权重。
+        expected["weight"] = weight
+    assert result["goal"] == expected
+    assert result["conditions"] == []
+
+
+def test_goal_keeps_dimension_separate_from_the_measure():
+    """
+    未从用户原话定位到的内容不影响其他已核对字段，分组属性可独立传给规划。
+    """
+    goal = contracts.QueryGoal(dimension="站点", measure="平均电费")
+    question = "各站点平均每台设备用电多少度"
+    assert understanding.grounded_goal(goal, question).model_dump() == {"dimension": "站点"}
+    assert understanding.grounded_goal(None, question) is None
+    assert understanding.grounded_goal(goal, "查询用电量") is None
+
+
+@pytest.mark.parametrize("reply", ["区域", "车间", None, "ambiguous", "failure"])
+def test_empty_value_needs_independent_group_confirmation(monkeypatch, http, reply):
+    """
+    重放含独立日期、分组字段和真实条件的回执。确认后仅移走缺值分组项。
+    """
+    question = "2026年11月运行中的设备，按区域汇总发电量，各区分别是多少度"
+    first = contracts.Intent(
+        retrievalQuery=question,
+        ambiguous=True,
+        ambiguity="SCOPE",
+        conditions=[
+            {"field": "区域", "phrase": "按区域汇总", "mode": "INCLUDE"},
+            {"value": "运行中", "phrase": "运行中的设备", "mode": "INCLUDE"},
+        ],
+    )
+    check = contracts.ReferenceScopeReview(ambiguous=reply == "ambiguous", dimension=reply)
+    second = ModelFailure("MODEL_FORMAT") if reply == "failure" else (check, None)
+    generate = AsyncMock(side_effect=[(first, None), second])
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert generate.await_count == 2
+    assert result["ambiguous"] is (reply != "区域")
+    if reply == "区域":
+        # 真实取值不随分组项消失。
+        assert result["goal"] == {"dimension": "区域"}
+        assert [t["value"] for t in result["conditions"]] == ["运行中"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mode": "EXCLUDE"}, {"field": "产线"}, {"field": None}, {"action": "REMOVE"}],
+)
+def test_group_review_cannot_drop_unverified_terms(change):
+    """
+    排除、撤销和原话中不存在的维度不能被提升为分组。
+    """
+    term = contracts.RequestedTerm(field="区域", phrase="按区域汇总", mode="INCLUDE")
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=term.phrase)
+    intent = contracts.Intent(
+        retrievalQuery=term.phrase, conditions=[term.model_copy(update=change)]
+    )
+    assert asyncio.run(understanding.verify_group_role(job, intent, [term.phrase])) == intent
+
+
+@pytest.mark.parametrize(
+    ("selection", "change", "decision"),
+    [
+        ({"index": 1}, {}, "READY"),
+        ({"index": 1}, {"metric": "入库净重"}, "NO_KNOWLEDGE"),
+        ({"index": 1}, {"binding": "2"}, "NO_KNOWLEDGE"),
+        ({"index": 1}, {"decision": "DENIED"}, "DENIED"),
+        ({"index": 2}, {}, "NO_KNOWLEDGE"),
+        ({"index": None}, {}, "NO_KNOWLEDGE"),
+        ({"ambiguous": True}, {}, "CLARIFY"),
+    ],
+)
+def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, change, decision):
+    """
+    同为千克的净值和调整前重量按含义选择，不能由首个命中、重复章节或模型自填名称替代。
+    """
+    measures = [
+        {"name": "入库净重", "rule": "SUM(lots.net)", "metricRules": {"unit": "千克"}},
+        {
+            "name": "毛重",
+            "rule": "SUM(lots.weight * lots.packs)",
+            "metricRules": {"unit": "千克", "operation": "SUM_PRODUCT"},
+        },
+        {"name": "未确认的重量", "metricRules": None},
+    ]
+    evidence = {"binding": "1", "metrics": measures}
+    job = contracts.ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="各车间扣除损耗之前共有多少千克",
+        goal={"qualifier": "扣除损耗之前"},
+        evidence=[evidence, evidence],
+    )
+    proposal = contracts.Plan(decision="READY", metric="毛重", binding="1", operation="SUM_PRODUCT")
+    generate = AsyncMock(
+        side_effect=[
+            (contracts.MetricChoice(**selection), None),
+            (proposal.model_copy(update=change), None),
+        ]
+    )
+    monkeypatch.setattr(planning, "generate", generate)
+    result = asyncio.run(planning.decide("plan", job))
+    assert result.decision == decision
+    options = json.loads(generate.await_args_list[0].args[2])["choices"]
+    assert [choice["name"] for choice in options] == ["入库净重", "毛重"]
+    if selection.get("index") == 1:
+        # 同一发布下的完整定义传入下一步规划。
+        assert json.loads(generate.await_args.args[2])["selectedMetric"] == options[1]
+    else:
+        assert generate.await_count == 1
+
+
+def test_qualified_measure_requires_source_text_and_authorized_evidence():
+    """
+    既不能将模型猜测的限定当成问句，也不能在缺少确认指标时拼装公式。
+    """
+    for qualifier in ("扣除损耗前", "扣除损耗后"):
+        job = contracts.ModelJob(
+            model=model_config("OPENAI_CHAT_COMPLETIONS"),
+            question="扣除损耗前的重量",
+            goal={"qualifier": qualifier},
+        )
+        assert asyncio.run(planning.decide("plan", job)).decision == "NO_KNOWLEDGE"
 
 
 def model_config(kind: str, revision: str = "21") -> dict:

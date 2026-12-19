@@ -1448,13 +1448,30 @@ class QueryServiceTest {
         when(models.understand(any(), eq(31L), anyInt(), eq(text), any()))
                 .thenReturn(new Intent(text, List.of(term), false, null, null));
         var conditions = List.of(new RequestedTerm(text, "北站", null, "INCLUDE", "SUPPLEMENT", "APPEND"));
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(conditions)))
+        when(models.plan(
+                        any(),
+                        anyLong(),
+                        anyInt(),
+                        anyString(),
+                        anyList(),
+                        anyList(),
+                        any(),
+                        eq(new Intent(text, conditions, false))))
                 .thenReturn(plan);
 
         worker.work();
 
         verify(models).understand(any(), eq(31L), anyInt(), eq(text), any());
-        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(conditions));
+        verify(models)
+                .plan(
+                        any(),
+                        anyLong(),
+                        anyInt(),
+                        anyString(),
+                        anyList(),
+                        anyList(),
+                        any(),
+                        eq(new Intent(text, conditions, false)));
     }
 
     /**
@@ -3021,7 +3038,15 @@ class QueryServiceTest {
             when(jdbc.sameTextValue(eq(candidates.get(0)), eq(field), eq("paid"), eq("PAID"), anyInt()))
                     .thenReturn(true);
         }
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(plannedTerms)))
+        when(models.plan(
+                        any(),
+                        anyLong(),
+                        anyInt(),
+                        anyString(),
+                        anyList(),
+                        anyList(),
+                        any(),
+                        argThat(intent -> plannedTerms.equals(intent.conditions()))))
                 .thenReturn(new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(amount), filters));
         when(jdbc.compile(any(), any())).thenAnswer(call -> {
             // 检查真实编译器生成的实际绑定，而非只看模型返回形状。
@@ -3505,7 +3530,7 @@ class QueryServiceTest {
                         : new TimeSelection(day, "DAY", start.toString(), start.toString(), false));
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
                 .thenReturn(proposed);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), anyList()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
                 .thenReturn(proposed);
         when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
                 .thenReturn("ALLOW");
@@ -3579,7 +3604,7 @@ class QueryServiceTest {
                             anyList(),
                             anyList(),
                             any(),
-                            anyList());
+                            any(Intent.class));
         }
     }
 

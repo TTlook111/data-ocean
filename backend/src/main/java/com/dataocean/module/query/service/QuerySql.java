@@ -12,6 +12,7 @@ import com.dataocean.module.query.service.QueryJoinPath.Relation;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.math.BigDecimal;
@@ -343,7 +344,9 @@ final class QuerySql {
                 question,
                 hasHistory,
                 new QueryDates.DateSelection(
-                        requestedDay, requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null));
+                        requestedDay,
+                        requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null,
+                        requestedDay == null ? QueryDates.requestedMonth(question, today) : null));
     }
 
     /**
@@ -376,7 +379,7 @@ final class QuerySql {
                     .toList();
             return withTime(plan, filters, comparison.bind(businessDay));
         }
-        var month = requestedDay == null ? QueryDates.requestedMonth(question, today) : null;
+        var month = requestedDay == null ? dates.month() : null;
         if (businessDay != null && month != null) {
             // 自然月由用户指代和请求时刻确定；业务日期列来自指标确认修订。
             var filters = plan.filters().stream()
@@ -596,6 +599,40 @@ final class QuerySql {
             }
         }
         return mentioned.equals(Set.of(filter.value()));
+    }
+
+    /**
+     * 模型有时重复提交分子等值条件。仅剔除由原话、同版编码映射和正式公式共同证明的重复项。
+     */
+    Plan separateSubset(Basis basis, Plan plan, String question, QueryGoal goal) {
+        if (!"COUNT_SHARE".equals(plan.operation())
+                || goal == null
+                || goal.subset() == null
+                || !question.contains(goal.subset())
+                || plan.filters() == null) {
+            return plan;
+        }
+        var fact = metric(basis, plan);
+        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+        var field = plan.fields().get(1);
+        var subset = new Condition(field, formula.subsetValue());
+        if (!mentionsMappedValue(basis, subset, goal.subset()) && !mentionsText(goal.subset(), subset.value())) {
+            // 无法将原话映射到当前子集时，交给原有的冲突和语义核验。
+            return plan;
+        }
+        var filters = new ArrayList<Condition>();
+        for (var filter : plan.filters()) {
+            if (filter == null || !field.equals(filter.field())) {
+                // 其他维度保留原值；非法条件仍由统一校验拒绝。
+                filters.add(filter);
+                continue;
+            }
+            if (filter.excluded() || !subset.value().equals(filter.value())) {
+                // 不能用分子取值替换其他状态或抹掉用户排除条件。
+                throw QueryFailure.knowledge();
+            }
+        }
+        return withTime(plan, filters, plan.time());
     }
 
     /**

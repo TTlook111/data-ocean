@@ -365,7 +365,6 @@ class QueryWorker {
         var requestedDay =
                 QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory), scopedFollowups);
         var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
-        var dates = new QueryDates.DateSelection(requestedDay, explicitRange);
         boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
         boolean clarifiedAdjacentDate = row.supplement() != null
                 && (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
@@ -465,7 +464,9 @@ class QueryWorker {
                     planningQuestion,
                     "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
         }
-        var month = QueryDates.requestedMonth(question, businessDay(memory));
+        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
+        var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
+        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
         if (month != null) {
             // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
             planningQuestion += "\n已核对的统计月份：" + month + "。";
@@ -493,7 +494,7 @@ class QueryWorker {
                             evidence,
                             rules,
                             memory,
-                            terms);
+                            retrieval.intent());
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
@@ -555,7 +556,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms,
+                    terms == null ? null : retrieval.intent(),
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -591,7 +592,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms,
+                    terms == null ? null : retrieval.intent(),
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -604,14 +605,15 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
-        if (!"VALUES".equals(plan.operation()) && !QueryMetricOutput.agreesWithQuestion(question, checked, bases)) {
+        if (!"VALUES".equals(plan.operation())
+                && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
             // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
             waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
             return null;
         }
         if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
             // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
-            QueryMetricOutput.checkQuestion(question, compiled.unit());
+            QueryMetricOutput.checkFixedUnit(question, checked, goal);
         }
         var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
         if (requestedComparison != null) {
@@ -1087,12 +1089,13 @@ class QueryWorker {
             QueryProtocol.Memory memory,
             String question,
             Request row,
-            List<QueryProtocol.RequestedTerm> terms,
+            QueryProtocol.Intent intent,
             QueryDates.DateSelection dates,
             QueryRequestedScope.ReferencedFilter referenced,
             String answeredDimension,
             String signature) {
         var compiler = new QuerySql();
+        var terms = intent == null ? null : intent.conditions();
         // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
         if (followup == null || plan != followup.previous()) {
             // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
@@ -1108,6 +1111,10 @@ class QueryWorker {
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
             plan = compiler.withHistoricalMetric(plan, followup.previous());
+        }
+        if (followup == null) {
+            // 在查找物理列之前对齐用户明确指定的完整名称，不切换追问沿用的原指标。
+            plan = QueryMetricOutput.restoreFullName(question, plan, scope.bases());
         }
         plan = compiler.completeMetricFields(plan, scope.bases());
         var candidates = matchingBases(scope, plan);
@@ -1127,7 +1134,7 @@ class QueryWorker {
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
-            var month = "VALUES".equals(plan.operation()) ? null : QueryDates.requestedMonth(question, day);
+            var month = "VALUES".equals(plan.operation()) ? null : dates.month();
             var businessTerms = new ArrayList<QueryProtocol.RequestedTerm>();
             for (var term : terms) {
                 // 明细的业务月份可能是文本列，只有聚合的明确年月交给自然月绑定。
@@ -1176,9 +1183,12 @@ class QueryWorker {
                         continue;
                     }
                 }
-                var basisPlan = requested != null && !hasHistory
-                        ? compiler.groundIndependentFilters(basis, plan, question, day)
-                        : plan;
+                var basisPlan = plan;
+                if (requested != null && !hasHistory) {
+                    // 先分离公式内部子集，再核验普通筛选。显式用户条件由 requested 单独重新施加。
+                    var scoped = compiler.separateSubset(basis, plan, question, intent.goal());
+                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day);
+                }
                 if (followup == null) {
                     // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
                     var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, requestedDay);
@@ -1226,7 +1236,7 @@ class QueryWorker {
                         question,
                         memory,
                         requested == null ? List.of() : requested.conditions(),
-                        QueryDates.requestedMonth(question, day));
+                        dates.month());
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())) {
@@ -1433,7 +1443,7 @@ class QueryWorker {
                         question,
                         memory,
                         requested == null ? List.of() : requested.conditions(),
-                        QueryDates.requestedMonth(question, day));
+                        dates.month());
                 alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())

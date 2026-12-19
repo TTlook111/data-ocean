@@ -44,6 +44,31 @@ class QueryDatesTest {
     }
 
     /**
+     * 分离调整口径和自然月，保留紧邻月份、其他范围及排除指令带来的不确定性。
+     */
+    @Test
+    void separatesMeasureQualifierFromCalendarBoundary() {
+        var today = LocalDate.of(2026, 12, 19);
+        var month = YearMonth.of(2026, 11);
+        var original = "2026年11月各机组扣除损耗之前的发电量";
+        var qualifier = "扣除损耗之前";
+        assertThat(QueryDates.requestedMonth(original, today, qualifier)).isEqualTo(month);
+        assertThat(QueryDates.requestedMonth("校准之后的能耗，统计上个月", today, "校准之后")).isEqualTo(month);
+        assertThat(QueryDates.requestedMonth(original, today)).isNull();
+        assertThat(QueryDates.requestedMonth(original, today, "之前")).isNull();
+        assertThat(QueryDates.requestedMonth(original, today, "校准之前")).isNull();
+        assertThat(QueryDates.requestedMonth("示例" + original, today, qualifier)).isNull();
+        assertThat(QueryDates.requestedMonth(original + "，不含北站", today, qualifier))
+                .isNull();
+        assertThat(QueryDates.requestedMonth("2026年11月之前的能耗", today, "月之前")).isNull();
+        assertThat(QueryDates.requestedMonth("2026年11月结束之前的能耗", today, "结束之前")).isNull();
+        assertThat(QueryDates.requestedMonth("2026年11月 结束之前的能耗", today, "结束之前")).isNull();
+        assertThat(QueryDates.requestedMonth("校准之后 上个月", today, "校准之后")).isNull();
+        assertThat(QueryDates.requestedMonth(original + "和2026年12月", today, qualifier))
+                .isNull();
+    }
+
+    /**
      * 中英文的前天一致，周一作为自然周起点，两个日子不会合并。
      */
     @Test
@@ -87,13 +112,14 @@ class QueryDatesTest {
     void recognizesOnlyAnExactRestatementOfTheVerifiedWindow() {
         var range = "2026年11月9日至15日";
         var question = range + "，一号线每天的能耗分别是多少？";
-        var dates = new QueryDates.DateSelection(null, QueryDates.abbreviatedDayRange(question));
+        var dates = new QueryDates.DateSelection(null, QueryDates.abbreviatedDayRange(question), null);
         assertThat(dates.repeats(range)).isTrue();
         assertThat(dates.repeats("2026年11月9日到14日")).isFalse();
         assertThat(dates.repeats("排除" + range)).isFalse();
         assertThat(dates.repeats(range + "一号线")).isFalse();
         assertThat(dates.repeats(null)).isFalse();
-        assertThat(new QueryDates.DateSelection(null, null).repeats(range)).isFalse();
+        assertThat(new QueryDates.DateSelection(null, null, null).repeats(range))
+                .isFalse();
         assertThat(QueryRequestedScope.repeatsVerifiedDate(
                         new QueryProtocol.RequestedTerm(question, range, null, "INCLUDE"), dates))
                 .isTrue();

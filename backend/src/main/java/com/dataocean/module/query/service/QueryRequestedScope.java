@@ -702,7 +702,8 @@ record QueryRequestedScope(
         }
         var field = plan.grouping().field();
         var name = value.substring(1);
-        var instruction = Pattern.compile("(?:^|[，,。；;]|月|按|列出|统计)\\s*" + Pattern.quote(value) + "(?:的|分别|分组|汇总|已|未)");
+        // 分组身份由计划和已确认维度共同证明，不枚举维度后面可以接的运算词。
+        var instruction = Pattern.compile("(?:^|[，,。；;]|月|按|列出|统计)\\s*" + Pattern.quote(value));
         return instruction.matcher(phrase).find()
                 && bases.stream()
                         .noneMatch(basis -> !governedValues(basis, value).isEmpty())

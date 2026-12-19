@@ -1,7 +1,9 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.module.query.service.QueryCorpus.Basis;
+import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -70,9 +72,40 @@ final class QueryMetricOutput {
     }
 
     /**
+     * 原话只点名一个完整指标而模型截短名称时，丢弃短名称对应的计算列。
+     * 后续仍由同一发布的唯一修订恢复输入，保留原有的单位、时间、筛选和分组校验。
+     */
+    static Plan restoreFullName(String question, Plan plan, List<Basis> candidates) {
+        if (!"READY".equals(plan.decision())
+                || plan.metric() == null
+                || plan.metric().isBlank()
+                || "VALUES".equals(plan.operation())) {
+            return plan;
+        }
+        var names = explicitNames(question, candidates);
+        if (names.size() != 1
+                || matchesName(plan, names.get(0))
+                || !names.get(0).contains(plan.metric())) {
+            // 并列指标、其他含义和已匹配的输入不参与名称恢复。
+            return plan;
+        }
+        return new Plan(
+                plan.decision(),
+                plan.clarification(),
+                plan.binding(),
+                plan.operation(),
+                names.get(0),
+                plan.unit(),
+                List.of(),
+                plan.filters(),
+                plan.time(),
+                plan.grouping());
+    }
+
+    /**
      * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
      */
-    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
+    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates, QueryGoal goal) {
         var plan = chosen.plan();
         var explicit = explicitNames(question, candidates);
         if (explicit.size() == 1
@@ -86,17 +119,20 @@ final class QueryMetricOutput {
             // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
             return false;
         }
-        boolean grouped = false;
+        // 优先读取意图节点定位的维度。没有可核实的目标时，旧回执仍可按原文复核。
+        var dimension = goal == null ? null : goal.dimension();
+        boolean grouped = dimension != null && question.contains(dimension) && knownDimension(candidates, dimension);
+        if (grouped && !matchesGroup(chosen, dimension)) {
+            // 已识别维度约束实际分组，原话中其他明确的分组要求仍须逐一核对。
+            return false;
+        }
         var groups = GROUP.matcher(question);
         while (groups.find()) {
             // 仅将已确认的业务名称和别名作为约束。单纯出现在筛选里的名称不要求分组。
             var name = groups.group(1);
-            if (candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
-                    .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)))) {
+            if (knownDimension(candidates, name)) {
                 // 每项要求都要匹配，不能只接受第一项后忽略另一项。
-                if (plan.grouping() == null
-                        || !QueryRequestedScope.matchesDimension(
-                                chosen.basis(), plan.grouping().field(), name)) {
+                if (!matchesGroup(chosen, name)) {
                     return false;
                 }
                 grouped = true;
@@ -108,6 +144,22 @@ final class QueryMetricOutput {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 只使用同源可见片段里已确认的列名和别名。
+     */
+    private static boolean knownDimension(List<Basis> candidates, String name) {
+        return candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
+                .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)));
+    }
+
+    /**
+     * 以真正编译的维度为准，不能用其他片段中的同名字段替代。
+     */
+    private static boolean matchesGroup(QueryCandidate chosen, String name) {
+        var grouping = chosen.plan().grouping();
+        return grouping != null && QueryRequestedScope.matchesDimension(chosen.basis(), grouping.field(), name);
     }
 
     /**
@@ -130,13 +182,79 @@ final class QueryMetricOutput {
     }
 
     /**
-     * 按原话核实交付要求。多个明确且不一致的结果单位不能由出现顺序决定。
+     * 已编译的固定单位始终完整交付。仅允许经原话和输入列双重确认的加权均值省写分母。
+     */
+    static void checkFixedUnit(String question, QueryCandidate chosen, QueryGoal goal) {
+        checkQuestion(question, chosen.compiled().unit(), weightedNumerator(question, chosen, goal));
+    }
+
+    /**
+     * 汇总比值已经过公式和有序字段校验。权重必须唯一指向同一片段的分母列。
+     */
+    private static String weightedNumerator(String question, QueryCandidate chosen, QueryGoal goal) {
+        var plan = chosen.plan();
+        if (!"SUM_RATIO".equals(plan.operation())
+                || goal == null
+                || goal.measure() == null
+                || !goal.measure().equals(plan.metric())
+                || !question.contains(goal.measure())
+                || goal.weight() == null
+                || goal.weight().length() < 2
+                || !QueryCalculation.namesWeight(question, goal.weight())) {
+            return null;
+        }
+        var basis = chosen.basis();
+        var weights = basis.facts().values().stream()
+                .filter(fact -> "COLUMN".equals(fact.getTarget().getKind()))
+                .filter(fact -> fact.getContent()
+                        .path("businessName")
+                        .asText("")
+                        .strip()
+                        .endsWith(goal.weight()))
+                .map(fact -> basis.fields().get(fact.getTarget().getTargetId()))
+                .toList();
+        var denominator = plan.fields().get(1);
+        if (!weights.equals(List.of(denominator))) {
+            // 同名、缺失或指向其他列时，不猜测用户省写的分母。
+            return null;
+        }
+        var top = columnUnit(basis, plan.fields().get(0));
+        var bottom = columnUnit(basis, denominator);
+        return !top.isEmpty()
+                        && !bottom.isEmpty()
+                        && (top + "/" + bottom)
+                                .equals(normalize(chosen.compiled().unit()))
+                ? top
+                : null;
+    }
+
+    /**
+     * 输入单位来自实际参与公式的已确认列，不能由指标名称或用户指定的单位反推。
+     */
+    private static String columnUnit(Basis basis, Field field) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
+        return fact == null ? "" : normalize(fact.getContent().path("unit").asText(""));
+    }
+
+    /**
+     * 动态单位只能按实测值完整匹配。
      */
     static void checkQuestion(String question, String actual) {
+        checkQuestion(question, actual, null);
+    }
+
+    /**
+     * 按原话核实每条交付要求。多个不一致的结果单位不能由出现顺序决定。
+     */
+    private static void checkQuestion(String question, String actual, String shorthand) {
         var matcher = OUTPUT_UNIT.matcher(question);
         while (matcher.find()) {
             // 保留分母方向，单位不明或不兼容时不交付替代量。
-            requireUnit(matcher.group(1) == null ? matcher.group(2) : matcher.group(1), actual);
+            var requested = matcher.group(1) == null ? matcher.group(2) : matcher.group(1);
+            if (!normalize(requested).equals(shorthand)) {
+                requireUnit(requested, actual);
+            }
         }
     }
 
