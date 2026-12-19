@@ -82,11 +82,14 @@ class QueryRunAccess {
     AccessScopeVO actorScope(Request row) {
         actors.require(row.userId(), row.authenticationVersion(), "query.view", "query.ask");
         var scope = access.requireSource(row.userId(), row.sourceId());
-        if (row.recheckOriginId() != null
-                && row.inheritContext()
-                && !mayRebuild(requests.get(row.recheckOriginId()), scope)) {
-            // 复验运行期间也要响应原提问人的撤权、停用和输出规则变更。
-            throw BizIllegalException.denied();
+        if (row.recheckOriginId() != null) {
+            // 空历史追问也要响应原提问人的撤权、停用和输出规则变更。
+            var original = requests.get(row.recheckOriginId());
+            if (original == null
+                    || (row.inheritContext() || original.inheritContext() && original.previousId() != null)
+                            && !mayRebuild(original, scope)) {
+                throw BizIllegalException.denied();
+            }
         }
         return scope;
     }

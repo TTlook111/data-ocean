@@ -14,6 +14,23 @@ import org.junit.jupiter.api.Test;
 class QueryDatesTest {
 
     /**
+     * 短追问的完整补充必须重述原月，不能跨年改月或包含另一个统计范围。
+     */
+    @Test
+    void requiresOneExplicitMatchingMonthInSupplement() {
+        assertThat(QueryDates.restatesMonth(null, "2026年10月运费")).isFalse();
+        assertThat(QueryDates.restatesMonth("那 10 月呢？", "2026 年 10 月的运费")).isTrue();
+        assertThat(QueryDates.restatesMonth("2026年10月", "2026年10月运费")).isTrue();
+        assertThat(QueryDates.restatesMonth("那10月呢", "10月的运费")).isFalse();
+        assertThat(QueryDates.restatesMonth("那10月呢", "2026年11月的运费")).isFalse();
+        assertThat(QueryDates.restatesMonth("2025年10月", "2026年10月运费")).isFalse();
+        assertThat(QueryDates.restatesMonth("那10月呢", "2026年10月与9月比较")).isFalse();
+        assertThat(QueryDates.restatesMonth("那10月呢", "只看北站")).isFalse();
+        assertThat(QueryDates.restatesMonth("那13月呢", "2026年13月运费")).isFalse();
+        assertThat(QueryDates.restatesMonth("那0月呢", "2026年0月运费")).isFalse();
+    }
+
+    /**
      * 数值排序与实际日期范围各自生效，不把月份退化为模型猜测的起止日。
      */
     @Test

@@ -227,6 +227,27 @@ final class QueryDates {
     }
 
     /**
+     * 仅有月份的追问，在补充中明确给出同一个完整年月时才可按补充独立理解。
+     */
+    static boolean restatesMonth(String question, String supplement) {
+        if (supplement == null || question == null) {
+            return false;
+        }
+        var original = MONTH_FOLLOWUP.matcher(question);
+        var stated = MONTH_REFERENCE.matcher(supplement);
+        if (!original.matches() || !stated.find() || stated.group(1) == null) {
+            // 裸月份或其他日期表达没有确定的完整年月。
+            return false;
+        }
+        int month = Integer.parseInt(stated.group(2));
+        return month >= 1
+                && month <= 12
+                && month == Integer.parseInt(original.group(2))
+                && (original.group(1) == null || original.group(1).equals(stated.group(1)))
+                && !stated.find();
+    }
+
+    /**
      * 无年份的追问以亲历的同源月份为准，不从提问当天猜年份。
      */
     static YearMonth followupMonth(String question, QueryProtocol.TimeSelection previous) {

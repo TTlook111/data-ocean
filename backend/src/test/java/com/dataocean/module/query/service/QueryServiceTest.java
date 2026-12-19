@@ -795,6 +795,66 @@ class QueryServiceTest {
     }
 
     /**
+     * 请求带前轮编号但未实际使用历史时，只允许按完整的原问及原补充重新核验。
+     */
+    @Test
+    void replaysClarifiedMonthWithVerifiedEmptyMemory() {
+        grant.setSource(new AccessSourceOptionVO("72", "物流"));
+        String signature = service.feedbackRuleSignature(grant);
+        when(row.failureRuleSignature()).thenReturn(signature);
+        when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
+        when(row.previousId()).thenReturn(UUID.randomUUID().toString());
+        when(row.inheritContext()).thenReturn(true);
+        when(row.question()).thenReturn("那 10 月呢？");
+        when(row.supplement()).thenReturn("2026 年 10 月的全部线路运费合计");
+        when(access.findSource(USER, SOURCE)).thenReturn(Optional.of(grant));
+        assertThat(service.canReplayFeedback(id, grant)).isFalse();
+        var empty = new Memory("2026-11-01T00:00:00Z", List.of(), List.of());
+        // 不能把历史缺失、缺少锚点、签名变化或仍含任何一轮历史的快照当作空上下文。
+        var turn = new MemoryTurn(UUID.randomUUID().toString(), "前文", null, plan);
+        for (var memory : new Memory[] {
+            null,
+            new Memory(null, List.of(), List.of()),
+            new Memory(empty.timeAnchor(), List.of(turn), List.of()),
+            new Memory(empty.timeAnchor(), List.of(), List.of(turn)),
+            empty
+        }) {
+            // 最后一项只改变冻结时的规则版本。
+            when(row.runInput())
+                    .thenReturn(json.write(new RunInput(
+                            memory == empty ? "other" : signature,
+                            memory,
+                            List.of(BINDING),
+                            30L,
+                            31L,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null)));
+            assertThat(service.canReplayFeedback(id, grant)).isFalse();
+        }
+        when(row.runInput())
+                .thenReturn(json.write(new RunInput(
+                        signature, empty, List.of(BINDING), 30L, 31L, null, null, null, null, null, null, null, null)));
+        assertThat(service.canReplayFeedback(id, grant)).isTrue();
+        assertThat(service.canRebuildFeedback(id, grant)).isFalse();
+        var accepted = service.replayFeedback(id, grant, command, null);
+        verify(requests)
+                .insert(argThat(input -> !input.inherit()
+                        && input.previous() == null
+                        && accepted.getId().equals(input.conversation())
+                        && id.equals(input.recheckOriginId())
+                        && "2026 年 10 月的全部线路运费合计".equals(input.supplement())));
+        // 原账号失去授权后，即使历史为空也不能再复验。
+        when(access.findSource(USER, SOURCE)).thenReturn(Optional.empty());
+        assertThat(service.canReplayFeedback(id, grant)).isFalse();
+    }
+
+    /**
      * 单轮复验不允许借重建入口注入额外的会话，且须保留原问的补充和关联编号。
      */
     @Test
@@ -1336,6 +1396,28 @@ class QueryServiceTest {
                         eq(id),
                         eq(2),
                         argThat(input -> json.read(input, RunInput.class).intentRevision() == 31L));
+    }
+
+    /**
+     * 只有月份且无可用前文时，明确补充的原文直接参与理解，条件仍绑定到真实补充。
+     */
+    @Test
+    void understandsRestatedMonthAsCompleteInput() throws SQLException {
+        ready();
+        var text = "2026年10月北站的运费合计";
+        when(row.question()).thenReturn("那10月呢？");
+        when(row.supplement()).thenReturn(text);
+        var term = new RequestedTerm(text, "北站", null, "INCLUDE");
+        when(models.understand(any(), eq(31L), anyInt(), eq(text), any()))
+                .thenReturn(new Intent(text, List.of(term), false, null, null));
+        var conditions = List.of(new RequestedTerm(text, "北站", null, "INCLUDE", "SUPPLEMENT", "APPEND"));
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(conditions)))
+                .thenReturn(plan);
+
+        worker.work();
+
+        verify(models).understand(any(), eq(31L), anyInt(), eq(text), any());
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(conditions));
     }
 
     /**

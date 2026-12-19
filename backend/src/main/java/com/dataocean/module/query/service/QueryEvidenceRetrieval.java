@@ -135,6 +135,24 @@ class QueryEvidenceRetrieval {
             QueryProtocol.Memory memory,
             String signature,
             boolean scopedFollowups) {
+        if (memory.recent().isEmpty()
+                && memory.earlier().isEmpty()
+                && QueryDates.restatesMonth(row.question(), row.supplement())) {
+            // 原问只有月份且没有可用前文，补充是首份完整问题，不能让模型对不存在的条件做替换。
+            var stated = models.understand(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
+            var conditions = stated.conditions() == null
+                    ? null
+                    : stated.conditions().stream()
+                            .map(term -> new QueryProtocol.RequestedTerm(
+                                    term.phrase(), term.value(), term.field(), term.mode(), "SUPPLEMENT", "APPEND"))
+                            .toList();
+            return new QueryProtocol.Intent(
+                    stated.retrievalQuery(),
+                    conditions,
+                    stated.ambiguous(),
+                    stated.ambiguity(),
+                    stated.scopeReference());
+        }
         var original = models.understand(
                 new QueryModels.Run(run.id(), run.version(), false),
                 revision,
