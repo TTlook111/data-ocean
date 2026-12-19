@@ -7,6 +7,7 @@ import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, resetCsrf } from '../../shared/api';
 import { avatarInitial } from '../../shared/avatarInitial';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
+import { applyFormError } from '../../shared/formErrors';
 import { ReadFailure, ReadState, Status } from '../../shared/Records';
 import { confirmPasswordRules, passwordFormat } from './passwordRules';
 import { phoneFormat } from './phoneRules';
@@ -106,18 +107,22 @@ function AccountDetails({
   /**
    * 保存按钮和两种离开方式均按提交时的去空格规则比较，密码不参与草稿判断。
    */
-  function contactChanged(current: { phone?: string; email?: string } | undefined) {
+  function contactChanged(current: Pick<Person, 'phone' | 'email'> | undefined) {
     return (
-      mode === 'contact' &&
-      ((current?.phone?.trim() ?? '') !== initialContact.current.phone ||
-        (current?.email?.trim() ?? '') !== initialContact.current.email)
+      (current?.phone?.trim() ?? '') !== initialContact.current.phone ||
+      (current?.email?.trim() ?? '') !== initialContact.current.email
     );
   }
 
   // 在后退或切页当下读取表单，避免遗漏尚未触发重渲染的最后一次输入。
-  const blocker = useBlocker(
-    () => mode === 'contact' && (busy || contactChanged(form.getFieldsValue())),
-  );
+  const blocker = useBlocker(({ nextLocation }) => {
+    // 会话失效必须立即退出，不能让草稿确认挡住登录页。
+    return (
+      mode === 'contact' &&
+      nextLocation.pathname !== '/login' &&
+      (busy || contactChanged(form.getFieldsValue()))
+    );
+  });
 
   /**
    * 密码关闭即清空，联系方式存在实际改动时先确认放弃。
@@ -134,7 +139,7 @@ function AccountDetails({
    */
   function requestClose() {
     if (busy) return;
-    if (contactChanged(form.getFieldsValue())) setClosing(true);
+    if (mode === 'contact' && contactChanged(form.getFieldsValue())) setClosing(true);
     else closeEditor();
   }
 
@@ -154,7 +159,6 @@ function AccountDetails({
       },
       onOk: () => {
         // 只有导航触发的放弃才继续原跳转，普通取消仅收起编辑器。
-        setClosing(false);
         if (blocker.state === 'blocked') blocker.proceed();
         else closeEditor();
       },
@@ -212,21 +216,15 @@ function AccountDetails({
         await expired();
       }
     } catch (failure) {
-      // 服务端字段错误与密码拒绝回到对应输入，不用顶部提示替代就近校验。
-      const fields = failure instanceof ApiError ? failure.fields : [];
-      const passwordField =
-        failure instanceof Error && /原密码/.test(failure.message)
-          ? 'currentPassword'
-          : failure instanceof Error && /新密码/.test(failure.message)
-            ? 'newPassword'
-            : null;
-      if (fields.length || passwordField) {
-        const errors = fields.length
-          ? fields
-          : [{ field: passwordField!, message: (failure as Error).message }];
-        form.setFields(errors.map((item) => ({ name: item.field, errors: [item.message] })));
-        form.scrollToField(errors[0].field, { focus: true });
-      } else setError(failure instanceof Error ? failure.message : '操作未完成');
+      // 改密拒绝按业务码定位，联系方式沿用接口字段校验，避免从提示文案猜测字段。
+      setError(
+        applyFormError(form, failure, {
+          // 原密码核验失败。
+          400101: 'currentPassword',
+          // 新密码与原密码相同。
+          409106: 'newPassword',
+        }),
+      );
     } finally {
       setBusy(false);
     }

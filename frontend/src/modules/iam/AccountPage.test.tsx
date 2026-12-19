@@ -29,12 +29,14 @@ vi.mock('../../shared/api', async (importOriginal) => ({
  * 每个场景使用独立查询缓存，避免名片和编辑状态跨用例保留。
  */
 function renderAccount() {
+  const expired = vi.fn();
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // 真实历史栈允许分别验证中止后退、再次后退和前进重访。
   const router = createMemoryRouter(
     [
       { path: '/dashboard', element: <p>总览</p> },
-      { path: '/account', element: <AccountPage expired={vi.fn()} /> },
+      { path: '/account', element: <AccountPage expired={expired} /> },
+      { path: '/login', element: <p>重新登录</p> },
     ],
     { initialEntries: ['/dashboard', '/account'] },
   );
@@ -48,7 +50,7 @@ function renderAccount() {
       </App>
     </ConfigProvider>,
   );
-  return { cache, router };
+  return { cache, router, expired };
 }
 
 /**
@@ -138,9 +140,106 @@ it('修改密码入口打开专用弹窗，取消后清空输入', async () => {
 });
 
 /**
+ * 密码错误应定位到对应字段，只有改密成功才清空表单并重新核验身份。
+ */
+it('改密核对原密码、重复值与服务端拒绝，修正后重新登录', async () => {
+  const { expired } = renderAccount();
+  fireEvent.click(await screen.findByRole('button', { name: '修改密码' }));
+  const submit = screen.getByRole('button', { name: '确认修改' });
+  const current = screen.getByLabelText('原密码');
+  const next = screen.getByLabelText('新密码');
+  const confirm = screen.getByLabelText('确认新密码');
+  // 使用合成值，先核对本地相同密码拒绝，不访问改密接口。
+  fireEvent.change(current, { target: { value: 'example101' } });
+  fireEvent.change(next, { target: { value: 'example101' } });
+  fireEvent.click(submit);
+  expect(await screen.findByText('新密码不能与原密码相同')).toBeVisible();
+  expect(api).toHaveBeenCalledTimes(1);
+
+  // 服务端拒绝只提示相应字段，不能提前退出登录。
+  fireEvent.change(next, { target: { value: 'example202' } });
+  fireEvent.change(confirm, { target: { value: 'example202' } });
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(400101, '原密码不正确'));
+  fireEvent.click(submit);
+  await waitFor(() => {
+    // 以字段实际进入错误态为准，避开表单异步校验的过渡节点。
+    expect(current).toBeInvalid();
+    expect(screen.getByText('原密码不正确')).toBeVisible();
+  });
+  fireEvent.change(current, { target: { value: 'example303' } });
+  // 同一条拒绝同时提及原密码和新密码，只应要求修改新密码。
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(409106, '新密码不能与原密码相同'));
+  fireEvent.click(submit);
+  await waitFor(() => {
+    // 等服务端第二次拒绝落到新密码框，避免误读本地同名提示。
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(next).toBeInvalid();
+    expect(current).toBeValid();
+    expect(screen.getByText('新密码不能与原密码相同')).toBeVisible();
+  });
+  expect(expired).not.toHaveBeenCalled();
+  fireEvent.change(next, { target: { value: 'example404' } });
+  fireEvent.change(confirm, { target: { value: 'example404' } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(expired).toHaveBeenCalledOnce());
+  expect(screen.queryByLabelText('新密码')).toBeNull();
+});
+
+/**
  * 联系方式没有实际变化时不能提交，放弃提示默认保留草稿。
  */
 describe('本人联系方式', () => {
+  /**
+   * 登录态失效优先于编辑保护，不给下次访问留下输入。
+   */
+  it('登录失效时直接退出编辑', async () => {
+    const { router } = renderAccount();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+    fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'draft@example.test' } });
+    await act(() => router.navigate('/login', { replace: true }));
+    expect(await screen.findByText('重新登录')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  /**
+   * 保存未完成时拦住后退，失败允许原地修改或明确取消，不重放提交。
+   */
+  it('保存中后退保持原位，服务端拒绝后能独立放弃草稿', async () => {
+    const { router } = renderAccount();
+    let rejectSave!: (error: Error) => void;
+    // 手动控制回执时间，保证后退发生在请求发出和收到拒绝之间。
+    vi.mocked(mutation).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '编辑联系方式' }));
+    const email = screen.getByLabelText('邮箱');
+    fireEvent.change(email, { target: { value: 'draft@example.test' } });
+    const save = screen.getByRole('button', { name: /保\s*存/ });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    await act(() => router.navigate(-1));
+    expect(router.state.location.pathname).toBe('/account');
+    expect(screen.queryByText('放弃修改')).toBeNull();
+    rejectSave(new ApiError(400001, '校验失败', [{ field: 'email', message: '此邮箱已被使用' }]));
+    expect(await screen.findByText('此邮箱已被使用')).toBeVisible();
+
+    // 普通故障保留草稿，放弃只关闭弹窗，不继续之前被阻止的导航。
+    fireEvent.change(email, { target: { value: 'new@example.test' } });
+    vi.mocked(mutation).mockRejectedValueOnce(new Error('暂时无法保存'));
+    fireEvent.click(save);
+    expect(await screen.findByText('暂时无法保存')).toBeVisible();
+    expect(email).toHaveValue('new@example.test');
+    fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
+    fireEvent.click(await screen.findByText('放弃修改'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(router.state.location.pathname).toBe('/account');
+    expect(mutation).toHaveBeenCalledTimes(2);
+  });
+
   /**
    * 断线重读失败不丢输入，恢复后不能把旧草稿当成基于新版本的修改。
    */
