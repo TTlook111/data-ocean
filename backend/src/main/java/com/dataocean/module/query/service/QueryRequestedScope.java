@@ -38,13 +38,12 @@ record QueryRequestedScope(
     /**
      * 实际日期已由 Java 绑定，无维度的重复日期不再作为额外业务筛选。
      */
-    static boolean repeatsVerifiedDay(RequestedTerm term, LocalDate day) {
+    static boolean repeatsVerifiedDate(RequestedTerm term, QueryDates.DateSelection dates) {
         return term != null
-                && day != null
                 && term.field() == null
                 && term.action() == null
                 && "INCLUDE".equals(term.mode())
-                && day.toString().equals(term.value());
+                && dates.repeats(term.value());
     }
 
     /**

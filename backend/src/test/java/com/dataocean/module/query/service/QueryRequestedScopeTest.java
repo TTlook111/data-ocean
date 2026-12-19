@@ -243,9 +243,10 @@ class QueryRequestedScopeTest {
         var day = LocalDate.of(2026, 11, 11);
         var question = "2026-11-11 当天自营商城验收净实收是多少元";
         var date = new RequestedTerm(question, "2026-11-11", null, "INCLUDE");
-        assertThat(QueryRequestedScope.repeatsVerifiedDay(date, day)).isTrue();
-        assertThat(QueryRequestedScope.repeatsVerifiedDay(
-                        new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), day))
+        var selected = new QueryDates.DateSelection(day, null);
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(date, selected)).isTrue();
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(
+                        new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), selected))
                 .isFalse();
 
         var basis = orderStatus();

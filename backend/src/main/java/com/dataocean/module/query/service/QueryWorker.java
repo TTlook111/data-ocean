@@ -1123,7 +1123,7 @@ class QueryWorker {
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
             var businessTerms = terms.stream()
-                    .filter(term -> !QueryRequestedScope.repeatsVerifiedDay(term, requestedDay))
+                    .filter(term -> !QueryRequestedScope.repeatsVerifiedDate(term, dates))
                     .toList();
             requested = QueryRequestedScope.resolve(
                     relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);

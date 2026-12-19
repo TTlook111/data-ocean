@@ -81,6 +81,28 @@ class QueryDatesTest {
     }
 
     /**
+     * 逐日统计不把已核实的起止日期当成另一项业务筛选，不能顺带丢弃日期旁的对象。
+     */
+    @Test
+    void recognizesOnlyAnExactRestatementOfTheVerifiedWindow() {
+        var range = "2026年11月9日至15日";
+        var question = range + "，一号线每天的能耗分别是多少？";
+        var dates = new QueryDates.DateSelection(null, QueryDates.abbreviatedDayRange(question));
+        assertThat(dates.repeats(range)).isTrue();
+        assertThat(dates.repeats("2026年11月9日到14日")).isFalse();
+        assertThat(dates.repeats("排除" + range)).isFalse();
+        assertThat(dates.repeats(range + "一号线")).isFalse();
+        assertThat(dates.repeats(null)).isFalse();
+        assertThat(new QueryDates.DateSelection(null, null).repeats(range)).isFalse();
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(
+                        new QueryProtocol.RequestedTerm(question, range, null, "INCLUDE"), dates))
+                .isTrue();
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(
+                        new QueryProtocol.RequestedTerm(question, range, null, "EXCLUDE"), dates))
+                .isFalse();
+    }
+
+    /**
      * 省略结束日的年月时，补充业务区域也不能把区间压成起始日。
      */
     @Test

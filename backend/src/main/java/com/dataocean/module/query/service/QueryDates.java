@@ -476,7 +476,26 @@ final class QueryDates {
      * @param day 原话指定的单日
      * @param range 原话指定且可唯一绑定的区间
      */
-    record DateSelection(LocalDate day, DayRange range) {}
+    record DateSelection(LocalDate day, DayRange range) {
+        /**
+         * 只移除完全复述已核日历范围的词条。额外对象、排除词和其他日期仍要单独核验。
+         */
+        boolean repeats(String value) {
+            if (day != null) {
+                return day.toString().equals(value);
+            }
+            if (range == null || value == null) {
+                return false;
+            }
+            var first = FULL_DATE.matcher(value);
+            return first.lookingAt()
+                    && ABBREVIATED_RANGE_END
+                            .matcher(value)
+                            .region(first.end(), value.length())
+                            .matches()
+                    && range.equals(abbreviatedDayRange(value));
+        }
+    }
 
     /**
      * 对同时提及多个时间的比较、范围或混写日期交给完整的意图核对。
