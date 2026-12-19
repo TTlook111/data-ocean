@@ -54,6 +54,44 @@ def test_average_and_parallel_are_not_explicit_division():
     assert calculation_hint("除以下班次外的工时") is None
 
 
+def test_share_operands_do_not_become_global_filters(monkeypatch, http):
+    """
+    工单占比的子集与总体只用于核对计算口径，独立的现场范围和排除条件须保留。
+    """
+    question = "当月所有工单中，后来撤销的占几成？"
+    terms = [
+        contracts.RequestedTerm(phrase=question, value=value, mode="INCLUDE")
+        for value in ("当月所有工单", "后来撤销的")
+    ]
+    intent = contracts.Intent(retrievalQuery=question, conditions=terms, ambiguous=False)
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    response = http.post("/internal/v1/query/intent", json=job)
+    assert response.status_code == 200
+    assert response.json()["conditions"] == []
+    assert response.json()["retrievalQuery"] == question
+    # 即使模型重复给出相同字面量，已有维度、排除和补充动作都不能删除。
+    keep = [
+        terms[1].model_copy(update=patch)
+        for patch in (
+            {"field": "状态"},
+            {"mode": "EXCLUDE"},
+            {"action": "APPEND"},
+            {"value": "撤销"},
+        )
+    ]
+    scoped = intent.model_copy(update={"conditions": terms + keep})
+    resolved = understanding.separate_share_operands(scoped, calculation_hint(question))
+    assert resolved.conditions == keep
+    assert understanding.separate_share_operands(intent, calculation_hint("工时除以人数")) == intent
+    region = contracts.RequestedTerm(
+        phrase="东区中，后来撤销的占几成", value="东区", mode="INCLUDE"
+    )
+    limited = intent.model_copy(update={"conditions": [region]})
+    hint = calculation_hint(region.phrase)
+    assert understanding.separate_share_operands(limited, hint) == limited
+
+
 def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
     """
     真实内部接口只把分子和分母原话交给理解与规划，不向调用方暴露额外协议字段。
@@ -232,6 +270,42 @@ def test_intent_discards_only_an_unspoken_dimension():
     assert understanding.restore_question_clauses(ambiguous, [clause]).ambiguous is True
 
 
+@pytest.mark.parametrize("value", ["2026-11", "2026年11月"])
+def test_detached_month_instruction_does_not_create_scope_ambiguity(value):
+    """
+    独立时间句只提供自然月，模型额外填入的字段名不应使占比原问重复澄清。
+    """
+    clause = "看2026年11月"
+    term = contracts.RequestedTerm(phrase=clause, value=value, field="date", mode="INCLUDE")
+    intent = contracts.Intent(retrievalQuery=clause, conditions=[term], ambiguous=False)
+    result = understanding.restore_question_clauses(intent, ["所有任务中，延期的占几成", clause])
+    assert not result.ambiguous and result.conditions == []
+    assert not understanding.repeats_natural_month(term, "不" + clause)
+    for change in ({"value": "2026-10"}, {"mode": "EXCLUDE"}, {"action": "REPLACE"}):
+        # 冲突值、排除和显式编辑不能作为重复日期消去。
+        assert not understanding.repeats_natural_month(term.model_copy(update=change), clause)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "mode", "expected"),
+    [
+        ("2026年11月所有场站的用电量合计", "INCLUDE", "所有场站"),
+        ("所有场站的用电量合计", "EXCLUDE", "所有"),
+        ("不含所有场站的用电量合计", "INCLUDE", "所有"),
+        ("所有场站的用电量分别是多少", "INCLUDE", "所有"),
+    ],
+)
+def test_full_dimension_retains_literal_name_for_authoritative_check(phrase, mode, expected):
+    """
+    量词不能单独定位字段。只有同句明确要求合计才恢复原文供治理核对。
+    """
+    term = contracts.RequestedTerm(phrase=phrase, value="所有", mode=mode)
+    intent = contracts.Intent(retrievalQuery=phrase, conditions=[term], ambiguous=False)
+    restored = understanding.restore_question_clauses(intent, [phrase])
+    assert restored.conditions[0].value == expected
+    assert restored.conditions[0].phrase == phrase
+
+
 def test_intent_keeps_natural_month_out_of_business_filters():
     """
     规范年月不阻断分组规划，同时保留明确的业务范围和歧义。
@@ -261,7 +335,13 @@ def test_intent_keeps_natural_month_out_of_business_filters():
 
 
 @pytest.mark.parametrize(
-    "window", ["2026 年 3 月 2 日至 2026 年 3 月 8 日", "2026-03-02 至 2026-03-08"]
+    "window",
+    [
+        "2026 年 3 月 2 日至 2026 年 3 月 8 日",
+        "2026-03-02 至 2026-03-08",
+        "2026年3月2日至8日",
+        "2026年3月2日到8号",
+    ],
 )
 def test_daily_range_is_not_an_equality_filter(window):
     """
@@ -296,7 +376,15 @@ def test_keep_explicit_or_conflicting_range(change):
 
 @pytest.mark.parametrize(
     "text",
-    ["2026-02-30 至 2026-03-02", "2026-03-02 至 2026-03-01", "排除 2026-03-02 至 2026-03-08"],
+    [
+        "2026-02-30 至 2026-03-02",
+        "2026-03-02 至 2026-03-01",
+        "排除 2026-03-02 至 2026-03-08",
+        "2026年2月27日至29日",
+        "2026年3月30日至2日",
+        "2日至8日",
+        "2026年3月2日至8台",
+    ],
 )
 def test_invalid_or_negated_window_remains_in_scope(text):
     """

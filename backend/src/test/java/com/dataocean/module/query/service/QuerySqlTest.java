@@ -137,6 +137,83 @@ class QuerySqlTest {
     }
 
     /**
+     * 提交给模型的字段和最终编译依据必须同序；缺少去重键时不发布可执行的提议依据。
+     */
+    @Test
+    void projectsOnlyConfirmedOperationsIntoPlanningEvidence() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "统计口径", data.tables(), data.fields(), data.facts(), data.labels());
+        var mapper = JsonMapper.builder().build();
+        var standard = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(mapper.writeValueAsString(standard)).doesNotContain("operation", "fields");
+        // 非受控表达式不能获得可复制的运算，已有的必要范围仍须传给复核节点。
+        var content = (ObjectNode) basis.facts().get("80").getContent();
+        content.put("rule", "AVG(orders.amount)");
+        ((ObjectNode) content.path("metricRules"))
+                .putArray("requiredFilterFieldIds")
+                .add("18");
+        basis.facts().get("80").setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));
+        var unsupported = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(unsupported.operation()).isNull();
+        assertThat(unsupported.fields()).isEmpty();
+        assertThat(unsupported.requiredFilters()).containsExactly(basis.fields().get("18"));
+        ((ObjectNode) content.path("metricRules")).remove("requiredFilterFieldIds");
+
+        // 计划中按度量、去重键排列，不让模型把去重键当成求和权重。
+        var plan = calculation(
+                basis, "SUM(orders.amount)/COUNT(DISTINCT orders.order_id)", "SUM_PER_DISTINCT", "元/笔", "13", "103");
+        var rules = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(rules.operation()).isEqualTo(plan.operation());
+        assertThat(rules.fields()).isEqualTo(plan.fields());
+        assertThat(new QuerySql().compile(basis, plan, true, "sales").projection())
+                .isEqualTo(rules.fields());
+        var fact = basis.facts().get("80");
+        fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "13")));
+        assertThat(basis.snippet().getMetrics().get(0).getMetricRules()).isNull();
+    }
+
+    /**
+     * 去重分母只从唯一确认公式恢复。不得纠正其他列、其他运算或没有依据的提议。
+     */
+    @Test
+    void usesConfirmedDenominatorForAnExactPair() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "任务均值", data.tables(), data.fields(), data.facts(), data.labels());
+        var approved = calculation(
+                basis, "SUM(orders.amount)/COUNT(DISTINCT orders.order_id)", "SUM_PER_DISTINCT", "元/笔", "13", "103");
+        var proposal = new Plan(
+                "READY", null, "1", "SUM_RATIO", approved.metric(), approved.unit(), approved.fields(), List.of());
+        var sql = new QuerySql();
+        var candidates = List.of(basis);
+        assertThat(sql.completeMetricFields(proposal, candidates)).isEqualTo(approved);
+        var reversed = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM_RATIO",
+                approved.metric(),
+                approved.unit(),
+                List.of(approved.fields().get(1), approved.fields().get(0)),
+                List.of());
+        assertThat(sql.completeMetricFields(reversed, candidates)).isSameAs(reversed);
+        var weighted = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "元/件", "13", "102");
+        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
+        assertThat(sql.completeMetricFields(weighted, candidates)).isSameAs(weighted);
+        var omitted =
+                new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), List.of(), List.of());
+        assertThat(sql.completeMetricFields(omitted, candidates)).isEqualTo(weighted);
+        // 旧提议完全没有列也可按确切运算恢复，但任意文本公式不能作为修复依据。
+        var missing = new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), null, List.of());
+        assertThat(sql.completeMetricFields(missing, candidates)).isEqualTo(weighted);
+        ((ObjectNode) basis.facts().get("80").getContent()).put("rule", "AVG(orders.amount)");
+        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
+    }
+
+    /**
      * 两种方言都在关联后按行相乘、按汇总量相除，不允许颠倒输入或复用未确认的物理列。
      */
     @ParameterizedTest
@@ -280,6 +357,42 @@ class QuerySqlTest {
                 null,
                 new Grouping(subset, null, null));
         assertThatThrownBy(() -> compiler.compile(basis, split, true, "sales")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 列举分组成员时只查指定值，不把同列等值条件相与，也不放宽其他维度或排除条件。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restrictsGroupedMembersWithTypedParameters(boolean mysql) {
+        var basis = orderBasis();
+        var amount = basis.fields().get("13");
+        var group = basis.fields().get("15");
+        var conditions = List.of(
+                new Condition(group, "WEST"),
+                new Condition(group, "EAST"),
+                new Condition(group, "NORTH", true),
+                new Condition(basis.fields().get("18"), "DONE"));
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                conditions,
+                null,
+                new Grouping(group, "ASC", 3));
+        var compiled = new QuerySql().compile(basis, plan, mysql, "sales");
+        assertThat(compiled.sql())
+                .contains(" IN (?, ?)", " <> ?", " = ?", "GROUP BY")
+                .doesNotContain("WEST", "EAST");
+        assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE", 3);
+
+        // 没有分组意图时继续执行原始范围的交集。
+        var single = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), conditions);
+        assertThat(new QuerySql().compile(basis, single, mysql, "sales").sql()).doesNotContain(" IN (");
     }
 
     /**

@@ -157,14 +157,22 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
     return Intent(retrievalQuery=job.question[:600], conditions=[], ambiguous=True)
 
 
-def repeats_natural_month(term: RequestedTerm) -> bool:
+def repeats_natural_month(term: RequestedTerm, clause: str) -> bool:
     """
     判断条件是否仅重复一个明确的自然月，日期窗口仍由 Java 的业务日期规则绑定。
     """
-    if term.field is not None or term.mode != "INCLUDE":
-        # 明示字段或排除月份可能是实际业务筛选，不在这里改写。
+    if term.mode != "INCLUDE" or term.action:
+        # 排除月份或编辑动作必须保留。
         return False
     month_pattern = r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月"
+    request = re.fullmatch(r"(?:看|查看|查|查询)\s*(" + month_pattern + ")", clause)
+    if request and term.phrase in (clause, request[1]):
+        # 独立的时间指令没有业务列，模型自行补写的字段不能使标准年月变成未定位的筛选。
+        year, month = request[2], int(request[3])
+        return 1 <= month <= 12 and term.value in (request[1], f"{year}-{month:02d}")
+    if term.field is not None:
+        # 有具体业务维度时继续执行原有范围核对。
+        return False
     stated = re.fullmatch(month_pattern, term.phrase)
     if stated is None and term.value is not None and term.phrase.startswith(term.value):
         # 模型有时把整句作为短语，仍可核实句首原样年月没有额外条件。
@@ -190,7 +198,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
     def bounds(text: str) -> tuple[date, date] | None:
         """
-        比对中文与标准日期的完整起止日，不推测省略的年、月或日。
+        对照 Java 的同月区间规则。只允许完整起始日后的结束日省略年月。
         """
         ends = re.split("[至到]", text)
         if len(ends) != 2:
@@ -200,6 +208,10 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
         for end in ends:
             # 校验日历，拒绝把格式相似的业务编号或无效日期当作窗口。
             part = end.strip()
+            short = re.fullmatch(r"([0-9]{1,2})\s*[日号]", part)
+            if days and short:
+                # 补齐后仍经过日历有效性、顺序和两端相等校验，不能自行跨月。
+                part = f"{days[0]:%Y-%m}-{int(short[1]):02d}"
             match = re.fullmatch(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日", part)
             if not match:
                 # 数字日期只接受完整的标准格式。
@@ -268,7 +280,7 @@ def restore_question_clauses(
         matches = [clause for clause in clauses if fragment and fragment in clause]
         unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
         if len(matches) == 1 and (
-            repeats_natural_month(term) or repeats_date_range(term, matches[0])
+            repeats_natural_month(term, matches[0]) or repeats_date_range(term, matches[0])
         ):
             # 原话日期仍由时间规划处理，避免规范化后的日期被误认为未指明业务值。
             continue
@@ -303,6 +315,22 @@ def restore_question_clauses(
             return result.model_copy(
                 update={"ambiguous": True, "ambiguity": result.ambiguity or "SCOPE"}
             )
+        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍由 Java 核验列与同名值。
+        if (
+            term.value in {"所有", "全部"}
+            and not term.field
+            and term.mode == "INCLUDE"
+            and not term.action
+        ):
+            total = re.search(
+                r"(?:^|[，,]|月)\s*("
+                + term.value
+                + r"[\w]{1,32}?)的[^，,]*(?:合计|汇总|总额|总计)",
+                fragment,
+            )
+            if total:
+                # 只恢复正向全量词所在的原片段，不猜测未提供的字段或实际编码。
+                term = term.model_copy(update={"value": total[1]})
         # 只恢复原文位置，状态、单位和统计含义由同版治理与独立复核解释。
         clause = matches[0]
         field = term.field if term.field and term.field in clause else None
@@ -314,6 +342,30 @@ def restore_question_clauses(
         ):
             return result.model_copy(update={"conditions": terms, "scopeReference": None})
     return result.model_copy(update={"conditions": terms})
+
+
+def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Intent:
+    """
+    占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
+    有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
+    """
+    if not hint or hint["operation"] != "share" or not result.conditions:
+        return result
+    operands = {hint["numerator"]}
+    total = hint["denominator"]
+    if re.match(r"^(?:当[年月周日])?(?:全部|所有)", total):
+        # 只有明示全量的总体才可能被误提为完整的等值条件。
+        operands.add(total)
+    remaining = [
+        term
+        for term in result.conditions
+        if term.mode != "INCLUDE"
+        or term.field
+        or term.action
+        or term.value not in operands
+        or term.value not in term.phrase
+    ]
+    return result.model_copy(update={"conditions": remaining})
 
 
 async def verify_reference_ambiguity(
@@ -404,7 +456,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "field 只可原样填写用户提到的维度名，未提到填 null。"
         "按维度分组、各维度分别统计、排序或取前几组时，"
         "区分指定对象、分组属性和已知分类值。同一个词可能是不同维度的名称或取值。"
-        "列举同一维度的若干值要求分别统计时保留全部原值和分组意图，不能提成互相矛盾的等值条件。"
+        "列举同一维度的多个值要求分别统计时，在 retrievalQuery 保留原值和分组，"
+        "每个列举值分别填一项 INCLUDE 并写明相同维度，仅分组列的包含值按并集处理。"
+        "按某对象所在的区域、所属的类别汇总时，最终的分组是区域或类别，前面的对象是关联路径。"
         "只在 retrievalQuery 保留维度、排序方向与组数。"
         "“排在最前面的五个对象”和“最高的五个对象”都要保留对象原称、前五、指标与降序，"
         "除非原话明确要求升序。排行对象不能省略为只有指标的合计。"
@@ -470,6 +524,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
+            result = separate_share_operands(result, hint)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
             return await verify_reference_ambiguity(job, restored, clauses, removed_condition)

@@ -13,6 +13,7 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
@@ -36,6 +37,59 @@ import tools.jackson.databind.node.ObjectNode;
  * 用户范围应用实际字段上的追加、替换和撤销语义。
  */
 class QueryRequestedScopeTest {
+
+    /**
+     * 已确认的分组属性只决定展示维度，不能因模型重复输出而过滤成零行。
+     */
+    @Test
+    void separatesGroupingFromLiteralSelection() {
+        var basis = orderStatus();
+        var compiler = new QuerySql();
+        var day = LocalDate.of(2026, 12, 6);
+        var question = "2026年11月各支付状态的平均处理时长";
+        var value = "各支付状态";
+        var term = new RequestedTerm(question, value, null, "INCLUDE");
+        var phantom = new Condition(PAY, value);
+        var group = new Grouping(PAY, null, null);
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM_PER_DISTINCT",
+                "平均处理时长",
+                "分钟/次",
+                List.of(new Field("orders", "minutes"), new Field("orders", "id")),
+                List.of(phantom),
+                null,
+                group);
+        var scope = QueryRequestedScope.resolve(
+                List.of(basis),
+                plan,
+                List.of(term),
+                question,
+                null,
+                (source, field, first, second) -> first.equals(second));
+        assertThat(scope.conditions()).isEmpty();
+        assertThat(compiler.groundIndependentFilters(basis, plan, question, day).filters())
+                .isEmpty();
+        assertThat(QueryRequestedScope.describesGroup(List.of(basis), plan, "按各地区汇总", "各地区"))
+                .isFalse();
+        assertThat(QueryRequestedScope.describesGroup(List.of(basis), plan, "排除各支付状态的平均值", value))
+                .isFalse();
+        assertThat(QueryRequestedScope.describesGroup(List.of(basis), plan, question, null))
+                .isFalse();
+        // 同名业务值必须继续按来源编码绑定。
+        var content = (ObjectNode) basis.fact("COLUMN", 15L).getContent();
+        content.putArray("valueMappings").addObject().put("code", "ALL").put("meaning", value);
+        assertThat(compiler.groundIndependentFilters(basis, plan, question, day).filters())
+                .containsExactly(phantom);
+        var excluded = new Condition(PAY, value, true);
+        var other =
+                compiler.withTime(plan, List.of(excluded, new Condition(new Field("orders", "other"), "平均处理")), null);
+        assertThat(compiler.groundIndependentFilters(basis, other, question, day)
+                        .filters())
+                .containsExactlyElementsOf(other.filters());
+    }
 
     /**
      * 不同补充动作都指向同一列。
@@ -243,9 +297,10 @@ class QueryRequestedScopeTest {
         var day = LocalDate.of(2026, 11, 11);
         var question = "2026-11-11 当天自营商城验收净实收是多少元";
         var date = new RequestedTerm(question, "2026-11-11", null, "INCLUDE");
-        assertThat(QueryRequestedScope.repeatsVerifiedDay(date, day)).isTrue();
-        assertThat(QueryRequestedScope.repeatsVerifiedDay(
-                        new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), day))
+        var selected = new QueryDates.DateSelection(day, null);
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(date, selected)).isTrue();
+        assertThat(QueryRequestedScope.repeatsVerifiedDate(
+                        new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), selected))
                 .isFalse();
 
         var basis = orderStatus();

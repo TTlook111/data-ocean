@@ -18,6 +18,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -203,10 +204,14 @@ final class QuerySql {
                 || !"READY".equals(plan.decision())
                 || plan.operation() == null
                 || !ARITY.containsKey(plan.operation())
-                || plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan)
                 || plan.metric() == null
                 || plan.metric().isBlank()) {
-            // 明细、非执行提议及与分组无关的明确计算字段继续由原规则处理。
+            // 明细、非执行提议及未指定指标的提议继续由原规则处理。
+            return plan;
+        }
+        boolean supplied = plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan);
+        if (supplied && !"SUM_RATIO".equals(plan.operation())) {
+            // 仅汇总比值存在把去重键误作为求和权重的情形。
             return plan;
         }
         var selected = bases.stream()
@@ -229,8 +234,13 @@ final class QuerySql {
         }
         var metric = metrics.get(0);
         var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
-        if (formula == null || !plan.operation().equals(formula.operation())) {
-            // 补字段前必须确认模型运算与发布公式一致。
+        if (formula == null) {
+            return plan;
+        }
+        // 提议将去重键当作权重时，只能按同名唯一修订、完全相同的有序输入恢复分母。
+        boolean distinctDenominator =
+                "SUM_RATIO".equals(plan.operation()) && "SUM_PER_DISTINCT".equals(formula.operation());
+        if (!distinctDenominator && !plan.operation().equals(formula.operation())) {
             return plan;
         }
         var inputs = selected.stream()
@@ -245,6 +255,14 @@ final class QuerySql {
             return plan;
         }
         var confirmed = inputs.get(0);
+        if (distinctDenominator && !confirmed.equals(plan.fields())) {
+            // 缺少输入、倒置分子分母或另选列时，不替模型补写另一种运算。
+            return plan;
+        }
+        if (supplied && !distinctDenominator) {
+            // 已提供的汇总权重仍须逐列核验，不能被已确认字段覆盖。
+            return plan;
+        }
         if (includesGroupingField(plan)) {
             // 只移除误填的分组列。已给出的其他计算字段须与实际公式一致。
             var dimension = plan.grouping().field();
@@ -260,7 +278,7 @@ final class QuerySql {
                 plan.decision(),
                 plan.clarification(),
                 plan.binding(),
-                plan.operation(),
+                formula.operation(),
                 plan.metric(),
                 plan.unit(),
                 confirmed,
@@ -590,6 +608,12 @@ final class QuerySql {
             return plan;
         }
         var filters = new ArrayList<>(plan.filters().stream()
+                // 分组名称不应变成同一列的等值条件。固定条件与用户明确选择的值仍独立核验。
+                .filter(filter -> filter == null
+                        || filter.excluded()
+                        || plan.grouping() == null
+                        || !Objects.equals(plan.grouping().field(), filter.field())
+                        || !QueryRequestedScope.describesGroup(List.of(basis), plan, question, filter.value()))
                 .filter(filter -> filter == null
                         || filter.field() == null
                         || filter.value() == null
@@ -1458,7 +1482,25 @@ final class QuerySql {
             var window = windowed ? time.start() + " 至 " + time.end() : time.start();
             scope.add(Boolean.TRUE.equals(time.defaulted()) ? (trend ? "默认最近 7 天 " : "默认当前业务日 ") + window : window);
         }
+        // 多个已核验的分组取值表示并列展示，仅合并同一分组列的正向条件。
+        var members = filters.stream()
+                .filter(filter -> grouping != null && grouping.field().equals(filter.field()) && !filter.excluded())
+                .toList();
+        boolean membersBound = false;
         for (var filter : filters) {
+            if (members.size() > 1 && members.contains(filter)) {
+                // 按该列首次出现的位置写入完整参数列表，不扩大到未选择的其他组。
+                if (!membersBound) {
+                    membersBound = true;
+                    var field = filter.field();
+                    usage.field(field, "FILTER");
+                    var markers = String.join(", ", Collections.nCopies(members.size(), "?"));
+                    predicates.add(sqlField(field, aliases, mysql) + " IN (" + markers + ")");
+                    members.forEach(
+                            member -> parameters.add(bindFilter(basis, member).value()));
+                }
+                continue;
+            }
             // 采用真实列类型，避免依赖数据库隐式类型转换。
             var field = filter.field();
             usage.field(field, "FILTER");

@@ -327,6 +327,26 @@ final class QueryDates {
     }
 
     /**
+     * 月份词条只有完整复述已确认年月时才能移交日期绑定，不能含附带范围或维度名称。
+     */
+    static boolean repeatsMonth(QueryProtocol.RequestedTerm term, YearMonth month) {
+        if (month == null
+                || term == null
+                || term.phrase() == null
+                || term.field() != null
+                || term.action() != null
+                || !"INCLUDE".equals(term.mode())
+                || term.value() == null) {
+            return false;
+        }
+        var match = MONTH.matcher(term.value());
+        return match.matches()
+                && match.group(1) != null
+                && term.phrase().contains(term.value())
+                && month.equals(requestedMonth(term.value(), month.atDay(1)));
+    }
+
+    /**
      * 本月和上月按请求接受时的业务日期展开，运行期间跨月也不重新计算。
      */
     private static YearMonth relativeMonth(String reference, LocalDate anchor) {
@@ -476,7 +496,26 @@ final class QueryDates {
      * @param day 原话指定的单日
      * @param range 原话指定且可唯一绑定的区间
      */
-    record DateSelection(LocalDate day, DayRange range) {}
+    record DateSelection(LocalDate day, DayRange range) {
+        /**
+         * 只移除完全复述已核日历范围的词条。额外对象、排除词和其他日期仍要单独核验。
+         */
+        boolean repeats(String value) {
+            if (day != null) {
+                return day.toString().equals(value);
+            }
+            if (range == null || value == null) {
+                return false;
+            }
+            var first = FULL_DATE.matcher(value);
+            return first.lookingAt()
+                    && ABBREVIATED_RANGE_END
+                            .matcher(value)
+                            .region(first.end(), value.length())
+                            .matches()
+                    && range.equals(abbreviatedDayRange(value));
+        }
+    }
 
     /**
      * 对同时提及多个时间的比较、范围或混写日期交给完整的意图核对。

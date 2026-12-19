@@ -23,10 +23,38 @@ final class QueryMetricOutput {
     private static final Pattern TOTAL = Pattern.compile("(?:所有|全部)[^，,。；;！？?]{1,60}(?:合计|汇总|总额|总计)");
 
     /**
-     * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
+     * 只识别数量问法后的文字，不跨越原问与补充之间的换行。
      */
-    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
-        var plan = chosen.plan();
+    private static final Pattern QUANTITY = Pattern.compile("(?:多少|几)\\h*(?=\\S)");
+
+    /**
+     * 复合单位的分子、英文缩写的前缀不能单独作为计量单位。
+     */
+    private static final Pattern UNIT_CONTINUATION = Pattern.compile("[a-zA-Z0-9_./／²³%每]");
+
+    /**
+     * 保留每个疑问量词后的原文位置，未出现数量问法时不必解析候选的计量规则。
+     */
+    static List<Integer> quantityOffsets(String question) {
+        return QUANTITY.matcher(question).results().map(match -> match.end()).toList();
+    }
+
+    /**
+     * 只用已确认的固定单位作字面核对，不推断行业单位或改变模型的实际输出。
+     */
+    static boolean asksForUnit(String question, List<Integer> offsets, String unit) {
+        return offsets.stream()
+                .anyMatch(start -> question.startsWith(unit, start)
+                        && !UNIT_CONTINUATION
+                                .matcher(question)
+                                .region(start + unit.length(), question.length())
+                                .lookingAt());
+    }
+
+    /**
+     * 规划限额与交付复核共用原文显式点名的完整指标，不从召回正文推断名称。
+     */
+    static List<String> explicitNames(String question, List<Basis> candidates) {
         var names = candidates.stream()
                 .flatMap(basis -> basis.facts().values().stream())
                 .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
@@ -35,10 +63,18 @@ final class QueryMetricOutput {
                 .filter(name -> QuerySql.mentionsText(question, name))
                 .toList();
         // 嵌套名称只保留完整项，例如“净能耗”不能只匹配“能耗”。
-        var explicit = names.stream()
+        return names.stream()
                 .filter(name ->
                         names.stream().noneMatch(other -> other.length() > name.length() && other.contains(name)))
                 .toList();
+    }
+
+    /**
+     * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
+     */
+    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
+        var plan = chosen.plan();
+        var explicit = explicitNames(question, candidates);
         if (explicit.size() == 1
                 && chosen.compiled().columns().stream()
                         .noneMatch(column -> "value".equals(column.getName())

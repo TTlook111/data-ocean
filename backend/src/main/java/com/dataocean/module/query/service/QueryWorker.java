@@ -414,7 +414,7 @@ class QueryWorker {
         var terms = replacement != null || retrieval.intent() == null
                 ? null
                 : retrieval.intent().conditions();
-        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval.bases());
+        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval);
         var bases = scope.bases();
         if (bases.isEmpty()) {
             // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
@@ -1114,6 +1114,11 @@ class QueryWorker {
         var day = businessDay(memory);
         var requestedDay = dates.day();
         QueryRequestedScope requested = null;
+        var requiredDates = new ArrayList<LocalDate>();
+        if (requestedDay != null) {
+            // 日期移出普通条件前固定实际 SQL 必须包含的参数。
+            requiredDates.add(requestedDay);
+        }
         var exclusions = new ArrayList<QueryProtocol.CandidateExclusion>();
         if (terms != null) {
             // 按原计划的真实投影核对有哪些候选提供同一物理来源的字段映射。
@@ -1122,9 +1127,17 @@ class QueryWorker {
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
-            var businessTerms = terms.stream()
-                    .filter(term -> !QueryRequestedScope.repeatsVerifiedDay(term, requestedDay))
-                    .toList();
+            var month = "VALUES".equals(plan.operation()) ? null : QueryDates.requestedMonth(question, day);
+            var businessTerms = new ArrayList<QueryProtocol.RequestedTerm>();
+            for (var term : terms) {
+                // 明细的业务月份可能是文本列，只有聚合的明确年月交给自然月绑定。
+                if (QueryDates.repeatsMonth(term, month)) {
+                    requiredDates.add(month.atDay(1));
+                    requiredDates.add(month.atEndOfMonth());
+                } else if (!QueryRequestedScope.repeatsVerifiedDate(term, dates)) {
+                    businessTerms.add(term);
+                }
+            }
             requested = QueryRequestedScope.resolve(
                     relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);
             if (requested == null) {
@@ -1197,8 +1210,8 @@ class QueryWorker {
                 resolved = compiler.applyMetricFilters(
                         basis, requested == null ? resolved : requested.apply(compiler, basis, resolved));
                 var compiled = jdbc.compile(basis, resolved);
-                if (requestedDay != null && !compiled.parameters().contains(requestedDay)) {
-                    // 已确认日必须以日期类型进入实际 SQL，不能只出现在模型说明中。
+                if (!compiled.parameters().containsAll(requiredDates)) {
+                    // 被移交的年月必须实际绑定月初和月末，不能把模型复述的日期静默丢弃。
                     addExclusion(requested, basis, exclusions, "USER_DATE_NOT_BOUND", resolved, compiled);
                     continue;
                 }

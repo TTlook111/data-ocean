@@ -12,7 +12,6 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -238,14 +237,12 @@ class QueryEvidenceRetrieval {
      * 在调用规划模型前固定指定表的依据范围，首轮漏召回时定向补查。
      */
     Scope planningScope(
-            Request row,
-            String signature,
-            RunInput frozen,
-            QueryProtocol.Memory memory,
-            List<QueryCorpus.Basis> recalled) {
+            Request row, String signature, RunInput frozen, QueryProtocol.Memory memory, RetrievedBasis retrieval) {
+        var recalled = retrieval.bases();
         if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 普通问法保留原召回和规划路径。
-            return new Scope(recalled, Set.of());
+            // 未配置、超时或无效回包均未实际采用重排，恢复时沿用已冻结的判断。
+            return QueryTableSelection.metricScope(
+                    recalled, row.question(), row.supplement(), retrieval.modelRevision() == null);
         }
         var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
         if (matching.isPresent()) {

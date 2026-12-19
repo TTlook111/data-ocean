@@ -7,6 +7,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
@@ -171,8 +172,8 @@ public class QueryCorpus {
         var names = available.stream().flatMap(hit -> hit.tables().stream()).collect(Collectors.toSet());
         var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
-            // 例如版本号等普通点分文本，继续沿用首轮召回。
-            return new Scope(recalled, Set.of());
+            // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
+            return QueryTableSelection.metricScope(recalled, question, supplement, false);
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))
@@ -423,6 +424,9 @@ public class QueryCorpus {
                 // 证据不全时保留原指标正文，由编译器拒绝该执行口径。
                 return null;
             }
+            // 仅传送当前发布可执行的复合公式结构。取值和表达式仍由编译器从治理事实核对。
+            var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+            boolean composite = formula != null && formula.composite();
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,
@@ -436,7 +440,9 @@ public class QueryCorpus {
                             ? List.of()
                             : rules.getRequiredFilterFieldIds().stream()
                                     .map(fields::get)
-                                    .toList());
+                                    .toList(),
+                    composite ? formula.operation() : null,
+                    composite ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
         }
 
         /**
