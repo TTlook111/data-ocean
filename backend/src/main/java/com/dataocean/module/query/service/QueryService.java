@@ -384,7 +384,7 @@ public class QueryService {
             // 不能披露的正文不能作为重跑输入。
             throw BizIllegalException.state("原问题的条件无法完整、安全地用于复验");
         }
-        if (original.previousId() != null && original.inheritContext()) {
+        if (!directReplay(original, scope)) {
             // 先核对原主体当前来源和规则，再以办理人本人的前轮作为新请求的会话位置。
             if (previousId == null || !canRebuildFeedback(id, scope)) {
                 // 没有完整、可比的前轮时不派发独立问题。
@@ -416,7 +416,28 @@ public class QueryService {
      */
     public boolean canReplayFeedback(String id, AccessScopeVO scope) {
         var row = requests.get(uuid(id));
-        return visibleFeedbackInput(row, scope) && (row.previousId() == null || !row.inheritContext());
+        return visibleFeedbackInput(row, scope) && directReplay(row, scope);
+    }
+
+    /**
+     * 前轮未交付时即使有会话指针也可能根本没有使用历史。只允许按确切的空快照重放已补全月份的原问。
+     */
+    private boolean directReplay(Request row, AccessScopeVO scope) {
+        if (row.previousId() == null || !row.inheritContext()) {
+            return true;
+        }
+        if (row.runInput() == null || !QueryDates.restatesMonth(row.question(), row.supplement())) {
+            // 缺失快照与确认没有历史不同，不把依赖上文的条件降级为独立查询。
+            return false;
+        }
+        var frozen = json.read(row.runInput(), RunInput.class);
+        var memory = frozen.memory();
+        return memory != null
+                && memory.timeAnchor() != null
+                && memory.recent().isEmpty()
+                && memory.earlier().isEmpty()
+                && Objects.equals(frozen.signature(), feedbackRuleSignature(scope))
+                && runAccess.mayRebuild(row, scope);
     }
 
     /**

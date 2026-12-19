@@ -1249,8 +1249,18 @@ final class QuerySql {
                 // 已确认固定单位优先，不由模型重新提议。
                 unit = rules.getUnit();
             }
-            meaning = metric.getContent().path("meaning").asText()
-                    + metric.getContent().path("usage").asText();
+            // 实际分组或额外筛选可能改变指标默认描述的统计范围，不能把默认范围拼进本轮说明。
+            var fixed = fixedFilters(basis, rules);
+            boolean narrowed = filters.stream()
+                    .anyMatch(filter -> !QueryCorpus.isDateField(basis, filter.field()) && !fixed.contains(filter));
+            if (narrowed || plan.grouping() != null) {
+                // 不回显可能受限的筛选值，分组与截取数量从实际编译结果补入。
+                meaning = metric.getLabel() + (narrowed ? "已按指定条件筛选。" : "按各组分别统计。");
+            } else {
+                // 没有额外业务范围的查询保留指标解释及使用边界。
+                meaning = metric.getContent().path("meaning").asText()
+                        + metric.getContent().path("usage").asText();
+            }
             columns.add(new QueryColumnVO("value", metric.getLabel()));
         } else {
             // 明细保留实际列标识，展示名取同版确认的字段治理。

@@ -76,6 +76,7 @@ class QuerySqlTest {
         var quoted = mysql ? "t0.`outlet_label`" : "t0.\"outlet_label\"";
         assertThat(compiled.sql()).contains("GROUP BY " + quoted).endsWith("2 DESC, 1 ASC LIMIT ?");
         assertThat(compiled.parameters()).containsExactly(5);
+        assertThat(compiled.scope()).contains("按各组分别统计").doesNotContain("订单金额合计");
         assertThat(compiled.columns())
                 .containsExactly(new QueryColumnVO("dimension", "outlet_label"), new QueryColumnVO("value", "订单金额"));
         assertThat(compiled.projection()).contains(dimension);
@@ -1248,6 +1249,25 @@ class QuerySqlTest {
                         .compile(orderBasis(relation), plan, true, "sales")
                         .sql())
                 .contains(" JOIN ");
+    }
+
+    /**
+     * 限定状态时展示本次筛选事实，不复述全量定义或披露具体参数。
+     */
+    @Test
+    void explainsOnlyTheEffectiveFilteredScope() {
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(new Field("orders", "amount")),
+                List.of(new Condition(new Field("orders", "payment_state"), "PAID")));
+        var compiled = new QuerySql().compile(orderBasis(), plan, true, "sales");
+        assertThat(compiled.parameters()).containsExactly("PAID");
+        assertThat(compiled.scope()).contains("已按指定条件筛选").doesNotContain("PAID", "订单金额合计");
     }
 
     /**

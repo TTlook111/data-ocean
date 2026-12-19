@@ -48,6 +48,48 @@ class QueryRequestedScopeTest {
     private static final Plan PLAN = new Plan("READY", null, "1", "VALUES", null, null, List.of(PAY), List.of());
 
     /**
+     * 聚合所有对象不绑定名为“所有”的值，具体状态和排除条件仍须逐一核实。
+     */
+    @Test
+    void distinguishesWholeDimensionFromLiteralSelection() {
+        var basis = orderStatus();
+        var plan = new Plan("READY", null, "1", "COUNT_DISTINCT", "订单数", "笔", List.of(PAY), List.of());
+        var question = "所有支付状态的订单数合计";
+        var supplement = "按所有支付状态合计，排除已退款";
+        var all = new RequestedTerm(question, "所有支付状态", null, "INCLUDE");
+        var repeat = new RequestedTerm(supplement, "所有", "支付状态", "INCLUDE", "SUPPLEMENT", "REPLACE");
+        var excluded = new RequestedTerm(supplement, "已退款", null, "EXCLUDE", "SUPPLEMENT", "APPEND");
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+        var scope = QueryRequestedScope.resolve(
+                List.of(basis), plan, List.of(all, repeat, excluded), question, supplement, exact);
+        assertThat(scope).isNotNull();
+        assertThat(scope.conditions()).containsExactly(new Condition(PAY, "REFUNDED", true));
+        // 补充中的年月可直接接全量维度，不要求在“月”后输入逗号。
+        var dated = "2026 年 10 月所有支付状态的订单数合计，单位笔";
+        var full = new RequestedTerm(dated, "所有支付状态", null, "INCLUDE", "SUPPLEMENT", "APPEND");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(full), "那10月呢", dated, exact))
+                .isNotNull()
+                .satisfies(result -> assertThat(result.conditions()).isEmpty());
+        // 只有量词而没有可核实维度，不能直接查询全量。
+        var incomplete = new RequestedTerm(question, "所有", null, "INCLUDE");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(incomplete), question, null, exact))
+                .isNull();
+        // 业务上确有同名值时，已确认映射优先，不得扩大为全量。
+        var mapped = orderStatus();
+        var column = (ObjectNode) mapped.fact("COLUMN", 15L).getContent();
+        column.putArray("valueMappings").addObject().put("code", "GROUP_A").put("meaning", "所有支付状态");
+        assertThat(QueryRequestedScope.resolve(List.of(mapped), plan, List.of(all), question, null, exact))
+                .isNotNull()
+                .satisfies(result -> assertThat(result.conditions()).containsExactly(new Condition(PAY, "GROUP_A")));
+        // 无法核对的维度和否定表达均不得被静默忽略。
+        for (var phrase : List.of("所有部门合计", "不含所有支付状态", "指定所有支付状态店合计")) {
+            var term = new RequestedTerm(phrase, phrase.contains("部门") ? "所有部门" : "所有支付状态", null, "INCLUDE");
+            assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), phrase, null, exact))
+                    .isNull();
+        }
+    }
+
+    /**
      * 确认的状态名可能含否定字样。肯定查找依靠完整原文及当前发布证据核实。
      */
     @Test
