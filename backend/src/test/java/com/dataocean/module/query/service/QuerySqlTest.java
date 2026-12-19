@@ -175,6 +175,45 @@ class QuerySqlTest {
     }
 
     /**
+     * 去重分母只从唯一确认公式恢复。不得纠正其他列、其他运算或没有依据的提议。
+     */
+    @Test
+    void usesConfirmedDenominatorForAnExactPair() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "任务均值", data.tables(), data.fields(), data.facts(), data.labels());
+        var approved = calculation(
+                basis, "SUM(orders.amount)/COUNT(DISTINCT orders.order_id)", "SUM_PER_DISTINCT", "元/笔", "13", "103");
+        var proposal = new Plan(
+                "READY", null, "1", "SUM_RATIO", approved.metric(), approved.unit(), approved.fields(), List.of());
+        var sql = new QuerySql();
+        var candidates = List.of(basis);
+        assertThat(sql.completeMetricFields(proposal, candidates)).isEqualTo(approved);
+        var reversed = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM_RATIO",
+                approved.metric(),
+                approved.unit(),
+                List.of(approved.fields().get(1), approved.fields().get(0)),
+                List.of());
+        assertThat(sql.completeMetricFields(reversed, candidates)).isSameAs(reversed);
+        var weighted = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "元/件", "13", "102");
+        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
+        assertThat(sql.completeMetricFields(weighted, candidates)).isSameAs(weighted);
+        var omitted =
+                new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), List.of(), List.of());
+        assertThat(sql.completeMetricFields(omitted, candidates)).isEqualTo(weighted);
+        // 旧提议完全没有列也可按确切运算恢复，但任意文本公式不能作为修复依据。
+        var missing = new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), null, List.of());
+        assertThat(sql.completeMetricFields(missing, candidates)).isEqualTo(weighted);
+        ((ObjectNode) basis.facts().get("80").getContent()).put("rule", "AVG(orders.amount)");
+        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
+    }
+
+    /**
      * 两种方言都在关联后按行相乘、按汇总量相除，不允许颠倒输入或复用未确认的物理列。
      */
     @ParameterizedTest

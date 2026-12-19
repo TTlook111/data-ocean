@@ -103,6 +103,37 @@ class QueryDatesTest {
     }
 
     /**
+     * 占比的补充时间句只复述已核实整月，指定字段、排除和其他月份仍交给范围校验。
+     */
+    @Test
+    void distinguishesCalendarMonthFromOtherTerms() {
+        var question = "当月所有任务中，延期的占几成？看2026年11月。";
+        var month = QueryDates.requestedMonth(question, LocalDate.of(2026, 12, 19));
+        var term = new QueryProtocol.RequestedTerm("看2026年11月", "2026年11月", null, "INCLUDE");
+        assertThat(QueryDates.repeatsMonth(term, month)).isTrue();
+        assertThat(QueryDates.repeatsMonth(term, month.minusMonths(1))).isFalse();
+        assertThat(QueryDates.repeatsMonth(term, null)).isFalse();
+        assertThat(QueryDates.repeatsMonth(null, month)).isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm(null, "2026年11月", null, "INCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("区域", "东区", null, "INCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("项目", "2026年11月", null, "INCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("11月", "11月", null, "INCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("批次", "2026年11月", "批次", "INCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("排除", "2026年11月", null, "EXCLUDE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(
+                        new QueryProtocol.RequestedTerm("修改", null, null, "INCLUDE", "SUPPLEMENT", "REMOVE"), month))
+                .isFalse();
+        assertThat(QueryDates.repeatsMonth(new QueryProtocol.RequestedTerm("修改", null, null, "INCLUDE"), month))
+                .isFalse();
+    }
+
+    /**
      * 省略结束日的年月时，补充业务区域也不能把区间压成起始日。
      */
     @Test

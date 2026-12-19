@@ -327,6 +327,26 @@ final class QueryDates {
     }
 
     /**
+     * 月份词条只有完整复述已确认年月时才能移交日期绑定，不能含附带范围或维度名称。
+     */
+    static boolean repeatsMonth(QueryProtocol.RequestedTerm term, YearMonth month) {
+        if (month == null
+                || term == null
+                || term.phrase() == null
+                || term.field() != null
+                || term.action() != null
+                || !"INCLUDE".equals(term.mode())
+                || term.value() == null) {
+            return false;
+        }
+        var match = MONTH.matcher(term.value());
+        return match.matches()
+                && match.group(1) != null
+                && term.phrase().contains(term.value())
+                && month.equals(requestedMonth(term.value(), month.atDay(1)));
+    }
+
+    /**
      * 本月和上月按请求接受时的业务日期展开，运行期间跨月也不重新计算。
      */
     private static YearMonth relativeMonth(String reference, LocalDate anchor) {

@@ -204,10 +204,14 @@ final class QuerySql {
                 || !"READY".equals(plan.decision())
                 || plan.operation() == null
                 || !ARITY.containsKey(plan.operation())
-                || plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan)
                 || plan.metric() == null
                 || plan.metric().isBlank()) {
-            // 明细、非执行提议及与分组无关的明确计算字段继续由原规则处理。
+            // 明细、非执行提议及未指定指标的提议继续由原规则处理。
+            return plan;
+        }
+        boolean supplied = plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan);
+        if (supplied && !"SUM_RATIO".equals(plan.operation())) {
+            // 仅汇总比值存在把去重键误作为求和权重的情形。
             return plan;
         }
         var selected = bases.stream()
@@ -230,8 +234,13 @@ final class QuerySql {
         }
         var metric = metrics.get(0);
         var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
-        if (formula == null || !plan.operation().equals(formula.operation())) {
-            // 补字段前必须确认模型运算与发布公式一致。
+        if (formula == null) {
+            return plan;
+        }
+        // 提议将去重键当作权重时，只能按同名唯一修订、完全相同的有序输入恢复分母。
+        boolean distinctDenominator =
+                "SUM_RATIO".equals(plan.operation()) && "SUM_PER_DISTINCT".equals(formula.operation());
+        if (!distinctDenominator && !plan.operation().equals(formula.operation())) {
             return plan;
         }
         var inputs = selected.stream()
@@ -246,6 +255,14 @@ final class QuerySql {
             return plan;
         }
         var confirmed = inputs.get(0);
+        if (distinctDenominator && !confirmed.equals(plan.fields())) {
+            // 缺少输入、倒置分子分母或另选列时，不替模型补写另一种运算。
+            return plan;
+        }
+        if (supplied && !distinctDenominator) {
+            // 已提供的汇总权重仍须逐列核验，不能被已确认字段覆盖。
+            return plan;
+        }
         if (includesGroupingField(plan)) {
             // 只移除误填的分组列。已给出的其他计算字段须与实际公式一致。
             var dimension = plan.grouping().field();
@@ -261,7 +278,7 @@ final class QuerySql {
                 plan.decision(),
                 plan.clarification(),
                 plan.binding(),
-                plan.operation(),
+                formula.operation(),
                 plan.metric(),
                 plan.unit(),
                 confirmed,
