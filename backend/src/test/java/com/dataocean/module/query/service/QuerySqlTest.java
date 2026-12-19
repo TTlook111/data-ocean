@@ -192,6 +192,80 @@ class QuerySqlTest {
     }
 
     /**
+     * 为已编译的物理列提供独立发布的业务名和输入单位。
+     */
+    private void measuredColumn(Basis basis, String id, String name, String unit) {
+        var content = JsonMapper.builder().build().createObjectNode();
+        content.put("businessName", name).put("unit", unit);
+        basis.facts()
+                .put(
+                        "COLUMN:" + id,
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("1", "COLUMN", id), id, 1, "1", name, content, List.of()));
+    }
+
+    /**
+     * 明确指定加权均值并能确认量纲时接受分子简写，展示与 SQL 保持完整的已发布定义。
+     */
+    @Test
+    void permitsOnlyVerifiedWeightedUnitShorthand() {
+        var basis = orderBasis();
+        var ratio = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "千瓦时/吨", "13", "102");
+        var question = "核算指标，按实际生产的产量加权，单位千瓦时。";
+        var goal = new QueryGoal(ratio.metric(), null, null, null, "产量");
+        var compiled = new QuerySql().compile(basis, QueryCalculation.check(question, ratio, false), true, "sales");
+        var chosen = new QueryCandidate(ratio, basis, compiled, false, null, null);
+        // 依次补齐分母、分子，再核对分母的计量尺度。
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "千克");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "13", "用电量", "千瓦时");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        measuredColumn(basis, "102", "成品产量", "吨");
+        QueryMetricOutput.checkFixedUnit(question, chosen, goal);
+        QueryMetricOutput.checkFixedUnit("核算指标，按产量加权，单位千瓦时。", chosen, goal);
+        QueryMetricOutput.checkFixedUnit("核算指标，单位千瓦时每吨。", chosen, null);
+        assertThat(chosen.compiled().unit()).isEqualTo("千瓦时/吨");
+        // 错误的量级、其他权重、缺少原话或有冲突的指令不能借简写绕过校验。
+        for (var wrong : List.of(
+                "核算指标，按产量加权，单位瓦时。",
+                "核算指标，按产量加权，单位千瓦时/台。",
+                "核算指标，按产量加权，单位千瓦时，单位千瓦时/人。",
+                "核算指标，按时长加权，单位千瓦时。",
+                "核算指标，按原料产量加权，单位千瓦时。",
+                "核算指标，按产量加权，按时长加权，单位千瓦时。",
+                "核算指标，单位千瓦时。",
+                "另一项均值，按产量加权，单位千瓦时。")) {
+            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(wrong, chosen, goal))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var missing : List.of(
+                new QueryGoal(null, null, null, null, "产量"),
+                new QueryGoal("其他均值", null, null, null, "产量"),
+                new QueryGoal(ratio.metric(), null, null, null, null),
+                new QueryGoal(ratio.metric(), null, null, null, "量"))) {
+            // 缺失的原话角色不能由结果反推。
+            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, missing))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        measuredColumn(basis, "17", "半成品产量", "吨");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
+                .isInstanceOf(QueryFailure.class);
+        // 普通乘积不适用，即使用户写出了加权两字。
+        var product = calculation(basis, "SUM(orders.price * orders.quantity)", "SUM_PRODUCT", "千瓦时/吨", "101", "102");
+        var other = new QueryCandidate(
+                product, basis, new QuerySql().compile(basis, product, true, "sales"), false, null, null);
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, other, goal))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 提交给模型的字段和最终编译依据必须同序；缺少去重键时不发布可执行的提议依据。
      */
     @Test
@@ -355,7 +429,7 @@ class QuerySqlTest {
         var repeated = new Condition(field, "VOID");
         var site = new Condition(basis.fields().get("15"), "东区");
         var question = "东区所有任务中，后来撤销的占几成？";
-        var goal = new QueryGoal(null, null, null, "后来撤销的");
+        var goal = new QueryGoal(null, null, null, "后来撤销的", null);
         var plan = QueryCalculation.check(question, sql.withTime(share, List.of(repeated, site), null), false);
         assertThat(sql.separateSubset(basis, plan, question, goal)).isSameAs(plan);
         // 只有同版字段的取值含义可以连接原文与公式的分子。
@@ -380,11 +454,11 @@ class QuerySqlTest {
         assertThat(compiled.parameters()).containsExactly("VOID", "东区");
         assertThat(compiled.sql()).contains(" * 10.0", "WHERE t0.`outlet_label` = ?");
         // 代码原值与确认映射等效；没有分子、没有来源原文时不能消除任何条件。
-        var code = new QueryGoal(null, null, null, "VOID");
+        var code = new QueryGoal(null, null, null, "VOID", null);
         assertThat(sql.separateSubset(basis, plan, "VOID 占比多少", code).filters()).containsExactly(site);
         assertThat(sql.separateSubset(basis, plan, question, null)).isSameAs(plan);
         assertThat(sql.separateSubset(basis, plan, question, code)).isSameAs(plan);
-        assertThat(sql.separateSubset(basis, plan, question, new QueryGoal(null, null, null, null)))
+        assertThat(sql.separateSubset(basis, plan, question, new QueryGoal(null, null, null, null, null)))
                 .isSameAs(plan);
         var bad = new Plan("READY", null, "1", share.operation(), share.metric(), "%", share.fields(), null);
         assertThat(sql.separateSubset(basis, bad, question, goal)).isSameAs(bad);

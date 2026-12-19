@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -27,7 +28,7 @@ enum QueryCalculation {
     /**
      * 平均每个对象与按权重计算都需要独立确认汇总粒度。
      */
-    AVERAGE("平均每|加权(?:平均|均值|均价)|按[^，,。；;！？?]{1,30}加权|每[^，,。；;！？?]{1,18}平均", "缺少符合指定分母或权重的平均值口径。"),
+    AVERAGE("平均每|加权(?:平均|均值|均价)|按([^，,。；;！？?]{1,30})加权|每[^，,。；;！？?]{1,18}平均", "缺少符合指定分母或权重的平均值口径。"),
 
     /**
      * 行级乘积累加与对其中一个输入列求和不可互换。
@@ -91,6 +92,20 @@ enum QueryCalculation {
             }
         }
         return plan;
+    }
+
+    /**
+     * 权重必须来自唯一的加权短语，不接受模型从其他分句挪来的字段名或任意截短的词尾。
+     */
+    static boolean namesWeight(String question, String weight) {
+        var phrases = AVERAGE.expression
+                .matcher(question)
+                .results()
+                .map(match -> match.group(1))
+                .filter(Objects::nonNull)
+                .toList();
+        return phrases.size() == 1
+                && (phrases.get(0).equals(weight) || phrases.get(0).endsWith("的" + weight));
     }
 
     /**

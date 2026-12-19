@@ -516,6 +516,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "goal.qualifier 逐字保留改变度量值的限定，例如‘扣除损耗之前’‘扣减后’。"
         "调整前后的金额、重量、时长等不能混同。无此限定填 null，不能将它放到行筛选。"
         "goal.subset 仅引用占比中分子独有的原文范围，所有组共同适用的筛选仍保留在 conditions。"
+        "goal.weight 仅在明确要求加权平均时引用权重名词。例如‘按实际生产的吨数加权’填‘吨数’，"
+        "普通相除、总量或权重不明确时留空。"
         "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"

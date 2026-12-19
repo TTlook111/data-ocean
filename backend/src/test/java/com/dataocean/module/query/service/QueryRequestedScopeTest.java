@@ -85,7 +85,7 @@ class QueryRequestedScopeTest {
         var candidate = mock(QueryCandidate.class);
         when(candidate.basis()).thenReturn(basis);
         when(candidate.plan()).thenReturn(plan);
-        var goal = new QueryGoal("处理时长", "支付状态", null, null);
+        var goal = new QueryGoal("处理时长", "支付状态", null, null, null);
         assertThat(QueryMetricOutput.agreesWithQuestion(average, candidate, List.of(basis), goal))
                 .isTrue();
         var noGroup = new Plan("READY", null, "1", "SUM_PER_DISTINCT", "平均处理时长", "分钟/次", plan.fields(), List.of());
@@ -95,7 +95,7 @@ class QueryRequestedScopeTest {
         assertThat(QueryMetricOutput.agreesWithQuestion("处理时长", candidate, List.of(basis), goal))
                 .isTrue();
         assertThat(QueryMetricOutput.agreesWithQuestion(
-                        "各区域汇总", candidate, List.of(basis), new QueryGoal(null, "区域", null, null)))
+                        "各区域汇总", candidate, List.of(basis), new QueryGoal(null, "区域", null, null, null)))
                 .isTrue();
         assertThat(QueryMetricOutput.agreesWithQuestion("按支付状态汇总", candidate, List.of(basis), null))
                 .isFalse();

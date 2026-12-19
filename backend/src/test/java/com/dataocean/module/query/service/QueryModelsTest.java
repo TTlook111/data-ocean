@@ -80,7 +80,7 @@ class QueryModelsTest {
             return response(HttpStatus.OK, "{\"decision\":\"NO_KNOWLEDGE\"}");
         });
         var intent = new QueryProtocol.Intent(
-                "改写字样", List.of(), false, null, null, null, new QueryProtocol.QueryGoal("净能耗", null, null, null));
+                "改写字样", List.of(), false, null, null, null, new QueryProtocol.QueryGoal("净能耗", null, null, null, null));
         for (int i = 0; i < 2; i++) {
             // 第一次登记并发送，第二次回读已有回执。
             assertThat(models.plan(run, 9, 10, "查询净能耗", List.of(), List.of(), memory, intent)

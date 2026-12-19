@@ -319,6 +319,8 @@ class QueryGoal(BaseModel):
     qualifier: str | None = Field(default=None, min_length=1, max_length=120)
     # 仅分子成立的状态或子集原文，不是分母的公共条件。
     subset: str | None = Field(default=None, min_length=1, max_length=600)
+    # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
+    weight: str | None = Field(default=None, min_length=1, max_length=80)
 
     @model_serializer(mode="wrap")
     def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:

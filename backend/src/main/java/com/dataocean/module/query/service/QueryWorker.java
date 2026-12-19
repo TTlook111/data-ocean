@@ -613,7 +613,7 @@ class QueryWorker {
         }
         if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
             // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
-            QueryMetricOutput.checkQuestion(question, compiled.unit());
+            QueryMetricOutput.checkFixedUnit(question, checked, goal);
         }
         var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
         if (requestedComparison != null) {

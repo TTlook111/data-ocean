@@ -146,6 +146,26 @@ def test_preserves_only_verbatim_goal_through_planning(monkeypatch, http, measur
     assert "goal" not in contracts.ModelJob(**job).model_dump()
 
 
+@pytest.mark.parametrize("weight", ["产量", "额定产量"])
+def test_weight_is_quoted_independently_of_output_unit(monkeypatch, http, weight):
+    """
+    加权字段可以进入规划，但不能凭模型补写原文中不存在的权重或把它当作业务等值条件。
+    """
+    question = "各机组的平均能耗，按实际生产的产量加权，单位千瓦时。"
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(
+        retrievalQuery=question, conditions=[], goal={"measure": "平均能耗", "weight": weight}
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    result = http.post("/internal/v1/query/intent", json=job).json()
+    expected = {"measure": "平均能耗"}
+    if weight in question:
+        # 以原句为准，保留未被改写的度量和权重。
+        expected["weight"] = weight
+    assert result["goal"] == expected
+    assert result["conditions"] == []
+
+
 def test_goal_keeps_dimension_separate_from_the_measure():
     """
     未从用户原话定位到的内容不影响其他已核对字段，分组属性可独立传给规划。
