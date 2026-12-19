@@ -1441,6 +1441,50 @@ def test_incomplete_filter_is_not_a_standalone_reference(phrase):
     assert restored.conditions == [term]
 
 
+@pytest.mark.parametrize("corrected", [True, False])
+def test_history_column_is_not_a_verbatim_reference(monkeypatch, corrected):
+    """
+    物理列名只能用作历史输入，原文没有该回指时在一次纠错后保留新值或澄清。
+    """
+    question = "其他条件不变，区域改为北区"
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question=question,
+        memory={"recent": [{"requestId": "previous"}]},
+    )
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        scopeReference="zone_id",
+        ambiguous=False,
+        conditions=[{"phrase": question, "field": "区域", "value": "北区", "mode": "INCLUDE"}],
+    )
+    second = first.model_copy(update={"scopeReference": "区域"}) if corrected else first
+    generate = AsyncMock(side_effect=[(first, None), (second, None)])
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.understand_question(job))
+    assert generate.await_count == 2
+    assert result.scopeReference is None and result.ambiguous is not corrected
+    assert result.conditions[0].value == "北区"
+
+
+def test_unresolved_history_edit_never_inherits_an_unquoted_column():
+    """
+    撤销操作没有可靠的当前值时保留澄清，明示沿用其他维度的请求仍可核验。
+    """
+    question = "沿用区域，班组改成甲班"
+    intent = contracts.Intent(
+        retrievalQuery=question,
+        scopeReference="区域",
+        ambiguous=False,
+        conditions=[{"phrase": question, "field": "班组", "value": "甲班", "mode": "INCLUDE"}],
+    )
+    assert understanding.reconcile_reference(intent, question) is intent
+    invalid = intent.model_copy(update={"scopeReference": "shift_id", "ambiguous": True})
+    result = understanding.reconcile_reference(invalid, "撤销班组限制")
+    assert result.scopeReference is None and result.ambiguous and result.ambiguity == "SCOPE"
+
+
 def test_restatement_keeps_explicit_value_without_inventing_a_history_reference():
     """
     完整重述含明确业务值，不能再添加原话没有提到的历史维度。

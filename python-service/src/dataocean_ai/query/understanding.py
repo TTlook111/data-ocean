@@ -819,6 +819,42 @@ async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str])
     )
 
 
+def reconcile_reference(result: Intent, question: str) -> Intent:
+    """
+    在交给 Java 之前核对本轮回指与显式取值。无法定位的列不传给后续节点。
+    """
+    ref = result.scopeReference
+    if not ref:
+        return result
+    if ref not in question:
+        # 不用历史里的列名冒充原文，也不能在移除引用后按全量运行。
+        return result.model_copy(
+            update={
+                "scopeReference": None,
+                "ambiguous": True,
+                "ambiguity": result.ambiguity or "SCOPE",
+            }
+        )
+    if (
+        not result.ambiguous
+        and question.count(ref) == 1
+        and any(
+            term.field == ref
+            and term.value
+            and term.value != ref
+            and term.value in term.phrase
+            and ref in term.phrase
+            and term.phrase in question
+            and term.mode == "INCLUDE"
+            and not term.action
+            for term in result.conditions or []
+        )
+    ):
+        # 同一次字段声明已经给出具体值，不能再向用户索取上轮的同字段取值。
+        return result.model_copy(update={"scopeReference": None})
+    return result
+
+
 async def verify_reference_ambiguity(
     job: ContextJob, result: Intent, clauses: list[str], removed_condition: bool
 ) -> Intent:
@@ -1026,6 +1062,15 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 ):
                     # 物理列和编码均不在本轮原话中，不能把历史计划或模型改写当成原文引用。
                     raise StructuredOutputError("MODEL_FORMAT", ("conditions.field/value",))
+                if (
+                    job.memory
+                    and job.memory.get("recent")
+                    and result.scopeReference
+                    and result.scopeReference not in job.question
+                    and not result.ambiguous
+                ):
+                    # 历史计划里的物理列不能作为本轮回指。复用同一次结构纠错，不重试业务歧义。
+                    raise StructuredOutputError("MODEL_FORMAT", ("scopeReference",))
                 rank = result.goal.ranking if result.goal else None
                 if rank and rank.limit is not None and rank.limit not in numbers.values():
                     # JSON 模式可能不遵守枚举。复用一次结构纠错，仍不符时继续走原澄清。
@@ -1034,6 +1079,13 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
                 fields = "、".join(error.issues) or "JSON 结构"
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                if "scopeReference" in error.issues:
+                    # 回指和本轮新条件互斥，保留未修改条件由原有历史范围核验负责。
+                    correction += (
+                        "回指只允许本轮原话明确要求沿用的维度原词。"
+                        "未点名的其他条件保持不变时，scopeReference 填 null。"
+                        "对本轮明确改变的值只填 conditions，不得复制历史字段名、编码或旧值。"
+                    )
                 if "conditions.field/value" in error.issues:
                     # 只纠正原文定位格式，第二份仍由同一原文和方向校验决定是否澄清。
                     correction += (
@@ -1060,6 +1112,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
+            if job.memory and job.memory.get("recent"):
+                # 只处理获准历史的追问。首问及补充回执保持原契约。
+                restored = reconcile_reference(restored, job.question)
             # 先还原原句并移走复述的纯日期，避免短引文漏掉范围说明或把时间误判成追加成员。
             restored = await verify_coverage(job, restored, clauses)
             verified = await verify_reference_ambiguity(job, restored, clauses, removed_condition)
