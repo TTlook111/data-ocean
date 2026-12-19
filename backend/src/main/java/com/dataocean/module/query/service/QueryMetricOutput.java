@@ -119,6 +119,11 @@ final class QueryMetricOutput {
             // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
             return false;
         }
+        if (goal != null && goal.ranked()) {
+            // 按最终采用的片段再次核对实编译列。只比较已确定目标，不再从句式提取分组。
+            return QueryRanking.matches(plan, goal, List.of(chosen.basis()))
+                    && (!knownDimension(candidates, goal.dimension()) || matchesGroup(chosen, goal.dimension()));
+        }
         // 优先读取意图节点定位的维度。没有可核实的目标时，旧回执仍可按原文复核。
         var dimension = goal == null ? null : goal.dimension();
         boolean grouped = dimension != null && question.contains(dimension) && knownDimension(candidates, dimension);

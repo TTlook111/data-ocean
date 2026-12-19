@@ -468,7 +468,8 @@ class QueryModels {
             List<QueryEvidenceSnippetDTO> evidence,
             List<OutputRuleVO> rules,
             Plan previous,
-            Memory memory) {
+            Memory memory,
+            Intent rankIntent) {
         return step(
                 run,
                 "repair-parameter",
@@ -479,7 +480,7 @@ class QueryModels {
                 rules,
                 previous,
                 memory,
-                null,
+                rankIntent,
                 null,
                 Plan.class);
     }
@@ -513,7 +514,8 @@ class QueryModels {
             List<OutputRuleVO> rules,
             Plan plan,
             Memory memory,
-            QueryProtocol.SelectionReview selection) {
+            QueryProtocol.SelectionReview selection,
+            Intent rankIntent) {
         return step(
                         run,
                         "semantic",
@@ -524,7 +526,7 @@ class QueryModels {
                         rules,
                         plan,
                         memory,
-                        null,
+                        rankIntent,
                         selection,
                         Check.class)
                 .decision();
@@ -542,7 +544,8 @@ class QueryModels {
             List<OutputRuleVO> rules,
             Plan plan,
             Memory memory,
-            QueryProtocol.SelectionReview selection) {
+            QueryProtocol.SelectionReview selection,
+            Intent rankIntent) {
         return step(
                         run,
                         "semantic-retry",
@@ -553,7 +556,7 @@ class QueryModels {
                         rules,
                         plan,
                         memory,
-                        null,
+                        rankIntent,
                         selection,
                         Check.class)
                 .decision();

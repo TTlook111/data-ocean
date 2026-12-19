@@ -4,14 +4,70 @@ import com.dataocean.common.Ids;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * 从明确要求的排名中核对分组对象与组数，物理列只能取自同一发布的已确认依据。
+ * 核对意图与规划绑定。只有不含排行决定的旧回执才使用原话补齐。
  */
 final class QueryRanking {
+
+    /**
+     * 规划和参数修正都必须原样保留结构化要求，不用原话重新推断方向或组数。
+     */
+    static boolean matches(Plan plan, QueryGoal goal, List<Basis> bases) {
+        var rank = goal.ranking();
+        var group = plan.grouping();
+        if (!goal.ranked()) {
+            // 非排名问题不能凭规划示例得到排序或截取。
+            return rank.limit() == null && (group == null || group.order() == null && group.limit() == null);
+        }
+        if (group == null
+                || group.field() == null
+                || "VALUES".equals(plan.operation())
+                || plan.metric() == null
+                || plan.metric().isBlank()
+                || goal.measure() == null
+                || goal.measure().isBlank()
+                || goal.dimension() == null
+                || goal.dimension().isBlank()
+                || !("ASC".equals(rank.order()) || "DESC".equals(rank.order()))
+                || !rank.order().equals(group.order())
+                || !Objects.equals(rank.limit(), group.limit())
+                || rank.limit() != null && (rank.limit() < 1 || rank.limit() > QueryJdbc.MAX_RESULT_ROWS)) {
+            // 遗漏、超限、方向相反或组数不符都不能进入执行。
+            return false;
+        }
+        // 目标本身点名已发布指标时，禁止用其他同单位的指标替代。
+        var metrics = QueryMetricOutput.explicitNames(goal.measure(), bases);
+        if (metrics.size() == 1 && !QueryMetricOutput.matchesName(plan, metrics.get(0))) {
+            return false;
+        }
+        var selected = bases.stream()
+                .filter(basis -> Ids.text(basis.binding().id()).equals(plan.binding()))
+                .toList();
+        if (selected.stream().noneMatch(basis -> basis.labels().containsKey(group.field()))) {
+            // 其他发布中的列不能替当前提议提供依据。
+            return false;
+        }
+        var fields = dimensions(selected, goal.dimension());
+        // 有确切名称或别名时必须命中。其他口语映射仍要经同版列校验与独立语义复核。
+        return fields.isEmpty() || fields.contains(group.field());
+    }
+
+    /**
+     * 仅从允许的发布中按已确认维度名查找真实候选。
+     */
+    private static List<QueryProtocol.Field> dimensions(List<Basis> bases, String dimension) {
+        return bases.stream()
+                .flatMap(basis -> basis.labels().keySet().stream()
+                        .filter(field -> QueryRequestedScope.matchesDimension(basis, field, dimension)))
+                .distinct()
+                .toList();
+    }
 
     /**
      * 必须带有排名对象。前几天、前几月及仅给出分档的表述不触发自动补列。
@@ -32,7 +88,7 @@ final class QueryRanking {
     private static final String DIGITS = "零一二三四五六七八九";
 
     /**
-     * 返回空值表示排名条件冲突或缺少唯一字段，交回原轮次澄清。
+     * 兼容旧回执。返回空值表示排名条件冲突或缺少唯一字段，交回原轮次澄清。
      */
     static Plan align(Plan plan, String question, List<Basis> bases) {
         var rank = RANK.matcher(question);
@@ -57,12 +113,10 @@ final class QueryRanking {
             return null;
         }
 
-        var fields = bases.stream()
+        var selected = bases.stream()
                 .filter(basis -> Ids.text(basis.binding().id()).equals(plan.binding()))
-                .flatMap(basis -> basis.labels().keySet().stream()
-                        .filter(field -> QueryRequestedScope.matchesDimension(basis, field, dimension)))
-                .distinct()
                 .toList();
+        var fields = dimensions(selected, dimension);
         var proposed = plan.grouping();
         if (proposed != null
                 && (proposed.limit() != null && proposed.limit() != limit

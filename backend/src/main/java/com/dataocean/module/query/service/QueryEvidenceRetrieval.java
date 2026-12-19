@@ -183,7 +183,9 @@ class QueryEvidenceRetrieval {
                             original.goal());
         }
         runAccess.requireRules(row, signature);
-        var amendment = scopeReference == null
+        // 新版排行的补充需要原问作为依据，旧轮次仍保持既有检查点指纹。
+        boolean structured = original.goal() != null && original.goal().ranking() != null;
+        var amendment = scopeReference == null && !structured
                 ? models.understandSupplement(
                         run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory)
                 : models.understandSupplement(
@@ -214,12 +216,22 @@ class QueryEvidenceRetrieval {
                         || amendment.conditions() != null
                                 && !amendment.conditions().isEmpty());
         boolean originalAmbiguous = scopeReference != null && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
+        var goal = structured ? original.goal() : null;
+        if (amendment.goal() != null && amendment.goal().ranking() != null) {
+            // 只有补充节点给出的完整目标可以替换此前排行，不能从检索改写恢复。
+            goal = amendment.goal();
+        } else if ("RANKING".equals(original.ambiguity())) {
+            // 没有补齐目标时继续追问。
+            originalAmbiguous = true;
+        }
         return new QueryProtocol.Intent(
                 amendment.retrievalQuery(),
                 terms,
                 originalAmbiguous ? Boolean.TRUE : amendment.ambiguous(),
                 originalAmbiguous ? original.ambiguity() : amendment.ambiguity(),
-                scopeReference);
+                scopeReference,
+                null,
+                goal);
     }
 
     /**

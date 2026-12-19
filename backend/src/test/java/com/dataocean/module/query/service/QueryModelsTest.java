@@ -76,7 +76,7 @@ class QueryModelsTest {
             var body = new String(bytes, StandardCharsets.UTF_8);
             assertThat(body)
                     .contains("\"measure\":\"净能耗\"", "\"requestedTerms\":[]")
-                    .doesNotContain("改写字样");
+                    .doesNotContain("改写字样", "\"ranking\"");
             return response(HttpStatus.OK, "{\"decision\":\"NO_KNOWLEDGE\"}");
         });
         var intent = new QueryProtocol.Intent(
@@ -86,6 +86,39 @@ class QueryModelsTest {
             assertThat(models.plan(run, 9, 10, "查询净能耗", List.of(), List.of(), memory, intent)
                             .decision())
                     .isEqualTo("NO_KNOWLEDGE");
+        }
+    }
+
+    /**
+     * 初次绑定、受控修正、语义复核及格式重试共享同一份排行要求。
+     */
+    @Test
+    void keepsRankingThroughRepairAndSemanticReview() {
+        var rank = new QueryProtocol.Ranking("ASC", 5);
+        var goal = new QueryProtocol.QueryGoal("销量", "商品", null, null, null, rank);
+        var intent = new QueryProtocol.Intent("检索内容", List.of(), false, null, null, null, goal);
+        for (var stage : List.of("plan", "repair-parameter", "semantic", "semantic-retry")) {
+            // 首发与回读必须使用相同的键和目标。
+            when(steps.issue("query-a", 3, stage)).thenReturn(1, 0);
+            when(steps.canLookup("query-a", 3, stage)).thenReturn(true);
+        }
+        var models = client((request, bytes, execution) -> {
+            // 不传入检索改写，校验结构化参数和实际模型路由。
+            assertThat(new String(bytes, StandardCharsets.UTF_8))
+                    .contains("\"order\":\"ASC\"", "\"limit\":5", "\"dimension\":\"商品\"")
+                    .doesNotContain("检索内容");
+            var decision = request.getURI().getPath().contains("semantic") ? "ALLOW" : "NO_KNOWLEDGE";
+            return response(HttpStatus.OK, "{\"decision\":\"" + decision + "\"}");
+        });
+        for (int index = 0; index < 2; index++) {
+            // 同一轮重放已登记者，不能二次推断方向。
+            var q = "按销量由少到多取前五种商品";
+            models.plan(run, 9, 10, q, List.of(), List.of(), memory, intent);
+            models.repairParameter(run, 9, 10, q, List.of(), List.of(), null, memory, intent);
+            assertThat(models.checkSelection(run, 11, 10, q, List.of(), List.of(), null, memory, null, intent))
+                    .isEqualTo("ALLOW");
+            assertThat(models.retrySemantic(run, 11, 12, q, List.of(), List.of(), null, memory, null, intent))
+                    .isEqualTo("ALLOW");
         }
     }
 
@@ -144,7 +177,8 @@ class QueryModelsTest {
         assertThat(models.retrieve(run, "净能耗", List.of(), 10).get(0).binding()).isEqualTo("6");
         Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory);
         assertThat(plan.decision()).isEqualTo("READY");
-        assertThat(models.repairParameter(new Run("query-a", 3, true), 9, 10, "净能耗", List.of(), List.of(), plan, memory)
+        assertThat(models.repairParameter(
+                                new Run("query-a", 3, true), 9, 10, "净能耗", List.of(), List.of(), plan, memory, null)
                         .decision())
                 .isEqualTo("READY");
         assertThat(models.check(run, "semantic", 11, 12, "净能耗", List.of(), List.of(), plan, memory))
@@ -184,9 +218,9 @@ class QueryModelsTest {
             }
             return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
         });
-        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null, null))
                 .isEqualTo("DENY");
-        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null, null))
                 .isEqualTo("DENY");
         assertThat(lookups).containsExactly("false", "true");
         verify(registry).invocation(11L, 12);

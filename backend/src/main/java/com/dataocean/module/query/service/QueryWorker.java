@@ -91,6 +91,11 @@ class QueryWorker {
     private static final String SCOPE_CLARIFICATION = "你想包含或排除哪些业务范围？";
 
     /**
+     * 排行依据缺失或与绑定冲突时，回到原轮次确认。
+     */
+    private static final String RANKING_CLARIFICATION = "请确认按哪个维度排名、排序方向和要取的组数。";
+
+    /**
      * 与权限及配置变更协调执行许可。
      */
     private final AuthorizationGuard guard;
@@ -406,7 +411,7 @@ class QueryWorker {
             updateStage(row, "GENERATING");
             var clarification = "METRIC".equals(retrieval.intent().ambiguity())
                     ? evidenceRetrieval.metricClarification(retrieval.bases())
-                    : SCOPE_CLARIFICATION;
+                    : "RANKING".equals(retrieval.intent().ambiguity()) ? RANKING_CLARIFICATION : SCOPE_CLARIFICATION;
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }
@@ -465,6 +470,8 @@ class QueryWorker {
                     "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
         }
         var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
+        // 修正和复核复用新契约的决定，旧任务不改变原检查点输入。
+        var rankIntent = goal != null && goal.ranked() ? retrieval.intent() : null;
         var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
         var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
         if (month != null) {
@@ -582,7 +589,8 @@ class QueryWorker {
                     evidence,
                     rules,
                     proposed,
-                    memory);
+                    memory,
+                    rankIntent);
             usedRepair = repair;
             runAccess.requireRules(row, signature);
             checked = compile(
@@ -700,7 +708,7 @@ class QueryWorker {
                     // 两个节点读取同一份已编译计划，语义复核继续使用原候选证据。
                     String decision;
                     try {
-                        decision = selection == null
+                        decision = selection == null && rankIntent == null
                                 ? models.check(
                                         run,
                                         "semantic",
@@ -720,7 +728,8 @@ class QueryWorker {
                                         rules,
                                         plan,
                                         memory,
-                                        selection);
+                                        selection,
+                                        rankIntent);
                     } catch (QueryFailure failure) {
                         if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
                             // 结果未知或其他故障保留原轮次的核实路径。
@@ -742,7 +751,8 @@ class QueryWorker {
                                 rules,
                                 plan,
                                 memory,
-                                selection);
+                                selection,
+                                rankIntent);
                     }
                     if (!"ALLOW".equals(decision)) {
                         // 语义复核无法证明适用时仍按知识不足处理。
@@ -1098,10 +1108,15 @@ class QueryWorker {
         var terms = intent == null ? null : intent.conditions();
         // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
         if (followup == null || plan != followup.previous()) {
-            // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
-            plan = QueryRanking.align(plan, question, scope.bases());
-            if (plan == null) {
-                waitForAnswer(row, "请确认按哪个维度排名、排序方向和要取的组数。");
+            var goal = intent == null ? null : intent.goal();
+            if (goal == null || goal.ranking() == null) {
+                // 只有无结构化排行决定的旧回执才按原话做兼容补齐。
+                plan = QueryRanking.align(plan, question, scope.bases());
+            }
+            if (plan == null
+                    || goal != null && goal.ranking() != null && !QueryRanking.matches(plan, goal, scope.bases())) {
+                // 不修改规划提出的方向、维度或组数。
+                waitForAnswer(row, RANKING_CLARIFICATION);
                 return null;
             }
             plan = QuerySql.normalize(plan, terms != null);
@@ -1112,7 +1127,8 @@ class QueryWorker {
             // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
             plan = compiler.withHistoricalMetric(plan, followup.previous());
         }
-        if (followup == null) {
+        if (followup == null
+                && (intent == null || intent.goal() == null || !intent.goal().ranked())) {
             // 在查找物理列之前对齐用户明确指定的完整名称，不切换追问沿用的原指标。
             plan = QueryMetricOutput.restoreFullName(question, plan, scope.bases());
         }

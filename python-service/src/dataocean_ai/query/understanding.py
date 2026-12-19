@@ -5,11 +5,13 @@
 import asyncio
 import json
 import re
+import unicodedata
 from datetime import date
 
 from dataocean_ai.adapters.chat import (
     ChatConfiguration,
     ModelFailure,
+    StructuredOutputError,
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
@@ -18,6 +20,8 @@ from dataocean_ai.query.contracts import (
     HistorySummary,
     Intent,
     QueryGoal,
+    QuestionIntent,
+    Ranking,
     ReferenceScopeReview,
     RequestedTerm,
     ScopeEdit,
@@ -33,8 +37,22 @@ REFERENCE_PREFIX = (
     r"(?:还是|沿用)(?:上次|上轮|刚才)(?:的)?|(?:the\s+)?same\s+)"
 )
 
+# 原问和明确改变排行的补充共用同一项业务判断。仅在理解节点解释自然语言。
+RANKING_PROMPT = """
+先区分数量的用途。若数量限制按指标排序后返回的组数，属于结果排行。
+若数量描述事先选定的对象集合，属于筛选范围。用户只给出集合规模却未给成员或可执行的选取条件，
+且上下文也未确定成员时，必须 ambiguous=true，不能视为全量统计或给出排行。
+对业务分组按聚合值排序时，goal 必须同时给出 measure、dimension 和 ranking。
+measure 和 dimension 各逐字复制 question 中的连续原词，保留助词，不把口语改写为标准名。
+goal.ranking 只有 order 和 limit 两个键，order 是 ASC（数值小的在先）或 DESC（数值大的在先）。
+limit 只表示最终要返回的组数，写 JSON 整数。按原文复制数量，不加减、不含偏移量。
+numbers 仅列出原话数值供核对，不得把时间、单位或筛选里的数作为组数。
+只排序未限制组数则为 null。检索表述也保留这些要求。
+没有对业务分组按指标排序时省略 ranking，包括日期轴、指定对象的合计、单位和已有分档。
+无法确定排行指标、维度、方向或组数，或有冲突要求时标明歧义，不猜测。"""
+
 SUPPLEMENT_PROMPT = """理解用户对本轮查询的补充。只输出 JSON 对象，禁止输出 SQL、字段猜测或解释。
-严格使用 retrievalQuery、edits、ambiguous 三个键。edits 每项必须有 segment 和 action。
+使用 retrievalQuery、edits、ambiguous 三个键。edits 每项必须有 segment 和 action。
 segments 是从 question 本身按标点切出的编号。仍要结合完整 question 判断否定和省略。
 一个动作一项。即使文字重复、同在一句，也按各次出现的片段编号分别输出。
 APPEND 是在原范围上新增，REPLACE 是覆盖该维度旧条件，REMOVE 是撤销旧条件。
@@ -135,10 +153,12 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             "resolvesClarification。只有本次答复明确解决实际所问的歧义，"
                             "且其他独立歧义都已明确时填 true。"
                             "含糊答复或只回答了另一条件时填 false。"
+                            "只在答复补齐或修改排行时额外给出 goal，结合原问保留完整目标。"
+                            "仅修改筛选时不返回 goal。" + RANKING_PROMPT
                         )
                     reply, _ = await generate(model, prompt, payload, SupplementIntent)
                     terms = supplement_terms(job.question, clauses, segments, reply.edits)
-                    return Intent(
+                    result = Intent(
                         retrievalQuery=reply.retrievalQuery,
                         conditions=terms,
                         ambiguous=reply.ambiguous,
@@ -148,6 +168,14 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             else None
                         ),
                     )
+                    if job.originalQuestion and reply.goal and reply.goal.ranking:
+                        # 只用用户的两段原话给补充目标定位，不把系统的澄清提示当作证据。
+                        source = job.originalQuestion + "\n" + job.question
+                        goal = grounded_goal(reply.goal, source)
+                        return confirm_ranking(
+                            result.model_copy(update={"goal": goal}), stated_numbers(source)
+                        )
+                    return result
                 except ModelFailure as failure:
                     # 只有已知的结构问题允许重试，保留鉴权和网络等原始原因。
                     if str(failure) != "MODEL_FORMAT":
@@ -351,8 +379,57 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     """
     if goal is None:
         return None
-    parts = {k: v for k, v in goal.model_dump().items() if v in question}
-    return QueryGoal(**parts) if parts else None
+    parts = {k: v for k, v in goal.model_dump(exclude={"ranking"}).items() if v in question}
+    # 排序包含规范化方向和数字，只对原词字段做逐字核验。
+    return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
+
+
+def stated_numbers(question: str) -> dict[str, int]:
+    """
+    只标注完整数字的值，不判断数字的业务含义。不能从较长数字中截出所需组数。
+    """
+    numbers = {}
+    for token in re.findall(r"\d+|[零〇一二两三四五六七八九十百千]+", question):
+        # 阿拉伯数字和中文位值都保留原文，供同一次理解引用。
+        if token.isdecimal():
+            numbers[token] = int(token)
+            continue
+        total = 0
+        digits = 0
+        for char in token.replace("两", "二"):
+            # 按中文位值折算十、百、千，未附加位值的数码按十进制组合。
+            n = int(unicodedata.numeric(char))
+            if n < 10:
+                digits = digits * 10 + n
+            else:
+                total += (digits or 1) * n
+                digits = 0
+        numbers[token] = total + digits
+    return numbers
+
+
+def confirm_ranking(result: Intent, numbers: dict[str, int]) -> Intent:
+    """
+    区分新问题的非排行决定和历史回执缺项。目标不完整时停止规划，避免退化成总计。
+    """
+    goal = result.goal or QueryGoal()
+    rank = goal.ranking
+    if rank is None or (rank.order == "NONE" and rank.limit is None):
+        # 只在本次理解结束时标记。反序列化历史回执不会走到这里。
+        goal = goal.model_copy(update={"ranking": Ranking(order="NONE")})
+        return result.model_copy(update={"goal": goal})
+    if (
+        rank.order not in ("ASC", "DESC")
+        or not goal.measure
+        or not goal.dimension
+        or (
+            rank.limit is not None
+            and (not 1 <= rank.limit <= 2000 or rank.limit not in numbers.values())
+        )
+    ):
+        # 不能把有疑问的排序交给规划或 Java 从原话重建。
+        return result.model_copy(update={"ambiguous": True, "ambiguity": "RANKING"})
+    return result
 
 
 def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Intent:
@@ -509,7 +586,12 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         return await understand_supplement(job, job.model)
     prompt = (
         "你负责在知识检索前理解用户问题。只返回 JSON 对象。"
-        "输出 retrievalQuery、goal、conditions、ambiguous，可选 ambiguity、scopeReference。"
+        "输出 objectScope、retrievalQuery、goal、conditions、ambiguous，"
+        "可选 ambiguity、scopeReference。"
+        "首先判断待统计的对象从哪里来。objectScope 必填："
+        "UNRESOLVED 表示用户指向已选对象，但缺少能识别其成员的信息。"
+        "MEMBERS 表示原问列出了成员，逐一写入 conditions。"
+        "QUERY 表示对全体或满足明确条件的对象计算，排行的成员由聚合结果决定。"
         "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
         "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
         "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
@@ -536,9 +618,6 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "列举同一维度的多个值要求分别统计时，在 retrievalQuery 保留原值和分组，"
         "每个列举值分别填一项 INCLUDE 并写明相同维度，仅分组列的包含值按并集处理。"
         "按某对象所在的区域、所属的类别汇总时，最终的分组是区域或类别，前面的对象是关联路径。"
-        "只在 retrievalQuery 保留维度、排序方向与组数。"
-        "“排在最前面的五个对象”和“最高的五个对象”都要保留对象原称、前五、指标与降序，"
-        "除非原话明确要求升序。排行对象不能省略为只有指标的合计。"
         "这些是结果的组织要求，不是等值范围，不能把维度名称、前几名或组数填入 conditions，"
         "也不能仅因用户要求列出各组而要求指定单个对象。"
         "明确筛选已命名的档位或分档时才提取实际档位值，与按指标排序取前几组区分。"
@@ -547,7 +626,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "筛选列表只接受明确同时生效的条件。若有或选、范围不清或否定对象不明确，"
         "ambiguous=true，ambiguity=SCOPE。"
         "询问总体表现且未指定要计算什么时，ambiguous=true，ambiguity=METRIC。"
-        "明确问一个指标的全量合计，或询问一组符合条件的对象，不能因没有再给分类而判为歧义。"
+        "明确问一个指标的全量合计，或已能确定对象集合时，不能因没有再给分类而判为歧义。"
         "明确两个统计月份和同一指标的比较，月份与基准由时间逻辑处理，不属于业务范围歧义。"
         "没有本轮筛选时用空数组。日期、趋势、单位和粒度另行处理，无须放进 conditions。"
         "明确的起止日是一个时间窗口，即使横跨两个完整日期，也不代表两个备选条件。"
@@ -587,6 +666,15 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "北站、运行中用 INCLUDE，停机用 EXCLUDE，不能只引用「北站」。"
         )
     user_input["clauses"] = clauses
+    numbers = stated_numbers(job.question)
+    if numbers:
+        # 数字只给理解节点，不传给规划再选一次。
+        user_input["numbers"] = numbers
+    # JSON 模式下同样提供传输协议，避免模型把嵌套字段写入顶层或自行新增键。
+    prompt += RANKING_PROMPT + "范围缺少成员用 ambiguity=SCOPE，排行歧义用 RANKING。"
+    prompt += "\n严格按此 JSON Schema 输出：" + json.dumps(
+        QuestionIntent.model_json_schema(), ensure_ascii=False, separators=(",", ":")
+    )
     if hint := calculation_hint(job.question):
         # 只随本次模型输入传送，不改动回执契约。
         user_input["calculationHint"] = hint
@@ -594,7 +682,13 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     try:
         # 初审和回指复核共用同一个节点时间窗。
         async with asyncio.timeout(job.model.timeout):
-            result, _ = await generate(job.model, prompt, data, Intent)
+            try:
+                result, _ = await generate(job.model, prompt, data, QuestionIntent)
+            except StructuredOutputError as error:
+                # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
+                fields = "、".join(error.issues) or "JSON 结构"
+                correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
             if result.conditions is None:
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
@@ -606,7 +700,16 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
-            return await verify_reference_ambiguity(job, restored, clauses, removed_condition)
+            verified = await verify_reference_ambiguity(job, restored, clauses, removed_condition)
+            if result.objectScope == "UNRESOLVED" or (
+                result.objectScope == "MEMBERS"
+                and not any(
+                    term.value and term.mode == "INCLUDE" for term in verified.conditions or []
+                )
+            ):
+                # 未落实的对象集合不能退化成无筛选合计，也不能通过排行自动选择成员。
+                verified = verified.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+            return confirm_ranking(verified, numbers)
     except TimeoutError:
         # 超出本节点预算时保持待核查语义。
         raise ModelFailure("MODEL_RESULT_UNKNOWN") from None

@@ -119,6 +119,15 @@ public final class QueryProtocol {
     public record SummaryDecision(List<String> requestIds, boolean applied) {}
 
     /**
+     * 问题理解节点对聚合结果的排序要求，不携带物理字段。
+     *
+     * @param order 聚合值方向 ASC、DESC，NONE 代表未要求排序
+     * @param limit 需截取的组数，只排序时为空
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Ranking(String order, Integer limit) {}
+
+    /**
      * 独立于检索扩写的统计目标。物理字段和可执行公式仍由当前发布提供。
      *
      * @param measure 原话中的完整度量短语
@@ -126,9 +135,25 @@ public final class QueryProtocol {
      * @param qualifier 改变目标数值口径的限定原文，不作为行筛选
      * @param subset 占比分子独有的原话，不含总体限定
      * @param weight 明确要求加权平均时的权重名词原文
+     * @param ranking 新回执的排行决定，旧回执不含该字段
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {}
+    public record QueryGoal(
+            String measure, String dimension, String qualifier, String subset, String weight, Ranking ranking) {
+        /**
+         * 历史目标缺少独立排行决定，保留其原始序列化形状。
+         */
+        public QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {
+            this(measure, dimension, qualifier, subset, weight, null);
+        }
+
+        /**
+         * 仅业务聚合排序使用结构化的维度、方向与可选组数。
+         */
+        boolean ranked() {
+            return ranking != null && !"NONE".equals(ranking.order());
+        }
+    }
 
     /**
      * 检索前的问题理解回执，查询计划继续使用原问题和核验后的正式证据。
@@ -136,7 +161,7 @@ public final class QueryProtocol {
      * @param retrievalQuery 归一化的业务检索表述
      * @param conditions 原话中的明确业务条件，旧回执可能缺失
      * @param ambiguous 本轮业务条件不能确定时由调用方澄清
-     * @param ambiguity 区分指标缺失和业务范围歧义，允许旧回执省略
+     * @param ambiguity 区分指标、排行和业务范围歧义，允许旧回执省略
      * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
      * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
      * @param goal 用户明确提出的统计目标，历史回执可缺省

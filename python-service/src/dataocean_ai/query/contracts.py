@@ -305,6 +305,25 @@ class RequestedTerm(BaseModel):
         return data
 
 
+class Ranking(BaseModel):
+    """
+    业务聚合值的排序要求，独立于物理分组列和检索候选的相关性次序。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # NONE 明确表示没有按聚合值排序的要求。旧回执缺少整个对象。
+    order: Literal["ASC", "DESC", "NONE"] | None = None
+    # 只排序而不截取时为空。越界数交由理解节点追问，不改为默认行数。
+    limit: StrictInt | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        与 Java 回读对齐，没有组数限制时不写空键。
+        """
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
 class QueryGoal(BaseModel):
     """
     用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
@@ -321,6 +340,8 @@ class QueryGoal(BaseModel):
     subset: str | None = Field(default=None, min_length=1, max_length=600)
     # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
     weight: str | None = Field(default=None, min_length=1, max_length=80)
+    # 与分组原词共同确定业务排行，旧检查点不增加空对象。
+    ranking: Ranking | None = None
 
     @model_serializer(mode="wrap")
     def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -357,7 +378,7 @@ class Intent(BaseModel):
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
     ambiguous: bool | None = None
     # 区分没有选定指标与明确维度内的范围歧义。
-    ambiguity: Literal["METRIC", "SCOPE"] | None = None
+    ambiguity: Literal["METRIC", "SCOPE", "RANKING"] | None = None
     # 原问题明确要求沿用的单个业务维度，逐字引用用户原话。
     scopeReference: str | None = Field(default=None, min_length=1, max_length=80)  # noqa: N815
     # 只有补充节点确认当前缺项已明确时给出判断。
@@ -381,6 +402,15 @@ class Intent(BaseModel):
             # 旧回执保持原形状。
             data.pop("resolvesClarification", None)
         return data
+
+
+class QuestionIntent(Intent):
+    """
+    首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
+    """
+
+    # 按条件计算出的集合、逐一给定的对象、仍缺少身份的对象集合。
+    objectScope: Literal["QUERY", "MEMBERS", "UNRESOLVED"] = Field(exclude=True)  # noqa: N815
 
 
 class ScopeEdit(BaseModel):
@@ -424,6 +454,8 @@ class SupplementIntent(BaseModel):
     retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
     # 每次编辑各占一条。
     edits: list[ScopeEdit] = Field(max_length=8)
+    # 补充明确修订或补齐排行时才返回完整目标，单改筛选继续沿用原要求。
+    goal: QueryGoal | None = None
     # 只有业务含义存在歧义时为真。
     ambiguous: bool
     # 在实际澄清上下文中确认补充是否明确消解了原问题的缺项。

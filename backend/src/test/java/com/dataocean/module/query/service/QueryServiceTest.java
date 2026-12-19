@@ -71,6 +71,8 @@ import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
+import com.dataocean.module.query.service.QueryProtocol.Ranking;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QueryProtocol.RerankDecision;
@@ -1349,11 +1351,13 @@ class QueryServiceTest {
         ready();
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
                 .thenThrow(QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID"));
-        when(models.retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.retrySemantic(
+                        any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any(), any()))
                 .thenReturn(verdict);
         when(requests.permit(any())).thenReturn(1);
         worker.work();
-        verify(models).retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models)
+                .retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any(), any());
         verify(requests, times(allowed ? 1 : 0)).permit(any());
     }
 
@@ -1369,7 +1373,8 @@ class QueryServiceTest {
         worker.work();
 
         verify(models, never())
-                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+                .retrySemantic(
+                        any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -1388,7 +1393,8 @@ class QueryServiceTest {
         worker.work();
 
         verify(models, never())
-                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+                .retrySemantic(
+                        any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -2695,6 +2701,58 @@ class QueryServiceTest {
     }
 
     /**
+     * 相同升序目标不再触发旧正则。目标与提议冲突时须在编译、语义审核与派发前停下。
+     */
+    @ParameterizedTest
+    @CsvSource({"ASC,5,true", "DESC,5,false", "ASC,4,false"})
+    void usesTheOriginalRankBeforeCompiling(String order, int count, boolean valid) throws SQLException {
+        ready();
+        var question = "按实收运费由少到多取前五条线路";
+        var goal = new QueryGoal("实收运费", "线路", null, null, null, new Ranking("ASC", 5));
+        var intent = new Intent("线路实收运费", List.of(), false, null, null, null, goal);
+        when(row.question()).thenReturn(question);
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(intent);
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var fee = new Field("deliveries", "fee");
+        when(basis.tables()).thenReturn(deliveryTable("biz_a", 11, new Column(13, 13, "fee", "int", false, "", 2)));
+        when(basis.labels()).thenReturn(Map.of(fee, "实收运费", label, "线路名称"));
+        when(basis.facts()).thenReturn(Map.of("METRIC:20", freightMetric("20", "实收运费", "fee")));
+        var group = new Grouping(label, order, count);
+        var proposal = new Plan("READY", null, "6", "SUM", "实收运费", "元", List.of(fee), List.of(), null, group);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(intent)))
+                .thenReturn(proposal);
+        when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
+            // 执行真实 SQL 编译，后面的语义复核拒绝后不得访问真实业务库。
+            return new QuerySql().compile(basis, call.getArgument(1), false, "logistics");
+        });
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.checkSelection(
+                        any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), eq(intent)))
+                .thenReturn("DENY");
+        worker.work();
+        if (valid) {
+            // 同一份结构化目标和分组进入独立复核，不能按旧正则改成降序。
+            verify(models)
+                    .checkSelection(
+                            any(),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            argThat(actual -> group.equals(actual.grouping())),
+                            any(),
+                            any(),
+                            eq(intent));
+        } else {
+            // 错误方向和组数同样走原轮次追问。
+            verify(requests).waitForAnswer(id, 2, "请确认按哪个维度排名、排序方向和要取的组数。");
+            verify(jdbc, never()).compile(any(), any());
+        }
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
      * 同为元的两个指标来自不同计算列，不能因首个候选可执行就忽略用户的指标和分组。
      */
     @ParameterizedTest
@@ -3052,7 +3110,8 @@ class QueryServiceTest {
             // 检查真实编译器生成的实际绑定，而非只看模型返回形状。
             return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
         });
-        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.checkSelection(
+                        any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), any()))
                 .thenReturn("DENY");
         when(requests.waitForAnswer(id, 2, "有多个已发布的统计口径，你想查哪个范围？")).thenReturn(1);
         when(requests.waitForAnswer(id, 2, "你想包含或排除哪些业务范围？")).thenReturn(1);
@@ -3067,7 +3126,8 @@ class QueryServiceTest {
             // 模型复述任何发布的条件都不构成用户限定，必须停在选择口径前。
             verify(requests).waitForAnswer(id, 2, "有多个已发布的统计口径，你想查哪个范围？");
             verify(models, never())
-                    .checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+                    .checkSelection(
+                            any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), any());
         } else {
             // 成功选路的复核输入必须带方向、确切绑定值和不采用另一候选的原因。
             var review = ArgumentCaptor.forClass(SelectionReview.class);
@@ -3082,7 +3142,8 @@ class QueryServiceTest {
                             anyList(),
                             actual.capture(),
                             any(),
-                            review.capture());
+                            review.capture(),
+                            any());
             var selected = negated || sku || amended ? "7" : "6";
             assertThat(actual.getValue().binding()).isEqualTo(selected);
             assertThat(actual.getValue().filters()).contains(requested);
@@ -3532,7 +3593,8 @@ class QueryServiceTest {
                 .thenReturn(proposed);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
                 .thenReturn(proposed);
-        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.checkSelection(
+                        any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any(), any()))
                 .thenReturn("ALLOW");
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
             // 使用真实编译器核对边界和 SQL，模型给错的区域及单日都不得进入派发。

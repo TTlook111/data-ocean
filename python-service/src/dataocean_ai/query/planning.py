@@ -16,7 +16,7 @@ from dataocean_ai.adapters.chat import (
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
-from dataocean_ai.query.contracts import Check, MetricChoice, ModelJob, Plan
+from dataocean_ai.query.contracts import Check, Grouping, MetricChoice, ModelJob, Plan
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +90,9 @@ fields 只填写聚合公式所需列，分组列不放入 fields，也不把维
 用户列举同一维度多个类别要求分别统计时，按该维度分组，每个指定值各填一条等值条件。
 仅分组列上的多项包含条件表示这些组的并集。其他列和排除条件仍需同时满足。
 例如 SUM(runs.duration) 按设备组汇总时，fields 是 runs.duration，grouping.field 是 group.name。
-排序是对分组后的聚合值进行。高到低设 grouping.order=DESC，低到高设 ASC。
-用户明确要求取前几组时，设置排序方向和 grouping.limit 为要求的正整数；数量不能从正文示例猜测。
-“排在最前面的五个对象”和“最高的五个对象”按所问对象分组，降序取五组；最低则升序。
+有 goal.ranking 时只绑定指标和分组列，grouping 只填 field。方向和组数由服务按目标写入。
+order 为 ASC 或 DESC 时必须绑定 goal.dimension，依据不足时返回 CLARIFY 或 NO_KNOWLEDGE。
+order 为 NONE 时不得增加排行。只有旧输入无 ranking 时，才按原要求提供聚合排序和组数。
 据当前确认依据确定对象名称列，不用它所属的上级分类代替。整月排名使用 RANGE，不逐日分组。
 没有显式排序或个数要求则省略对应字段；普通合计和 VALUES 不填 grouping。
 同一个计划的非时间业务分组可以与 DAY 或 RANGE 共用时间窗口，不与 TREND 或 MONTH_COMPARE 叠加。
@@ -131,6 +131,7 @@ MONTH_COMPARE 以 start 所在月为基准、end 所在月为对比。两月分�
 按业务维度分别聚合时，核对 grouping.field 是该问实际指定的维度。
 以同一份确认依据核对计算列和对象粒度，不能为读取明细而重复累计主记录的金额。
 核对 grouping.order 排的是所问的聚合值，grouping.limit 与用户明确要求的组数一致。
+有 goal.ranking 时独立核对原问、目标、发布指标和实际分组列，含义不符或依据不足不得放行。
 拒绝把分组维度、排序方向或组数当作等值筛选，拒绝遗漏明确要求的分组或排行。
 结合候选的物理列、确认口径和编译证据核对排除理由。
 actualObjects 是源对象编号，boundDates 是绑定参数，均不代表已查到行。
@@ -296,6 +297,44 @@ def normalize_daily_axis(plan: Plan, question: str) -> Plan:
     )
 
 
+def bind_ranking(job: ModelJob, plan: Plan) -> Plan:
+    """
+    只将意图中的排序和数量绑定给已选维度。规划显式冲突时不改写它的提议。
+    """
+    goal = job.goal
+    if plan.decision != "READY" or not goal or not goal.ranking:
+        # 保留原拒绝决定以及没有排行契约的历史计划。
+        return plan
+    rank = goal.ranking
+    group = plan.grouping
+    clarify = Plan(decision="CLARIFY", clarification="请确认按哪个维度排名、排序方向和要取的组数。")
+    if rank.order == "NONE":
+        # 普通合计、分档筛选和无排序的逐组汇总均不得擅自截取结果。
+        return clarify if group and (group.order or group.limit is not None) else plan
+    if (
+        not goal.measure
+        or not goal.dimension
+        or rank.order not in ("ASC", "DESC")
+        or (rank.limit is not None and not 1 <= rank.limit <= 2000)
+        or plan.operation == "VALUES"
+        or not group
+        or (group.order is not None and group.order != rank.order)
+        or (group.limit is not None and group.limit != rank.limit)
+    ):
+        return clarify
+    field = group.field
+    if not any(
+        snippet.get("binding") == plan.binding
+        and field.column in snippet.get("tables", {}).get(field.table, {})
+        and any(m.get("name") == plan.metric for m in snippet.get("metrics") or [])
+        for snippet in job.evidence
+    ):
+        # 不能跨片段拼接独立出现的指标与分组列，执行端还会复核公式和关联。
+        return Plan(decision="NO_KNOWLEDGE")
+    grouping = Grouping(field=field, order=rank.order, limit=rank.limit)
+    return plan.model_copy(update={"grouping": grouping})
+
+
 async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
     """
     有调整口径时将业务含义和物理列规划分开核对。只允许选择已有绑定里的完整定义。
@@ -432,6 +471,8 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             # 只归一新规划的重复日期轴，不更改已有回执或参数修复输入。
             if step == "plan":
                 result = normalize_daily_axis(result, job.question)
+            # 初次规划和受控参数修正共用同一个方向与组数。
+            result = bind_ranking(job, result)
             # 诊断仅使用封闭状态及结构数量，不写入用户内容、筛选值或字段名称。
             logger.info(
                 "问数规划，decision=%s，operation=%s，fields=%d，filters=%d",

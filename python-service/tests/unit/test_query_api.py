@@ -63,7 +63,9 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
         contracts.RequestedTerm(phrase=question, value=value, mode="INCLUDE")
         for value in ("当月所有工单", "后来撤销的")
     ]
-    intent = contracts.Intent(retrievalQuery=question, conditions=terms, ambiguous=False)
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY", retrievalQuery=question, conditions=terms, ambiguous=False
+    )
     monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
     job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
     response = http.post("/internal/v1/query/intent", json=job)
@@ -108,7 +110,9 @@ def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
     question = "有效工时除以完成的工单数，结果是多少？"
     expected = {"operation": "division", "numerator": "有效工时", "denominator": "完成的工单数"}
     job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
-    intent = contracts.Intent(retrievalQuery=question, conditions=[], ambiguous=False)
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY", retrievalQuery=question, conditions=[], ambiguous=False
+    )
     understand = AsyncMock(return_value=(intent, None))
     monkeypatch.setattr(understanding, "generate", understand)
     response = http.post("/internal/v1/query/intent", json=job)
@@ -131,12 +135,13 @@ def test_preserves_only_verbatim_goal_through_planning(monkeypatch, http, measur
     """
     question = "北站逐日净能耗是多少度"
     job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
-    intent = contracts.Intent(
-        retrievalQuery="每日用电净值", conditions=[], goal={"measure": measure}
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY", retrievalQuery="每日用电净值", conditions=[], goal={"measure": measure}
     )
     monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
     result = http.post("/internal/v1/query/intent", json=job).json()
-    expected = {"measure": measure} if measure in question else None
+    expected = {"measure": measure} if measure in question else {}
+    expected["ranking"] = {"order": "NONE"}
     assert result.get("goal") == expected
     planning_job = contracts.ModelJob(**job, goal=result.get("goal"))
     generate = AsyncMock(return_value=(contracts.Plan(decision="NO_KNOWLEDGE"), None))
@@ -153,17 +158,222 @@ def test_weight_is_quoted_independently_of_output_unit(monkeypatch, http, weight
     """
     question = "各机组的平均能耗，按实际生产的产量加权，单位千瓦时。"
     job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
-    intent = contracts.Intent(
-        retrievalQuery=question, conditions=[], goal={"measure": "平均能耗", "weight": weight}
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        conditions=[],
+        goal={"measure": "平均能耗", "weight": weight},
     )
     monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
     result = http.post("/internal/v1/query/intent", json=job).json()
-    expected = {"measure": "平均能耗"}
+    expected = {"measure": "平均能耗", "ranking": {"order": "NONE"}}
     if weight in question:
         # 以原句为准，保留未被改写的度量和权重。
         expected["weight"] = weight
     assert result["goal"] == expected
     assert result["conditions"] == []
+
+
+@pytest.mark.parametrize("step", ["plan", "repair-parameter"])
+def test_rank_is_bound_from_intent_without_reinterpreting_words(monkeypatch, step):
+    """
+    不同原问和修正节点都只能把同一份排序、数量绑定到已发布的列。
+    """
+    question = "按销量由少到多取前五种单品"
+    job = {"question": question, "model": model_config("OPENAI_CHAT_COMPLETIONS")}
+    rank = {"order": "ASC", "limit": 5}
+    goal = {"measure": "销量", "dimension": "单品", "ranking": rank}
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY", retrievalQuery="销量", goal=goal, conditions=[]
+    )
+    generate = AsyncMock(return_value=(intent, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    parsed = asyncio.run(understanding.understand_question(contracts.ContextJob(**job)))
+    assert parsed.goal.model_dump(exclude_none=True) == goal
+    generate.assert_awaited_once()
+    # 规划只负责绑定列。现有修正也使用相同的已核验对象。
+    field = contracts.Column(table="catalog", column="label")
+    proposal = contracts.Plan(
+        decision="READY",
+        binding="1",
+        metric="商品销量",
+        operation="SUM",
+        fields=[contracts.Column(table="lines", column="amount")],
+        grouping=contracts.Grouping(field=field),
+    )
+    evidence = [
+        {
+            "binding": "1",
+            "tables": {"catalog": {"label": "商品名称"}},
+            "metrics": [{"name": "商品销量"}],
+        }
+    ]
+    # 刻意移去原问中的排序文字，绑定不需要重复理解方向和数量。
+    model_job = contracts.ModelJob(
+        **{**job, "question": "销量"}, goal=parsed.goal, evidence=evidence
+    )
+    planning_model = AsyncMock(return_value=(proposal, None))
+    monkeypatch.setattr(planning, "generate", planning_model)
+    result = asyncio.run(planning.decide(step, model_job))
+    assert result.grouping == contracts.Grouping(field=field, order="ASC", limit=5)
+    assert json.loads(planning_model.await_args.args[2])["goal"] == goal
+    assert proposal.grouping.order is None
+    for change in ({"order": "DESC"}, {"limit": 4}):
+        # 已明确提出的冲突不能被悄悄覆盖。
+        wrong = proposal.grouping.model_copy(update=change)
+        planning_model.return_value = (proposal.model_copy(update={"grouping": wrong}), None)
+        assert asyncio.run(planning.decide(step, model_job)).decision == "CLARIFY"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"order": None}, {"limit": 0}, {"limit": 2001}, {"order": "NONE"}],
+)
+def test_rank_with_missing_or_unverified_basis_needs_clarification(change):
+    """
+    不完整、越界或无法匹配原文的排序不能退化为统计合计。
+    """
+    question = "各机组按产量排序后只展示两组"
+    rank = {"order": "ASC", "limit": 2, **change}
+    goal = contracts.QueryGoal(measure="产量", dimension="机组", ranking=rank)
+    stated = contracts.Intent(retrievalQuery=question, conditions=[], goal=goal)
+    checked = understanding.confirm_ranking(stated, understanding.stated_numbers(question))
+    assert checked.ambiguous and checked.ambiguity == "RANKING"
+
+
+def test_rank_needs_a_verbatim_measure_and_dimension():
+    """
+    排序存在也不能替换无原话依据的维度。
+    """
+    question = "找产量最低的两个机组"
+    proposed = contracts.QueryGoal(
+        measure="产量", dimension="站点", ranking={"order": "ASC", "limit": 2}
+    )
+    checked = understanding.grounded_goal(proposed, question)
+    intent = contracts.Intent(retrievalQuery=question, conditions=[], goal=checked)
+    assert understanding.confirm_ranking(intent, {"两": 2}).ambiguity == "RANKING"
+
+
+def test_rank_limit_must_come_from_a_whole_number():
+    """
+    日期数字的尾数、名次偏移和从示例抄来的数字都不能替代用户要求的组数。
+    """
+    question = "2026年11月按产量从大到小列五组设备"
+    numbers = understanding.stated_numbers(question)
+    assert numbers == {"2026": 2026, "11": 11, "五": 5}
+    assert understanding.stated_numbers("两、十二、二十五、一百零三、２０００") == {
+        "两": 2,
+        "十二": 12,
+        "二十五": 25,
+        "一百零三": 103,
+        "２０００": 2000,
+    }
+    for limit in (5, 6, 25):
+        # 意图引用不存在的数量时返回澄清，不替用户选另一个值。
+        goal = contracts.QueryGoal(
+            measure="产量", dimension="设备", ranking={"order": "DESC", "limit": limit}
+        )
+        intent = contracts.Intent(
+            retrievalQuery=question, goal=goal, conditions=[], ambiguous=False
+        )
+        checked = understanding.confirm_ranking(intent, numbers)
+        assert checked.ambiguous == (limit != 5)
+
+
+def test_scope_ambiguity_survives_a_structural_retry(monkeypatch):
+    """
+    无法确认对象的合计仍需追问，已确认的格式失败只重试一次。
+    """
+    job = contracts.ContextJob(
+        question="选中的几台机器总耗电量是多少", model=model_config("OPENAI_CHAT_COMPLETIONS")
+    )
+    reply = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery="耗电合计",
+        ambiguous=True,
+        ambiguity="SCOPE",
+        conditions=[],
+    )
+    retry = AsyncMock(side_effect=[StructuredOutputError("MODEL_FORMAT"), (reply, None)])
+    monkeypatch.setattr(understanding, "generate", retry)
+    result = asyncio.run(understanding.understand_question(job))
+    assert retry.await_count == 2
+    assert result.ambiguity == "SCOPE" and result.ambiguous
+    assert result.goal.ranking.order == "NONE"
+
+
+@pytest.mark.parametrize("scope", ["MEMBERS", "UNRESOLVED", "QUERY"])
+def test_selected_objects_cannot_silently_expand_to_all(monkeypatch, scope):
+    """
+    没有落实成员的指定集合需要补充。全体合计保持同一个无排序决定。
+    """
+    question = "所选设备的累计用量" if scope != "QUERY" else "全部设备的累计用量"
+    job = contracts.ContextJob(question=question, model=model_config("OPENAI_CHAT_COMPLETIONS"))
+    reply = contracts.QuestionIntent(
+        objectScope=scope, retrievalQuery="用量", conditions=[], ambiguous=False
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(reply, None)))
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.ambiguous == (scope != "QUERY")
+    assert result.goal.ranking.order == "NONE"
+    assert "objectScope" not in result.model_dump()
+
+
+def test_rank_binding_requires_evidence_and_respects_explicit_no_rank():
+    """
+    限量提议不能覆盖普通合计。缺列、跨版本、未确认指标和旧回执分开处理。
+    """
+    field = contracts.Column(table="plant", column="name")
+    proposal = contracts.Plan(
+        decision="READY",
+        binding="1",
+        operation="SUM",
+        metric="产量",
+        grouping=contracts.Grouping(field=field, order="DESC", limit=3),
+    )
+    job = contracts.ModelJob(question="机组产量", model=model_config("OPENAI_CHAT_COMPLETIONS"))
+    assert planning.bind_ranking(job, proposal) is proposal
+    assert "ranking" not in contracts.QueryGoal(measure="产量").model_dump()
+    job.goal = contracts.QueryGoal(measure="产量", ranking={"order": "NONE"})
+    assert planning.bind_ranking(job, proposal).decision == "CLARIFY"
+    total = proposal.model_copy(update={"grouping": None})
+    assert planning.bind_ranking(job, total) is total
+    job.goal = contracts.QueryGoal(
+        measure="产量", dimension="机组", ranking={"order": "DESC", "limit": 3}
+    )
+    assert planning.bind_ranking(job, total).decision == "CLARIFY"
+    job.evidence = [
+        {"binding": "1", "metrics": [{"name": "产量"}]},
+        {"binding": "2", "tables": {"plant": {"name": "机组"}}},
+    ]
+    assert planning.bind_ranking(job, proposal).decision == "NO_KNOWLEDGE"
+    denied = contracts.Plan(decision="DENIED")
+    assert planning.bind_ranking(job, denied) is denied
+
+
+def test_supplement_can_complete_rank_without_creating_a_filter(monkeypatch):
+    """
+    只在明确排行补充时交出新完整目标。原问题的指标和维度要能逐字定位。
+    """
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        originalQuestion="按机组统计产量",
+        clarification="确认方向和组数",
+        question="从小到大取两组",
+    )
+    goal = contracts.QueryGoal(
+        measure="产量",
+        dimension="机组",
+        ranking={"order": "ASC", "limit": 2},
+    )
+    reply = contracts.SupplementIntent(
+        retrievalQuery="机组产量", edits=[], ambiguous=False, resolvesClarification=True, goal=goal
+    )
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(reply, None)))
+    result = asyncio.run(understanding.understand_question(job, amendment=True))
+    assert result.goal == goal
+    assert result.conditions == []
+    assert result.resolvesClarification
 
 
 def test_goal_keeps_dimension_separate_from_the_measure():
@@ -183,7 +393,8 @@ def test_empty_value_needs_independent_group_confirmation(monkeypatch, http, rep
     重放含独立日期、分组字段和真实条件的回执。确认后仅移走缺值分组项。
     """
     question = "2026年11月运行中的设备，按区域汇总发电量，各区分别是多少度"
-    first = contracts.Intent(
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
         retrievalQuery=question,
         ambiguous=True,
         ambiguity="SCOPE",
@@ -206,7 +417,7 @@ def test_empty_value_needs_independent_group_confirmation(monkeypatch, http, rep
     assert result["ambiguous"] is (reply != "区域")
     if reply == "区域":
         # 真实取值不随分组项消失。
-        assert result["goal"] == {"dimension": "区域"}
+        assert result["goal"] == {"dimension": "区域", "ranking": {"order": "NONE"}}
         assert [t["value"] for t in result["conditions"]] == ["运行中"]
 
 
@@ -368,7 +579,12 @@ def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
         ],
         "ambiguous": False,
     }
-    generate = AsyncMock(return_value=(contracts.Intent.model_validate(result), None))
+    generate = AsyncMock(
+        return_value=(
+            contracts.QuestionIntent.model_validate({**result, "objectScope": "QUERY"}),
+            None,
+        )
+    )
     monkeypatch.setattr(understanding, "generate", generate)
     context = {
         "question": "按线路呢？不统计已支付订单",
@@ -379,11 +595,11 @@ def test_intent_uses_its_model_and_only_authorized_context(monkeypatch, http):
     response = http.post("/internal/v1/query/intent", json=job)
 
     assert response.status_code == 200
-    assert response.json() == result
+    assert response.json() == {**result, "goal": {"ranking": {"order": "NONE"}}}
     config, prompt, data, schema = generate.await_args.args
     assert config.revision_id == "31"
     assert json.loads(data) == {**context, "clauses": ["按线路呢", "不统计已支付订单"]}
-    assert schema is contracts.Intent
+    assert schema is contracts.QuestionIntent
     assert "保留否定语义" in prompt
     assert "排除用 EXCLUDE" in prompt
     assert http.post("/internal/v1/query/intent", json={**job, "evidence": []}).status_code == 422
@@ -741,7 +957,8 @@ def test_reference_placeholder_is_reviewed_separately_from_other_scope(
     question = "同一个渠道，查这几天总量"
     if other_ambiguity:
         question += "，只看白班或夜班"
-    first = contracts.Intent(
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
         retrievalQuery=question,
         conditions=[
             contracts.RequestedTerm(
@@ -825,7 +1042,8 @@ def test_ungrounded_condition_blocks_reference_review(monkeypatch, http, ambigui
     """
     question = "同一个渠道，总量呢？排除退款。排除退款。"
     term = contracts.RequestedTerm(phrase="排除退款", value="退款", mode="EXCLUDE")
-    first = contracts.Intent(
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
         retrievalQuery=question,
         conditions=[term],
         scopeReference="渠道",
@@ -853,7 +1071,8 @@ def test_reference_review_checks_new_conditions_after_an_old_echo_is_removed(mon
     question = "同一个渠道，查总量，只统计白班"
     memory = {"recent": [{"plan": {"filters": [{"value": "WEB"}]}}]}
     echo = contracts.RequestedTerm(phrase=question, value="WEB", mode="INCLUDE")
-    first = contracts.Intent(
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
         retrievalQuery=question,
         conditions=[echo],
         scopeReference="渠道",

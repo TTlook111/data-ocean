@@ -26,6 +26,7 @@ import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
+import com.dataocean.module.query.service.QueryProtocol.Ranking;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.LocalDate;
@@ -948,7 +949,61 @@ class QuerySqlTest {
     }
 
     /**
-     * 排名对象由同版已确认别名定位，计算列只保留指标输入。
+     * 结构化排行只按意图、发布和字段比较，不依赖原话能否被兼容正则识别。
+     */
+    @Test
+    void validatesTheBoundRankWithoutRewritingIt() {
+        var basis = orderBasis();
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(7L);
+        var amount = new Field("orders", "amount");
+        var product = new Field("orders", "outlet_label");
+        var category = new Field("orders", "region_id");
+        var published = new Basis(
+                null,
+                binding,
+                0,
+                "",
+                basis.tables(),
+                basis.fields(),
+                Map.of(),
+                Map.of(product, "商品名称", category, "品类名称", amount, "数量"));
+        var candidates = List.of(published);
+        var goal = new QueryGoal("销量", "商品", null, null, null, new Ranking("ASC", 5));
+        var plan = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "销量",
+                "件",
+                List.of(amount),
+                List.of(),
+                null,
+                new Grouping(product, "ASC", 5));
+        assertThat(QueryRanking.matches(plan, goal, candidates)).isTrue();
+        assertThat(QueryRanking.matches(plan, goal, List.of())).isFalse();
+        var total = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of());
+        var none = new QueryGoal("销量", null, null, null, null, new Ranking("NONE", null));
+        assertThat(QueryRanking.matches(total, none, candidates)).isTrue();
+        assertThat(QueryRanking.matches(plan, none, candidates)).isFalse();
+        assertThat(QueryRanking.matches(total, goal, candidates)).isFalse();
+        for (var bad : List.of(
+                new Grouping(category, "ASC", 5),
+                new Grouping(product, "DESC", 5),
+                new Grouping(product, "ASC", 4),
+                new Grouping(product, null, null),
+                new Grouping(new Field("orders", "missing"), "ASC", 5))) {
+            // 维度、方向和数量任何一个缺失或冲突都不能依靠原话补救。
+            var wrong = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of(), null, bad);
+            assertThat(QueryRanking.matches(wrong, goal, candidates)).isFalse();
+        }
+        when(binding.id()).thenReturn(8L);
+        assertThat(QueryRanking.matches(plan, goal, candidates)).isFalse();
+    }
+
+    /**
+     * 旧回执的排名对象由同版已确认别名定位，计算列只保留指标输入。
      */
     @Test
     void restoresNamedRankingUsingOnlyTheSelectedPublication() {
