@@ -236,6 +236,18 @@ class QueryCorpusTest {
     }
 
     /**
+     * 点分文本未指向实际表时，定向查询不扩展授权范围，也不替用户选择另一份发布。
+     */
+    @Test
+    void preservesRecallWhenDottedTextIsNotATable() {
+        var recalled = List.of(mock(QueryCorpus.Basis.class));
+        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, "版本 alpha.beta 的用量是多少", null);
+        assertThat(scope.requiredObjects()).isEmpty();
+        assertThat(scope.bases()).isEqualTo(recalled);
+        verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
+    }
+
+    /**
      * 冻结范围内找不到指定对象时，不能使用另一张同名表。
      */
     @Test

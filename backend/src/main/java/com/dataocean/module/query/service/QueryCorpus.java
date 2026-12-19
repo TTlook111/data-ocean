@@ -172,8 +172,8 @@ public class QueryCorpus {
         var names = available.stream().flatMap(hit -> hit.tables().stream()).collect(Collectors.toSet());
         var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
-            // 例如版本号等普通点分文本，继续沿用首轮召回。
-            return QueryTableSelection.metricScope(recalled, question, supplement);
+            // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
+            return QueryTableSelection.metricScope(recalled, question, supplement, false);
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))

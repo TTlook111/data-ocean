@@ -414,7 +414,7 @@ class QueryWorker {
         var terms = replacement != null || retrieval.intent() == null
                 ? null
                 : retrieval.intent().conditions();
-        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval.bases());
+        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval);
         var bases = scope.bases();
         if (bases.isEmpty()) {
             // 完成可用的定向核对之后，仍无正式依据才返回知识不足。

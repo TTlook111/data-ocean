@@ -237,14 +237,12 @@ class QueryEvidenceRetrieval {
      * 在调用规划模型前固定指定表的依据范围，首轮漏召回时定向补查。
      */
     Scope planningScope(
-            Request row,
-            String signature,
-            RunInput frozen,
-            QueryProtocol.Memory memory,
-            List<QueryCorpus.Basis> recalled) {
+            Request row, String signature, RunInput frozen, QueryProtocol.Memory memory, RetrievedBasis retrieval) {
+        var recalled = retrieval.bases();
         if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 完整名称取自原话，不接受模型扩写的指标名。
-            return QueryTableSelection.metricScope(recalled, row.question(), row.supplement());
+            // 未配置、超时或无效回包均未实际采用重排，恢复时沿用已冻结的判断。
+            return QueryTableSelection.metricScope(
+                    recalled, row.question(), row.supplement(), retrieval.modelRevision() == null);
         }
         var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
         if (matching.isPresent()) {

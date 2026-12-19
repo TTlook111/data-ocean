@@ -1638,7 +1638,17 @@ class QueryServiceTest {
      * 同源第十条在重排后可进入规划。异常回退与正常排序都保留全量回执且只外发一次。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"promoted", "timeout", "missing", "duplicate", "disabled", "target"})
+    @ValueSource(
+            strings = {
+                "promoted",
+                "timeout",
+                "missing",
+                "duplicate",
+                "disabled",
+                "target",
+                "unit-disabled",
+                "unit-timeout"
+            })
     void reranksBeyondThePlanningWindowWithoutLosingPinnedIdentity(String scenario) throws SQLException {
         ready();
         var hits = new ArrayList<Hit>();
@@ -1646,6 +1656,8 @@ class QueryServiceTest {
         var documents = new ArrayList<String>();
         boolean target = "target".equals(scenario);
         boolean applied = "promoted".equals(scenario);
+        boolean quantity = scenario.startsWith("unit-");
+        boolean disabled = scenario.endsWith("disabled");
         var usable = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
         var binding = usable.binding();
         for (int i = 0; i < 12; i++) {
@@ -1667,13 +1679,29 @@ class QueryServiceTest {
         if (target) {
             // 先核对指定表，再限定规划窗口，不要求二次查询。
             when(row.question()).thenReturn("查询 north.deliveries 的线路");
+        } else if (quantity) {
+            // 不提供目标名称，原话中的单位只能帮助选片，不能改变已冻结的检索顺序。
+            when(row.question()).thenReturn("本月共完成多少趟运输？");
+            var fact = new GovernanceFactVO(
+                    new GovernanceTargetVO("11", "METRIC", "20"),
+                    "21",
+                    1,
+                    "1",
+                    "运输次数",
+                    json.mapper()
+                            .readTree(
+                                    """
+                            {"metricRules":{"dateMode":"NONE","unitMode":"FIXED","unit":"趟","fixedFilters":[]}}
+                            """),
+                    List.of());
+            when(usable.facts()).thenReturn(Map.of("20", fact));
         }
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
-        when(models.rerankRevision()).thenReturn("disabled".equals(scenario) ? 0L : 51L);
+        when(models.rerankRevision()).thenReturn(disabled ? 0L : 51L);
         var order = new ArrayList<>(List.of(9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11));
         var ranker = when(models.rerank(any(), eq(51L), anyInt(), anyString(), eq(documents)));
         switch (scenario) {
-            case "timeout" -> ranker.thenThrow(QueryFailure.technical("TIMEOUT"));
+            case "timeout", "unit-timeout" -> ranker.thenThrow(QueryFailure.technical("TIMEOUT"));
             case "missing" -> ranker.thenReturn(new RerankOrder(order.subList(0, 11)));
             case "duplicate" -> {
                 // 重复第十个编号，不能因返回项数相同而接受。
@@ -1703,9 +1731,22 @@ class QueryServiceTest {
                     .thenThrow(QueryFailure.knowledge());
         }
         worker.work();
-        var expected = target
-                ? List.of(snippets.get(9))
-                : applied ? order.stream().limit(8).map(snippets::get).toList() : snippets.subList(0, 8);
+        // 回退只改变实际送入规划的集合，恢复后必须得到完全相同的输入。
+        var expected =
+                switch (scenario) {
+                    case "target" -> List.of(snippets.get(9));
+                    case "promoted" -> order.stream()
+                            .limit(8)
+                            .map(snippets::get)
+                            .toList();
+                    case "unit-disabled", "unit-timeout" -> {
+                        // 同单位的第十条只替换原窗口最后一条。
+                        var retained = new ArrayList<>(snippets.subList(0, 7));
+                        retained.add(snippets.get(9));
+                        yield retained;
+                    }
+                    default -> snippets.subList(0, 8);
+                };
         verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
         if (applied) {
             // 完整核对最终送审的依据，不能只检查候选次序。
@@ -1722,7 +1763,7 @@ class QueryServiceTest {
                             any());
             verify(requests, never()).permit(any());
         }
-        if ("disabled".equals(scenario)) {
+        if (disabled) {
             // 未配置重排时不外发候选正文。
             verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
             return;
