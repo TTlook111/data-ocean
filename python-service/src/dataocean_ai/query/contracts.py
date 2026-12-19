@@ -386,12 +386,14 @@ class ScopeEdit(BaseModel):
 
 class ReferenceScopeReview(BaseModel):
     """
-    判断回指之外是否仍有影响业务范围的歧义。
+    判断回指或分组之外是否仍有影响业务范围的歧义。
     """
 
     model_config = ConfigDict(extra="forbid")
     # 仅判断其他筛选，回指对象由服务端核实并按需询问。
     ambiguous: bool
+    # 只有确认无值字段是分组指令时才引用其原文，不能提出新筛选或生成列名。
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class SupplementIntent(BaseModel):

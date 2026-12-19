@@ -148,6 +148,55 @@ def test_goal_keeps_dimension_separate_from_the_measure():
     assert understanding.grounded_goal(goal, "查询用电量") is None
 
 
+@pytest.mark.parametrize("reply", ["区域", "车间", None, "ambiguous", "failure"])
+def test_empty_value_needs_independent_group_confirmation(monkeypatch, http, reply):
+    """
+    重放含独立日期、分组字段和真实条件的回执。确认后仅移走缺值分组项。
+    """
+    question = "2026年11月运行中的设备，按区域汇总发电量，各区分别是多少度"
+    first = contracts.Intent(
+        retrievalQuery=question,
+        ambiguous=True,
+        ambiguity="SCOPE",
+        conditions=[
+            {"field": "区域", "phrase": "按区域汇总", "mode": "INCLUDE"},
+            {"value": "运行中", "phrase": "运行中的设备", "mode": "INCLUDE"},
+        ],
+    )
+    check = contracts.ReferenceScopeReview(ambiguous=reply == "ambiguous", dimension=reply)
+    second = ModelFailure("MODEL_FORMAT") if reply == "failure" else (check, None)
+    generate = AsyncMock(side_effect=[(first, None), second])
+    monkeypatch.setattr(understanding, "generate", generate)
+    response = http.post(
+        "/internal/v1/query/intent",
+        json={"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert generate.await_count == 2
+    assert result["ambiguous"] is (reply != "区域")
+    if reply == "区域":
+        # 真实取值不随分组项消失。
+        assert result["goal"] == {"dimension": "区域"}
+        assert [t["value"] for t in result["conditions"]] == ["运行中"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mode": "EXCLUDE"}, {"field": "产线"}, {"field": None}, {"action": "REMOVE"}],
+)
+def test_group_review_cannot_drop_unverified_terms(change):
+    """
+    排除、撤销和原话中不存在的维度不能被提升为分组。
+    """
+    term = contracts.RequestedTerm(field="区域", phrase="按区域汇总", mode="INCLUDE")
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=term.phrase)
+    intent = contracts.Intent(
+        retrievalQuery=term.phrase, conditions=[term.model_copy(update=change)]
+    )
+    assert asyncio.run(understanding.verify_group_role(job, intent, [term.phrase])) == intent
+
+
 def model_config(kind: str, revision: str = "21") -> dict:
     """
     在当前测试进程构造合成模型配置。

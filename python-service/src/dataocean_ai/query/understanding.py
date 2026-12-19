@@ -379,6 +379,61 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     return result.model_copy(update={"conditions": remaining})
 
 
+async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str]) -> Intent:
+    """
+    复核被误填为缺值筛选的维度。复用理解节点的时限，只允许把一个原话字段移回分组目标。
+    """
+    if result.scopeReference or result.ambiguity == "METRIC":
+        # 真实历史回指仍走专用核对，指标歧义不能靠删除筛选解决。
+        return result
+    missing = [term for term in result.conditions or [] if not term.value]
+    if len(missing) != 1:
+        return result
+    term = missing[0]
+    goal = result.goal or QueryGoal()
+    if (
+        term.mode != "INCLUDE"
+        or term.action
+        or not term.field
+        or term.field not in term.phrase
+        or sum(term.phrase in clause for clause in clauses) != 1
+        or goal.dimension not in (None, term.field)
+    ):
+        # 无法唯一定位、存在方向冲突或缺少字段身份时，仍按原来的澄清规则处理。
+        return result
+    remaining = [item for item in result.conditions if item is not term]
+    prompt = (
+        "判断 missingField 是分组维度还是缺少筛选值。仅当原问明确要求按该字段分组、"
+        "其他筛选均由 conditions 完整表达且无歧义时，返回 ambiguous=false 和原样 dimension。"
+        "如要求指定值、需要澄清、仅提及或有排除歧义，返回 ambiguous=true。禁止新增字段或筛选值。"
+    )
+    payload = json.dumps(
+        {
+            "question": job.question,
+            "missingField": term.field,
+            "phrase": term.phrase,
+            "conditions": [item.model_dump(exclude_none=True) for item in remaining],
+        },
+        ensure_ascii=False,
+    )
+    try:
+        # 不信任首次生成的角色，从原问和全部其余条件单独核实。
+        checked, _ = await generate(job.model, prompt, payload, ReferenceScopeReview)
+    except ModelFailure:
+        # 保留未确认的缺值条件，后续原话检查将触发澄清。
+        return result
+    if checked.ambiguous or checked.dimension != term.field:
+        return result
+    return result.model_copy(
+        update={
+            "goal": goal.model_copy(update={"dimension": term.field}),
+            "conditions": remaining,
+            "ambiguous": False,
+            "ambiguity": None,
+        }
+    )
+
+
 async def verify_reference_ambiguity(
     job: ContextJob, result: Intent, clauses: list[str], removed_condition: bool
 ) -> Intent:
@@ -541,6 +596,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 result = result.model_copy(update={"ambiguous": True})
             result = result.model_copy(update={"goal": grounded_goal(result.goal, job.question)})
             result = separate_share_operands(result, hint)
+            result = await verify_group_role(job, result, clauses)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
             return await verify_reference_ambiguity(job, restored, clauses, removed_condition)
