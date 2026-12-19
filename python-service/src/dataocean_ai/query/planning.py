@@ -70,6 +70,9 @@ SUM 只接受一个字段。已确认公式需要两个字段相减后求和时�
 SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_RATIO 用 SUM(a)/SUM(b)。
 这三种 fields 依次为 a、b，不能调换。COUNT_SHARE 的 fields 依次为去重键、分子条件列，
 分子取值只读已确认公式，禁止把该列加入 filters 或 grouping。默认单位 %，明确问几成时用成。
+COUNT_SHARE 必须提供两个字段。条件计数的 CASE WHEN 条件列放第二位，分子状态不放 filters。
+问总量除以不同对象个数或平均每个对象时，分母为去重键就用 SUM_PER_DISTINCT。
+仅分母本身是求和的数值列时才用 SUM_RATIO。不得把分子名称和分母名称拼接为 metric。
 公式只供核对，不回传公式、常量、运算片段或 SQL。
 “各类、各组、每个对象”限定的是分组粒度。不能把量词加维度名当作分组列的筛选值。
 复合单位保留完整分母。输入列的单价、数量、时长等各自有单位，不能替代所求输出单位。

@@ -54,6 +54,44 @@ def test_average_and_parallel_are_not_explicit_division():
     assert calculation_hint("除以下班次外的工时") is None
 
 
+def test_share_operands_do_not_become_global_filters(monkeypatch, http):
+    """
+    工单占比的子集与总体只用于核对计算口径，独立的现场范围和排除条件须保留。
+    """
+    question = "当月所有工单中，后来撤销的占几成？"
+    terms = [
+        contracts.RequestedTerm(phrase=question, value=value, mode="INCLUDE")
+        for value in ("当月所有工单", "后来撤销的")
+    ]
+    intent = contracts.Intent(retrievalQuery=question, conditions=terms, ambiguous=False)
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(intent, None)))
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    response = http.post("/internal/v1/query/intent", json=job)
+    assert response.status_code == 200
+    assert response.json()["conditions"] == []
+    assert response.json()["retrievalQuery"] == question
+    # 即使模型重复给出相同字面量，已有维度、排除和补充动作都不能删除。
+    keep = [
+        terms[1].model_copy(update=patch)
+        for patch in (
+            {"field": "状态"},
+            {"mode": "EXCLUDE"},
+            {"action": "APPEND"},
+            {"value": "撤销"},
+        )
+    ]
+    scoped = intent.model_copy(update={"conditions": terms + keep})
+    resolved = understanding.separate_share_operands(scoped, calculation_hint(question))
+    assert resolved.conditions == keep
+    assert understanding.separate_share_operands(intent, calculation_hint("工时除以人数")) == intent
+    region = contracts.RequestedTerm(
+        phrase="东区中，后来撤销的占几成", value="东区", mode="INCLUDE"
+    )
+    limited = intent.model_copy(update={"conditions": [region]})
+    hint = calculation_hint(region.phrase)
+    assert understanding.separate_share_operands(limited, hint) == limited
+
+
 def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
     """
     真实内部接口只把分子和分母原话交给理解与规划，不向调用方暴露额外协议字段。

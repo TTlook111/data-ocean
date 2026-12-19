@@ -316,6 +316,30 @@ def restore_question_clauses(
     return result.model_copy(update={"conditions": terms})
 
 
+def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Intent:
+    """
+    占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
+    有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
+    """
+    if not hint or hint["operation"] != "share" or not result.conditions:
+        return result
+    operands = {hint["numerator"]}
+    total = hint["denominator"]
+    if re.match(r"^(?:当[年月周日])?(?:全部|所有)", total):
+        # 只有明示全量的总体才可能被误提为完整的等值条件。
+        operands.add(total)
+    remaining = [
+        term
+        for term in result.conditions
+        if term.mode != "INCLUDE"
+        or term.field
+        or term.action
+        or term.value not in operands
+        or term.value not in term.phrase
+    ]
+    return result.model_copy(update={"conditions": remaining})
+
+
 async def verify_reference_ambiguity(
     job: ContextJob, result: Intent, clauses: list[str], removed_condition: bool
 ) -> Intent:
@@ -472,6 +496,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
+            result = separate_share_operands(result, hint)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)
             return await verify_reference_ambiguity(job, restored, clauses, removed_condition)
