@@ -69,6 +69,7 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     response = http.post("/internal/v1/query/intent", json=job)
     assert response.status_code == 200
     assert response.json()["conditions"] == []
+    assert response.json()["goal"]["subset"] == "后来撤销的"
     assert response.json()["retrievalQuery"] == question
     # 即使模型重复给出相同字面量，已有维度、排除和补充动作都不能删除。
     keep = [
@@ -89,7 +90,15 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     )
     limited = intent.model_copy(update={"conditions": [region]})
     hint = calculation_hint(region.phrase)
-    assert understanding.separate_share_operands(limited, hint) == limited
+    separated = understanding.separate_share_operands(limited, hint)
+    assert separated.conditions == limited.conditions
+    assert separated.goal.subset == "后来撤销的"
+    assert (
+        understanding.separate_share_operands(
+            limited.model_copy(update={"conditions": []}), hint
+        ).goal
+        == separated.goal
+    )
 
 
 def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):

@@ -25,6 +25,7 @@ import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.LocalDate;
@@ -338,6 +339,71 @@ class QuerySqlTest {
         var multiplied = calculation(basis, "SUM(orders.amount * region.rate)", "SUM_PRODUCT", "元", "13", "34");
         assertThatThrownBy(() -> compiler.compile(basis, multiplied, true, "sales"))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 分子用治理编码绑定一次，外层只保留真正的总体限制。改值、排除和独立用户限定仍须拒绝。
+     */
+    @Test
+    void separatesApprovedSubsetFromOuterFilters() {
+        var basis = orderBasis();
+        var sql = new QuerySql();
+        var formula = "COUNT(DISTINCT CASE WHEN orders.payment_state='VOID' THEN orders.order_id END)"
+                + "/COUNT(DISTINCT orders.order_id)";
+        var share = calculation(basis, formula, "COUNT_SHARE", "%", "103", "18");
+        var field = share.fields().get(1);
+        var repeated = new Condition(field, "VOID");
+        var site = new Condition(basis.fields().get("15"), "东区");
+        var question = "东区所有任务中，后来撤销的占几成？";
+        var goal = new QueryGoal(null, null, null, "后来撤销的");
+        var plan = QueryCalculation.check(question, sql.withTime(share, List.of(repeated, site), null), false);
+        assertThat(sql.separateSubset(basis, plan, question, goal)).isSameAs(plan);
+        // 只有同版字段的取值含义可以连接原文与公式的分子。
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "18"),
+                "18",
+                1,
+                "1",
+                "状态",
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+                {"valueMappings":[{"code":"VOID","meaning":"撤销","queryAliases":"后来撤销的"}]}
+                """),
+                List.of());
+        basis.facts().put("COLUMN:18", fact);
+        var current = sql.separateSubset(basis, plan, question, goal);
+        assertThat(current.filters()).containsExactly(site);
+        var compiled = sql.compile(basis, current, true, "sales");
+        assertThat(compiled.unit()).isEqualTo("成");
+        assertThat(compiled.parameters()).containsExactly("VOID", "东区");
+        assertThat(compiled.sql()).contains(" * 10.0", "WHERE t0.`outlet_label` = ?");
+        // 代码原值与确认映射等效；没有分子、没有来源原文时不能消除任何条件。
+        var code = new QueryGoal(null, null, null, "VOID");
+        assertThat(sql.separateSubset(basis, plan, "VOID 占比多少", code).filters()).containsExactly(site);
+        assertThat(sql.separateSubset(basis, plan, question, null)).isSameAs(plan);
+        assertThat(sql.separateSubset(basis, plan, question, code)).isSameAs(plan);
+        assertThat(sql.separateSubset(basis, plan, question, new QueryGoal(null, null, null, null)))
+                .isSameAs(plan);
+        var bad = new Plan("READY", null, "1", share.operation(), share.metric(), "%", share.fields(), null);
+        assertThat(sql.separateSubset(basis, bad, question, goal)).isSameAs(bad);
+        for (var opposite : List.of(new Condition(field, "OTHER"), new Condition(field, "VOID", true))) {
+            // 改变分子或改为排除都不能生成放宽后的查询。
+            var conflict = sql.withTime(plan, List.of(opposite), null);
+            assertThatThrownBy(() -> sql.separateSubset(basis, conflict, question, goal))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        // 独立提出的状态限制仍会再次作用，不能悄悄改变分母。
+        var user = QueryRequestedScope.resolve(
+                List.of(basis),
+                plan,
+                List.of(new QueryProtocol.RequestedTerm("只看撤销", "撤销", null, "INCLUDE")),
+                "只看撤销",
+                null,
+                (source, column, l, r) -> l.equals(r));
+        var narrowed = user.apply(sql, basis, current);
+        assertThatThrownBy(() -> sql.compile(basis, narrowed, true, "sales")).isInstanceOf(QueryFailure.class);
     }
 
     /**

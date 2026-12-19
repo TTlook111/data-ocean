@@ -76,6 +76,7 @@ SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_R
 这三种 fields 依次为 a、b，不能调换。COUNT_SHARE 的 fields 依次为去重键、分子条件列，
 分子取值只读已确认公式，禁止把该列加入 filters 或 grouping。默认单位 %，明确问几成时用成。
 COUNT_SHARE 必须提供两个字段。条件计数的 CASE WHEN 条件列放第二位，分子状态不放 filters。
+goal.subset 只能匹配已确认的分子含义，不能将它复制到总体筛选或换成另一个状态的占比。
 问总量除以不同对象个数或平均每个对象时，分母为去重键就用 SUM_PER_DISTINCT。
 仅分母本身是求和的数值列时才用 SUM_RATIO。不得把分子名称和分母名称拼接为 metric。
 公式只供核对，不回传公式、常量、运算片段或 SQL。

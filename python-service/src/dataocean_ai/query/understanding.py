@@ -360,23 +360,25 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
-    if not hint or hint["operation"] != "share" or not result.conditions:
+    if not hint or hint["operation"] != "share":
         return result
-    operands = {hint["numerator"]}
+    # 即使没有全局条件，也要向规划明确传递分子角色。独立的原文定位优先于模型重述。
+    goal = (result.goal or QueryGoal()).model_copy(update={"subset": hint["numerator"]})
+    operands = {goal.subset}
     total = hint["denominator"]
     if re.match(r"^(?:当[年月周日])?(?:全部|所有)", total):
         # 只有明示全量的总体才可能被误提为完整的等值条件。
         operands.add(total)
     remaining = [
         term
-        for term in result.conditions
+        for term in result.conditions or []
         if term.mode != "INCLUDE"
         or term.field
         or term.action
         or term.value not in operands
         or term.value not in term.phrase
     ]
-    return result.model_copy(update={"conditions": remaining})
+    return result.model_copy(update={"conditions": remaining, "goal": goal})
 
 
 async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str]) -> Intent:
@@ -513,6 +515,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
         "goal.qualifier 逐字保留改变度量值的限定，例如‘扣除损耗之前’‘扣减后’。"
         "调整前后的金额、重量、时长等不能混同。无此限定填 null，不能将它放到行筛选。"
+        "goal.subset 仅引用占比中分子独有的原文范围，所有组共同适用的筛选仍保留在 conditions。"
         "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"

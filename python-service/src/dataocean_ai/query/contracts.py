@@ -317,6 +317,8 @@ class QueryGoal(BaseModel):
     dimension: str | None = Field(default=None, min_length=1, max_length=80)
     # 改变度量含义的限定，例如损耗扣除前后，不是筛选组织或日期。
     qualifier: str | None = Field(default=None, min_length=1, max_length=120)
+    # 仅分子成立的状态或子集原文，不是分母的公共条件。
+    subset: str | None = Field(default=None, min_length=1, max_length=600)
 
     @model_serializer(mode="wrap")
     def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:

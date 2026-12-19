@@ -556,7 +556,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms,
+                    terms == null ? null : retrieval.intent(),
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -592,7 +592,7 @@ class QueryWorker {
                     memory,
                     question,
                     row,
-                    terms,
+                    terms == null ? null : retrieval.intent(),
                     dates,
                     referenced,
                     answered == null ? null : dimension,
@@ -1089,12 +1089,13 @@ class QueryWorker {
             QueryProtocol.Memory memory,
             String question,
             Request row,
-            List<QueryProtocol.RequestedTerm> terms,
+            QueryProtocol.Intent intent,
             QueryDates.DateSelection dates,
             QueryRequestedScope.ReferencedFilter referenced,
             String answeredDimension,
             String signature) {
         var compiler = new QuerySql();
+        var terms = intent == null ? null : intent.conditions();
         // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
         if (followup == null || plan != followup.previous()) {
             // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
@@ -1182,9 +1183,12 @@ class QueryWorker {
                         continue;
                     }
                 }
-                var basisPlan = requested != null && !hasHistory
-                        ? compiler.groundIndependentFilters(basis, plan, question, day)
-                        : plan;
+                var basisPlan = plan;
+                if (requested != null && !hasHistory) {
+                    // 先分离公式内部子集，再核验普通筛选。显式用户条件由 requested 单独重新施加。
+                    var scoped = compiler.separateSubset(basis, plan, question, intent.goal());
+                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day);
+                }
                 if (followup == null) {
                     // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
                     var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, requestedDay);
