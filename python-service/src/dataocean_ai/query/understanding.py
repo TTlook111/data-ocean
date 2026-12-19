@@ -12,6 +12,7 @@ from dataocean_ai.adapters.chat import (
     ModelFailure,
     generate,
 )
+from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
@@ -392,13 +393,21 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
+        "保留完整指标名，不把内部子串当成另一指标。计算过程中的输入单位与所问结果的单位分开描述，"
+        "用户明确要求的每单位分母、加权依据及结果单位应保留在 retrievalQuery 中，不能拆成筛选值。"
+        "calculationHint 只标记原文运算。保留分子和分母方向及范围，分子独有的条件不列为全局筛选。"
+        "平均每个对象要保留该对象与统计粒度。并列请求不做除法，成数和百分数不能混用。"
         "conditions 提取本轮原话中明确包含或排除的业务等值范围，保留区分目标对象所需的限定。"
         "每项包括 phrase、value、field、mode。phrase 要逐字复制 clauses 中的一整句，保留否定语义；"
         "逗号和换行属于原句，列表引导语及其否定范围一起复制。"
         "value 只复制业务取值本身，不要把品类、区域、状态等维度词或中、下等方位词附到值上。"
         "field 只可原样填写用户提到的维度名，未提到填 null。"
         "按维度分组、各维度分别统计、排序或取前几组时，"
+        "区分指定对象、分组属性和已知分类值。同一个词可能是不同维度的名称或取值。"
+        "列举同一维度的若干值要求分别统计时保留全部原值和分组意图，不能提成互相矛盾的等值条件。"
         "只在 retrievalQuery 保留维度、排序方向与组数。"
+        "“排在最前面的五个对象”和“最高的五个对象”都要保留对象原称、前五、指标与降序，"
+        "除非原话明确要求升序。排行对象不能省略为只有指标的合计。"
         "这些是结果的组织要求，不是等值范围，不能把维度名称、前几名或组数填入 conditions，"
         "也不能仅因用户要求列出各组而要求指定单个对象。"
         "明确筛选已命名的档位或分档时才提取实际档位值，与按指标排序取前几组区分。"
@@ -447,6 +456,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "北站、运行中用 INCLUDE，停机用 EXCLUDE，不能只引用「北站」。"
         )
     user_input["clauses"] = clauses
+    if hint := calculation_hint(job.question):
+        # 只随本次模型输入传送，不改动回执契约。
+        user_input["calculationHint"] = hint
     data = json.dumps(user_input, ensure_ascii=False)
     try:
         # 初审和回指复核共用同一个节点时间窗。

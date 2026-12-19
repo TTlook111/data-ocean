@@ -92,11 +92,17 @@ final class QueryJoinPath {
             applicability.put(relation, appliesToDates(relation, relationDates));
         }
         var path = applicableJoinPath(basis, required, first, relationDates, applicability);
-        boolean sumsRows = "SUM".equals(plan.operation()) || "SUM_DIFFERENCE".equals(plan.operation());
-        if (!path.isEmpty() && sumsRows) {
+        // 去重键可以在关联后重复，参与求和的每一列都必须保持原始粒度。
+        List<Field> measures =
+                switch (plan.operation()) {
+                    case "SUM", "SUM_DIFFERENCE", "SUM_PRODUCT", "SUM_RATIO" -> plan.fields();
+                    case "SUM_PER_DISTINCT" -> List.of(plan.fields().get(0));
+                    default -> List.of();
+                };
+        if (!path.isEmpty() && !measures.isEmpty()) {
             // 按实际联接校验度量粒度，筛选或指标依赖引入的表同样可能放大行数。
             try {
-                requireRowGrain(basis, plan.fields(), path.values());
+                requireRowGrain(basis, measures, path.values());
             } catch (QueryFailure failure) {
                 // 粒度证明未通过也应保留这次尝试使用的准确关系。
                 throw QueryFailure.join(joinAssessment(

@@ -56,7 +56,7 @@ public class QueryCorpus {
     /**
      * 规划模型最多接收八份片段。
      */
-    private static final int MAX_PLAN_EVIDENCE = 8;
+    static final int MAX_PLAN_EVIDENCE = 8;
 
     /**
      * 读取同源正式入口及固定发布的实际片段。

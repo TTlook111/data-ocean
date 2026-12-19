@@ -161,6 +161,13 @@ final class QueryFailure extends RuntimeException {
     }
 
     /**
+     * 所需运算没有可执行公式时保留知识缺口及具体限制，不伪造源库已执行。
+     */
+    static QueryFailure unsupported(QueryCalculation calculation) {
+        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, calculation.diagnostic());
+    }
+
+    /**
      * 保存已核实的缺口身份，公开状态仍沿用知识不足。
      */
     static QueryFailure knowledge(Gap gap) {

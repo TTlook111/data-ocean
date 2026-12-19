@@ -27,6 +27,10 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 class QueryEvidenceRetrieval {
+    /**
+     * 与 Python 的召回及重排协议一致，独立于规划正文上限和获准发布数。
+     */
+    private static final int MAX_RECALL_HITS = 12;
 
     /**
      * 向量召回预算独立于排序及规划。
@@ -117,8 +121,10 @@ class QueryEvidenceRetrieval {
             runAccess.requireRules(row, signature);
         }
         var bindingIds = frozen.bindings().stream().map(Ids::text).collect(Collectors.toSet());
-        if (hits.stream().anyMatch(hit -> hit == null || !bindingIds.contains(hit.binding()))) {
-            // 即使其他发布仍有效，召回也不能把它加入本轮已冻结的发布集合。
+        if (hits.size() > MAX_RECALL_HITS
+                || hits.stream().anyMatch(hit -> hit == null || !bindingIds.contains(hit.binding()))
+                || hits.stream().distinct().count() != hits.size()) {
+            // 数量、身份及所属绑定都须合法，不允许重复片段占用规划名额。
             throw QueryFailure.technical();
         }
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);

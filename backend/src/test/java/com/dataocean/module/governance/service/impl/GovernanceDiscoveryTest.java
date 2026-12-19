@@ -202,7 +202,8 @@ class GovernanceDiscoveryTest {
         var basis = new Basis(
                 List.of(
                         new StructureRef("1", "8", "11", "9", "sales.orders.amount", "decimal"),
-                        new StructureRef("1", "8", "12", "9", "sales.orders.payment_state", "varchar(12)")),
+                        new StructureRef("1", "8", "12", "9", "sales.orders.payment_state", "varchar(12)"),
+                        new StructureRef("1", "8", "13", "9", "sales.orders.order_id", "varchar(24)")),
                 List.of(),
                 false);
         var rules = new MetricRulesDTO("NONE", null, List.of(new MetricFilterDTO("12", "PAID")), "FIXED", "元", null);
@@ -212,7 +213,7 @@ class GovernanceDiscoveryTest {
                 "SUM(sales.orders.amount)，仅已支付",
                 "",
                 List.of(),
-                List.of("11", "12"),
+                List.of("11", "12", "13"),
                 false,
                 rules,
                 null);
@@ -223,11 +224,36 @@ class GovernanceDiscoveryTest {
         assertEquals("请填写使用已选依赖的纯计算公式。固定条件请在固定筛选中填写", rejected.getMessage());
         verifyNoInteractions(entries);
 
-        // 保持固定条件不变，纯公式才可固定表和两个字段的确认修订。
+        // 保持固定条件不变，纯公式才可固定表和三个字段的确认修订。
         definition.setRule("SUM(sales.orders.amount)");
         List<?> dependencies = ReflectionTestUtils.invokeMethod(
                 discovery, "confirmDefinition", source, "METRIC", definition, basis, true);
-        assertEquals(3, dependencies.size());
+        assertEquals(4, dependencies.size());
+
+        // 文本编号允许作去重分母，但不能直接相乘或充当求和权重。
+        definition.setRule("SUM(orders.amount)/COUNT(DISTINCT orders.order_id)");
+        rules.setUnit("元/笔");
+        List<?> average = ReflectionTestUtils.invokeMethod(
+                discovery, "confirmDefinition", source, "METRIC", definition, basis, true);
+        assertEquals(4, average.size());
+        definition.setRule("SUM(orders.amount * orders.payment_state)");
+        assertThrows(
+                BizIllegalException.class,
+                () -> ReflectionTestUtils.invokeMethod(
+                        discovery, "confirmDefinition", source, "METRIC", definition, basis, true));
+
+        // 占比的子集列不得在公共筛选中重复出现，移除后才可确认。
+        definition.setRule("COUNT(DISTINCT CASE WHEN orders.payment_state='PAID' THEN orders.order_id END)"
+                + "/COUNT(DISTINCT orders.order_id)");
+        rules.setUnit("%");
+        assertThrows(
+                BizIllegalException.class,
+                () -> ReflectionTestUtils.invokeMethod(
+                        discovery, "confirmDefinition", source, "METRIC", definition, basis, true));
+        rules.setFixedFilters(List.of());
+        List<?> share = ReflectionTestUtils.invokeMethod(
+                discovery, "confirmDefinition", source, "METRIC", definition, basis, true);
+        assertEquals(4, share.size());
     }
 
     /**

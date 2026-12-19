@@ -63,6 +63,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.mapper.QueryRequestMapper.SavedResult;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.HistorySummary;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Index;
@@ -453,6 +454,42 @@ class QueryServiceTest {
         assertThatThrownBy(() -> service.ask(new AskQueryDTO("72", "物流状态", null, null, null), command))
                 .hasMessageContaining("输出含义识别");
         verify(requests, never()).insert(any());
+    }
+
+    /**
+     * 源端按参与行返回的单位与用户要求不一致时，禁止把数据写进结果快照。
+     */
+    @Test
+    void rejectsAnIncompatibleMeasuredUnitBeforeCapture() throws SQLException {
+        ready();
+        when(row.question()).thenReturn("查看线路运费，单位美元");
+        data.setUnit("元");
+        var compiled = new Compiled(
+                "SELECT fee",
+                List.of(),
+                data.getColumns(),
+                List.of(label),
+                "",
+                "",
+                true,
+                null,
+                new QueryUsage(1, List.of(), List.of(), List.of(), List.of()),
+                Set.of());
+        when(jdbc.compile(any(), any())).thenReturn(compiled);
+        doAnswer(call -> {
+                    // 模拟 JDBC 已完成单位列一致性核验，进入工作者的交付检查。
+                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), eq(compiled), any(), any());
+
+        worker.work();
+
+        verify(jdbc).execute(eq(source), anyString(), eq(compiled), any(), any());
+        verify(requests)
+                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), anyString(), anyString(), anyString(), any());
+        verify(requests, never()).capture(anyString(), anyString(), anyString());
     }
 
     /**
@@ -1557,6 +1594,166 @@ class QueryServiceTest {
     }
 
     /**
+     * 召回越过数量或授权边界时，在读取正文和调用重排前拒绝整批。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"tooMany", "duplicate", "unbound", "missing"})
+    void rejectsInvalidRecallBeforeReranking(String kind) throws SQLException {
+        ready();
+        var hits = new ArrayList<>(rerankCandidates());
+        switch (kind) {
+            case "tooMany" -> {
+                // 每个位置都合法的不同片段也不能超过跨发布的总量上限。
+                for (int i = 2; i < 13; i++) {
+                    hits.add(new Hit("6", i, "digest-" + i));
+                }
+            }
+            case "duplicate" -> hits.add(hits.get(0));
+            case "unbound" -> hits.add(new Hit("7", 1, "new-release"));
+            default -> hits.add(null);
+        }
+        when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        worker.work();
+        verify(corpus, never()).bases(anyLong(), anyList());
+        verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 指定对象的全部匹配片段都需要核验，不能只取一部分造成选择偏差。
+     */
+    @Test
+    void refusesPartialEvidenceForAnExplicitTable() {
+        var matches = new ArrayList<QueryCorpus.Basis>();
+        for (int i = 0; i < 9; i++) {
+            // 九条目标依据超过一次可比较的规划范围。
+            matches.add(mock(QueryCorpus.Basis.class));
+        }
+        assertThatThrownBy(() -> new Scope(matches, Set.of("11")))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.state())
+                        .isEqualTo("RESOURCE_EXCEEDED"));
+    }
+
+    /**
+     * 同源第十条在重排后可进入规划。异常回退与正常排序都保留全量回执且只外发一次。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"promoted", "timeout", "missing", "duplicate", "disabled", "target"})
+    void reranksBeyondThePlanningWindowWithoutLosingPinnedIdentity(String scenario) throws SQLException {
+        ready();
+        var hits = new ArrayList<Hit>();
+        var snippets = new ArrayList<QueryEvidenceSnippetDTO>();
+        var documents = new ArrayList<String>();
+        boolean target = "target".equals(scenario);
+        boolean applied = "promoted".equals(scenario);
+        var usable = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var binding = usable.binding();
+        for (int i = 0; i < 12; i++) {
+            // 第十条是唯一含指定物理表的候选，其他候选只有同名异表。
+            var hit = new Hit("6", i, "digest-" + i);
+            var basis = i == 9 ? usable : mock(QueryCorpus.Basis.class);
+            String text = "同源统计口径 " + i;
+            var snippet = new QueryEvidenceSnippetDTO("6", text, Map.of(), List.of());
+            when(basis.binding()).thenReturn(binding);
+            when(basis.ordinal()).thenReturn(i);
+            when(basis.text()).thenReturn(text);
+            when(basis.snippet()).thenReturn(snippet);
+            when(basis.tables()).thenReturn(deliveryTable(i == 9 ? "north" : "west", 11 + i));
+            when(corpus.basis(SOURCE, hit)).thenReturn(basis);
+            snippets.add(snippet);
+            documents.add(text);
+            hits.add(hit);
+        }
+        if (target) {
+            // 先核对指定表，再限定规划窗口，不要求二次查询。
+            when(row.question()).thenReturn("查询 north.deliveries 的线路");
+        }
+        when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        when(models.rerankRevision()).thenReturn("disabled".equals(scenario) ? 0L : 51L);
+        var order = new ArrayList<>(List.of(9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11));
+        var ranker = when(models.rerank(any(), eq(51L), anyInt(), anyString(), eq(documents)));
+        switch (scenario) {
+            case "timeout" -> ranker.thenThrow(QueryFailure.technical("TIMEOUT"));
+            case "missing" -> ranker.thenReturn(new RerankOrder(order.subList(0, 11)));
+            case "duplicate" -> {
+                // 重复第十个编号，不能因返回项数相同而接受。
+                order.set(11, 9);
+                ranker.thenReturn(new RerankOrder(order));
+            }
+            case "target" -> ranker.thenThrow(QueryFailure.technical("MODEL_RATE_LIMIT"));
+            default -> ranker.thenReturn(new RerankOrder(order));
+        }
+        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        if (applied) {
+            // 只有被提到首位的第十条包含实际投影。独立语义复核仍可阻止源端执行。
+            when(models.check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            any()))
+                    .thenReturn("DENY");
+        } else {
+            // 其他场景只检查模型输入，不用缺少投影的片段构造答案。
+            when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                    .thenThrow(QueryFailure.knowledge());
+        }
+        worker.work();
+        var expected = target
+                ? List.of(snippets.get(9))
+                : applied ? order.stream().limit(8).map(snippets::get).toList() : snippets.subList(0, 8);
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        if (applied) {
+            // 完整核对最终送审的依据，不能只检查候选次序。
+            verify(models)
+                    .check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            eq(List.of(snippets.get(9))),
+                            anyList(),
+                            eq(plan),
+                            any());
+            verify(requests, never()).permit(any());
+        }
+        if ("disabled".equals(scenario)) {
+            // 未配置重排时不外发候选正文。
+            verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
+            return;
+        }
+        var decision =
+                new RerankDecision(applied ? order.stream().map(hits::get).toList() : hits, applied);
+        verify(requests)
+                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                        .equals(decision)));
+        // 恢复时只回读已保存的次序，避免重新发送排序请求。
+        var input = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                51L,
+                decision,
+                null);
+        when(row.runInput()).thenReturn(json.write(input));
+        worker.work();
+        verify(models, times(2)).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        verify(models).rerank(any(), eq(51L), anyInt(), anyString(), eq(documents));
+    }
+
+    /**
      * 重排只读取已获权正文，原阶段的排序或回退在规划前固定。
      */
     @ParameterizedTest
@@ -2440,6 +2637,127 @@ class QueryServiceTest {
     }
 
     /**
+     * 同为元的两个指标来自不同计算列，不能因首个候选可执行就忽略用户的指标和分组。
+     */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "按线路汇总实收运费，取前三名|实收运费|线路|true",
+                "实收运费排在最前面的三条线路|实收运费|城市|false",
+                "实收运费最高的三条线路|实收运费|线路|true",
+                "实收运费排在最前面的三条线路|实收运费|无|true",
+                "实收运费最低的三条线路|实收运费|线路|false",
+                "实收运费排名前五的线路|实收运费|线路|false",
+                "按实际结算规则统计实收运费，按线路分组|实收运费|线路|true",
+                "实收运费排名前三的线路|实收运费|线路|true",
+                "按线路汇总运输优惠，取前三名|实收运费|线路|false",
+                "按城市汇总实收运费，取前三名|实收运费|线路|false",
+                "所有线路的实收运费合计|实收运费|线路|false",
+                "所有线路的实收运费合计|实收运费|城市|false",
+                "按承运线路所在城市汇总实收运费|实收运费|城市|true",
+                "各线路已结算的运输优惠是多少|运输优惠|城市|false",
+                "各线路已结算的运输优惠是多少|运输优惠|线路|true",
+                "北线每天的实收运费是多少，按天列出|实收运费|线路|false",
+                "同城、跨市两种运输方式分别贡献多少实收运费|实收运费|城市|false",
+                "同城、跨市两种运输方式分别贡献多少实收运费|实收运费|运输方式|true",
+                "按线路统计实收运费，再按城市分组|实收运费|线路|false",
+                "按线路汇总实收运费|实收运费|无|false",
+                "按城市汇总运输优惠，取前三名|运输优惠|城市|true"
+            })
+    void checksMetricAndDimensionAcrossPublishedCandidates(String question, String metric, String group, boolean valid)
+            throws SQLException {
+        ready();
+        when(row.question()).thenReturn(question);
+        var candidates = crossBindingCandidates();
+        var fee = new Field("deliveries", "fee");
+        var rebate = new Field("deliveries", "rebate");
+        var city = new Field("deliveries", "city");
+        var mode = new Field("deliveries", "mode");
+        var tables = deliveryTable(
+                "biz_a",
+                11,
+                new Column(13, 13, "fee", "int", false, "", 2),
+                new Column(14, 14, "rebate", "int", false, "", 3),
+                new Column(15, 15, "city", "varchar", false, "", 4),
+                new Column(16, 16, "mode", "varchar", false, "", 5));
+        var facts = Map.of(
+                "METRIC:20",
+                freightMetric("20", "实收运费", "fee"),
+                "METRIC:21",
+                freightMetric("21", "运输优惠", "rebate"),
+                "METRIC:22",
+                freightMetric("22", "运费", "fee"));
+        for (var basis : candidates) {
+            // 两份等价发布均能提供这两类指标，重排不应制造新的分组歧义。
+            when(basis.labels())
+                    .thenReturn(Map.of(fee, "实收运费", rebate, "运输优惠", city, "城市", label, "线路名称", mode, "运输方式"));
+            when(basis.tables()).thenReturn(tables);
+            when(basis.facts()).thenReturn(facts);
+        }
+        var field = Map.of("城市", city, "线路", label, "运输方式", mode).get(group);
+        var dimension = field == null ? null : new Grouping(field, "DESC", 3);
+        var proposal = new Plan(
+                "READY",
+                null,
+                "6",
+                "SUM",
+                metric,
+                "元",
+                List.of(metric.equals("实收运费") ? fee : rebate),
+                List.of(),
+                null,
+                dimension);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                .thenReturn(proposal);
+        when(jdbc.compile(any(), any())).thenAnswer(call -> {
+            // 对照真实编译器生成的指标列与分组。
+            return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
+        });
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+                .thenReturn("DENY");
+        worker.work();
+        if (valid) {
+            // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
+            var expected = dimension == null ? new Grouping(label, "DESC", 3) : dimension;
+            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> expected.equals(p.grouping())));
+            verify(models)
+                    .check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            argThat(p -> p.fields().equals(proposal.fields()) && expected.equals(p.grouping())),
+                            any());
+        } else {
+            // 口径冲突在派发前要求用户确认。
+            verify(requests).waitForAnswer(eq(id), eq(2), anyString());
+        }
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
+     * 使用同一种金额单位的运费与优惠，计算列分别由确认依据确定。
+     */
+    private GovernanceFactVO freightMetric(String target, String name, String column) {
+        var definition = JsonMapper.builder()
+                .build()
+                .readTree(
+                        """
+                {"rule":"SUM(deliveries.%s)","metricRules":{"dateMode":"NONE","fixedFilters":[],
+                 "unitMode":"FIXED","unit":"元"}}
+                """
+                                .formatted(column));
+        return new GovernanceFactVO(
+                new GovernanceTargetVO("11", "METRIC", target), target, 1, "11", name, definition, List.of());
+    }
+
+    /**
      * 复述的固定条件不掩盖冲突，显式业务值、同值数值和已确认 SKU 都按各自依据核对。
      */
     @ParameterizedTest
@@ -3304,6 +3622,76 @@ class QueryServiceTest {
         verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
         verify(models, never()).retrieve(any(), anyString(), anyList(), anyInt());
         verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 已知的复合运算没有合法执行计划时，模型即使给出可读字段也不能偷换为单项结果。
+     */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "当月所有下单记录中，后来被取消的占几成？看2026年11月。|TENTHS|1 成",
+                "取消订单占全部订单的百分之几？|PERCENT|百分比",
+                "卖出的商品件数除以付款成功的订单笔数，结果是多少？|DIVISION|分母",
+                "平均每个工单消耗多少材料？|AVERAGE|平均",
+                "各设备的平均温度，按运行时间加权|AVERAGE|平均",
+                "每段工时乘以该段费率再求和|PRODUCT|乘积",
+                "完成的工单数和维修总时长分别是多少？|PARALLEL|分别提问"
+            })
+    void neverReturnsOnlyOneOperand(String question, String kind, String detail) throws SQLException {
+        ready();
+        when(row.question()).thenReturn(question);
+        worker.work();
+        String code = "UNSUPPORTED_" + kind;
+        verify(requests)
+                .stop(
+                        id,
+                        2,
+                        "KNOWLEDGE_INSUFFICIENT",
+                        "NOT_SUBMITTED",
+                        code,
+                        new QueryOutput().signature(List.of()),
+                        null);
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        // 回看时只公开固定原因，不回显用户条件或模型响应。
+        when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
+        when(row.failureCode()).thenReturn(code);
+        assertThat(service.read(id).getFailureDetail()).contains(detail).doesNotContain(question);
+    }
+
+    /**
+     * 并列对照、分组统计与多列明细可以继续核验。权限或通用知识错误不披露内部诊断。
+     */
+    @Test
+    void permitsComparableOutputsWithoutInventingDivision() {
+        var question = "甲和乙分别是多少？";
+        var other = new Field("deliveries", "distance");
+        var values = new Plan("READY", null, "6", "VALUES", null, null, List.of(label, other), List.of());
+        var grouped = new Plan(
+                "READY",
+                null,
+                "6",
+                "SUM",
+                "里程",
+                "公里",
+                List.of(other),
+                List.of(),
+                null,
+                new Grouping(label, null, null));
+        QueryCalculation.check(question, values, false);
+        QueryCalculation.check(question, grouped, false);
+        QueryCalculation.check("上个月和这个月分别是多少？", plan, true);
+        QueryCalculation.check("列出每个设备的能耗", plan, false);
+        QueryCalculation.check("除以下线路外，哪些已到达？", plan, false);
+        QueryCalculation.check("排除以前的记录", plan, false);
+        QueryCalculation.check("用户乘车次数", plan, false);
+        assertThatThrownBy(() -> QueryCalculation.check("当月用电除以上月用电", plan, false))
+                .isInstanceOf(QueryFailure.class);
+        assertThat(QueryCalculation.detail("INSUFFICIENT_KNOWLEDGE")).isNull();
+        var count = new Plan("READY", null, "6", "COUNT_DISTINCT", "线路数", null, List.of(label), List.of());
+        assertThatThrownBy(() -> QueryCalculation.check(question, count, false)).isInstanceOf(QueryFailure.class);
     }
 
     /**

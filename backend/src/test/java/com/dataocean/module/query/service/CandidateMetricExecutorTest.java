@@ -41,8 +41,11 @@ import java.util.function.Predicate;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 候选指标与正式问数复用可信证据和 SQL 编译，验证时覆盖实际执行形状的边界。
@@ -125,8 +128,12 @@ class CandidateMetricExecutorTest {
     /**
      * 保留题单的日窗口及剩余预算，发布验算在读取实际结果前须取得当期许可。
      */
-    @Test
-    void executesSameFrozenPlanAndPreservesMissingDays() throws SQLException {
+    @ParameterizedTest
+    @ValueSource(strings = {"SUM(readings.amount)", "SUM(readings.amount)/COUNT(DISTINCT readings.business_day)"})
+    void executesSameFrozenPlanAndPreservesMissingDays(String formula) throws SQLException {
+        // 逐日能耗与日均能耗采用不同公式，均须从本次命中的候选版本编译。
+        var fact = references.readVerified(source, selected).get(reference(0, "METRIC", 8));
+        ((ObjectNode) fact.getContent()).put("rule", formula);
         var rule = rule(DAY, DAY.plusDays(2));
         var permitted = new AtomicBoolean();
         var data = new QueryDataVO(
@@ -154,6 +161,7 @@ class CandidateMetricExecutorTest {
         var observation = executor.execute(source, selected, rule, List.of(), 4, () -> permitted.set(true));
 
         assertThat(observation.statement()).contains("SUM(", "business_day");
+        assertThat(observation.statement().contains("COUNT(DISTINCT")).isEqualTo(formula.contains("COUNT(DISTINCT"));
         assertThat(observation.values().getUnit()).isEqualTo("kWh");
         assertThat(observation.values().getPoints())
                 .containsExactly(
@@ -177,6 +185,12 @@ class CandidateMetricExecutorTest {
         var overridden = rule(DAY, DAY.plusDays(1));
         overridden.setFilters(List.of(new MetricFilterDTO("6", "2026-12-01")));
         assertThatThrownBy(() -> executor.verify(source, selected, overridden, List.of()))
+                .isInstanceOf(BizIllegalException.class);
+
+        // 纯计数不能经由数值题通道绕过原有计数题的单独约束。
+        var fact = references.readVerified(source, selected).get(reference(0, "METRIC", 8));
+        ((ObjectNode) fact.getContent()).put("rule", "COUNT(DISTINCT readings.business_day)");
+        assertThatThrownBy(() -> executor.verify(source, selected, rule(DAY, DAY), List.of()))
                 .isInstanceOf(BizIllegalException.class);
     }
 

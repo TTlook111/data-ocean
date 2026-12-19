@@ -5,6 +5,7 @@ import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -78,6 +79,33 @@ public final class MetricRules {
                                                 && !id.equals(rules.getDateFieldId())
                                                 && filterType(type.apply(id)))
                                 && required.stream().distinct().count() == required.size());
+    }
+
+    /**
+     * 对已通过完整性检查的口径按公式位置核验列。去重键不要求数值类型，复合量必须确认输出单位。
+     */
+    public static boolean validOperands(
+            MetricFormula formula, MetricRulesDTO rules, List<String> ids, Function<String, String> type) {
+        if (ids.size() != formula.fields().size() || formula.composite() && !"FIXED".equals(rules.getUnitMode())) {
+            return false;
+        }
+        return switch (formula.operation()) {
+            case "COUNT_DISTINCT" -> true;
+            case "SUM_PER_DISTINCT" -> numeric(type.apply(ids.get(0)));
+            case "COUNT_SHARE" -> {
+                // 子集条件不得再限制分母。公共日期和其他维度的筛选仍适用于两侧。
+                var field = ids.get(1);
+                var required = rules.getRequiredFilterFieldIds();
+                yield "%".equals(rules.getUnit())
+                        && !field.equals(ids.get(0))
+                        && validFilter(new MetricFilterDTO(field, formula.subsetValue()), type)
+                        && rules.getFixedFilters().stream().noneMatch(filter -> field.equals(filter.getFieldId()))
+                        && (required == null || !required.contains(field));
+            }
+            case "SUM", "SUM_DIFFERENCE", "SUM_PRODUCT", "SUM_RATIO" -> ids.stream()
+                    .allMatch(id -> numeric(type.apply(id)));
+            default -> false;
+        };
     }
 
     /**

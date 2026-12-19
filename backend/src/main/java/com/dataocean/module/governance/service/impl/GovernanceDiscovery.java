@@ -528,7 +528,7 @@ public class GovernanceDiscovery {
         if ("METRIC".equals(kind)) {
             // 计算公式及独立的固定筛选均须能用已选目录字段执行。
             var formula = MetricFormula.parse(definition.getRule());
-            if (formula == null || !validFormulaFields(formula, basis.structures())) {
+            if (formula == null) {
                 throw BizIllegalException.invalid("请填写使用已选依赖的纯计算公式。固定条件请在固定筛选中填写");
             }
             // 只有实际选中的依赖字段才可定义业务日、固定筛选或币种约束。
@@ -536,6 +536,11 @@ public class GovernanceDiscovery {
                     basis.structures().stream().collect(Collectors.toMap(StructureRef::fieldId, StructureRef::type));
             if (!MetricRules.complete(definition.getMetricRules(), types::get)) {
                 throw BizIllegalException.invalid("请确认指标的业务日期、固定筛选和计量单位，并选入对应依赖字段");
+            }
+            // 公式列与规则列都必须来自同一批已选依赖。
+            var ids = formulaFields(formula, basis.structures());
+            if (!MetricRules.validOperands(formula, definition.getMetricRules(), ids, types::get)) {
+                throw BizIllegalException.invalid("请核对公式字段和类型。复合量须指定固定单位，条件占比用 %，分子条件不可再作全局筛选");
             }
         } else if (RelationWindows.usable(
                         definition.getRelationWindow(),
@@ -550,18 +555,21 @@ public class GovernanceDiscovery {
     }
 
     /**
-     * 公式字段必须唯一对应已选依赖，求和与差额只接受数值字段。
+     * 按运算顺序解析依赖，缺失或存在同名歧义时拒绝确认。
      */
-    private boolean validFormulaFields(MetricFormula formula, List<StructureRef> structures) {
-        return formula.fields().stream().allMatch(field -> {
+    private List<String> formulaFields(MetricFormula formula, List<StructureRef> structures) {
+        var ids = new ArrayList<String>();
+        for (var field : formula.fields()) {
             // 无模式限定的同名字段也必须能唯一落到一个目录列。
             var matching = structures.stream()
                     .filter(ref -> MetricFormula.references(field, ref.label()))
                     .toList();
-            return matching.size() == 1
-                    && ("COUNT_DISTINCT".equals(formula.operation())
-                            || MetricRules.numeric(matching.get(0).type()));
-        });
+            if (matching.size() != 1) {
+                return List.of();
+            }
+            ids.add(matching.get(0).fieldId());
+        }
+        return ids;
     }
 
     /**

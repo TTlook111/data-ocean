@@ -15,6 +15,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
+from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.contracts import Check, ModelJob, Plan
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,10 @@ PLAN_PROMPT = """你是单数据源查询规划节点。只返回符合 Plan 的
 filters 只能提供实际用户条件的候选字段或绑定。
 不抄写任何发布的固定筛选。排除由 Java 绑定，计划只提议等值业务条件。
 有多个候选能定位同一指标和物理字段时，先提供可定位的运算和投影，Java 核对固定规则是否适用。
+同一单位可能对应不同统计对象。逐项比较指标全名、计算列、统计粒度、固定条件和实际分组，
+不要因单位相同、候选靠前或原文只命中部分名称就互换指标。明细费用与主记录金额不能混用。
+具体对象是筛选，按对象的上级属性汇总时以上级属性分组。明确要求全体合计时不凭示例分组。
+列举同一维度的多个值并要求分别贡献多少时，按该维度分组，不能对同一列同时要求多个等值。
 核对用户所指对象、所选指标及其必要条件。只有存在多个有效解释且会改变结果，才返回 CLARIFY。
 问题明确覆盖一组对象时，按已确认的维度和值统计这组对象，无需指定单个对象。
 若依据给出可选解释，用业务语言提出一条具体问题；示例中的取值不构成默认条件。
@@ -45,20 +50,35 @@ start 是基准月月初，end 是对比月月末，同一指标分别按月汇�
 同一日期列不要在 filters 重复添加。
 从匹配片段选一个 binding，并严格从其 tables 提供的表和列中选择。
 聚合时 metric 使用 metrics 的准确名称，禁止任意编造指标。
+先确定所问的输出量，再核对公式输入。字段或指标名中出现的局部词不能替代完整指标。
+计价、计量等输入单位不能当作结果单位。每单位指标必须核对分母与粒度，不能用总量代替均值。
+只认当前来源已确认的定义；同一称呼存在多种有效分母且原问无法区分时返回 CLARIFY。
+没有可执行的同义指标时返回 NO_KNOWLEDGE，不能改答相似指标或拼凑字段计算。
+calculationHint 仅标出原文运算。分别核实分子、分母的范围、去重键、粒度及权重。
+占比中的子集条件只属于分子，总体不能一并过滤。占几成按比值乘十，百分比按比值乘百。
+分母为零或无记录时不可默认零。并列的两个量不是相除，不能只交付其中一项。
+无法用已发布依据和受控运算完整表达时返回 NO_KNOWLEDGE，歧义影响结果才澄清。
 指标的 rule 是纯计算公式，metricRules 是已确认的执行规则。
 dateField 和 unitField 是 tables 中的实际表列。
 BUSINESS_DAY 使用 dateField；fixedFilters 是指标强制等值条件，由服务端绑定，不能改值或用示例值替换。
 requiredFilters 中每个字段需要一个单一取值。只有实际输入或已核验上下文能确定时才绑定，否则明确追问。
 FIXED 使用已确认的 unit，COLUMN 由服务端核验实际参与汇总的行。
 历史说明与 metricRules 不一致时以确认规则为准。
-有去重语义必须用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
+单独去重计数用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
 SUM 只接受一个字段。已确认公式需要两个字段相减后求和时，按被减数、减数的顺序填入 SUM_DIFFERENCE。
+已确认可加的预计算列按其 SUM 口径复用。显式复合计算只选同名同义的已发布公式，metric 填完整名称。
+SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_RATIO 用 SUM(a)/SUM(b)。
+这三种 fields 依次为 a、b，不能调换。COUNT_SHARE 的 fields 依次为去重键、分子条件列，
+分子取值只读已确认公式，禁止把该列加入 filters 或 grouping。默认单位 %，明确问几成时用成。
+公式只供核对，不回传公式、常量、运算片段或 SQL。
 需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
 要求按一个非时间业务维度分别聚合时，用 grouping.field 指向同一片段已确认的分组列。
 fields 只填写聚合公式所需列，分组列不放入 fields，也不把维度名当成 filters 的值。
 例如 SUM(runs.duration) 按设备组汇总时，fields 是 runs.duration，grouping.field 是 group.name。
 排序是对分组后的聚合值进行。高到低设 grouping.order=DESC，低到高设 ASC。
 用户明确要求取前几组时，设置排序方向和 grouping.limit 为要求的正整数；数量不能从正文示例猜测。
+“排在最前面的五个对象”和“最高的五个对象”按所问对象分组，降序取五组；最低则升序。
+据当前确认依据确定对象名称列，不用它所属的上级分类代替。整月排名使用 RANGE，不逐日分组。
 没有显式排序或个数要求则省略对应字段；普通合计和 VALUES 不填 grouping。
 同一个计划的非时间业务分组可以与 DAY 或 RANGE 共用时间窗口，不与 TREND 或 MONTH_COMPARE 叠加。
 已发布口径明确提供所问的状态或预计算分组时，用其确认字段和值筛选。
@@ -81,6 +101,8 @@ CHECK_PROMPTS = {
     "semantic": """以独立审核员身份复核结构化查询计划。只返回 JSON，decision 为
 ALLOW、DENY 或 INSUFFICIENT。对照已发布内容核对日期、范围、指标、去重键、条件与所需关系。
 判断查询能否按所问口径执行。发布示例中的实值、零值、空值或无记录都是结果示例，由本次数据库执行重新确定。
+核对输出量、计算依据、分母和最终单位。若只匹配输入项或误以总量代替均值，返回 INSUFFICIENT。
+乘积先逐行计算，比值先汇总再除。COUNT_SHARE 分子条件不能限制总体，成数为百分数的十分之一。
 日期、指标、范围及关系有依据时，示例写明当天无记录或未列举这一天都应允许执行。
 存在 selection 时，从当前问题复核每条真实原话、包含或排除方向、绑定值和遗漏的用户条件。
 再检查已选计划如何落实条件，以及 excluded 中的事实和理由是否足以排除对应发布。
@@ -88,6 +110,7 @@ MONTH_COMPARE 以 start 所在月为基准、end 所在月为对比。两月分�
 差额和涨跌幅由系统计算。
 不能把明确要求分别比较的两个月用普通 RANGE 合计代替。
 按业务维度分别聚合时，核对 grouping.field 是该问实际指定的维度。
+以同一份确认依据核对计算列和对象粒度，不能为读取明细而重复累计主记录的金额。
 核对 grouping.order 排的是所问的聚合值，grouping.limit 与用户明确要求的组数一致。
 拒绝把分组维度、排序方向或组数当作等值筛选，拒绝遗漏明确要求的分组或排行。
 结合候选的物理列、确认口径和编译证据核对排除理由。
@@ -238,7 +261,7 @@ def normalize_daily_axis(plan: Plan, question: str) -> Plan:
     time, group = plan.time, plan.grouping
     if (
         plan.decision != "READY"
-        or plan.operation not in ("SUM", "SUM_DIFFERENCE", "COUNT_DISTINCT")
+        or plan.operation in (None, "VALUES")
         or not time
         or time.mode not in ("TREND", "RANGE")
         or not group
@@ -288,6 +311,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    if kind != "output" and (hint := calculation_hint(job.question)):
+        # 规划和语义复核看到相同的原话关系，不把额外业务文本送入输出权限节点。
+        data["calculationHint"] = hint
     if kind == "semantic":
         # 区分服务端固定条件和用户选择，避免把前者当成规划越界。
         _prepare_semantic_scope(data)

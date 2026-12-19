@@ -55,7 +55,20 @@ final class QueryTableSelection {
     /**
      * 规划只能读取限定后的候选，派发前再次核对实际使用对象。
      */
-    record Scope(List<Basis> bases, Set<String> requiredObjects) {}
+    record Scope(List<Basis> bases, Set<String> requiredObjects) {
+        /**
+         * 只在重排与指定表定位都结束后限制模型输入。明确指定的对象不允许静默截掉冲突依据。
+         */
+        Scope {
+            if (bases.size() > QueryCorpus.MAX_PLAN_EVIDENCE) {
+                if (!requiredObjects.isEmpty()) {
+                    // 与从固定发布中定向补查的上限一致。
+                    throw QueryFailure.resource();
+                }
+                bases = List.copyOf(bases.subList(0, QueryCorpus.MAX_PLAN_EVIDENCE));
+            }
+        }
+    }
 
     /**
      * 检查输入是否可能包含有效限定名。普通日期和小数无需补查目录。

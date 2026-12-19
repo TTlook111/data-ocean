@@ -4,12 +4,13 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 治理确认与只读编译共享的纯计算公式，不接收筛选或 SQL 片段。
+ * 治理确认与只读编译共享的封闭公式。只提取逻辑字段和分子常量，不保留 SQL 片段。
  *
  * @param operation 受支持的聚合运算
  * @param fields 运算依次引用的物理字段，保留可选的模式限定
+ * @param subsetValue 条件去重占比的分子取值，其他运算为空
  */
-public record MetricFormula(String operation, List<String> fields) {
+public record MetricFormula(String operation, List<String> fields, String subsetValue) {
 
     /**
      * 字段须带表名。允许用模式区分同名表。
@@ -19,10 +20,34 @@ public record MetricFormula(String operation, List<String> fields) {
     /**
      * 只识别当前编译器支持的运算，要求匹配整段公式。
      */
-    private static final Pattern FORMULA = Pattern.compile(
-            "SUM\\s*\\(\\s*(" + FIELD + ")(?:\\s*-\\s*(" + FIELD + "))?\\s*\\)" + "|COUNT\\s*\\(\\s*DISTINCT\\s+("
-                    + FIELD + ")\\s*\\)",
+    private static final Pattern SUM = Pattern.compile(
+            "SUM\\s*\\(\\s*(" + FIELD + ")(?:\\s*([-*])\\s*(" + FIELD + "))?\\s*\\)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 去重键只接受单个已确认字段。
+     */
+    private static final String DISTINCT = "COUNT\\s*\\(\\s*DISTINCT\\s+(" + FIELD + ")\\s*\\)";
+
+    /**
+     * 比值按聚合后的两项计算。分子、分母不接受进一步嵌套。
+     */
+    private static final Pattern RATIO = Pattern.compile(
+            "SUM\\s*\\(\\s*(" + FIELD + ")\\s*\\)\\s*/\\s*(?:" + DISTINCT + "|SUM\\s*\\(\\s*(" + FIELD + ")\\s*\\))",
             Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 子集只允许一个等值条件。条件值在执行时绑定参数，且分子、分母必须使用同一个键。
+     */
+    private static final Pattern SHARE = Pattern.compile(
+            "COUNT\\s*\\(\\s*DISTINCT\\s+CASE\\s+WHEN\\s+(" + FIELD
+                    + ")\\s*=\\s*'([\\p{L}\\p{N}_.+ -]{1,120})'\\s+THEN\\s+(" + FIELD
+                    + ")\\s+END\\s*\\)\\s*/\\s*" + DISTINCT,
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 普通去重计数不带子集。
+     */
+    private static final Pattern COUNT = Pattern.compile(DISTINCT, Pattern.CASE_INSENSITIVE);
 
     /**
      * 解析固定运算和字段。无法执行的正文留在草稿供人工修订。
@@ -32,18 +57,45 @@ public record MetricFormula(String operation, List<String> fields) {
             // 尚未填写公式的草稿没有可校验的运算。
             return null;
         }
-        var matcher = FORMULA.matcher(text.strip());
-        if (!matcher.matches()) {
-            // 公式内的说明、条件或未知运算不能进入已确认口径。
-            return null;
+        var rule = text.strip();
+        var sum = SUM.matcher(rule);
+        if (sum.matches()) {
+            // 乘积和差额均先按行计算，再求和。
+            if (sum.group(2) == null) {
+                return new MetricFormula("SUM", List.of(sum.group(1)), null);
+            }
+            var op = "*".equals(sum.group(2)) ? "SUM_PRODUCT" : "SUM_DIFFERENCE";
+            return new MetricFormula(op, List.of(sum.group(1), sum.group(3)), null);
         }
-        if (matcher.group(3) != null) {
-            // 去重计数只引用一个有技术依据的键。
-            return new MetricFormula("COUNT_DISTINCT", List.of(matcher.group(3)));
+        var count = COUNT.matcher(rule);
+        if (count.matches()) {
+            return new MetricFormula("COUNT_DISTINCT", List.of(count.group(1)), null);
         }
-        return matcher.group(2) == null
-                ? new MetricFormula("SUM", List.of(matcher.group(1)))
-                : new MetricFormula("SUM_DIFFERENCE", List.of(matcher.group(1), matcher.group(2)));
+        var ratio = RATIO.matcher(rule);
+        if (ratio.matches()) {
+            // 第二项的聚合方式决定分母粒度，保留操作数方向。
+            return ratio.group(2) == null
+                    ? new MetricFormula("SUM_RATIO", List.of(ratio.group(1), ratio.group(3)), null)
+                    : new MetricFormula("SUM_PER_DISTINCT", List.of(ratio.group(1), ratio.group(2)), null);
+        }
+        var share = SHARE.matcher(rule);
+        if (share.matches()
+                && share.group(3).equalsIgnoreCase(share.group(4))
+                && !share.group(2).isBlank()) {
+            // 计划中只传去重键、子集列，取值始终来自已确认公式。
+            return new MetricFormula("COUNT_SHARE", List.of(share.group(3), share.group(1)), share.group(2));
+        }
+        return null;
+    }
+
+    /**
+     * 复合运算额外核对两个输入的依赖与单位，不能沿用缺少这些信息的旧口径。
+     */
+    public boolean composite() {
+        return switch (operation) {
+            case "SUM_PRODUCT", "SUM_RATIO", "SUM_PER_DISTINCT", "COUNT_SHARE" -> true;
+            default -> false;
+        };
     }
 
     /**

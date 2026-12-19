@@ -22,6 +22,10 @@ from dataocean_ai.knowledge.index import Verified
 
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
+# 排序前允许更宽的命中集合。规划仍只接收 Java 核验后选出的有限证据。
+MAX_RECALL_HITS = 12
+MAX_PLAN_EVIDENCE = 8
+
 
 class RevisionReference(BaseModel):
     """
@@ -135,12 +139,26 @@ class Plan(BaseModel):
     结构化提议不包含原始 SQL 或任何业务库实际结果。
     """
 
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
     clarification: str | None = Field(default=None, max_length=180)
     binding: Identity | None = None
-    operation: Literal["COUNT_DISTINCT", "SUM", "SUM_DIFFERENCE", "VALUES"] | None = None
+    operation: (
+        Literal[
+            "COUNT_DISTINCT",
+            "SUM",
+            "SUM_DIFFERENCE",
+            "SUM_PRODUCT",
+            "SUM_PER_DISTINCT",
+            "SUM_RATIO",
+            "COUNT_SHARE",
+            "VALUES",
+        ]
+        | None
+    ) = None
     metric: str | None = Field(default=None, max_length=120)
-    unit: str | None = Field(default=None, max_length=5)
+    unit: str | None = Field(default=None, max_length=32)
     fields: list[Column] = Field(default_factory=list, max_length=4)
     filters: list[Condition] = Field(default_factory=list, max_length=8)
     time: TimeSelection | None = None
@@ -205,9 +223,9 @@ class RerankJob(BaseModel):
     model: RerankConfiguration | RerankRevisionReference = Field(repr=False)
     # 与实际向量召回一致的本轮检索表述。
     query: str = Field(min_length=1, max_length=2600, repr=False)
-    # 现有召回上限八条。每条由发布时的正文、用途和边界组成。
+    # 重排必须接收和返回同一批候选，不能在请求模型之前丢弃低位命中。
     documents: list[Annotated[str, Field(min_length=1, max_length=8500)]] = Field(
-        min_length=2, max_length=8, repr=False
+        min_length=2, max_length=MAX_RECALL_HITS, repr=False
     )
 
 
@@ -217,7 +235,9 @@ class RerankOrder(BaseModel):
     """
 
     # 零起始编号的完整排列。
-    order: list[Annotated[int, Field(ge=0, le=7)]] = Field(min_length=2, max_length=8)
+    order: list[Annotated[int, Field(ge=0, lt=MAX_RECALL_HITS)]] = Field(
+        min_length=2, max_length=MAX_RECALL_HITS
+    )
 
 
 class ContextJob(BaseModel):
@@ -484,7 +504,7 @@ class ModelJob(BaseModel):
     # 回读与首发使用相同的模型身份，只有首发提供凭据。
     model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
     question: str = Field(min_length=1, max_length=1210, repr=False)
-    evidence: list[dict] = Field(default_factory=list, max_length=8, repr=False)
+    evidence: list[dict] = Field(default_factory=list, max_length=MAX_PLAN_EVIDENCE, repr=False)
     rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
     plan: Plan | None = Field(default=None, repr=False)
     memory: dict | None = Field(default=None, repr=False)

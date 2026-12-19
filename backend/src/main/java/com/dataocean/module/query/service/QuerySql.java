@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -83,7 +84,21 @@ final class QuerySql {
     /**
      * 标准聚合字段数，其他运算一律不接受。
      */
-    private static final Map<String, Integer> ARITY = Map.of("COUNT_DISTINCT", 1, "SUM", 1, "SUM_DIFFERENCE", 2);
+    private static final Map<String, Integer> ARITY = Map.of(
+            "COUNT_DISTINCT",
+            1,
+            "SUM",
+            1,
+            "SUM_DIFFERENCE",
+            2,
+            "SUM_PRODUCT",
+            2,
+            "SUM_PER_DISTINCT",
+            2,
+            "SUM_RATIO",
+            2,
+            "COUNT_SHARE",
+            2);
 
     /**
      * 指标修订把可执行规则存为固定 JSON，编译时按明确类型读取。
@@ -125,6 +140,13 @@ final class QuerySql {
      * 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。
      */
     private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
+
+    /**
+     * 日期绑定与分组复核使用同一份逐日输出判据。
+     */
+    static boolean requestsDailyBreakdown(String question) {
+        return DAILY_BREAKDOWN.matcher(question).find();
+    }
 
     /**
      * 用户明确要求把整个时间窗口汇总为一个结果。
@@ -261,6 +283,10 @@ final class QuerySql {
      * 从指标引用的确切目录列解析公式顺序，兼顾带模式的表列名。
      */
     static List<Field> confirmedMetricFields(Basis basis, GovernanceFactVO metric, MetricFormula formula) {
+        if (metric.getDependencies() == null) {
+            // 缺少依赖快照时不能从全目录补选同名列。
+            return List.of();
+        }
         var fields = new ArrayList<Field>();
         for (var reference : formula.fields()) {
             // 只在公式实际确认的依赖中查列，不能以同名或片段外的字段替代。
@@ -339,9 +365,10 @@ final class QuerySql {
                     .filter(filter -> !businessDay.equals(filter.field()))
                     .toList();
             // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
-            boolean total = WINDOW_TOTAL.matcher(question).find()
+            boolean total = plan.grouping() != null
+                    || WINDOW_TOTAL.matcher(question).find()
                     || plan.time() != null && "RANGE".equals(plan.time().mode());
-            var mode = total && !DAILY_BREAKDOWN.matcher(question).find() ? "RANGE" : "TREND";
+            var mode = total && !requestsDailyBreakdown(question) ? "RANGE" : "TREND";
             return withTime(
                     plan,
                     filters,
@@ -365,9 +392,8 @@ final class QuerySql {
             var filters = plan.filters().stream()
                     .filter(filter -> !date.equals(filter.field()))
                     .toList();
-            var mode = DAILY_BREAKDOWN.matcher(question).find() || time != null && "TREND".equals(time.mode())
-                    ? "TREND"
-                    : "RANGE";
+            var mode =
+                    requestsDailyBreakdown(question) || time != null && "TREND".equals(time.mode()) ? "TREND" : "RANGE";
             var selection = new TimeSelection(
                     date, mode, range.start().toString(), range.end().toString(), false);
             var resolved = withTime(plan, filters, selection);
@@ -715,16 +741,30 @@ final class QuerySql {
                     .filter(dependency -> "COLUMN".equals(dependency.getKind()))
                     .map(dependency -> dependency.getTargetId())
                     .collect(Collectors.toSet());
-            return MetricRules.complete(rules, id -> {
-                        // 即使目录存在该字段，指标未确认引用时也不得作为执行口径。
-                        var column = fields.contains(id)
-                                ? QueryCorpus.confirmedColumn(
-                                        basis, basis.fields().get(id))
-                                : null;
-                        return column == null ? null : column.nativeType();
-                    })
-                    ? rules
-                    : null;
+            Function<String, String> type = id -> {
+                // 即使目录存在该字段，指标未确认引用时也不得作为执行口径。
+                var column = fields.contains(id)
+                        ? QueryCorpus.confirmedColumn(basis, basis.fields().get(id))
+                        : null;
+                return column == null ? null : column.nativeType();
+            };
+            if (!MetricRules.complete(rules, type)) {
+                return null;
+            }
+            var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+            if (formula != null && formula.composite()) {
+                // 发布验算和正式查询均从同版公式解析操作数，不信任模型声明的字段类型。
+                var inputs = confirmedMetricFields(basis, fact, formula);
+                var ids = inputs.stream()
+                        .map(field -> QueryCorpus.confirmedColumn(basis, field))
+                        .filter(Objects::nonNull)
+                        .map(column -> Ids.text(column.columnId()))
+                        .toList();
+                if (!MetricRules.validOperands(formula, rules, ids, type)) {
+                    return null;
+                }
+            }
+            return rules;
         } catch (JacksonException invalid) {
             // 旧格式或非法治理正文不应成为模型参数修复任务。
             return null;
@@ -934,7 +974,7 @@ final class QuerySql {
     /**
      * 对英文标识和代码按完整词记账，允许它们直接贴中文叙述。
      */
-    private boolean mentionsText(String question, String value) {
+    static boolean mentionsText(String question, String value) {
         return value != null
                 && !value.isBlank()
                 && Pattern.compile("(?i)(?<![A-Za-z0-9_$-])" + Pattern.quote(value) + "(?![A-Za-z0-9_$-])")
@@ -1216,6 +1256,7 @@ final class QuerySql {
         var unit = "";
         var meaning = "";
         Field unitField = null;
+        Object subset = null;
         if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
             var metric = metric(basis, plan);
@@ -1231,6 +1272,20 @@ final class QuerySql {
                 }
             }
             var rules = metricRules(basis, metric, plan.metric());
+            if ("COUNT_SHARE".equals(plan.operation())) {
+                // 分子条件必须留在条件计数中，不能由模型通过外层筛选或分组缩小分母。
+                var field = plan.fields().get(1);
+                if (filters.stream().anyMatch(filter -> field.equals(filter.field()))
+                        || plan.grouping() != null
+                                && field.equals(plan.grouping().field())) {
+                    throw QueryFailure.knowledge();
+                }
+                var formula =
+                        MetricFormula.parse(metric.getContent().path("rule").asText());
+                subset = bindFilter(basis, new Condition(field, formula.subsetValue()))
+                        .value();
+                usage.field(field, "FILTER");
+            }
             if ("BUSINESS_DAY".equals(rules.getDateMode())) {
                 // 即使调用者绕过日期解析，编译也不能生成缺少确认业务日的 SQL。
                 var date = basis.fields().get(rules.getDateFieldId());
@@ -1246,8 +1301,9 @@ final class QuerySql {
                 projection.add(unitField);
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {
-                // 已确认固定单位优先，不由模型重新提议。
-                unit = rules.getUnit();
+                // 模型可以省略单位，但不能把不同分母的提议改贴成已确认单位。
+                unit = "COUNT_SHARE".equals(plan.operation()) && "成".equals(plan.unit()) ? "成" : rules.getUnit();
+                QueryMetricOutput.requireUnit(plan.unit(), unit);
             }
             // 实际分组或额外筛选可能改变指标默认描述的统计范围，不能把默认范围拼进本轮说明。
             var fixed = fixedFilters(basis, rules);
@@ -1323,7 +1379,7 @@ final class QuerySql {
         required.forEach(name -> aliases.put(name, "t" + aliases.size()));
         var selected =
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
-        String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected);
+        String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, unit);
         String dimension = grouping == null ? null : sqlField(grouping.field(), aliases, mysql);
         String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
@@ -1347,6 +1403,10 @@ final class QuerySql {
                             "dimension", detailColumn(basis, grouping.field()).getLabel()));
             select = dimension + ", " + select;
         }
+        if (subset != null) {
+            // 月份投影的参数在分子之前，公共筛选的参数在分子之后。
+            parameters.add(subset);
+        }
         if (unitField != null) {
             // SUM、差额和及 COUNT DISTINCT 都忽略空操作数，单位校验使用相同的参与行。
             var identifier = sqlField(unitField, aliases, mysql);
@@ -1360,10 +1420,20 @@ final class QuerySql {
                     + ") = COUNT(" + contribution + "1 END)";
         }
         var sql = new StringBuilder("SELECT ").append(select).append(" FROM ");
-        var first = required.iterator().next();
+        // 每个去重对象的均值以分母为起点，缺少明细的对象仍计入同一业务范围。
+        boolean perKey = "SUM_PER_DISTINCT".equals(plan.operation());
+        var first = perKey ? plan.fields().get(1).table() : required.iterator().next();
         sql.append(sqlTable(basis, first, mysql, database)).append(' ').append(aliases.get(first));
         var path = new QueryJoinPath().select(basis, required, first, plan, filters);
-        join(basis, path, aliases, mysql, database, sql, usage);
+        join(
+                basis,
+                path,
+                aliases,
+                mysql,
+                database,
+                sql,
+                usage,
+                perKey ? plan.fields().get(0).table() : null);
         var joinKeys = path.values().stream()
                 .flatMap(relation -> relation.keys().stream())
                 .map(pair -> Set.of(pair.left(), pair.right()))
@@ -1413,6 +1483,10 @@ final class QuerySql {
             scope.add("按" + columns.get(0).getLabel() + "分组");
             if (grouping.order() != null) {
                 // 排序取指标投影，维度值只用于消除并列顺序的不确定性。
+                if (subset != null) {
+                    // 排序中的空值判断再次使用同一条件表达式。
+                    parameters.add(subset);
+                }
                 sql.append("CASE WHEN ")
                         .append(measure)
                         .append(" IS NULL THEN 1 ELSE 0 END, 2 ")
@@ -1454,12 +1528,11 @@ final class QuerySql {
                 .toList();
         var named =
                 metrics.stream().filter(f -> f.getLabel().equals(plan.metric())).toList();
+        // 没有确切同名项时，只兼容原有的求和表述和未提供名称的旧计划。
         var matches = (named.isEmpty() ? metrics : named)
                 .stream()
-                        .filter(f -> matchesFormula(
-                                basis,
-                                plan,
-                                MetricFormula.parse(f.getContent().path("rule").asText())))
+                        .filter(f -> QueryMetricOutput.matchesName(plan, f.getLabel()))
+                        .filter(f -> matchesFormula(basis, plan, f))
                         .toList();
         if (matches.size() != 1) {
             // 指定了已确认的指标时，不用同片段里的其他指标替代它的计算口径。
@@ -1471,10 +1544,16 @@ final class QuerySql {
     /**
      * 公式可写真实模式名，运算顺序和实际目录列须与计划一致。
      */
-    private boolean matchesFormula(Basis basis, Plan plan, MetricFormula formula) {
+    private boolean matchesFormula(Basis basis, Plan plan, GovernanceFactVO fact) {
+        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
         if (formula == null || !plan.operation().equals(formula.operation())) {
             // 只比较通过治理公式语法核对的同类运算。
             return false;
+        }
+        if (formula.composite()) {
+            // 复合公式可能仅分子条件不同，不能只凭字段相同自动选择。
+            return fact.getLabel().equals(plan.metric())
+                    && plan.fields().equals(confirmedMetricFields(basis, fact, formula));
         }
         for (int i = 0; i < plan.fields().size(); i++) {
             // 以确切目录中的模式和物理列核对当前运算位置。
@@ -1514,7 +1593,8 @@ final class QuerySql {
             boolean mysql,
             String database,
             StringBuilder sql,
-            QueryUsage.Capture usage) {
+            QueryUsage.Capture usage,
+            String optionalMeasure) {
         for (var step : path.entrySet()) {
             // 保持原计划表的别名，中间表只在 JOIN 时分配别名。
             var next = step.getKey();
@@ -1529,7 +1609,7 @@ final class QuerySql {
                 usage.field(key.left(), "JOIN");
                 usage.field(key.right(), "JOIN");
             }
-            sql.append(" JOIN ")
+            sql.append(next.equals(optionalMeasure) ? " LEFT JOIN " : " JOIN ")
                     .append(sqlTable(basis, next, mysql, database))
                     .append(' ')
                     .append(alias)
@@ -1570,13 +1650,36 @@ final class QuerySql {
     /**
      * 运算结构只来自服务端允许的语法。
      */
-    private String aggregate(String operation, List<String> fields) {
+    private String aggregate(String operation, List<String> fields, String unit) {
+        var first = fields.get(0);
         return switch (operation) {
-            case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + fields.get(0) + ")";
-            case "SUM" -> "SUM(" + fields.get(0) + ")";
-            case "SUM_DIFFERENCE" -> "SUM(" + fields.get(0) + " - " + fields.get(1) + ")";
+            case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + first + ")";
+            case "SUM" -> "SUM(" + first + ")";
+            case "SUM_DIFFERENCE" -> "SUM(" + first + " - " + fields.get(1) + ")";
+            case "SUM_PRODUCT" -> "SUM(1.0 * " + first + " * " + fields.get(1) + ")";
+            case "SUM_RATIO" -> ratio("SUM(" + first + ")", "CAST(SUM(" + fields.get(1) + ") AS DECIMAL(65, 12))");
+            case "SUM_PER_DISTINCT" -> {
+                // 空键不计入分母，该行也不能为分子贡献度量。
+                var key = fields.get(1);
+                yield ratio(
+                        "SUM(CASE WHEN " + key + " IS NOT NULL THEN " + first + " END)", "COUNT(DISTINCT " + key + ")");
+            }
+            case "COUNT_SHARE" -> {
+                // 相同去重键、相同外层范围，只在分子中绑定已确认取值。
+                var scale = "成".equals(unit) ? "10.0" : "100.0";
+                yield ratio(
+                        "COUNT(DISTINCT CASE WHEN " + fields.get(1) + " = ? THEN " + first + " END) * " + scale,
+                        "COUNT(DISTINCT " + first + ")");
+            }
             default -> throw QueryFailure.knowledge();
         };
+    }
+
+    /**
+     * 两种数据库均用十进制除法，最终结果保留两位，空集或零分母不返回伪造的零。
+     */
+    private String ratio(String numerator, String denominator) {
+        return "ROUND(CAST(" + numerator + " AS DECIMAL(65, 12)) * 1.0 / NULLIF(" + denominator + ", 0), 2)";
     }
 
     /**

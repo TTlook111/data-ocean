@@ -476,33 +476,32 @@ class QueryWorker {
         if (generated) {
             // 当前问题仍由正常规划节点识别意图和业务参数。
             verifyEarlier(row, signature, memory);
-            proposed = QuerySql.normalize(
-                    terms == null
-                            ? models.plan(
-                                    run,
-                                    generation,
-                                    QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    planningQuestion,
-                                    evidence,
-                                    rules,
-                                    memory)
-                            : models.plan(
-                                    run,
-                                    generation,
-                                    QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    planningQuestion,
-                                    evidence,
-                                    rules,
-                                    memory,
-                                    terms),
-                    terms != null);
+            proposed = terms == null
+                    ? models.plan(
+                            run,
+                            generation,
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            planningQuestion,
+                            evidence,
+                            rules,
+                            memory)
+                    : models.plan(
+                            run,
+                            generation,
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            planningQuestion,
+                            evidence,
+                            rules,
+                            memory,
+                            terms);
         } else {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
         }
         switch (proposed.decision()) {
             case "READY" -> {
-                // 后续独立语义与输出核对使用已固定的提议。
+                // 即使模型误选了可执行的单个数量，也不能代替用户请求的复合运算。
+                proposed = QueryCalculation.check(question, proposed, requestedComparison != null);
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
@@ -510,7 +509,11 @@ class QueryWorker {
                 return null;
             }
             case "DENIED" -> throw QueryFailure.denied();
-            case "NO_KNOWLEDGE" -> throw QueryFailure.knowledge();
+            case "NO_KNOWLEDGE" -> {
+                // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
+                QueryCalculation.check(question, proposed, requestedComparison != null);
+                throw QueryFailure.knowledge();
+            }
             case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
             default -> throw QueryFailure.technical();
         }
@@ -583,7 +586,7 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             checked = compile(
                     scope,
-                    QuerySql.normalize(revised, terms != null),
+                    QueryCalculation.check(question, revised, requestedComparison != null),
                     historicalFollowup,
                     memory,
                     question,
@@ -601,6 +604,15 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
+        if (!"VALUES".equals(plan.operation()) && !QueryMetricOutput.agreesWithQuestion(question, checked, bases)) {
+            // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
+            waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
+            return null;
+        }
+        if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
+            // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
+            QueryMetricOutput.checkQuestion(question, compiled.unit());
+        }
         var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
         if (requestedComparison != null) {
             // 复核应覆盖实际两期的归属，而非只接受一个跨度合计。
@@ -862,6 +874,14 @@ class QueryWorker {
                             if (periods != null) {
                                 periods.orderRows(data);
                             }
+                            if (compiled.verifiesUnit()) {
+                                // 动态单位取源端核验值，明确不相容时不捕获结果。
+                                QueryMetricOutput.checkMeasured(
+                                        prepared.reasoning().plan().unit(),
+                                        row.question(),
+                                        row.supplement(),
+                                        data.getUnit());
+                            }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
                         } catch (BizIllegalException denied) {
@@ -1073,6 +1093,16 @@ class QueryWorker {
             String answeredDimension,
             String signature) {
         var compiler = new QuerySql();
+        // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
+        if (followup == null || plan != followup.previous()) {
+            // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
+            plan = QueryRanking.align(plan, question, scope.bases());
+            if (plan == null) {
+                waitForAnswer(row, "请确认按哪个维度排名、排序方向和要取的组数。");
+                return null;
+            }
+            plan = QuerySql.normalize(plan, terms != null);
+        }
         var comparison = terms == null && referenced == null ? null : textComparison(row, signature);
         if (followup != null
                 && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
@@ -1287,7 +1317,7 @@ class QueryWorker {
                         candidate.compiled());
             }
         }
-        if (requested != null && viable.stream().anyMatch(other -> !chosen.sameOutcome(other, comparison))) {
+        if (viable.stream().anyMatch(other -> other != chosen && !chosen.sameOutcome(other, comparison))) {
             // 排名不能在同一发布内掩盖已编译口径的差异。
             waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
             return null;
@@ -1345,6 +1375,7 @@ class QueryWorker {
                 addExclusion(requested, basis, exclusions, "PHYSICAL_INPUT_MISMATCH");
                 continue;
             }
+            // 仅切换绑定。聚合维度、排序与行数上限必须与原计划一起重新编译。
             var sibling = new QueryProtocol.Plan(
                     plan.decision(),
                     plan.clarification(),
@@ -1354,7 +1385,8 @@ class QueryWorker {
                     plan.unit(),
                     plan.fields(),
                     plan.filters(),
-                    plan.time());
+                    plan.time(),
+                    plan.grouping());
             try {
                 // 计算公式和源字段保持一致，后备指标需在原问题时间锚点上独立解析自己的业务日期。
                 if (!"VALUES".equals(plan.operation())

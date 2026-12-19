@@ -15,7 +15,66 @@ from pydantic import ValidationError
 from dataocean_ai.adapters import model_receipts
 from dataocean_ai.adapters.chat import ModelFailure, StructuredOutputError, structured_issues
 from dataocean_ai.query import api, contracts, explanation, planning, retrieval, understanding
+from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.journal import stable
+
+
+@pytest.mark.parametrize(
+    ("question", "numerator", "denominator", "display"),
+    [
+        ("所有下单记录中，后来被取消的占几成？", "后来被取消的", "所有下单记录", "成"),
+        ("停机设备占全部设备的百分之几？", "停机设备", "全部设备", "%"),
+        (
+            "卖出的商品件数除以付款成功的订单笔数，结果是多少？",
+            "卖出的商品件数",
+            "付款成功的订单笔数",
+            None,
+        ),
+        ("已验收工单数除以有效工时", "已验收工单数", "有效工时", None),
+        ("有效工时÷已验收工单数", "有效工时", "已验收工单数", None),
+        ("当月用电除以上月用电", "当月用电", "上月用电", None),
+    ],
+)
+def test_calculation_preserves_order_and_display(question, numerator, denominator, display):
+    """
+    对照交换方向、限定状态和展示尺度，不预设行业公式。
+    """
+    hint = calculation_hint(question)
+    assert hint["numerator"] == numerator
+    assert hint["denominator"] == denominator
+    assert hint.get("display") == display
+
+
+def test_average_and_parallel_are_not_explicit_division():
+    """
+    平均值需要确认粒度，并列量和普通过滤都不能拆成分子、分母。
+    """
+    assert calculation_hint("平均每个批次的损耗") == {"operation": "average"}
+    assert calculation_hint("交付件数和签收笔数分别是多少？") == {"operation": "parallel"}
+    assert calculation_hint("除以下班次外的工时") is None
+
+
+def test_division_keeps_operands_in_intent_and_plan(monkeypatch, http):
+    """
+    真实内部接口只把分子和分母原话交给理解与规划，不向调用方暴露额外协议字段。
+    """
+    question = "有效工时除以完成的工单数，结果是多少？"
+    expected = {"operation": "division", "numerator": "有效工时", "denominator": "完成的工单数"}
+    job = {"model": model_config("OPENAI_CHAT_COMPLETIONS"), "question": question}
+    intent = contracts.Intent(retrievalQuery=question, conditions=[], ambiguous=False)
+    understand = AsyncMock(return_value=(intent, None))
+    monkeypatch.setattr(understanding, "generate", understand)
+    response = http.post("/internal/v1/query/intent", json=job)
+    assert response.status_code == 200
+    assert json.loads(understand.await_args.args[2])["calculationHint"] == expected
+    assert "calculationHint" not in response.json()
+
+    # 规划缺少可执行依据时沿用知识不足，不能补写数值或切换到单个聚合。
+    model = AsyncMock(return_value=(contracts.Plan(decision="NO_KNOWLEDGE"), None))
+    monkeypatch.setattr(planning, "generate", model)
+    plan = asyncio.run(planning.decide("plan", contracts.ModelJob.model_validate(job)))
+    assert json.loads(model.await_args.args[2])["calculationHint"] == expected
+    assert plan.decision == "NO_KNOWLEDGE"
 
 
 def model_config(kind: str, revision: str = "21") -> dict:
@@ -277,6 +336,56 @@ def test_daily_plan_uses_one_date_axis(monkeypatch, mode):
         original = plan.model_copy(update={"grouping": plan.grouping.model_copy(update=change)})
         generate.return_value = (original, None)
         assert asyncio.run(planning.decide("plan", job)) == original
+
+
+@pytest.mark.parametrize(
+    "operation", ["SUM_PRODUCT", "SUM_PER_DISTINCT", "SUM_RATIO", "COUNT_SHARE"]
+)
+def test_confirmed_calculation_preserves_order_and_daily_scope(operation):
+    """
+    计划只携带运算类型和有序列，日期去重不改变公式输入或新增全局条件。
+    """
+    day = contracts.Column(table="runs", column="day")
+    # 使用工序数据验证列顺序和较长的复合单位。
+    inputs = {
+        "SUM_PRODUCT": ("power", "duration", "千瓦时"),
+        "SUM_PER_DISTINCT": ("duration", "job", "分钟/生产任务"),
+        "SUM_RATIO": ("energy", "output", "千瓦时/吨"),
+        "COUNT_SHARE": ("job", "state", "%"),
+    }
+    first, second, unit = inputs[operation]
+    fields = [contracts.Column(table="runs", column=name) for name in (first, second)]
+    plan = contracts.Plan(
+        decision="READY",
+        operation=operation,
+        metric="工序指标",
+        unit=unit,
+        fields=fields,
+        time=contracts.TimeSelection(field=day, mode="RANGE", start="2026-03-02", end="2026-03-08"),
+        grouping=contracts.Grouping(field=day),
+    )
+    actual = planning.normalize_daily_axis(
+        contracts.Plan.model_validate_json(plan.model_dump_json()), "按天查询工序指标"
+    )
+    assert actual.fields == fields and actual.operation == operation and actual.unit == unit
+    assert actual.filters == [] and actual.time.mode == "TREND" and actual.grouping is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"operation": "SUM(a*b)"},
+        {"operation": "AVG"},
+        {"sql": "SELECT 1"},
+        {"operation": "COUNT_SHARE", "subsetValue": "X"},
+    ],
+)
+def test_plan_rejects_model_formulas_and_subset_overrides(payload):
+    """
+    不允许模型自带公式、SQL 或分子取值绕过已发布定义。
+    """
+    with pytest.raises(ValidationError):
+        contracts.Plan.model_validate({"decision": "READY", **payload})
 
 
 def test_plan_preserves_legacy_receipt_when_grouping_is_absent():
@@ -1135,6 +1244,100 @@ def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup(job):
     assert restored == original
     location["revisionId"] = "99"
     assert stable(jsonable_encoder(job.model_validate(payload))) != original
+
+
+def test_recall_and_reranking_have_a_wider_window_than_planning(monkeypatch):
+    """
+    在三份独立索引中合并同修订的二十五个片段，第十名必须有机会参加重排。
+    """
+    indexes = []
+    for binding, size in (("11", 12), ("12", 8), ("13", 5)):
+        # 各发布保留独立的代次编号和摘要，单索引不得超过十二段。
+        job = index(binding)
+        job["fragments"] = [{"ordinal": n, "digest": f"{n:064x}"} for n in range(size)]
+        indexes.append(job)
+    query = contracts.Retrieval(question="累计能耗", indexes=indexes, remainingSeconds=10)
+    embed = AsyncMock(return_value=[[0.11]])
+    monkeypatch.setattr(retrieval, "embed", embed)
+    monkeypatch.setenv("AI_MILVUS_URI", "http://127.0.0.1:19530")
+    client = Mock()
+
+    def search(collection, *, limit, **kwargs):
+        """
+        同修订分数可比较，前三个绑定各自的前几条按分数共同进入候选。
+        """
+        source = next(i for i in query.indexes if i.collection == collection)
+        assert limit == len(source.fragments)
+        return [
+            [
+                {
+                    "id": f.ordinal,
+                    "distance": 1 - (f.ordinal * 3 + int(source.binding) - 11) / 100,
+                    "entity": {
+                        "generation": collection,
+                        "candidate": source.candidate,
+                        "revision": source.revision,
+                        "fingerprint": source.fingerprint,
+                        "embedding": source.embedding.revision_id,
+                        "digest": f.digest,
+                    },
+                }
+                for f in source.fragments[:limit]
+            ]
+        ]
+
+    client.search.side_effect = search
+    monkeypatch.setattr("pymilvus.MilvusClient", Mock(return_value=client))
+    hits = asyncio.run(retrieval.recall(query))
+    assert [(h.binding, h.ordinal) for h in hits] == [(str(11 + i % 3), i // 3) for i in range(12)]
+    embed.assert_awaited_once()
+    assert client.close.call_count == 3
+
+
+def test_rerank_contract_accepts_the_tenth_hit_but_not_a_thirteenth():
+    """
+    排序可处理完整候选，模型规划仍保留原上限，不混用索引和业务筛选容量。
+    """
+    model = model_config("COHERE_RERANK")
+    job = contracts.RerankJob(model=model, query="运行时长", documents=["依据"] * 12)
+    assert len(job.documents) == 12
+    order = [9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11]
+    assert contracts.RerankOrder(order=order).order == order
+    with pytest.raises(ValidationError):
+        contracts.RerankOrder(order=[0, 12])
+    with pytest.raises(ValidationError):
+        contracts.RerankJob(model=model, query="运行时长", documents=["依据"] * 13)
+    with pytest.raises(ValidationError):
+        contracts.ModelJob(
+            model=model_config("OPENAI_CHAT_COMPLETIONS"), question="运行时长", evidence=[{}] * 9
+        )
+
+
+def test_large_recall_balances_revisions_without_comparing_scores(monkeypatch):
+    """
+    每个修订独立排名。即使第一组分数较低，后续修订也不能将其挤出规划窗口。
+    """
+    jobs = [index(str(11 + i), str(31 + i)) for i in range(8)]
+    query = contracts.Retrieval(question="故障设备", indexes=jobs, remainingSeconds=8)
+    monkeypatch.setattr(retrieval, "embed", AsyncMock(return_value=[[0.1]]))
+
+    def search(candidate, vector):
+        """
+        一个模型只有一项，剩余名额应能由其他模型的下一名补齐。
+        """
+        size = 1 if candidate.binding == "11" else 4
+        return [
+            (
+                int(candidate.binding) * 10 - n,
+                contracts.Hit(binding=candidate.binding, ordinal=n, digest=f"{n:064x}"),
+            )
+            for n in range(size)
+        ]
+
+    monkeypatch.setattr(retrieval, "search", search)
+    hits = asyncio.run(retrieval.recall(query))
+    assert [h.binding for h in hits[:8]] == [str(i) for i in range(11, 19)]
+    assert [h.binding for h in hits[8:]] == ["12", "13", "14", "15"]
 
 
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
