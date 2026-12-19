@@ -190,7 +190,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
     def bounds(text: str) -> tuple[date, date] | None:
         """
-        比对中文与标准日期的完整起止日，不推测省略的年、月或日。
+        对照 Java 的同月区间规则。只允许完整起始日后的结束日省略年月。
         """
         ends = re.split("[至到]", text)
         if len(ends) != 2:
@@ -200,6 +200,10 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
         for end in ends:
             # 校验日历，拒绝把格式相似的业务编号或无效日期当作窗口。
             part = end.strip()
+            short = re.fullmatch(r"([0-9]{1,2})\s*[日号]", part)
+            if days and short:
+                # 补齐后仍经过日历有效性、顺序和两端相等校验，不能自行跨月。
+                part = f"{days[0]:%Y-%m}-{int(short[1]):02d}"
             match = re.fullmatch(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日", part)
             if not match:
                 # 数字日期只接受完整的标准格式。

@@ -299,7 +299,13 @@ def test_intent_keeps_natural_month_out_of_business_filters():
 
 
 @pytest.mark.parametrize(
-    "window", ["2026 年 3 月 2 日至 2026 年 3 月 8 日", "2026-03-02 至 2026-03-08"]
+    "window",
+    [
+        "2026 年 3 月 2 日至 2026 年 3 月 8 日",
+        "2026-03-02 至 2026-03-08",
+        "2026年3月2日至8日",
+        "2026年3月2日到8号",
+    ],
 )
 def test_daily_range_is_not_an_equality_filter(window):
     """
@@ -334,7 +340,15 @@ def test_keep_explicit_or_conflicting_range(change):
 
 @pytest.mark.parametrize(
     "text",
-    ["2026-02-30 至 2026-03-02", "2026-03-02 至 2026-03-01", "排除 2026-03-02 至 2026-03-08"],
+    [
+        "2026-02-30 至 2026-03-02",
+        "2026-03-02 至 2026-03-01",
+        "排除 2026-03-02 至 2026-03-08",
+        "2026年2月27日至29日",
+        "2026年3月30日至2日",
+        "2日至8日",
+        "2026年3月2日至8台",
+    ],
 )
 def test_invalid_or_negated_window_remains_in_scope(text):
     """
