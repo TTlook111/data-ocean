@@ -23,7 +23,7 @@ import {
 } from 'react-router';
 import { sourceListSearch, workspaceParent } from './workspaceParent';
 import { useAppFeedback } from '../shared/controlAccessibility';
-import { api, ApiError, resetCsrf } from '../shared/api';
+import { api, ApiError, queryString, resetCsrf } from '../shared/api';
 import { avatarInitial } from '../shared/avatarInitial';
 import { SessionContext } from '../shared/session';
 import { ReadAccessDenied, readErrorMessage } from '../shared/Records';
@@ -466,6 +466,24 @@ export function Application() {
 
   // 已注册的子页继承所属模块的菜单位置和页面权限。
   const session = identity.data;
+  const workbenchUser = session?.permissionCodes.includes('query.view') ? session.userId : null;
+  useEffect(() => {
+    // 账号切换或回看权限撤销时，后台菜单不再使用前一次定位。
+    delete pageContexts.current['/query'];
+  }, [workbenchUser]);
+
+  useEffect(() => {
+    // 只保留站内回看需要的三个编号。新建问数时用来源覆盖旧轮次，不记录草稿。
+    if (!workbenchUser || activePath !== '/query') return;
+    const params = new URLSearchParams(location.search);
+    const search = queryString({
+      source: params.get('source'),
+      request: params.get('request'),
+      conversation: params.get('conversation'),
+    });
+    pageContexts.current['/query'] = search ? '?' + search : '';
+  }, [activePath, location.search, workbenchUser]);
+
   const checkingIdentity = identity.isPending && !identity.isFetched;
   const identityUnavailable =
     !session && !checkingIdentity && (identity.isError || identity.isPending);
@@ -833,7 +851,7 @@ export function Application() {
               ],
               onClick: ({ key }) => {
                 if (key === 'logout') void logout();
-                else if (key === 'workbench') navigate('/query');
+                else if (key === 'workbench') openPage('/query');
                 else if (key === 'account') navigate('/account');
               },
             }}

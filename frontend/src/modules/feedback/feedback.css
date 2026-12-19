@@ -160,10 +160,23 @@
   margin-inline-end: auto;
 }
 
+/* 问题与来源均使用上下两行，保持原有行高。 */
 .feedback-table-value {
   display: grid;
   min-width: 0;
   line-height: 24px;
+}
+
+/* 问题标题使用记录入口色，编号保留次要层级。 */
+a.feedback-table-value {
+  color: var(--do-primary);
+  text-decoration: none;
+}
+
+/* 悬停和键盘定位均突出可打开的标题，不改变行高。 */
+a.feedback-table-value:is(:hover, :focus-visible) .feedback-table-primary {
+  color: var(--do-primary-hover);
+  text-decoration: underline;
 }
 
 /* 长标题、数据源及编号单行省略，悬停仍可查看完整信息。 */

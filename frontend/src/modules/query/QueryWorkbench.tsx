@@ -264,6 +264,8 @@ export function QueryWorkbench({
   const mayView = session.permissionCodes.includes('query.view');
   const access = useQuery({
     queryKey: ['workbench-sources', session.userId],
+    // 后台返回时先重读当前授权，旧来源不能在核验期间开启历史读取。
+    gcTime: 0,
     queryFn: ({ signal }) => refreshWorkbench(cache, readWindow, signal),
     enabled: mayView,
     refetchInterval: () => (readWindow.current?.explaining ? 1800 : 4000),
@@ -327,6 +329,8 @@ export function QueryWorkbench({
   // 历史和结果共享数据源资格，已知失权时立即清除旧答案显示。
   const history = useQuery({
     queryKey: ['workbench-history', source],
+    // 离开后不提前显示旧列表中的问题标题。
+    gcTime: 0,
     queryFn: () => api<Conversation[]>('/query/conversations?' + queryString({ sourceId: source })),
     enabled: sourceAvailable,
     retry: false,
@@ -409,6 +413,8 @@ export function QueryWorkbench({
     knownConversationId ?? linkedConversationId ?? submittedHistory?.conversationId;
   const turns = useQuery({
     queryKey: ['workbench-turns', turnsConversationId],
+    // 重新进入会话时按当前可读的轮次列表展开。
+    gcTime: 0,
     queryFn: () => api<Turn[]>('/query/conversations/' + turnsConversationId + '/requests'),
     enabled: sourceAvailable && Boolean(turnsConversationId),
     retry: false,

@@ -1,11 +1,13 @@
 import { EditOutlined, LockOutlined, MailOutlined, MobileOutlined } from '@ant-design/icons';
 import { Alert, Avatar, Button, Form, Input, Modal, Space, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useBlocker } from 'react-router';
 import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, resetCsrf } from '../../shared/api';
 import { avatarInitial } from '../../shared/avatarInitial';
-import { useFormClose } from '../../shared/useFormClose';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
+import { applyFormError } from '../../shared/formErrors';
 import { ReadFailure, ReadState, Status } from '../../shared/Records';
 import { confirmPasswordRules, passwordFormat } from './passwordRules';
 import { phoneFormat } from './phoneRules';
@@ -88,7 +90,8 @@ function AccountDetails({
 
   const [command, setCommand] = useState('');
 
-  const { message } = useAppFeedback();
+  const { message, modal } = useAppFeedback();
+  const [closing, setClosing] = useState(false);
 
   const cache = useQueryClient();
 
@@ -101,27 +104,67 @@ function AccountDetails({
    */
   const editorVersion = useRef(0);
 
-  const contactChanged =
-    (values?.phone?.trim() ?? '') !== initialContact.current.phone ||
-    (values?.email?.trim() ?? '') !== initialContact.current.email;
+  /**
+   * 保存按钮和两种离开方式均按提交时的去空格规则比较，密码不参与草稿判断。
+   */
+  function contactChanged(current: Pick<Person, 'phone' | 'email'> | undefined) {
+    return (
+      (current?.phone?.trim() ?? '') !== initialContact.current.phone ||
+      (current?.email?.trim() ?? '') !== initialContact.current.email
+    );
+  }
+
+  // 在后退或切页当下读取表单，避免遗漏尚未触发重渲染的最后一次输入。
+  const blocker = useBlocker(({ nextLocation }) => {
+    // 会话失效必须立即退出，不能让草稿确认挡住登录页。
+    return (
+      mode === 'contact' &&
+      nextLocation.pathname !== '/login' &&
+      (busy || contactChanged(form.getFieldsValue()))
+    );
+  });
 
   /**
    * 密码关闭即清空，联系方式存在实际改动时先确认放弃。
    */
-  function closeEditor() {
+  const closeEditor = useCallback(() => {
     form.resetFields();
     setMode(null);
     setError(null);
+    setClosing(false);
+  }, [form]);
+
+  /**
+   * 未修改时直接关闭，实际改动与路由离开共用一个确认框。
+   */
+  function requestClose() {
+    if (busy) return;
+    if (mode === 'contact' && contactChanged(form.getFieldsValue())) setClosing(true);
+    else closeEditor();
   }
 
-  const requestClose = useFormClose(form, closeEditor, busy, mode === 'contact', () => {
-    // 关闭时读取即时输入，避免表单观察更新尚未渲染时遗漏或误判改动。
-    const current = form.getFieldsValue();
-    return (
-      (current.phone?.trim() ?? '') !== initialContact.current.phone ||
-      (current.email?.trim() ?? '') !== initialContact.current.email
-    );
-  });
+  useEffect(() => {
+    // 保存中保持当前编辑器，等待接口给出明确结果。
+    if (busy && blocker.state === 'blocked') {
+      blocker.reset();
+      return;
+    }
+    if (!closing && blocker.state !== 'blocked') return;
+    const dialog = modal.confirm({
+      ...discardChangesOptions,
+      onCancel: () => {
+        // 取消历史导航后仍停留在当前表单，保留原输入。
+        setClosing(false);
+        blocker.reset?.();
+      },
+      onOk: () => {
+        // 只有导航触发的放弃才继续原跳转，普通取消仅收起编辑器。
+        if (blocker.state === 'blocked') blocker.proceed();
+        else closeEditor();
+      },
+    });
+    return () => dialog.destroy();
+  }, [blocker, busy, closing, closeEditor, modal]);
 
   /**
    * 每次进入编辑都从当前事实填充，取消不落库。
@@ -173,21 +216,15 @@ function AccountDetails({
         await expired();
       }
     } catch (failure) {
-      // 服务端字段错误与密码拒绝回到对应输入，不用顶部提示替代就近校验。
-      const fields = failure instanceof ApiError ? failure.fields : [];
-      const passwordField =
-        failure instanceof Error && /原密码/.test(failure.message)
-          ? 'currentPassword'
-          : failure instanceof Error && /新密码/.test(failure.message)
-            ? 'newPassword'
-            : null;
-      if (fields.length || passwordField) {
-        const errors = fields.length
-          ? fields
-          : [{ field: passwordField!, message: (failure as Error).message }];
-        form.setFields(errors.map((item) => ({ name: item.field, errors: [item.message] })));
-        form.scrollToField(errors[0].field, { focus: true });
-      } else setError(failure instanceof Error ? failure.message : '操作未完成');
+      // 改密拒绝按业务码定位，联系方式沿用接口字段校验，避免从提示文案猜测字段。
+      setError(
+        applyFormError(form, failure, {
+          // 原密码核验失败。
+          400101: 'currentPassword',
+          // 新密码与原密码相同。
+          409106: 'newPassword',
+        }),
+      );
     } finally {
       setBusy(false);
     }
@@ -307,7 +344,7 @@ function AccountDetails({
             <Button
               type="primary"
               loading={busy}
-              disabled={!!refreshError || (mode === 'contact' && !contactChanged)}
+              disabled={!!refreshError || (mode === 'contact' && !contactChanged(values))}
               onClick={() => form.submit()}
             >
               {mode === 'contact' ? '保存' : '确认修改'}
