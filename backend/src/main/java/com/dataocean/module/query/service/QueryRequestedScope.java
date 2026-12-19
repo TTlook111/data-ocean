@@ -332,11 +332,12 @@ record QueryRequestedScope(
         var edited = new LinkedHashSet<Field>();
         var ordered = inSourceOrder(
                 terms.stream()
+                        .flatMap(term -> groupMembers(bases, plan, term))
                         .map(term -> completeSelectedValue(bases, plan, term))
                         .toList(),
                 question,
                 supplement);
-        if (ordered == null) {
+        if (ordered == null || ordered.size() > 16) {
             // 原文中的出现位置无法核对，不能猜操作顺序。
             return null;
         }
@@ -426,6 +427,44 @@ record QueryRequestedScope(
             return null;
         }
         return new QueryRequestedScope(ordered, List.copyOf(verified), Set.copyOf(governed), Set.copyOf(edited));
+    }
+
+    /**
+     * 同列的枚举被提取为一个整体时，只有各项均精确匹配同一分组列的发布编码才可分开绑定。
+     * 保留原句和包含方向，补充、排除、歧义和作为整体发布的名称都走普通核验。
+     */
+    private static Stream<RequestedTerm> groupMembers(List<Basis> bases, Plan plan, RequestedTerm term) {
+        var value = term.value();
+        if (plan.grouping() == null
+                || value == null
+                || !value.contains("、")
+                || term.field() != null
+                || !"QUESTION".equals(term.source())
+                || term.action() != null
+                || !"INCLUDE".equals(term.mode())
+                || bases.stream()
+                        .anyMatch(basis -> !governedValues(basis, value).isEmpty())) {
+            return Stream.of(term);
+        }
+        var members = value.split("[、和与及]", -1);
+        if (members.length > 8) {
+            // 不截掉超出允许范围的成员。
+            return Stream.of(term);
+        }
+        for (var member : members) {
+            // 跨列同名、未知值和缺项都不能通过规划猜测。
+            var matched = bases.stream()
+                    .flatMap(basis -> governedValues(basis, member).stream())
+                    .distinct()
+                    .toList();
+            if (member.isBlank()
+                    || matched.size() != 1
+                    || !matched.get(0).field().equals(plan.grouping().field())) {
+                return Stream.of(term);
+            }
+        }
+        return Arrays.stream(members)
+                .map(member -> new RequestedTerm(term.phrase(), member, null, term.mode(), term.source(), null));
     }
 
     /**

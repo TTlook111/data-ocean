@@ -664,6 +664,38 @@ def test_supplement_can_complete_rank_without_creating_a_filter(monkeypatch):
     assert result.resolvesClarification
 
 
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_group_coverage_needs_confirmation(monkeypatch, ambiguous):
+    """
+    独立全量说明与追加单个成员要分开，模型不明确时禁止转成单值筛选。
+    """
+    clause = "停机的也计入"
+    question = "按区域统计设备数。" + clause
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        goal={"dimension": "区域"},
+        conditions=[{"phrase": clause, "mode": "INCLUDE", "value": "停机"}],
+    )
+    check = contracts.ReferenceScopeReview(ambiguous=ambiguous)
+    generate = AsyncMock(return_value=(check, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.verify_coverage(job, first, question.split("。")))
+    if ambiguous:
+        # 无证据时保留原始条件用于后续澄清。
+        assert result.ambiguous and result.conditions == first.conditions
+    else:
+        assert result.goal.whole == clause and not result.conditions
+    # 直接陈述全体时沿用原词，不再额外调用模型。
+    whole = "所有工况"
+    job.question = "按区域统计设备数，含" + whole
+    first.conditions = [contracts.RequestedTerm(phrase="含" + whole, mode="INCLUDE", value=whole)]
+    result = asyncio.run(understanding.verify_coverage(job, first, [job.question]))
+    assert result.goal.whole == whole and result.conditions == first.conditions
+    assert generate.await_count == 1
+
+
 def test_goal_keeps_dimension_separate_from_the_measure():
     """
     未从用户原话定位到的内容不影响其他已核对字段，分组属性可独立传给规划。

@@ -710,6 +710,12 @@ final class QuerySql {
             // 无效形状仍交由原编译校验拒绝。
             return plan;
         }
+        // 整体说明可能举出某个编码。它不能单独证明要用这个编码过滤，各项真实条件仍由范围绑定补回。
+        var whole = goal == null ? null : goal.whole();
+        var filterSource =
+                whole != null && QueryRequestedScope.structuralValue(List.of(basis), plan, goal, question, whole)
+                        ? question.replace(whole, " ")
+                        : question;
         var filters = new ArrayList<>(plan.filters().stream()
                 // 分组名称不应变成同一列的等值条件。固定条件与用户明确选择的值仍独立核验。
                 .filter(filter -> filter == null
@@ -722,8 +728,8 @@ final class QuerySql {
                         || filter.field() == null
                         || filter.value() == null
                         || QueryCorpus.isDateField(basis, filter.field())
-                        || requestedFilter(basis, filter, question)
-                        || mentionsMappedValue(basis, filter, question))
+                        || requestedFilter(basis, filter, filterSource)
+                        || mentionsMappedValue(basis, filter, filterSource))
                 .toList());
         var monthFilter = confirmedMonthFilter(basis, plan, QueryDates.requestedMonth(question, today));
         var time = plan.time();

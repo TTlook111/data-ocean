@@ -40,6 +40,46 @@ import tools.jackson.databind.node.ObjectNode;
 class QueryRequestedScopeTest {
 
     /**
+     * 只有完整分组映射能拆分一整串枚举，未核实的成员不能静默丢弃。
+     */
+    @Test
+    void bindsGroupedEnumerationOnlyWithCompleteEvidence() {
+        var basis = orderStatus();
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "金额",
+                "元",
+                List.of(new Field("orders", "amount")),
+                List.of(),
+                null,
+                new Grouping(PAY, null, null));
+        var value = "未支付、已退款";
+        var term = new RequestedTerm(value, value, null, "INCLUDE").from("QUESTION");
+        ValueComparison exact = (source, field, left, right) -> left.equals(right);
+        var scope = QueryRequestedScope.resolve(List.of(basis), plan, List.of(term), value, null, exact);
+        assertThat(scope.conditions()).containsExactly(new Condition(PAY, "UNPAID"), new Condition(PAY, "REFUNDED"));
+        var unknown = value + "和未知";
+        var incomplete = new RequestedTerm(unknown, unknown, null, "INCLUDE").from("QUESTION");
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(incomplete), unknown, null, exact))
+                .isNull();
+
+        // 明确要求全体时，用于说明范围的例子不能成为唯一等值条件。
+        var whole = "未支付也包括在内";
+        var goal = new QueryGoal("金额", null, null, null, null, null, null, null, null, whole, null);
+        var sql = new QuerySql();
+        var draft = sql.withTime(plan, List.of(new Condition(PAY, "UNPAID")), null);
+        assertThat(sql.groundIndependentFilters(basis, draft, whole, LocalDate.now(), goal)
+                        .filters())
+                .isEmpty();
+        assertThat(sql.groundIndependentFilters(basis, draft, "未支付", LocalDate.now(), null)
+                        .filters())
+                .containsExactly(new Condition(PAY, "UNPAID"));
+    }
+
+    /**
      * 名单按已确认的列和值去重。原文重复的同一成员不能凭两个写法凑足要求数量。
      */
     @Test
