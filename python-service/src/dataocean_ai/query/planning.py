@@ -71,6 +71,8 @@ SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_R
 这三种 fields 依次为 a、b，不能调换。COUNT_SHARE 的 fields 依次为去重键、分子条件列，
 分子取值只读已确认公式，禁止把该列加入 filters 或 grouping。默认单位 %，明确问几成时用成。
 公式只供核对，不回传公式、常量、运算片段或 SQL。
+“各类、各组、每个对象”限定的是分组粒度。不能把量词加维度名当作分组列的筛选值。
+复合单位保留完整分母。输入列的单价、数量、时长等各自有单位，不能替代所求输出单位。
 需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
 要求按一个非时间业务维度分别聚合时，用 grouping.field 指向同一片段已确认的分组列。
 fields 只填写聚合公式所需列，分组列不放入 fields，也不把维度名当成 filters 的值。

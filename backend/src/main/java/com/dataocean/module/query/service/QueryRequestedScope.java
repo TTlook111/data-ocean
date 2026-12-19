@@ -358,7 +358,12 @@ record QueryRequestedScope(
                             term.action(),
                             term.through())
                     : term;
-            if (locatedTerm == term && describesWholeDimension(bases, plan, term)) {
+            if (locatedTerm == term
+                    && (describesWholeDimension(bases, plan, term)
+                            || term.field() == null
+                                    && term.action() == null
+                                    && "INCLUDE".equals(term.mode())
+                                    && describesGroup(bases, plan, term.phrase(), term.value()))) {
                 // 全量汇总不是对名为“所有”的值做等值筛选，也不撤销其他已确认条件。
                 continue;
             }
@@ -686,6 +691,22 @@ record QueryRequestedScope(
         }
         return bases.stream().anyMatch(basis -> basis.labels().keySet().stream()
                 .anyMatch(field -> matchesDimension(basis, field, name)));
+    }
+
+    /**
+     * “各维度”只能复述已选分组。保留真实同名编码、明确点名和排除语句。
+     */
+    static boolean describesGroup(List<Basis> bases, Plan plan, String phrase, String value) {
+        if (plan.grouping() == null || value == null || !value.startsWith("各")) {
+            return false;
+        }
+        var field = plan.grouping().field();
+        var name = value.substring(1);
+        var instruction = Pattern.compile("(?:^|[，,。；;]|月|按|列出|统计)\\s*" + Pattern.quote(value) + "(?:的|分别|分组|汇总|已|未)");
+        return instruction.matcher(phrase).find()
+                && bases.stream()
+                        .noneMatch(basis -> !governedValues(basis, value).isEmpty())
+                && bases.stream().anyMatch(basis -> matchesDimension(basis, field, name));
     }
 
     /**

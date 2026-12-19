@@ -590,6 +590,12 @@ final class QuerySql {
             return plan;
         }
         var filters = new ArrayList<>(plan.filters().stream()
+                // 分组名称不应变成同一列的等值条件。固定条件与用户明确选择的值仍独立核验。
+                .filter(filter -> filter == null
+                        || filter.excluded()
+                        || plan.grouping() == null
+                        || !Objects.equals(plan.grouping().field(), filter.field())
+                        || !QueryRequestedScope.describesGroup(List.of(basis), plan, question, filter.value()))
                 .filter(filter -> filter == null
                         || filter.field() == null
                         || filter.value() == null
