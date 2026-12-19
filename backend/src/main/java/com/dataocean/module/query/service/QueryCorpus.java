@@ -7,6 +7,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
@@ -423,6 +424,9 @@ public class QueryCorpus {
                 // 证据不全时保留原指标正文，由编译器拒绝该执行口径。
                 return null;
             }
+            // 仅传送当前发布可执行的复合公式结构。取值和表达式仍由编译器从治理事实核对。
+            var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+            boolean composite = formula != null && formula.composite();
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,
@@ -436,7 +440,9 @@ public class QueryCorpus {
                             ? List.of()
                             : rules.getRequiredFilterFieldIds().stream()
                                     .map(fields::get)
-                                    .toList());
+                                    .toList(),
+                    composite ? formula.operation() : null,
+                    composite ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
         }
 
         /**

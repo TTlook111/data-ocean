@@ -137,6 +137,44 @@ class QuerySqlTest {
     }
 
     /**
+     * 提交给模型的字段和最终编译依据必须同序；缺少去重键时不发布可执行的提议依据。
+     */
+    @Test
+    void projectsOnlyConfirmedOperationsIntoPlanningEvidence() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis();
+        var basis = new Basis(null, binding, 0, "统计口径", data.tables(), data.fields(), data.facts(), data.labels());
+        var mapper = JsonMapper.builder().build();
+        var standard = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(mapper.writeValueAsString(standard)).doesNotContain("operation", "fields");
+        // 非受控表达式不能获得可复制的运算，已有的必要范围仍须传给复核节点。
+        var content = (ObjectNode) basis.facts().get("80").getContent();
+        content.put("rule", "AVG(orders.amount)");
+        ((ObjectNode) content.path("metricRules"))
+                .putArray("requiredFilterFieldIds")
+                .add("18");
+        basis.facts().get("80").setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));
+        var unsupported = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(unsupported.operation()).isNull();
+        assertThat(unsupported.fields()).isEmpty();
+        assertThat(unsupported.requiredFilters()).containsExactly(basis.fields().get("18"));
+        ((ObjectNode) content.path("metricRules")).remove("requiredFilterFieldIds");
+
+        // 计划中按度量、去重键排列，不让模型把去重键当成求和权重。
+        var plan = calculation(
+                basis, "SUM(orders.amount)/COUNT(DISTINCT orders.order_id)", "SUM_PER_DISTINCT", "元/笔", "13", "103");
+        var rules = basis.snippet().getMetrics().get(0).getMetricRules();
+        assertThat(rules.operation()).isEqualTo(plan.operation());
+        assertThat(rules.fields()).isEqualTo(plan.fields());
+        assertThat(new QuerySql().compile(basis, plan, true, "sales").projection())
+                .isEqualTo(rules.fields());
+        var fact = basis.facts().get("80");
+        fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "13")));
+        assertThat(basis.snippet().getMetrics().get(0).getMetricRules()).isNull();
+    }
+
+    /**
      * 两种方言都在关联后按行相乘、按汇总量相除，不允许颠倒输入或复用未确认的物理列。
      */
     @ParameterizedTest

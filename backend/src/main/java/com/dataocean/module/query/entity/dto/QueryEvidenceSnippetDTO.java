@@ -84,6 +84,8 @@ public class QueryEvidenceSnippetDTO {
      * @param unit 固定的单位或币种
      * @param unitField 币种或单位来自源列时需核验的字段
      * @param requiredFilters 用户需明确单一等值条件的已发布字段
+     * @param operation 已确认复合公式的计划运算，未使用复合运算时省略
+     * @param fields 编译器按公式顺序核验过的实际输入列
      */
     public record ConfirmedMetricRules(
             String dateMode,
@@ -92,5 +94,7 @@ public class QueryEvidenceSnippetDTO {
             String unitMode,
             String unit,
             Field unitField,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Field> requiredFilters) {}
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Field> requiredFilters,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String operation,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Field> fields) {}
 }
