@@ -1594,6 +1594,166 @@ class QueryServiceTest {
     }
 
     /**
+     * 召回越过数量或授权边界时，在读取正文和调用重排前拒绝整批。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"tooMany", "duplicate", "unbound", "missing"})
+    void rejectsInvalidRecallBeforeReranking(String kind) throws SQLException {
+        ready();
+        var hits = new ArrayList<>(rerankCandidates());
+        switch (kind) {
+            case "tooMany" -> {
+                // 每个位置都合法的不同片段也不能超过跨发布的总量上限。
+                for (int i = 2; i < 13; i++) {
+                    hits.add(new Hit("6", i, "digest-" + i));
+                }
+            }
+            case "duplicate" -> hits.add(hits.get(0));
+            case "unbound" -> hits.add(new Hit("7", 1, "new-release"));
+            default -> hits.add(null);
+        }
+        when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        worker.work();
+        verify(corpus, never()).bases(anyLong(), anyList());
+        verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
+     * 指定对象的全部匹配片段都需要核验，不能只取一部分造成选择偏差。
+     */
+    @Test
+    void refusesPartialEvidenceForAnExplicitTable() {
+        var matches = new ArrayList<QueryCorpus.Basis>();
+        for (int i = 0; i < 9; i++) {
+            // 九条目标依据超过一次可比较的规划范围。
+            matches.add(mock(QueryCorpus.Basis.class));
+        }
+        assertThatThrownBy(() -> new Scope(matches, Set.of("11")))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.state())
+                        .isEqualTo("RESOURCE_EXCEEDED"));
+    }
+
+    /**
+     * 同源第十条在重排后可进入规划。异常回退与正常排序都保留全量回执且只外发一次。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"promoted", "timeout", "missing", "duplicate", "disabled", "target"})
+    void reranksBeyondThePlanningWindowWithoutLosingPinnedIdentity(String scenario) throws SQLException {
+        ready();
+        var hits = new ArrayList<Hit>();
+        var snippets = new ArrayList<QueryEvidenceSnippetDTO>();
+        var documents = new ArrayList<String>();
+        boolean target = "target".equals(scenario);
+        boolean applied = "promoted".equals(scenario);
+        var usable = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var binding = usable.binding();
+        for (int i = 0; i < 12; i++) {
+            // 第十条是唯一含指定物理表的候选，其他候选只有同名异表。
+            var hit = new Hit("6", i, "digest-" + i);
+            var basis = i == 9 ? usable : mock(QueryCorpus.Basis.class);
+            String text = "同源统计口径 " + i;
+            var snippet = new QueryEvidenceSnippetDTO("6", text, Map.of(), List.of());
+            when(basis.binding()).thenReturn(binding);
+            when(basis.ordinal()).thenReturn(i);
+            when(basis.text()).thenReturn(text);
+            when(basis.snippet()).thenReturn(snippet);
+            when(basis.tables()).thenReturn(deliveryTable(i == 9 ? "north" : "west", 11 + i));
+            when(corpus.basis(SOURCE, hit)).thenReturn(basis);
+            snippets.add(snippet);
+            documents.add(text);
+            hits.add(hit);
+        }
+        if (target) {
+            // 先核对指定表，再限定规划窗口，不要求二次查询。
+            when(row.question()).thenReturn("查询 north.deliveries 的线路");
+        }
+        when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        when(models.rerankRevision()).thenReturn("disabled".equals(scenario) ? 0L : 51L);
+        var order = new ArrayList<>(List.of(9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11));
+        var ranker = when(models.rerank(any(), eq(51L), anyInt(), anyString(), eq(documents)));
+        switch (scenario) {
+            case "timeout" -> ranker.thenThrow(QueryFailure.technical("TIMEOUT"));
+            case "missing" -> ranker.thenReturn(new RerankOrder(order.subList(0, 11)));
+            case "duplicate" -> {
+                // 重复第十个编号，不能因返回项数相同而接受。
+                order.set(11, 9);
+                ranker.thenReturn(new RerankOrder(order));
+            }
+            case "target" -> ranker.thenThrow(QueryFailure.technical("MODEL_RATE_LIMIT"));
+            default -> ranker.thenReturn(new RerankOrder(order));
+        }
+        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        if (applied) {
+            // 只有被提到首位的第十条包含实际投影。独立语义复核仍可阻止源端执行。
+            when(models.check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            any()))
+                    .thenReturn("DENY");
+        } else {
+            // 其他场景只检查模型输入，不用缺少投影的片段构造答案。
+            when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+                    .thenThrow(QueryFailure.knowledge());
+        }
+        worker.work();
+        var expected = target
+                ? List.of(snippets.get(9))
+                : applied ? order.stream().limit(8).map(snippets::get).toList() : snippets.subList(0, 8);
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        if (applied) {
+            // 完整核对最终送审的依据，不能只检查候选次序。
+            verify(models)
+                    .check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            eq(List.of(snippets.get(9))),
+                            anyList(),
+                            eq(plan),
+                            any());
+            verify(requests, never()).permit(any());
+        }
+        if ("disabled".equals(scenario)) {
+            // 未配置重排时不外发候选正文。
+            verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
+            return;
+        }
+        var decision =
+                new RerankDecision(applied ? order.stream().map(hits::get).toList() : hits, applied);
+        verify(requests)
+                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                        .equals(decision)));
+        // 恢复时只回读已保存的次序，避免重新发送排序请求。
+        var input = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                51L,
+                decision,
+                null);
+        when(row.runInput()).thenReturn(json.write(input));
+        worker.work();
+        verify(models, times(2)).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        verify(models).rerank(any(), eq(51L), anyInt(), anyString(), eq(documents));
+    }
+
+    /**
      * 重排只读取已获权正文，原阶段的排序或回退在规划前固定。
      */
     @ParameterizedTest

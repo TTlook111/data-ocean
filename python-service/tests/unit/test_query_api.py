@@ -1196,6 +1196,100 @@ def test_plan_and_retrieval_accept_fixed_revisions_for_receipt_lookup(job):
     assert stable(jsonable_encoder(job.model_validate(payload))) != original
 
 
+def test_recall_and_reranking_have_a_wider_window_than_planning(monkeypatch):
+    """
+    在三份独立索引中合并同修订的二十五个片段，第十名必须有机会参加重排。
+    """
+    indexes = []
+    for binding, size in (("11", 12), ("12", 8), ("13", 5)):
+        # 各发布保留独立的代次编号和摘要，单索引不得超过十二段。
+        job = index(binding)
+        job["fragments"] = [{"ordinal": n, "digest": f"{n:064x}"} for n in range(size)]
+        indexes.append(job)
+    query = contracts.Retrieval(question="累计能耗", indexes=indexes, remainingSeconds=10)
+    embed = AsyncMock(return_value=[[0.11]])
+    monkeypatch.setattr(retrieval, "embed", embed)
+    monkeypatch.setenv("AI_MILVUS_URI", "http://127.0.0.1:19530")
+    client = Mock()
+
+    def search(collection, *, limit, **kwargs):
+        """
+        同修订分数可比较，前三个绑定各自的前几条按分数共同进入候选。
+        """
+        source = next(i for i in query.indexes if i.collection == collection)
+        assert limit == len(source.fragments)
+        return [
+            [
+                {
+                    "id": f.ordinal,
+                    "distance": 1 - (f.ordinal * 3 + int(source.binding) - 11) / 100,
+                    "entity": {
+                        "generation": collection,
+                        "candidate": source.candidate,
+                        "revision": source.revision,
+                        "fingerprint": source.fingerprint,
+                        "embedding": source.embedding.revision_id,
+                        "digest": f.digest,
+                    },
+                }
+                for f in source.fragments[:limit]
+            ]
+        ]
+
+    client.search.side_effect = search
+    monkeypatch.setattr("pymilvus.MilvusClient", Mock(return_value=client))
+    hits = asyncio.run(retrieval.recall(query))
+    assert [(h.binding, h.ordinal) for h in hits] == [(str(11 + i % 3), i // 3) for i in range(12)]
+    embed.assert_awaited_once()
+    assert client.close.call_count == 3
+
+
+def test_rerank_contract_accepts_the_tenth_hit_but_not_a_thirteenth():
+    """
+    排序可处理完整候选，模型规划仍保留原上限，不混用索引和业务筛选容量。
+    """
+    model = model_config("COHERE_RERANK")
+    job = contracts.RerankJob(model=model, query="运行时长", documents=["依据"] * 12)
+    assert len(job.documents) == 12
+    order = [9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11]
+    assert contracts.RerankOrder(order=order).order == order
+    with pytest.raises(ValidationError):
+        contracts.RerankOrder(order=[0, 12])
+    with pytest.raises(ValidationError):
+        contracts.RerankJob(model=model, query="运行时长", documents=["依据"] * 13)
+    with pytest.raises(ValidationError):
+        contracts.ModelJob(
+            model=model_config("OPENAI_CHAT_COMPLETIONS"), question="运行时长", evidence=[{}] * 9
+        )
+
+
+def test_large_recall_balances_revisions_without_comparing_scores(monkeypatch):
+    """
+    每个修订独立排名。即使第一组分数较低，后续修订也不能将其挤出规划窗口。
+    """
+    jobs = [index(str(11 + i), str(31 + i)) for i in range(8)]
+    query = contracts.Retrieval(question="故障设备", indexes=jobs, remainingSeconds=8)
+    monkeypatch.setattr(retrieval, "embed", AsyncMock(return_value=[[0.1]]))
+
+    def search(candidate, vector):
+        """
+        一个模型只有一项，剩余名额应能由其他模型的下一名补齐。
+        """
+        size = 1 if candidate.binding == "11" else 4
+        return [
+            (
+                int(candidate.binding) * 10 - n,
+                contracts.Hit(binding=candidate.binding, ordinal=n, digest=f"{n:064x}"),
+            )
+            for n in range(size)
+        ]
+
+    monkeypatch.setattr(retrieval, "search", search)
+    hits = asyncio.run(retrieval.recall(query))
+    assert [h.binding for h in hits[:8]] == [str(i) for i in range(11, 19)]
+    assert [h.binding for h in hits[8:]] == ["12", "13", "14", "15"]
+
+
 def test_retrieval_reuses_only_same_embedding_revision(monkeypatch, http):
     """
     不同索引使用自己的模型修订和向量，不能跨代次互换。

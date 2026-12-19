@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+from itertools import zip_longest
 
 from langsmith import tracing_context
 
@@ -15,6 +16,8 @@ from dataocean_ai.adapters.embedding import embed
 from dataocean_ai.adapters.milvus import vector_client
 from dataocean_ai.adapters.reranking import rerank
 from dataocean_ai.query.contracts import (
+    MAX_PLAN_EVIDENCE,
+    MAX_RECALL_HITS,
     Hit,
     Index,
     RerankConfiguration,
@@ -46,7 +49,7 @@ def search(index: Index, vector: list[float]) -> list[tuple[float, Hit]]:
             groups = client.search(
                 index.collection,
                 data=[vector],
-                limit=min(4, len(expected)),
+                limit=min(MAX_RECALL_HITS, len(expected)),
                 output_fields=[*identity, "digest"],
                 consistency_level="Strong",
                 timeout=5,
@@ -112,11 +115,18 @@ async def recall(job: Retrieval) -> list[Hit]:
         ranked: dict[str, list[tuple[float, Hit]]] = {}
         for index, group in zip(job.indexes, groups, strict=True):
             ranked.setdefault(index.embedding.revision_id, []).extend(group)
-        return [
-            hit
-            for group in ranked.values()
-            for _, hit in sorted(group, key=lambda item: item[0], reverse=True)[:4]
-        ][:8]
+        # 每个修订内先合并全部发布，再按同一评分尺度排序。
+        ordered = []
+        for group in ranked.values():
+            # 同分沿用固定的索引和命中次序。
+            group.sort(key=lambda item: item[0], reverse=True)
+            ordered.append([hit for _, hit in group[:MAX_RECALL_HITS]])
+        if sum(map(len, ordered)) <= MAX_PLAN_EVIDENCE:
+            # 全部可进入规划时保留原修订顺序，避免无谓改变小集合的排列。
+            return [hit for group in ordered for hit in group]
+        # 超出规划窗口时按修订轮流取一条，短列表用完后由其余列表补齐。
+        merged = [hit for row in zip_longest(*ordered) for hit in row if hit is not None]
+        return merged[:MAX_RECALL_HITS]
     except (ModelFailure, TimeoutError) as failure:
         # 禁止将来源内容或上游消息带入响应和日志。
         code = failure.args[0] if isinstance(failure, ModelFailure) else "TIMEOUT"
