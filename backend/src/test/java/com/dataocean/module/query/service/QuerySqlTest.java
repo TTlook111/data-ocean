@@ -177,6 +177,73 @@ class QuerySqlTest {
     }
 
     /**
+     * 跨片段仅补分组，不能借其他版本、同名异表、无关联表或其他指标绕开编译。
+     */
+    @Test
+    void bindsOneVerifiedDimensionAndKeepsBothFragments() {
+        var data = orderBasis();
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        when(binding.documentRevisionId()).thenReturn(2L);
+        var amount = data.fields().get("13");
+        var group = data.fields().get("15");
+        var metric = new Basis(
+                null,
+                binding,
+                0,
+                "金额",
+                Map.of("orders", data.tables().get("orders")),
+                Map.of("13", amount),
+                data.facts(),
+                Map.of(amount, "金额"));
+        var dimension = new Basis(null, binding, 1, "网点", data.tables(), data.fields(), Map.of(), data.labels());
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                List.of(),
+                null,
+                new Grouping(group, null, null));
+        var sql = new QuerySql();
+        assertThatThrownBy(() -> sql.compile(metric, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+        var merged = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan)
+                .get(0);
+        assertThat(metric.labels()).doesNotContainKey(group);
+        var compiled = sql.compile(merged, plan, true, "sales");
+        assertThat(compiled.sql()).contains("GROUP BY", "outlet_label", "SUM(");
+        assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).knowledge())
+                .extracting(QueryUsage.KnowledgeRef::fragment)
+                .containsExactly(0, 1);
+        // 跨发布、同名替换和二次组合均不成为候选。
+        var foreign = new Basis(
+                null, mock(Binding.class), 1, "其他版本", data.tables(), data.fields(), data.facts(), data.labels());
+        var replaced =
+                new Basis(null, binding, 2, "不同目录", orderBasis().tables(), data.fields(), data.facts(), data.labels());
+        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(foreign, replaced, merged), plan))
+                .isEmpty();
+        // 有分组字段但没有治理连接键时，不得产生笛卡尔积。
+        var disconnected = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                List.of(),
+                null,
+                new Grouping(data.fields().get("32"), null, null));
+        var incomplete = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), disconnected)
+                .get(0);
+        assertThatThrownBy(() -> sql.compile(incomplete, disconnected, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 固定同版指标的有序输入和独立于公式的输出单位。
      */
     private Plan calculation(Basis basis, String rule, String operation, String unit, String... ids) {
@@ -230,6 +297,11 @@ class QuerySqlTest {
                 .isInstanceOf(QueryFailure.class);
         measuredColumn(basis, "102", "成品产量", "吨");
         QueryMetricOutput.checkFixedUnit(question, chosen, goal);
+        // 即使输出单位完全一致，明确要求的权重也不能由另一列代替。
+        measuredColumn(basis, "17", "时长", "吨");
+        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(
+                        "核算指标，按时长加权，单位千瓦时/吨。", chosen, new QueryGoal(ratio.metric(), null, null, null, "时长")))
+                .isInstanceOf(QueryFailure.class);
         // 同一权重的原文修饰语不能改变已确认的分母与量纲。
         QueryMetricOutput.checkFixedUnit(question, chosen, new QueryGoal(ratio.metric(), null, null, null, "实际生产的产量"));
         QueryMetricOutput.checkFixedUnit("核算指标，按产量加权，单位千瓦时。", chosen, goal);
@@ -465,6 +537,15 @@ class QuerySqlTest {
             assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, state + "占几成", requested))
                     .isInstanceOf(QueryFailure.class);
         }
+        // 即使理解只回传一个肯定状态，也要阻断另一项同列取值与公式冲突的占比。
+        ((ObjectNode) fact.getContent())
+                .withArray("valueMappings")
+                .addObject()
+                .put("code", "DONE")
+                .put("meaning", "完成");
+        var truncated = new QueryGoal(null, null, null, "撤销", null);
+        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, "撤销和完成的合计占几成", truncated))
+                .isInstanceOf(QueryFailure.class);
         var another = "所有任务中已归档的比例";
         for (var unproven : List.of(
                 new QueryGoal("已归档的比例", null, null, null, null),
@@ -526,7 +607,7 @@ class QuerySqlTest {
                 .doesNotContain("VOID", " WHERE ");
         assertThat(percent.parameters()).containsExactly("VOID");
         assertThat(percent.usage().objects().get(0).columns())
-                .contains(new QueryUsage.ColumnRef("18", "18", List.of("COMPUTE", "FILTER")));
+                .contains(new QueryUsage.ColumnRef("18", "18", List.of("COMPUTE", "FILTER", "SHARE_SUBSET")));
         var tenth = QueryCalculation.check("异常占几成", share, false);
         assertThat(QueryCalculation.check("占多少成", tenth, false)).isSameAs(tenth);
         assertThatThrownBy(() -> QueryCalculation.check("占比多少", tenth, false)).isInstanceOf(QueryFailure.class);

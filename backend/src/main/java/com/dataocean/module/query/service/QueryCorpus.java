@@ -26,6 +26,7 @@ import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Fragment;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Index;
+import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryTableSelection.Name;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
@@ -369,7 +370,91 @@ public class QueryCorpus {
     }
 
     /**
+     * 只为缺少分组列的具名指标补充一份同版维度依据。原片段必须独立证明公式及全部指标依赖。
+     * 补充片段须覆盖度量所在表，跨表联接、时间适用性和行粒度仍由编译器逐一证明。
+     */
+    static List<Basis> groupedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
+        if (plan.grouping() == null
+                || plan.grouping().field() == null
+                || plan.fields().isEmpty()) {
+            // 缺少明确的分组或度量时不做组合。
+            return List.of();
+        }
+        var group = plan.grouping().field();
+        var result = new ArrayList<Basis>();
+        for (var metric : metrics) {
+            // 不允许借另一片段补造公式输入或缺失的固定条件。
+            if (metric.binding() == null
+                    || metric.dimensionOrdinal() != null
+                    || !metric.labels().keySet().containsAll(plan.fields())
+                    || metric.facts().values().stream()
+                            .noneMatch(fact -> "METRIC".equals(fact.getTarget().getKind())
+                                    && fact.getLabel().equals(plan.metric())
+                                    && fact.getDependencies() != null
+                                    && fact.getDependencies().stream()
+                                            .filter(ref -> "COLUMN".equals(ref.getKind()))
+                                            .allMatch(ref -> metric.fields().containsKey(ref.getTargetId())))) {
+                continue;
+            }
+            for (var dimension : recalled) {
+                // 同一次授权回读共用固定发布和目录实例。不得跨版本、跨来源或递归扩展。
+                if (metric.binding() != dimension.binding()
+                        || metric.source() != dimension.source()
+                        || dimension.dimensionOrdinal() != null
+                        || metric.ordinal() == dimension.ordinal()
+                        || confirmedColumn(dimension, group) == null
+                        || !dimension.tables().containsKey(plan.fields().get(0).table())
+                        || dimension.tables().entrySet().stream()
+                                .anyMatch(entry -> metric.tables().containsKey(entry.getKey())
+                                        && metric.tables().get(entry.getKey()).entry()
+                                                != entry.getValue().entry())) {
+                    continue;
+                }
+                result.add(withDimension(metric, dimension));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 表和列来自同一次固定修订核对，维度片段的其他指标及其固定条件不能替换原指标。
+     */
+    private static Basis withDimension(Basis metric, Basis dimension) {
+        var tables = new LinkedHashMap<>(metric.tables());
+        dimension
+                .tables()
+                .forEach((name, table) -> tables.merge(name, table, (left, right) -> {
+                    // 合并同一目录对象上的确认列，不修改原候选。
+                    var columns = new LinkedHashMap<>(left.columns());
+                    columns.putAll(right.columns());
+                    return new Table(left.entry(), columns);
+                }));
+        var facts = new LinkedHashMap<>(metric.facts());
+        dimension.facts().forEach((key, fact) -> {
+            // 治理事实在本次发布内按类型及稳定编号唯一定位。
+            if (!"METRIC".equals(fact.getTarget().getKind())) {
+                facts.putIfAbsent(key, fact);
+            }
+        });
+        var fields = new LinkedHashMap<>(metric.fields());
+        fields.putAll(dimension.fields());
+        var labels = new LinkedHashMap<>(metric.labels());
+        labels.putAll(dimension.labels());
+        return new Basis(
+                metric.source(),
+                metric.binding(),
+                metric.ordinal(),
+                metric.text() + "\n同版分组依据（仅用于维度和关联）\n" + dimension.text(),
+                tables,
+                fields,
+                facts,
+                labels,
+                dimension.ordinal());
+    }
+
+    /**
      * Java 唯一可信的片段结构，模型不能回填 SQL 标识。
+     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供分组与关联的同版片段。
      */
     record Basis(
             Source source,
@@ -379,7 +464,23 @@ public class QueryCorpus {
             Map<String, Table> tables,
             Map<String, Field> fields,
             Map<String, GovernanceFactVO> facts,
-            Map<Field, String> labels) {
+            Map<Field, String> labels,
+            Integer dimensionOrdinal) {
+
+        /**
+         * 普通发布片段和候选验证均只有一份来源。
+         */
+        Basis(
+                Source source,
+                Binding binding,
+                int ordinal,
+                String text,
+                Map<String, Table> tables,
+                Map<String, Field> fields,
+                Map<String, GovernanceFactVO> facts,
+                Map<Field, String> labels) {
+            this(source, binding, ordinal, text, tables, fields, facts, labels, null);
+        }
 
         /**
          * 同一片段上读取某类稳定目标的确切治理修订。

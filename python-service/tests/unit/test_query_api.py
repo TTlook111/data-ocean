@@ -114,6 +114,11 @@ def test_share_operands_do_not_become_global_filters(monkeypatch, http):
     # 两端边界齐全时只取真实原文，模型自己改写的标准名不能进入下一层。
     rewritten = intent.model_copy(update={"numerator": term.model_copy(update={"state": "已撤销"})})
     assert understanding.separate_share_operands(rewritten, hint).goal.subset == "撤销"
+    # 即使模型错误标注为等值，也不能截取否定或并列中的肯定状态。
+    for phrase in ("未撤销的笔数", "撤销和完成的笔数", "尚未撤销", "完成或撤销"):
+        # 保留整个原始分子，交给治理值映射精确核对。
+        compound = {**hint, "numerator": phrase}
+        assert understanding.separate_share_operands(state, compound).goal.subset == phrase
     # 时间修饰未完整抄回时，唯一的原始状态仍可定位。相同状态出现多次须有完整的左右界。
     single = {**hint, "numerator": "上月登记后撤销的笔数"}
     repeat = {**hint, "numerator": "撤销再登记后撤销的笔数"}
@@ -627,6 +632,9 @@ def test_rank_binding_requires_evidence_and_respects_explicit_no_rank():
         {"binding": "2", "tables": {"plant": {"name": "机组"}}},
     ]
     assert planning.bind_ranking(job, proposal).decision == "NO_KNOWLEDGE"
+    # 同版维度只形成待编译提议，不能借另一发布的字段。
+    job.evidence[1]["binding"] = "1"
+    assert planning.bind_ranking(job, proposal).decision == "READY"
     denied = contracts.Plan(decision="DENIED")
     assert planning.bind_ranking(job, denied) is denied
 

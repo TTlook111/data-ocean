@@ -204,15 +204,13 @@ final class QueryMetricOutput {
      */
     private static String weightedNumerator(String question, QueryCandidate chosen, QueryGoal goal) {
         var plan = chosen.plan();
-        if (!"SUM_RATIO".equals(plan.operation())
-                || goal == null
-                || goal.measure() == null
-                || !goal.measure().equals(plan.metric())
-                || !question.contains(goal.measure())
-                || goal.weight() == null
-                || goal.weight().length() < 2
-                || !QueryCalculation.namesWeight(question, goal.weight())) {
+        if (goal == null || goal.weight() == null) {
+            // 普通比值没有独立指定的加权依据。
             return null;
+        }
+        if (!"SUM_RATIO".equals(plan.operation()) || !question.contains(goal.weight())) {
+            // 不允许用其他运算或检索改写替代明确的加权要求。
+            throw QueryFailure.knowledge();
         }
         var basis = chosen.basis();
         // 原文和意图均已确认该权重短语。保留完整字段词，允许带有原话的前置修饰。
@@ -231,8 +229,16 @@ final class QueryMetricOutput {
                 .map(fact -> basis.fields().get(fact.getTarget().getTargetId()))
                 .toList();
         var denominator = plan.fields().get(1);
-        if (!weights.equals(List.of(denominator))) {
-            // 同名、缺失或指向其他列时，不猜测用户省写的分母。
+        boolean explicit = QueryCalculation.namesWeight(question, goal.weight());
+        if ((explicit || !weights.isEmpty()) && !weights.equals(List.of(denominator))) {
+            // 显式加权必须有唯一列。已确认的权重冲突时，即使单位完全相同也拒绝。
+            throw QueryFailure.knowledge();
+        }
+        if (!explicit
+                || goal.measure() == null
+                || !goal.measure().equals(plan.metric())
+                || !question.contains(goal.measure())) {
+            // 未明确点名完整指标和加权关系时仍要求完整复合单位。
             return null;
         }
         var top = columnUnit(basis, plan.fields().get(0));

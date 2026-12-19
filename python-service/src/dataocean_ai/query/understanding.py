@@ -425,6 +425,22 @@ def restore_question_clauses(
     return result.model_copy(update={"conditions": terms})
 
 
+def complete_subset(text: str, state: str) -> bool:
+    """
+    只接受边界清楚的单一状态。模型漏掉否定、并列或排除关系时保留整段原文。
+    """
+    if not state or text.count(state) != 1:
+        # 多处出现的原词不能据此判断哪一处属于分子。
+        return False
+    before, _, after = text.partition(state)
+    return not (
+        re.search(
+            r"(?:未|非|不|无|没有|排除|除去|不含|不包括|不是|以外|之外|[和与及或、])\s*$", before
+        )
+        or re.match(r"\s*(?:的\s*)?(?:以及|或者|以外|之外|[和与及或、])", after)
+    )
+
+
 def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     """
     只沿用可在本轮原话中逐字核对的目标。检索改写不能补造度量或维度。
@@ -436,6 +452,9 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     parts.pop("referenceClause", None)
     if any(char.isdecimal() for char in parts.get("axis", "")):
         parts.pop("axis")
+    if "subset" in parts and not complete_subset(question, parts["subset"]):
+        # 不可将截短的正向状态作为公式依据，也不退回只按指标名放行。
+        parts["subset"] = question
     # 排序包含规范化方向和数字，只对原词字段做逐字核验。
     return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
 
@@ -636,6 +655,9 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
         ):
             # 两端都是原样边界时，取原文中间段，禁止拿模型改写的状态词去绑定治理值。
             state = numerator[len(operand.before) : -len(operand.after)]
+    if state != numerator and not complete_subset(numerator, state):
+        # 明确分子的外部边界后再核对其状态，不信任模型自报的等值关系。
+        state = numerator
     # 只记封闭关系和是否定位，便于区分理解缺项和发布取值不匹配。
     logging.getLogger(__name__).info(
         "占比分子定位，关系=%s，原词命中=%s，独立状态=%s",
@@ -838,7 +860,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "按维度分组、各维度分别统计、排序或取前几组时，"
         "区分指定对象、分组属性和已知分类值。同一个词可能是不同维度的名称或取值。"
         "列举同一维度的多个值要求分别统计时，在 retrievalQuery 保留原值和分组，"
-        "每个列举值分别填一项 INCLUDE 并写明相同维度。"
+        "每个列举值分别填一项 INCLUDE。没有明确维度名称就省略 field，不能把列表拼成一个取值。"
+        "要求全体都计入并举例说明某类也包括在内时，举例不缩小范围，不写成单值条件。"
+        "计次规则中的数字不是业务编号，状态限定必须独立保留。"
         "按某对象所在的区域、所属的类别汇总时，最终的分组是区域或类别，前面的对象是关联路径。"
         "这些是结果的组织要求，不是等值范围，不能把维度名称、前几名或组数填入 conditions，"
         "也不能仅因用户要求列出各组而要求指定单个对象。"

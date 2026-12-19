@@ -14,8 +14,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
@@ -67,6 +69,8 @@ class QueryContext {
     private Memory captureFrom(Request row, String previous, String ruleSignature) {
         var recent = new ArrayList<MemoryTurn>();
         var earlier = new ArrayList<MemoryTurn>();
+        // 一次回溯内同源的多个历史轮次可共享当前发布检查，不带到下一次外发。
+        var checked = new HashSet<Long>();
         for (int i = 0; previous != null && i < 24; i++) {
             // 会话边界和换题语句都截断回溯。
             var turn = requests.get(previous);
@@ -75,12 +79,16 @@ class QueryContext {
                 break;
             }
             previous = inherits(turn) ? turn.previousId() : null;
-            if (!usable(turn, ruleSignature)) {
+            if (!usable(turn, ruleSignature, checked)) {
                 // 过期或失权结果不进入记忆。
                 continue;
             }
             var actual = json.read(turn.reasoning(), Reasoning.class);
             var plan = actual.plan();
+            if (!verifiedSubset(turn, plan)) {
+                // 旧占比没有独立分子核验，不能复用，也不能跳过它回退到更早的错误范围。
+                break;
+            }
             if (recent.size() < 5) {
                 // 原话与补充只来自仍可用的已交付轮次，业务结果本体不进入下一次外发。
                 recent.add(new MemoryTurn(turn.id(), turn.question(), turn.supplement(), plan));
@@ -104,7 +112,7 @@ class QueryContext {
                 || previous == null
                 || !inherits(original)
                 || previous.sourceId() != original.sourceId()
-                || !usable(previous, rules)) {
+                || !usable(previous, rules, new HashSet<>())) {
             // 不允许将前轮缺失、已过期或失效的追问当成单轮问题运行。
             return null;
         }
@@ -180,10 +188,12 @@ class QueryContext {
      * 已冻结历史在后续调用前重新核对，失效时宁可停止也不继续外发。
      */
     void verify(Request row, String rules, Memory memory) {
+        // 每次外发重新读取权威发布；同一批内仍逐轮核对归属、授权签名和时效。
+        var checked = new HashSet<Long>();
         for (var item : java.util.stream.Stream.concat(memory.recent().stream(), memory.earlier().stream())
                 .toList()) {
             var turn = requests.get(item.requestId());
-            if (!belongs(row, turn) || !usable(turn, rules)) {
+            if (!belongs(row, turn) || !usable(turn, rules, checked) || !verifiedSubset(turn, item.plan())) {
                 throw QueryFailure.knowledge();
             }
         }
@@ -195,7 +205,8 @@ class QueryContext {
     QueryUsage executionUsage(Request row, String rules, MemoryTurn previous) {
         var turn = requests.get(previous.requestId());
         if (!belongs(row, turn)
-                || !usable(turn, rules)
+                || !usable(turn, rules, new HashSet<>())
+                || !verifiedSubset(turn, previous.plan())
                 || !Objects.equals(
                         previous.plan(),
                         json.read(turn.reasoning(), Reasoning.class).plan())) {
@@ -221,9 +232,25 @@ class QueryContext {
     }
 
     /**
+     * 仅允许沿用已按独立分子规则核验并记录实际条件列的占比，旧结果仍可按原权限回看。
+     */
+    private boolean verifiedSubset(Request turn, QueryProtocol.Plan plan) {
+        if (plan == null || !"COUNT_SHARE".equals(plan.operation())) {
+            // 其他计划保持原有历史兼容性。
+            return true;
+        }
+        var usage = turn.usageRefs() == null ? null : json.read(turn.usageRefs(), QueryUsage.class);
+        return usage != null
+                && usage.objects() != null
+                && usage.objects().stream()
+                        .flatMap(object -> object.columns().stream())
+                        .anyMatch(column -> column.usages().contains("SHARE_SUBSET"));
+    }
+
+    /**
      * 历史权限、输出限制或正式知识变化会使对应上下文不可用。
      */
-    private boolean usable(Request turn, String rules) {
+    private boolean usable(Request turn, String rules, Set<Long> checked) {
         if (!"RESULT_DELIVERED".equals(turn.state())
                 || turn.result() == null
                 || turn.bindingId() == null
@@ -234,7 +261,11 @@ class QueryContext {
             return false;
         }
         try {
-            versions.requireCurrentEvidenceForQuery(turn.sourceId(), turn.bindingId());
+            if (!checked.contains(turn.bindingId())) {
+                // 只有核验成功才可复用，拒绝结果不会被误记为已通过。
+                versions.requireCurrentEvidenceForQuery(turn.sourceId(), turn.bindingId());
+                checked.add(turn.bindingId());
+            }
             return true;
         } catch (BizIllegalException changed) {
             // 历史旧绑定或禁止范围不向后继请求传递。

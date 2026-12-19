@@ -36,7 +36,6 @@ filters 只能提供实际用户条件的候选字段或绑定。
 同一单位可能对应不同统计对象。逐项比较指标全名、计算列、统计粒度、固定条件和实际分组，
 不要因单位相同、候选靠前或原文只命中部分名称就互换指标。明细费用与主记录金额不能混用。
 具体对象是筛选，按对象的上级属性汇总时以上级属性分组。明确要求全体合计时不凭示例分组。
-列举同一维度的多个值并要求分别贡献多少时，按该维度分组，不能对同一列同时要求多个等值。
 核对用户所指对象、所选指标及其必要条件。只有存在多个有效解释且会改变结果，才返回 CLARIFY。
 问题明确覆盖一组对象时，按已确认的维度和值统计这组对象，无需指定单个对象。
 若依据给出可选解释，用业务语言提出一条具体问题；示例中的取值不构成默认条件。
@@ -86,7 +85,9 @@ COUNT_SHARE 必须提供两个字段。条件计数的 CASE WHEN 条件列放第
 “各类、各组、每个对象”限定的是分组粒度。不能把量词加维度名当作分组列的筛选值。
 复合单位保留完整分母。输入列的单价、数量、时长等各自有单位，不能替代所求输出单位。
 需要原样业务列使用 VALUES，fields 只放用户要看的最多四个表列，不加多余展示列。
-要求按一个非时间业务维度分别聚合时，用 grouping.field 指向同一片段已确认的分组列。
+按业务维度聚合时，grouping.field 绑定目标属性，不用上级属性代替。优先使用完整片段。
+同一 binding 内，指标片段独立证明公式，另一片段可提供同表维度或有确定关联的分组列。
+不得跨 binding、借用其他指标的固定条件或把去重计数改成行数。
 fields 只填写聚合公式所需列，分组列不放入 fields，也不把维度名当成 filters 的值。
 按关联对象所在的区域、所属的类别汇总时，要按最终属性分组，不能改按对象名称分组。
 用户列举同一维度多个类别要求分别统计时，按该维度分组，每个指定值各填一条等值条件。
@@ -327,13 +328,13 @@ def bind_ranking(job: ModelJob, plan: Plan) -> Plan:
     ):
         return clarify
     field = group.field
+    selected = [s for s in job.evidence if s.get("binding") == plan.binding]
     if not any(
-        snippet.get("binding") == plan.binding
-        and field.column in snippet.get("tables", {}).get(field.table, {})
-        and any(m.get("name") == plan.metric for m in snippet.get("metrics") or [])
-        for snippet in job.evidence
+        field.column in snippet.get("tables", {}).get(field.table, {}) for snippet in selected
+    ) or not any(
+        m.get("name") == plan.metric for snippet in selected for m in snippet.get("metrics") or []
     ):
-        # 不能跨片段拼接独立出现的指标与分组列，执行端还会复核公式和关联。
+        # 只核对同版候选可见性。能否组合由 Java 依据确切修订、关联和粒度决定。
         return Plan(decision="NO_KNOWLEDGE")
     grouping = Grouping(field=field, order=rank.order, limit=rank.limit)
     return plan.model_copy(update={"grouping": grouping})

@@ -111,6 +111,8 @@ class QueryContextTest {
         assertThat(memory.earlier()).extracting(MemoryTurn::requestId).containsExactly("1");
         assertThat(memory.earlier().get(0).question()).isNull();
         assertThat(memory.earlier().get(0).plan().metric()).isEqualTo("合计");
+        // 同一批六个有效轮次只核对一次发布，下次外发必须重新核验。
+        verify(versions).requireCurrentEvidenceForQuery(1, 1);
         when(versions.requireCurrentEvidenceForQuery(1, 1)).thenThrow(BizIllegalException.denied());
         assertThatThrownBy(() -> context.verify(current, "scope", memory)).isInstanceOf(QueryFailure.class);
     }
@@ -131,6 +133,32 @@ class QueryContextTest {
                         .capture(current, "scope")
                         .recent())
                 .isEmpty();
+    }
+
+    /**
+     * 缺少分子核验血缘的历史占比不能成为新问题的上下文或恢复依据。
+     */
+    @Test
+    void requiresVerifiedShareForHistory() {
+        var rows = mock(QueryRequestMapper.class);
+        var versions = mock(KnowledgeVersionService.class);
+        var json = new JsonCodec(JsonMapper.builder().build());
+        var anchor = LocalDateTime.now(ZoneOffset.UTC);
+        var plan = new Plan("READY", null, "1", "COUNT_SHARE", "占比", "%", List.of(), List.of());
+        var reasoning = json.write(new Reasoning(null, "", List.of(), List.of(), plan, null));
+        var current = request("now", "prior", "scope", 1, anchor, reasoning);
+        var prior = request("prior", null, "scope", 1, anchor, reasoning);
+        when(rows.get("prior")).thenReturn(prior);
+        var context = new QueryContext(rows, versions, json);
+        assertThat(context.capture(current, "scope").recent()).isEmpty();
+        var field = new QueryUsage.ColumnRef("3", "4", List.of("FILTER", "SHARE_SUBSET"));
+        var object = new QueryUsage.ObjectRef("1", 1, "2", List.of(field));
+        when(prior.usageRefs())
+                .thenReturn(json.write(new QueryUsage(1, List.of(), List.of(object), List.of(), List.of())));
+        var memory = context.capture(current, "scope");
+        assertThat(memory.recent()).hasSize(1);
+        when(prior.usageRefs()).thenReturn(null);
+        assertThatThrownBy(() -> context.verify(current, "scope", memory)).isInstanceOf(QueryFailure.class);
     }
 
     /**

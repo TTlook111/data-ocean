@@ -35,6 +35,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -1068,6 +1069,10 @@ class QueryWorker {
                                         && value.labels()
                                                 .containsKey(plan.grouping().field()))
                         .toList();
+        if (matching.isEmpty() && !named.isEmpty()) {
+            // 原片段能独立支持时不扩大依据范围。只在已授权、已重排的同版候选中补分组。
+            matching = QueryCorpus.groupedBases(named, sameBinding, plan);
+        }
         if (matching.isEmpty()) {
             // 找不到本发布支持指定投影的候选时，不能换用另一发布。
             throw QueryFailure.knowledge();
@@ -1135,7 +1140,10 @@ class QueryWorker {
         if (terms != null) {
             // 按原计划的真实投影核对有哪些候选提供同一物理来源的字段映射。
             var projection = compiler.withTime(plan, List.of(), null);
-            var relevant = scope.bases().stream()
+            // 组合候选也要核实原话参数，否则分组列上的用户条件可能无法定位。
+            var relevant = Stream.concat(
+                            scope.bases().stream(),
+                            candidates.stream().filter(candidate -> candidate.dimensionOrdinal() != null))
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
@@ -1185,7 +1193,7 @@ class QueryWorker {
         var complete = new ArrayList<QueryCandidate>();
         var anchors = new ArrayList<PlanAnchor>();
         for (var candidate : candidates) {
-            // 完整核对时间、筛选、指标、关联和参数来源，每次只用一份片段的依据。
+            // 每份同版候选独立核对时间、筛选、指标、关联和参数来源。
             try {
                 var basis = candidate;
                 if (followup != null) {
@@ -1614,7 +1622,8 @@ class QueryWorker {
      * 发布与片段序号共同识别同一候选。
      */
     private boolean sameFragment(Basis first, Basis second) {
-        return first.binding().id() == second.binding().id() && first.ordinal() == second.ordinal();
+        return first.binding().id() == second.binding().id()
+                && (first.ordinal() == second.ordinal() || Objects.equals(first.dimensionOrdinal(), second.ordinal()));
     }
 
     /**

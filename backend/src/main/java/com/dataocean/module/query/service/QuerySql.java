@@ -644,6 +644,10 @@ final class QuerySql {
         var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
         var field = plan.fields().get(1);
         var condition = new Condition(field, formula.subsetValue());
+        if (mappedCodes(basis, field, question).stream().anyMatch(code -> !code.equals(condition.value()))) {
+            // 同一状态列还有其他已确认取值，单等式分子无法证明用户要求的并集或不同总体。
+            return null;
+        }
         if (text == null) {
             // 只有用户明确点名确切的发布指标时才允许省略状态。
             return mentionsText(question, fact.getLabel()) ? condition : null;
@@ -1409,6 +1413,8 @@ final class QuerySql {
                 subset = bindFilter(basis, new Condition(field, formula.subsetValue()))
                         .value();
                 usage.field(field, "FILTER");
+                // 只有整轮通过分子核验后才会将这份执行血缘写入许可。
+                usage.field(field, "SHARE_SUBSET");
             }
             if ("BUSINESS_DAY".equals(rules.getDateMode())) {
                 // 即使调用者绕过日期解析，编译也不能生成缺少确认业务日的 SQL。
@@ -1452,7 +1458,7 @@ final class QuerySql {
         var comparison = QueryMonthComparison.from(time);
         var grouping = plan.grouping();
         if (grouping != null) {
-            // 使用同一片段的已确认列，并继续执行正常的关联基数与输出权限检查。
+            // 使用同一发布的已确认列，并继续执行正常的关联基数与输出权限检查。
             if (arity == null
                     || trend
                     || comparison != null
