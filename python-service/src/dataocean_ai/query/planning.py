@@ -457,6 +457,18 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         if (
                             result.decision == "READY"
                             and job.goal
+                            and job.goal.whole
+                            and not job.requestedTerms
+                            and result.grouping
+                            and any(
+                                term.field == result.grouping.field for term in result.filters or []
+                            )
+                        ):
+                            # 覆盖全体时，分组示例不能变成未经点名的筛选集合。
+                            raise StructuredOutputError("MODEL_FORMAT", ("filters.grouping",))
+                        if (
+                            result.decision == "READY"
+                            and job.goal
                             and job.goal.dimension
                             and job.goal.ranking
                             and job.goal.ranking.order == "NONE"
@@ -483,6 +495,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             "月份为 YYYY-MM 文本时只用等值条件，time 填 null。"
                             "使用真实业务日期时，time 的 start 和 end 必须写完整 YYYY-MM-DD。\n"
                         )
+                        if "filters.grouping" in failure.issues:
+                            # 共用原有的一次结构修正，Java 对再次出现的无来源筛选仍会阻断。
+                            correction += (
+                                "用户没有指定成员，删除分组列上的枚举筛选，保留分组和完整时间范围。"
+                            )
                         result, _receipt = await generate(
                             job.model, correction + system, text, schema
                         )

@@ -695,6 +695,39 @@ final class QuerySql {
     }
 
     /**
+     * 跨片段分组不能在清理模型草案时丢掉业务条件。调用前已把原话绑定和指标固定值从草案分离。
+     * 跨表去重的集合还须有明确的指标身份或经核实的度量范围，不能从明细表的存在猜总体。
+     */
+    static boolean needsGroupScope(Basis basis, Plan draft, List<Condition> verified, String question) {
+        if (!basis.composed()) {
+            // 单片段仍走原有参数及公式核验。
+            return false;
+        }
+        if (draft.filters() == null
+                || draft.filters().stream()
+                        .anyMatch(filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field()))) {
+            // 既不能采纳未获授权的值，也不能删掉后放行范围更大的答案。
+            return true;
+        }
+        return crossTableCount(draft)
+                && !mentionsText(question, draft.metric())
+                && verified.stream().noneMatch(condition -> condition
+                        .field()
+                        .table()
+                        .equals(draft.fields().get(0).table()));
+    }
+
+    /**
+     * 分组与去重键来自不同表时，需要额外证明被计入的记录集合。
+     */
+    static boolean crossTableCount(Plan plan) {
+        return "COUNT_DISTINCT".equals(plan.operation())
+                && plan.grouping() != null
+                && !plan.fields().isEmpty()
+                && !plan.fields().get(0).table().equals(plan.grouping().field().table());
+    }
+
+    /**
      * 新问题只保留能溯源到原话或同版确认映射的模型筛选。
      * 用户显式条件和指标固定筛选随后分别由各自的现有入口合并。
      */

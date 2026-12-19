@@ -1142,8 +1142,7 @@ class QueryWorker {
             var projection = compiler.withTime(plan, List.of(), null);
             // 组合候选也要核实原话参数，否则分组列上的用户条件可能无法定位。
             var relevant = Stream.concat(
-                            scope.bases().stream(),
-                            candidates.stream().filter(candidate -> candidate.dimensionOrdinal() != null))
+                            scope.bases().stream(), candidates.stream().filter(QueryCorpus.Basis::composed))
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
@@ -1184,6 +1183,17 @@ class QueryWorker {
         if (requested != null) {
             // 用户原话所绑定的列由服务端负责。未覆盖的模型排除仍须拒绝。
             plan = QuerySql.normalize(requested.comparisonPlan(compiler, plan));
+        }
+        if (followup == null && candidates.get(0).composed()) {
+            // 组合候选按同一用户范围核对，不能在删去条件后依靠语义复核重新授权。
+            var confirmed = requested == null ? List.<QueryProtocol.Condition>of() : requested.conditions();
+            for (var candidate : candidates) {
+                if (requested == null || QuerySql.needsGroupScope(candidate, plan, confirmed, question)) {
+                    // 无法将范围绑定到统计对象时，在原请求取得明确限定。
+                    waitForAnswer(row, "请确认要统计哪些记录，以及需要包含或排除的条件。");
+                    return null;
+                }
+            }
         }
         boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
         boolean needsHistoricalInput = false;
@@ -1623,7 +1633,8 @@ class QueryWorker {
      */
     private boolean sameFragment(Basis first, Basis second) {
         return first.binding().id() == second.binding().id()
-                && (first.ordinal() == second.ordinal() || Objects.equals(first.dimensionOrdinal(), second.ordinal()));
+                && (first.ordinal() == second.ordinal()
+                        || first.composed() && Objects.equals(first.dimensionOrdinal(), second.ordinal()));
     }
 
     /**

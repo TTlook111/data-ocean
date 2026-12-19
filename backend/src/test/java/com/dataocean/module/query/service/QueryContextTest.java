@@ -14,6 +14,7 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
@@ -159,6 +160,38 @@ class QueryContextTest {
         assertThat(memory.recent()).hasSize(1);
         when(prior.usageRefs()).thenReturn(null);
         assertThatThrownBy(() -> context.verify(current, "scope", memory)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 旧组合血缘没有保留被删掉的筛选，不能作为跨表计数追问的依据。
+     */
+    @Test
+    void refusesLegacyGroupedCountWithoutScopeProof() {
+        var rows = mock(QueryRequestMapper.class);
+        var versions = mock(KnowledgeVersionService.class);
+        var json = new JsonCodec(JsonMapper.builder().build());
+        var anchor = LocalDateTime.now(ZoneOffset.UTC);
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "COUNT_DISTINCT",
+                "任务数",
+                "笔",
+                List.of(new Field("tasks", "id")),
+                List.of(),
+                null,
+                new Grouping(new Field("devices", "name"), null, null));
+        var reasoning = json.write(new Reasoning(null, "", List.of(), List.of(), plan, null));
+        var current = request("now", "prior", "scope", 1, anchor, reasoning);
+        var prior = request("prior", null, "scope", 1, anchor, reasoning);
+        when(rows.get("prior")).thenReturn(prior);
+        var context = new QueryContext(rows, versions, json);
+        var refs = List.of(new QueryUsage.KnowledgeRef("1", "build", "1", 4, List.of("DIMENSION_BASIS")));
+        when(prior.usageRefs()).thenReturn(json.write(new QueryUsage(1, refs, List.of(), List.of(), List.of())));
+        assertThat(context.capture(current, "scope").recent()).isEmpty();
+        when(prior.usageRefs()).thenReturn(json.write(new QueryUsage(2, refs, List.of(), List.of(), List.of())));
+        assertThat(context.capture(current, "scope").recent()).hasSize(1);
     }
 
     /**

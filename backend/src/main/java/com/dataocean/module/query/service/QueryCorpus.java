@@ -385,7 +385,7 @@ public class QueryCorpus {
         for (var metric : metrics) {
             // 不允许借另一片段补造公式输入或缺失的固定条件。
             if (metric.binding() == null
-                    || metric.dimensionOrdinal() != null
+                    || metric.composed()
                     || !metric.labels().keySet().containsAll(plan.fields())
                     || metric.facts().values().stream()
                             .noneMatch(fact -> "METRIC".equals(fact.getTarget().getKind())
@@ -400,7 +400,7 @@ public class QueryCorpus {
                 // 同一次授权回读共用固定发布和目录实例。不得跨版本、跨来源或递归扩展。
                 if (metric.binding() != dimension.binding()
                         || metric.source() != dimension.source()
-                        || dimension.dimensionOrdinal() != null
+                        || dimension.composed()
                         || metric.ordinal() == dimension.ordinal()
                         || confirmedColumn(dimension, group) == null
                         || !dimension.tables().containsKey(plan.fields().get(0).table())
@@ -480,6 +480,13 @@ public class QueryCorpus {
                 Map<String, GovernanceFactVO> facts,
                 Map<Field, String> labels) {
             this(source, binding, ordinal, text, tables, fields, facts, labels, null);
+        }
+
+        /**
+         * 是否有另一份分组依据。零是合法的片段序号，不能用作缺省值。
+         */
+        boolean composed() {
+            return dimensionOrdinal != null;
         }
 
         /**

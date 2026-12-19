@@ -218,6 +218,31 @@ class QuerySqlTest {
         assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).knowledge())
                 .extracting(QueryUsage.KnowledgeRef::fragment)
                 .containsExactly(0, 1);
+        assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).schemaVersion())
+                .isEqualTo(2);
+        // 跨表去重时，附加状态和编号即使无法按原话确认，也不能删掉后按全量计算。
+        var state = new Condition(data.fields().get("18"), "ACTIVE");
+        var guessed = new Condition(data.fields().get("14"), "1");
+        var count = new Plan(
+                "READY",
+                null,
+                "1",
+                "COUNT_DISTINCT",
+                "任务数",
+                "笔",
+                List.of(data.fields().get("103")),
+                List.of(state, guessed),
+                null,
+                new Grouping(data.fields().get("32"), null, null));
+        var question = "按区域统计已完成的不同任务，多行也只计算一次";
+        assertThat(QuerySql.needsGroupScope(merged, count, List.of(), question)).isTrue();
+        var cleaned = sql.withTime(count, List.of(), null);
+        assertThat(QuerySql.needsGroupScope(merged, cleaned, List.of(), question))
+                .isTrue();
+        assertThat(QuerySql.needsGroupScope(merged, cleaned, List.of(state), question))
+                .isFalse();
+        assertThat(QuerySql.needsGroupScope(merged, count, List.of(state), question))
+                .isTrue();
         // 跨发布、同名替换和二次组合均不成为候选。
         var foreign = new Basis(
                 null, mock(Binding.class), 1, "其他版本", data.tables(), data.fields(), data.facts(), data.labels());

@@ -85,8 +85,8 @@ class QueryContext {
             }
             var actual = json.read(turn.reasoning(), Reasoning.class);
             var plan = actual.plan();
-            if (!verifiedSubset(turn, plan)) {
-                // 旧占比没有独立分子核验，不能复用，也不能跳过它回退到更早的错误范围。
+            if (!verifiedScope(turn, plan)) {
+                // 旧结果缺少必要的范围核验，不能复用，也不能跳过它回退到更早的错误范围。
                 break;
             }
             if (recent.size() < 5) {
@@ -193,7 +193,7 @@ class QueryContext {
         for (var item : java.util.stream.Stream.concat(memory.recent().stream(), memory.earlier().stream())
                 .toList()) {
             var turn = requests.get(item.requestId());
-            if (!belongs(row, turn) || !usable(turn, rules, checked) || !verifiedSubset(turn, item.plan())) {
+            if (!belongs(row, turn) || !usable(turn, rules, checked) || !verifiedScope(turn, item.plan())) {
                 throw QueryFailure.knowledge();
             }
         }
@@ -206,7 +206,7 @@ class QueryContext {
         var turn = requests.get(previous.requestId());
         if (!belongs(row, turn)
                 || !usable(turn, rules, new HashSet<>())
-                || !verifiedSubset(turn, previous.plan())
+                || !verifiedScope(turn, previous.plan())
                 || !Objects.equals(
                         previous.plan(),
                         json.read(turn.reasoning(), Reasoning.class).plan())) {
@@ -232,9 +232,18 @@ class QueryContext {
     }
 
     /**
-     * 仅允许沿用已按独立分子规则核验并记录实际条件列的占比，旧结果仍可按原权限回看。
+     * 占比须记录独立分子依据，跨表组合计数须有范围核验血缘。旧结果仍可按原权限回看。
      */
-    private boolean verifiedSubset(Request turn, QueryProtocol.Plan plan) {
+    private boolean verifiedScope(Request turn, QueryProtocol.Plan plan) {
+        if (plan != null && QuerySql.crossTableCount(plan)) {
+            // 第一版组合曾可能在清理模型筛选时丢失用户条件。没有组合的单片段血缘继续有效。
+            var usage = turn.usageRefs() == null ? null : json.read(turn.usageRefs(), QueryUsage.class);
+            return usage != null
+                    && usage.knowledge() != null
+                    && (usage.schemaVersion() == 2
+                            || usage.knowledge().stream()
+                                    .noneMatch(ref -> ref.usages().contains("DIMENSION_BASIS")));
+        }
         if (plan == null || !"COUNT_SHARE".equals(plan.operation())) {
             // 其他计划保持原有历史兼容性。
             return true;

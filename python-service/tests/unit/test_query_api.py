@@ -864,6 +864,48 @@ def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, 
         assert generate.await_count == 1
 
 
+def test_whole_scope_cannot_invent_members(monkeypatch):
+    """
+    分组列没有明确列举的成员时，生成的额外筛选只能走一次结构纠错。
+    """
+    field = contracts.Column(table="devices", column="zone")
+    job = contracts.ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="全部工况按区域统计设备数",
+        goal={"dimension": "区域", "whole": "全部工况", "ranking": {"order": "NONE"}},
+        requestedTerms=[],
+    )
+    valid = contracts.Plan(
+        decision="READY", operation="COUNT_DISTINCT", grouping=contracts.Grouping(field=field)
+    )
+    wrong = valid.model_copy(
+        update={"filters": [contracts.Condition(field=field, value="example")]}
+    )
+    generate = AsyncMock(side_effect=[(wrong, None), (valid, None)])
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == valid
+    assert generate.await_count == 2
+
+
+def test_counting_rule_cannot_confirm_coverage(monkeypatch):
+    """
+    完整计次说明不能被判断为举例，不用它删除尚待确认的范围。
+    """
+    clause = "多次出现也只算一项"
+    question = "按设备统计维修记录。" + clause
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    first = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        goal={"dimension": "设备"},
+        conditions=[{"phrase": clause, "value": clause, "mode": "INCLUDE"}],
+    )
+    generate = AsyncMock()
+    monkeypatch.setattr(understanding, "generate", generate)
+    assert asyncio.run(understanding.verify_coverage(job, first, question.split("。"))) is first
+    generate.assert_not_awaited()
+
+
 def test_metric_selection_shares_the_plan_format_retry(monkeypatch):
     """
     限定口径选择格式出错时只纠正一次。已确认的指标选择不能被规划重试重新改写。
