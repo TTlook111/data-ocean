@@ -18,6 +18,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -1464,7 +1465,25 @@ final class QuerySql {
             var window = windowed ? time.start() + " 至 " + time.end() : time.start();
             scope.add(Boolean.TRUE.equals(time.defaulted()) ? (trend ? "默认最近 7 天 " : "默认当前业务日 ") + window : window);
         }
+        // 多个已核验的分组取值表示并列展示，仅合并同一分组列的正向条件。
+        var members = filters.stream()
+                .filter(filter -> grouping != null && grouping.field().equals(filter.field()) && !filter.excluded())
+                .toList();
+        boolean membersBound = false;
         for (var filter : filters) {
+            if (members.size() > 1 && members.contains(filter)) {
+                // 按该列首次出现的位置写入完整参数列表，不扩大到未选择的其他组。
+                if (!membersBound) {
+                    membersBound = true;
+                    var field = filter.field();
+                    usage.field(field, "FILTER");
+                    var markers = String.join(", ", Collections.nCopies(members.size(), "?"));
+                    predicates.add(sqlField(field, aliases, mysql) + " IN (" + markers + ")");
+                    members.forEach(
+                            member -> parameters.add(bindFilter(basis, member).value()));
+                }
+                continue;
+            }
             // 采用真实列类型，避免依赖数据库隐式类型转换。
             var field = filter.field();
             usage.field(field, "FILTER");

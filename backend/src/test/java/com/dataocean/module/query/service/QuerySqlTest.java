@@ -321,6 +321,42 @@ class QuerySqlTest {
     }
 
     /**
+     * 列举分组成员时只查指定值，不把同列等值条件相与，也不放宽其他维度或排除条件。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restrictsGroupedMembersWithTypedParameters(boolean mysql) {
+        var basis = orderBasis();
+        var amount = basis.fields().get("13");
+        var group = basis.fields().get("15");
+        var conditions = List.of(
+                new Condition(group, "WEST"),
+                new Condition(group, "EAST"),
+                new Condition(group, "NORTH", true),
+                new Condition(basis.fields().get("18"), "DONE"));
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                conditions,
+                null,
+                new Grouping(group, "ASC", 3));
+        var compiled = new QuerySql().compile(basis, plan, mysql, "sales");
+        assertThat(compiled.sql())
+                .contains(" IN (?, ?)", " <> ?", " = ?", "GROUP BY")
+                .doesNotContain("WEST", "EAST");
+        assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE", 3);
+
+        // 没有分组意图时继续执行原始范围的交集。
+        var single = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), conditions);
+        assertThat(new QuerySql().compile(basis, single, mysql, "sales").sql()).doesNotContain(" IN (");
+    }
+
+    /**
      * 使用已确认的维度列编译聚合，校验方言、参数顺序和结果投影。
      */
     @ParameterizedTest
