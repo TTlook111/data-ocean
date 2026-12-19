@@ -735,6 +735,19 @@ class QuerySqlTest {
         var grounded = sql.groundIndependentFilters(basis, proposal, question, anchor);
         var resolved = sql.resolveTime(basis, grounded, anchor, question, false);
         var aggregate = sql.compile(basis, resolved, true, "warehouse");
+        // 月初和月末不能同时作为两个等值条件。度量中的方向词不改变已确认的整月。
+        var adjusted = "上个月各区域在结算之后的净实收合计";
+        var duplicateDates = sql.withTime(
+                grounded,
+                List.of(new Condition(date, "2026-11-01"), new Condition(date, "2026-11-30")),
+                new TimeSelection(date, "RANGE", "2026-11-01", "2026-11-30", false));
+        assertThatThrownBy(() -> sql.resolveTime(basis, duplicateDates, anchor, adjusted, false))
+                .isInstanceOf(QueryFailure.class);
+        var verified = new QueryDates.DateSelection(null, null, QueryDates.requestedMonth(adjusted, anchor, "结算之后"));
+        var wholeMonth = sql.resolveTimeWithDates(basis, duplicateDates, anchor, adjusted, false, verified);
+        assertThat(wholeMonth.filters()).isEmpty();
+        assertThat(sql.compile(basis, wholeMonth, true, "warehouse").parameters())
+                .containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
         // 明确的整月排行不会因模型遗漏 RANGE 丢失分组或退化为每日趋势。
         var ranked = new Plan(
                 "READY", null, "1", "SUM", "净实收", "元", List.of(amount), List.of(), null, new Grouping(flow, "DESC", 5));
@@ -756,7 +769,7 @@ class QuerySqlTest {
         var totalsByDay = sql.resolveTime(basis, grounded, anchor, "上个月每天合计多少？", false);
         assertThat(totalsByDay.time().mode()).isEqualTo("TREND");
         var window = new QueryDates.DateSelection(
-                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)));
+                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)), null);
         for (var proposed : new String[] {null, "RANGE", "TREND"}) {
             // 同一时间范围内，明确逐日时按日期输出；未指定粒度时保留有效的趋势提议。
             var time = proposed == null ? null : new TimeSelection(date, proposed, null, null, false);

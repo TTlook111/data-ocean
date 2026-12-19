@@ -511,6 +511,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
         "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
         "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
+        "goal.qualifier 逐字保留改变度量值的限定，例如‘扣除损耗之前’‘扣减后’。"
+        "调整前后的金额、重量、时长等不能混同。无此限定填 null，不能将它放到行筛选。"
         "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"

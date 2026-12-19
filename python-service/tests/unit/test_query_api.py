@@ -197,6 +197,70 @@ def test_group_review_cannot_drop_unverified_terms(change):
     assert asyncio.run(understanding.verify_group_role(job, intent, [term.phrase])) == intent
 
 
+@pytest.mark.parametrize(
+    ("selection", "change", "decision"),
+    [
+        ({"index": 1}, {}, "READY"),
+        ({"index": 1}, {"metric": "入库净重"}, "NO_KNOWLEDGE"),
+        ({"index": 1}, {"binding": "2"}, "NO_KNOWLEDGE"),
+        ({"index": 1}, {"decision": "DENIED"}, "DENIED"),
+        ({"index": 2}, {}, "NO_KNOWLEDGE"),
+        ({"index": None}, {}, "NO_KNOWLEDGE"),
+        ({"ambiguous": True}, {}, "CLARIFY"),
+    ],
+)
+def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, change, decision):
+    """
+    同为千克的净值和调整前重量按含义选择，不能由首个命中、重复章节或模型自填名称替代。
+    """
+    measures = [
+        {"name": "入库净重", "rule": "SUM(lots.net)", "metricRules": {"unit": "千克"}},
+        {
+            "name": "毛重",
+            "rule": "SUM(lots.weight * lots.packs)",
+            "metricRules": {"unit": "千克", "operation": "SUM_PRODUCT"},
+        },
+        {"name": "未确认的重量", "metricRules": None},
+    ]
+    evidence = {"binding": "1", "metrics": measures}
+    job = contracts.ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="各车间扣除损耗之前共有多少千克",
+        goal={"qualifier": "扣除损耗之前"},
+        evidence=[evidence, evidence],
+    )
+    proposal = contracts.Plan(decision="READY", metric="毛重", binding="1", operation="SUM_PRODUCT")
+    generate = AsyncMock(
+        side_effect=[
+            (contracts.MetricChoice(**selection), None),
+            (proposal.model_copy(update=change), None),
+        ]
+    )
+    monkeypatch.setattr(planning, "generate", generate)
+    result = asyncio.run(planning.decide("plan", job))
+    assert result.decision == decision
+    options = json.loads(generate.await_args_list[0].args[2])["choices"]
+    assert [choice["name"] for choice in options] == ["入库净重", "毛重"]
+    if selection.get("index") == 1:
+        # 同一发布下的完整定义传入下一步规划。
+        assert json.loads(generate.await_args.args[2])["selectedMetric"] == options[1]
+    else:
+        assert generate.await_count == 1
+
+
+def test_qualified_measure_requires_source_text_and_authorized_evidence():
+    """
+    既不能将模型猜测的限定当成问句，也不能在缺少确认指标时拼装公式。
+    """
+    for qualifier in ("扣除损耗前", "扣除损耗后"):
+        job = contracts.ModelJob(
+            model=model_config("OPENAI_CHAT_COMPLETIONS"),
+            question="扣除损耗前的重量",
+            goal={"qualifier": qualifier},
+        )
+        assert asyncio.run(planning.decide("plan", job)).decision == "NO_KNOWLEDGE"
+
+
 def model_config(kind: str, revision: str = "21") -> dict:
     """
     在当前测试进程构造合成模型配置。

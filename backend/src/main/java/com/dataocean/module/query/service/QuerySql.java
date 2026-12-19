@@ -343,7 +343,9 @@ final class QuerySql {
                 question,
                 hasHistory,
                 new QueryDates.DateSelection(
-                        requestedDay, requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null));
+                        requestedDay,
+                        requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null,
+                        requestedDay == null ? QueryDates.requestedMonth(question, today) : null));
     }
 
     /**
@@ -376,7 +378,7 @@ final class QuerySql {
                     .toList();
             return withTime(plan, filters, comparison.bind(businessDay));
         }
-        var month = requestedDay == null ? QueryDates.requestedMonth(question, today) : null;
+        var month = requestedDay == null ? dates.month() : null;
         if (businessDay != null && month != null) {
             // 自然月由用户指代和请求时刻确定；业务日期列来自指标确认修订。
             var filters = plan.filters().stream()

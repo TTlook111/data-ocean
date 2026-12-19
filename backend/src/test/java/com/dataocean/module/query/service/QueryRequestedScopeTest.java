@@ -85,7 +85,7 @@ class QueryRequestedScopeTest {
         var candidate = mock(QueryCandidate.class);
         when(candidate.basis()).thenReturn(basis);
         when(candidate.plan()).thenReturn(plan);
-        var goal = new QueryGoal("处理时长", "支付状态");
+        var goal = new QueryGoal("处理时长", "支付状态", null);
         assertThat(QueryMetricOutput.agreesWithQuestion(average, candidate, List.of(basis), goal))
                 .isTrue();
         var noGroup = new Plan("READY", null, "1", "SUM_PER_DISTINCT", "平均处理时长", "分钟/次", plan.fields(), List.of());
@@ -94,7 +94,8 @@ class QueryRequestedScopeTest {
                 .isFalse();
         assertThat(QueryMetricOutput.agreesWithQuestion("处理时长", candidate, List.of(basis), goal))
                 .isTrue();
-        assertThat(QueryMetricOutput.agreesWithQuestion("各区域汇总", candidate, List.of(basis), new QueryGoal(null, "区域")))
+        assertThat(QueryMetricOutput.agreesWithQuestion(
+                        "各区域汇总", candidate, List.of(basis), new QueryGoal(null, "区域", null)))
                 .isTrue();
         assertThat(QueryMetricOutput.agreesWithQuestion("按支付状态汇总", candidate, List.of(basis), null))
                 .isFalse();
@@ -325,7 +326,7 @@ class QueryRequestedScopeTest {
         var day = LocalDate.of(2026, 11, 11);
         var question = "2026-11-11 当天自营商城验收净实收是多少元";
         var date = new RequestedTerm(question, "2026-11-11", null, "INCLUDE");
-        var selected = new QueryDates.DateSelection(day, null);
+        var selected = new QueryDates.DateSelection(day, null, null);
         assertThat(QueryRequestedScope.repeatsVerifiedDate(date, selected)).isTrue();
         assertThat(QueryRequestedScope.repeatsVerifiedDate(
                         new RequestedTerm(question, "2026-11-11", "入账日", "INCLUDE"), selected))

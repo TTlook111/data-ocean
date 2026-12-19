@@ -365,7 +365,6 @@ class QueryWorker {
         var requestedDay =
                 QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory), scopedFollowups);
         var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
-        var dates = new QueryDates.DateSelection(requestedDay, explicitRange);
         boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
         boolean clarifiedAdjacentDate = row.supplement() != null
                 && (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
@@ -465,7 +464,9 @@ class QueryWorker {
                     planningQuestion,
                     "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
         }
-        var month = QueryDates.requestedMonth(question, businessDay(memory));
+        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
+        var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
+        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
         if (month != null) {
             // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
             planningQuestion += "\n已核对的统计月份：" + month + "。";
@@ -604,7 +605,6 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
-        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
         if (!"VALUES".equals(plan.operation())
                 && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
             // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
@@ -1133,7 +1133,7 @@ class QueryWorker {
                     .filter(basis -> candidates.stream()
                             .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
                     .toList();
-            var month = "VALUES".equals(plan.operation()) ? null : QueryDates.requestedMonth(question, day);
+            var month = "VALUES".equals(plan.operation()) ? null : dates.month();
             var businessTerms = new ArrayList<QueryProtocol.RequestedTerm>();
             for (var term : terms) {
                 // 明细的业务月份可能是文本列，只有聚合的明确年月交给自然月绑定。
@@ -1232,7 +1232,7 @@ class QueryWorker {
                         question,
                         memory,
                         requested == null ? List.of() : requested.conditions(),
-                        QueryDates.requestedMonth(question, day));
+                        dates.month());
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())) {
@@ -1439,7 +1439,7 @@ class QueryWorker {
                         question,
                         memory,
                         requested == null ? List.of() : requested.conditions(),
-                        QueryDates.requestedMonth(question, day));
+                        dates.month());
                 alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())

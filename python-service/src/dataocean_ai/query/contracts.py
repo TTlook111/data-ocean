@@ -315,6 +315,8 @@ class QueryGoal(BaseModel):
     measure: str | None = Field(default=None, min_length=1, max_length=120)
     # 分组维度属于结果粒度，不能充当等值参数。
     dimension: str | None = Field(default=None, min_length=1, max_length=80)
+    # 改变度量含义的限定，例如损耗扣除前后，不是筛选组织或日期。
+    qualifier: str | None = Field(default=None, min_length=1, max_length=120)
 
     @model_serializer(mode="wrap")
     def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -322,6 +324,18 @@ class QueryGoal(BaseModel):
         原问中没有的目标成分不参与后续调用和回执指纹。
         """
         return {k: v for k, v in handler(self).items() if v is not None}
+
+
+class MetricChoice(BaseModel):
+    """
+    有口径限定时，规划先从本轮已授权指标中选出有完整依据的一项。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
+    index: StrictInt | None = Field(default=None, ge=0)
+    # 同时存在多种有效解释且用户无法区分时，先向用户确认。
+    ambiguous: bool = False
 
 
 class Intent(BaseModel):
