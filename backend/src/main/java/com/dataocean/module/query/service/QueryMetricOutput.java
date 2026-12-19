@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -103,7 +104,7 @@ final class QueryMetricOutput {
     /**
      * 对照同源已核权的候选。明确的指标或维度冲突时不改写成另一个口径，交回用户确认。
      */
-    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates) {
+    static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates, QueryGoal goal) {
         var plan = chosen.plan();
         var explicit = explicitNames(question, candidates);
         if (explicit.size() == 1
@@ -117,17 +118,20 @@ final class QueryMetricOutput {
             // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
             return false;
         }
-        boolean grouped = false;
+        // 优先读取意图节点定位的维度。没有可核实的目标时，旧回执仍可按原文复核。
+        var dimension = goal == null ? null : goal.dimension();
+        boolean grouped = dimension != null && question.contains(dimension) && knownDimension(candidates, dimension);
+        if (grouped && !matchesGroup(chosen, dimension)) {
+            // 已识别维度约束实际分组，原话中其他明确的分组要求仍须逐一核对。
+            return false;
+        }
         var groups = GROUP.matcher(question);
         while (groups.find()) {
             // 仅将已确认的业务名称和别名作为约束。单纯出现在筛选里的名称不要求分组。
             var name = groups.group(1);
-            if (candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
-                    .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)))) {
+            if (knownDimension(candidates, name)) {
                 // 每项要求都要匹配，不能只接受第一项后忽略另一项。
-                if (plan.grouping() == null
-                        || !QueryRequestedScope.matchesDimension(
-                                chosen.basis(), plan.grouping().field(), name)) {
+                if (!matchesGroup(chosen, name)) {
                     return false;
                 }
                 grouped = true;
@@ -139,6 +143,22 @@ final class QueryMetricOutput {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 只使用同源可见片段里已确认的列名和别名。
+     */
+    private static boolean knownDimension(List<Basis> candidates, String name) {
+        return candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
+                .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)));
+    }
+
+    /**
+     * 以真正编译的维度为准，不能用其他片段中的同名字段替代。
+     */
+    private static boolean matchesGroup(QueryCandidate chosen, String name) {
+        var grouping = chosen.plan().grouping();
+        return grouping != null && QueryRequestedScope.matchesDimension(chosen.basis(), grouping.field(), name);
     }
 
     /**

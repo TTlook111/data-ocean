@@ -15,6 +15,7 @@ import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
@@ -47,6 +48,7 @@ class QueryRequestedScopeTest {
         var compiler = new QuerySql();
         var day = LocalDate.of(2026, 12, 6);
         var question = "2026年11月各支付状态的平均处理时长";
+        var average = "2026年11月各支付状态平均每次处理时长";
         var value = "各支付状态";
         var term = new RequestedTerm(question, value, null, "INCLUDE");
         var phantom = new Condition(PAY, value);
@@ -70,6 +72,32 @@ class QueryRequestedScopeTest {
                 null,
                 (source, field, first, second) -> first.equals(second));
         assertThat(scope.conditions()).isEmpty();
+        assertThat(QueryRequestedScope.resolve(
+                                List.of(basis),
+                                plan,
+                                List.of(new RequestedTerm(average, value, null, "INCLUDE")),
+                                average,
+                                null,
+                                (source, field, first, second) -> first.equals(second))
+                        .conditions())
+                .isEmpty();
+        // 目标维度不依赖后面的“平均每次”表达，绑定到其他列或丢失分组都不能交付。
+        var candidate = mock(QueryCandidate.class);
+        when(candidate.basis()).thenReturn(basis);
+        when(candidate.plan()).thenReturn(plan);
+        var goal = new QueryGoal("处理时长", "支付状态");
+        assertThat(QueryMetricOutput.agreesWithQuestion(average, candidate, List.of(basis), goal))
+                .isTrue();
+        var noGroup = new Plan("READY", null, "1", "SUM_PER_DISTINCT", "平均处理时长", "分钟/次", plan.fields(), List.of());
+        when(candidate.plan()).thenReturn(noGroup);
+        assertThat(QueryMetricOutput.agreesWithQuestion(question, candidate, List.of(basis), goal))
+                .isFalse();
+        assertThat(QueryMetricOutput.agreesWithQuestion("处理时长", candidate, List.of(basis), goal))
+                .isTrue();
+        assertThat(QueryMetricOutput.agreesWithQuestion("各区域汇总", candidate, List.of(basis), new QueryGoal(null, "区域")))
+                .isTrue();
+        assertThat(QueryMetricOutput.agreesWithQuestion("按支付状态汇总", candidate, List.of(basis), null))
+                .isFalse();
         assertThat(compiler.groundIndependentFilters(basis, plan, question, day).filters())
                 .isEmpty();
         assertThat(QueryRequestedScope.describesGroup(List.of(basis), plan, "按各地区汇总", "各地区"))

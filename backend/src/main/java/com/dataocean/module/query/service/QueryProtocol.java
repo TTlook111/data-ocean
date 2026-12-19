@@ -122,8 +122,10 @@ public final class QueryProtocol {
      * 独立于检索扩写的统计目标。物理字段和可执行公式仍由当前发布提供。
      *
      * @param measure 原话中的完整度量短语
+     * @param dimension 原话中要求逐组输出的业务维度，不含量词或具体取值
      */
-    public record QueryGoal(@JsonInclude(JsonInclude.Include.NON_NULL) String measure) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QueryGoal(String measure, String dimension) {}
 
     /**
      * 检索前的问题理解回执，查询计划继续使用原问题和核验后的正式证据。

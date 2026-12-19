@@ -17,6 +17,7 @@ from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
     Intent,
+    QueryGoal,
     ReferenceScopeReview,
     RequestedTerm,
     ScopeEdit,
@@ -344,6 +345,16 @@ def restore_question_clauses(
     return result.model_copy(update={"conditions": terms})
 
 
+def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
+    """
+    只沿用可在本轮原话中逐字核对的目标。检索改写不能补造度量或维度。
+    """
+    if goal is None:
+        return None
+    parts = {k: v for k, v in goal.model_dump().items() if v in question}
+    return QueryGoal(**parts) if parts else None
+
+
 def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Intent:
     """
     占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
@@ -444,6 +455,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "输出 retrievalQuery、goal、conditions、ambiguous，可选 ambiguity、scopeReference。"
         "goal.measure 逐字引用用户要求输出的完整度量名，保留修饰语，不抄筛选值、日期或输入量。"
         "例如‘北站逐日净能耗’的 measure 为‘净能耗’，不能截为‘能耗’。无法定位时留空。"
+        "goal.dimension 只填要分组的业务维度原词，去掉量词，日期轴另行处理。"
+        "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
         "将问题整理成适合检索的简明业务表述，保留用户明确提出的指标、对象、规格、日期、"
         "范围、单位、筛选、分组和比较条件。只在 retrievalQuery 中可根据历史补全指代。"
         "本轮补充和修正优先。口径或指代仍不明确时保留原词，不猜默认条件、日期或业务定义。"
@@ -526,9 +539,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.ambiguity is not None and not result.ambiguous:
                 # 类型化原因是已检测到的歧义，不受矛盾布尔值影响。
                 result = result.model_copy(update={"ambiguous": True})
-            if result.goal and result.goal.measure and result.goal.measure not in job.question:
-                # 检索可以改写，目标不能凭改写补出用户未提及的指标名。
-                result = result.model_copy(update={"goal": None})
+            result = result.model_copy(update={"goal": grounded_goal(result.goal, job.question)})
             result = separate_share_operands(result, hint)
             restored = restore_question_clauses(result, clauses, job.memory)
             removed_condition = len(restored.conditions or []) < len(result.conditions)

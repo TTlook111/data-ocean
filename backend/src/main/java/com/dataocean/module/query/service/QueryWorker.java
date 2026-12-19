@@ -604,7 +604,9 @@ class QueryWorker {
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
-        if (!"VALUES".equals(plan.operation()) && !QueryMetricOutput.agreesWithQuestion(question, checked, bases)) {
+        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
+        if (!"VALUES".equals(plan.operation())
+                && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
             // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
             waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
             return null;

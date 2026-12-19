@@ -137,6 +137,17 @@ def test_preserves_only_verbatim_goal_through_planning(monkeypatch, http, measur
     assert "goal" not in contracts.ModelJob(**job).model_dump()
 
 
+def test_goal_keeps_dimension_separate_from_the_measure():
+    """
+    未从用户原话定位到的内容不影响其他已核对字段，分组属性可独立传给规划。
+    """
+    goal = contracts.QueryGoal(dimension="站点", measure="平均电费")
+    question = "各站点平均每台设备用电多少度"
+    assert understanding.grounded_goal(goal, question).model_dump() == {"dimension": "站点"}
+    assert understanding.grounded_goal(None, question) is None
+    assert understanding.grounded_goal(goal, "查询用电量") is None
+
+
 def model_config(kind: str, revision: str = "21") -> dict:
     """
     在当前测试进程构造合成模型配置。

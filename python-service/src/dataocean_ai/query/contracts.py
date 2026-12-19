@@ -313,6 +313,15 @@ class QueryGoal(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     # 完整度量短语。名称不明确时可以只填写其他有证据的属性。
     measure: str | None = Field(default=None, min_length=1, max_length=120)
+    # 分组维度属于结果粒度，不能充当等值参数。
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @model_serializer(mode="wrap")
+    def omit_missing_parts(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        原问中没有的目标成分不参与后续调用和回执指纹。
+        """
+        return {k: v for k, v in handler(self).items() if v is not None}
 
 
 class Intent(BaseModel):
