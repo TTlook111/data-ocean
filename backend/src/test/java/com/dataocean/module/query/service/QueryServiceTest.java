@@ -1388,7 +1388,7 @@ class QueryServiceTest {
                 .stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature, null);
         verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
-        verify(explanations, never()).initial(any());
+        verify(explanations, never()).initial(any(), any());
     }
 
     /**
@@ -1479,7 +1479,7 @@ class QueryServiceTest {
                 .permit(argThat(permit ->
                         BINDING == permit.binding() && permit.reasoning().contains("SELECT route")));
         verify(requests).deliver(id, 2);
-        verify(explanations).initial(deliveredRequest);
+        verify(explanations).initial(deliveredRequest, null);
         worker.expire();
         verify(requests).expireResults();
         verify(explanations).expire();

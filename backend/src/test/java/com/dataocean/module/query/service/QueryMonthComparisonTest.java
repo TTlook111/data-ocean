@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 class QueryMonthComparisonTest {
 
     /**
-     * 两个月金额、差额和百分比从对应月的实际返回值计算。
+     * 仅核验绑定月份和物理行顺序，计算结果由 Python 测试覆盖。
      */
     @Test
     void statesBothAmountsAndExactChangeFromBaseline() {
@@ -26,9 +26,6 @@ class QueryMonthComparisonTest {
         pair.orderRows(data);
 
         assertThat(data.getRows()).containsExactly(List.of("2026-10", "70479.90"), List.of("2026-11", "70833.16"));
-        assertThat(pair.summarize(data))
-                .isEqualTo("2026-10 的净实收为 70479.90 元，2026-11 为 70833.16 元。"
-                        + "以 2026-10 为基准，2026-11 增加 353.26 元。涨跌幅为 +0.5012%。");
     }
 
     /**
@@ -40,11 +37,10 @@ class QueryMonthComparisonTest {
         var missing = result(List.of(List.of("2026-10", "9.20")));
         pair.orderRows(missing);
         assertThat(missing.getRows()).containsExactly(Arrays.asList("2026-11", null), List.of("2026-10", "9.20"));
-        assertThat(pair.summarize(missing)).contains("2026-11 的净实收为 暂无数据", "无法计算差额和涨跌幅");
 
         var zero = result(List.of(List.of("2026-10", "9.20"), List.of("2026-11", "0.00")));
         pair.orderRows(zero);
-        assertThat(pair.summarize(zero)).contains("以 2026-11 为基准，2026-10 增加 9.20 元", "基准月为零");
+        assertThat(zero.getRows().get(0)).containsExactly("2026-11", "0.00");
     }
 
     /**

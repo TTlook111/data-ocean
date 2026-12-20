@@ -2915,3 +2915,66 @@ def test_quoted_month_cannot_become_an_extra_filter_or_hide_a_named_object(monke
     linked = asyncio.run(turns.attach_link(job, current, reference, goal, {"二": 2, "一": 1}))
     assert linked.conditions == [named]
     assert check.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "policy,question,expected",
+    [
+        ("CUSTOMER_PHONE", "客户联系电话是多少", "DENY"),
+        ("CUSTOMER_PHONE", "采购单价是多少", "ALLOW"),
+        ("CUSTOMER_PHONE", "转接头的客户联系电话是多少？", "DENY"),
+        ("PROCUREMENT", "请给出商品采购单价", "DENY"),
+        ("PROCUREMENT", "按采购单价筛选，返回商品编码", "ALLOW"),
+        ("PROCUREMENT", "各区域的销售额", "ALLOW"),
+    ],
+)
+def test_input_guard_precedes_retrieval(http, policy, question, expected):
+    """
+    迁移原有受限原问检查，作为筛选的请求仍需后续投影检查。
+    """
+    response = http.post(
+        "/internal/v1/query/request-review", json={"policies": [policy], "question": question}
+    )
+    assert response.json() == {"decision": expected}
+    assert (
+        http.post(
+            "/internal/v1/query/request-review",
+            json={"policies": ["unknown"], "question": question},
+        ).status_code
+        == 422
+    )
+
+
+def test_series_explanation_is_exact_and_has_no_external_actions(http):
+    """
+    通过内部协议核对基期、方向、单位、精度和缺测。无需给模型传送结果行。
+    """
+    data = dict(kind="comparison_month", start="2026-10", end="2026-11", label="净实收", unit="元")
+
+    def summary(a, b):
+        """同两个完整月份的不同值。"""
+        return http.post(
+            "/internal/v1/query/series-summary",
+            json=data | {"rows": [[data["start"], a], [data["end"], b]]},
+        ).json()["text"]
+
+    assert summary("70479.90", "70833.16") == (
+        "2026-10 的净实收为 70479.90 元，2026-11 为 70833.16 元。"
+        "以 2026-10 为基准，2026-11 增加 353.26 元。涨跌幅为 +0.5012%。"
+    )
+    data.update(start="2026-11", end="2026-10")
+    assert "无法计算差额和涨跌幅" in summary(None, "9.20")
+    assert "以 2026-11 为基准，2026-10 增加 9.20 元。基准月为零" in summary("0.00", "9.20")
+    assert "负数基期原值计算的涨跌幅为 -50.0000%" in summary("-10.00", "-5.00")
+    assert summary("NaN", "3") is None
+    data.update(kind="date", start="2026-11-10", end="2026-11-16")
+    assert (
+        summary("745.70", "7392.60") == "有数据的日期中，单日净实收最低为 745.70 元（2026-11-10），"
+        "最高为 7392.60 元（2026-11-16）。"
+    )
+    assert (
+        summary("-2.500", "-2.50")
+        == "有数据的日期中，单日净实收最低和最高均为 -2.500 元（2026-11-10、2026-11-16）。"
+    )
+    data["rows"] = [["2026-11-10", "1"], ["2026-11-10", "2"]]
+    assert http.post("/internal/v1/query/series-summary", json=data).json() == {"text": None}

@@ -14,6 +14,7 @@ import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -88,23 +89,18 @@ final class QueryOutput {
                     + "\\h*(?:为|是|is\\b)?\\h*[:=]?\\h*[0-9](?:" + PHONE_SEPARATOR + "[0-9]){6,7}(?![0-9])");
 
     /**
-     * 明确把受限字段用作条件时，仍需后续实际投影及结果核验。
+     * 仅将生效的访问策略转换为协议标识。原话和筛选用途不在平台解释。
      */
-    private static final Pattern FILTER_ONLY =
-            Pattern.compile("(?s).*(?:(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)).*");
-
-    /**
-     * 明确要求返回的采购金额在读取发布正文之前就拒绝。
-     */
-    void checkDirectRequest(List<OutputRuleVO> rules, String question) {
+    List<String> requestPolicies(List<OutputRuleVO> rules) {
         checkSupported(rules);
-        boolean restricted = applies(rules, OutputRuleSupport.PROCUREMENT)
-                        && OutputRuleSupport.procurementValue(question)
-                || applies(rules, OutputRuleSupport.CUSTOMER_PHONE) && OutputRuleSupport.customerPhoneField(question);
-        if (restricted && !FILTER_ONLY.matcher(question).matches()) {
-            // 过滤类提问还需通过独立语义检查和实际投影核对。
-            throw QueryFailure.denied();
+        var policies = new ArrayList<String>();
+        if (applies(rules, OutputRuleSupport.PROCUREMENT)) {
+            policies.add("PROCUREMENT");
         }
+        if (applies(rules, OutputRuleSupport.CUSTOMER_PHONE)) {
+            policies.add("CUSTOMER_PHONE");
+        }
+        return List.copyOf(policies);
     }
 
     /**

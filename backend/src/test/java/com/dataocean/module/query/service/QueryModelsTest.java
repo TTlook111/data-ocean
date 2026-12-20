@@ -46,6 +46,23 @@ import org.springframework.web.client.RestClient;
 class QueryModelsTest {
 
     /**
+     * 只有明确许可才能进入后续流程，错误的响应和缺少判定均须阻断。
+     */
+    @Test
+    void requestReviewFailsClosed() {
+        var allow = client((request, bytes, execution) -> {
+            assertThat(request.getURI().getPath()).endsWith("/request-review");
+            return response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
+        });
+        allow.checkRequest("q", "测试", List.of("PROCUREMENT"));
+        for (var body : List.of("{}", "{\"decision\":\"DENY\"}", "{\"decision\":\"ALLOW\",\"sql\":\"extra\"}")) {
+            var deny = client((request, bytes, execution) -> response(HttpStatus.OK, body));
+            assertThatThrownBy(() -> deny.checkRequest("q", "测试", List.of("PROCUREMENT")))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
      * 显式引用可越过相邻轮次，但不能从摘要或其它会话自行恢复原始条件。
      */
     @Test
