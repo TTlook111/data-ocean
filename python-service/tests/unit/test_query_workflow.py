@@ -84,6 +84,9 @@ def test_provider_failure_uses_structured_codes_only():
     assert provider_failure(400, {"error": {"code": "insufficient_quota"}}) == "MODEL_QUOTA"
     assert provider_failure(429, {"type": "insufficient_quota"}) == "MODEL_QUOTA"
     assert provider_failure(429, {"message": "insufficient_quota"}) == "MODEL_RATE_LIMIT"
+    assert provider_failure(400, {"type": "Arrearage", "code": "Arrearage"}) == "MODEL_QUOTA"
+    assert provider_failure(400, {"error": {"code": "Arrearage"}}) == "MODEL_QUOTA"
+    assert provider_failure(400, {"message": "Arrearage"}) == "MODEL_FORMAT"
     assert provider_failure(402) == "MODEL_QUOTA"
     assert provider_failure(400, {"error": []}) == "MODEL_FORMAT"
 

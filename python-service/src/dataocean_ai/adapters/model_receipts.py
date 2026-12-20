@@ -138,6 +138,7 @@ def provider_failure(status: int | None, body: object = None) -> str:
                 "insufficient_quota",
                 "billing_hard_limit_reached",
                 "insufficient_balance",
+                "Arrearage",
             ):
                 return "MODEL_QUOTA"
     codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
