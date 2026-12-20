@@ -85,7 +85,9 @@ class QueryEvidenceRetrieval {
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
                 intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen);
-                if (Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity())) {
+                if (Boolean.TRUE.equals(intent.ambiguous())
+                        && "MEMBERS".equals(intent.ambiguity())
+                        && !canResolvePreviousValue(row.question(), row.supplement(), memory, intent)) {
                     // 还缺少名单时不调用向量和重排，保留原问与已识别的部分成员继续等待。
                     return new RetrievedBasis(List.of(), null, intent);
                 }
@@ -279,6 +281,24 @@ class QueryEvidenceRetrieval {
                 scopeReference,
                 null,
                 goal);
+    }
+
+    /**
+     * 上一轮已有实际筛选且当前没有名单数量时，允许先查发布映射再判定是否真的缺少成员。
+     */
+    static boolean canResolvePreviousValue(
+            String question, String supplement, QueryProtocol.Memory memory, QueryProtocol.Intent intent) {
+        if (supplement != null
+                || memory.recent().isEmpty()
+                || intent.goal() != null && intent.goal().memberCount() != null
+                || QueryRequestedScope.shortFollowupValue(question) == null) {
+            // 多成员与补答依旧需要按原请求逐一补齐。
+            return false;
+        }
+        var previous = memory.recent().get(memory.recent().size() - 1).plan();
+        return previous != null
+                && previous.filters() != null
+                && !previous.filters().isEmpty();
     }
 
     /**

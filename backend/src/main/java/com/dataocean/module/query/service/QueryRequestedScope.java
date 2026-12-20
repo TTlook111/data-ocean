@@ -712,7 +712,37 @@ record QueryRequestedScope(
                 && "QUESTION".equals(term.source())
                 && "INCLUDE".equals(term.mode())
                 && grounded(term, question, null)
-                && structuralValue(bases, plan, goal, question, term.value());
+                && (structuralValue(bases, plan, goal, question, term.value())
+                        || repeatsSubset(bases, plan, goal, question, term.value()));
+    }
+
+    /**
+     * 分子短语和重复抽出的原值必须在相同状态列上对应唯一、相同的确认编码。
+     * 独立出现的公共筛选不能在这里被消除，实际分子仍由公式门禁核实。
+     */
+    private static boolean repeatsSubset(
+            List<Basis> bases, Plan plan, QueryProtocol.QueryGoal goal, String question, String value) {
+        if (!"COUNT_SHARE".equals(plan.operation())
+                || plan.fields() == null
+                || plan.fields().size() != 2
+                || goal == null
+                || goal.subset() == null
+                || value == null
+                || !goal.subset().contains(value)
+                || !question.contains(goal.subset())
+                || question.indexOf(value) != question.lastIndexOf(value)) {
+            return false;
+        }
+        var field = plan.fields().get(1);
+        var full = bases.stream()
+                .flatMap(basis -> governedValues(basis, goal.subset()).stream())
+                .distinct()
+                .toList();
+        var part = bases.stream()
+                .flatMap(basis -> governedValues(basis, value).stream())
+                .distinct()
+                .toList();
+        return full.size() == 1 && full.equals(part) && full.get(0).field().equals(field);
     }
 
     /**

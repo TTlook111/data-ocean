@@ -638,6 +638,20 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     占比两端的整段原话保留在问题和计算提示中，不能再作为无字段的单个等值参数。
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
+    if hint and hint["operation"] == "average" and result.goal and result.goal.subset:
+        # 平均值的统计对象可能自带条件。只有该条件已独立提取时才可移除重复的分子标记。
+        subset = result.goal.subset
+        if not result.goal.population and any(
+            term.mode == "INCLUDE"
+            and term.value
+            and subset.startswith(term.value)
+            and subset in term.phrase
+            and term.value in term.phrase
+            for term in result.conditions or []
+        ):
+            return result.model_copy(
+                update={"goal": result.goal.model_copy(update={"subset": None})}
+            )
     if hint and hint["operation"] == "division" and result.goal:
         # 两个独立度量相除不产生条件计数。普通比值的有序输入沿用原来的公式校验。
         return result.model_copy(
@@ -863,8 +877,10 @@ async def confirm_operands(job: ContextJob, result: Intent) -> Intent:
         return result
     prompt = (
         "只核对指定 measure 是否请求某一状态的记录在 population 中的占比。"
-        "若是单个肯定状态，关系填 EQUAL，按原文把 measure 切成 before、state、after，"
-        "state 是该状态完整连续原词。单纯总量、均值或无法确定时返回 UNKNOWN。"
+        "若分子有且只有一个条件，关系填 EQUAL。按顺序将 measure 分成 before、state、after，"
+        "只分解 measure，不能把 question 中其余文字填入三段。没有的部分使用空字符串。"
+        "state 是完整连续的条件原词，包含动作和修饰语，不能截成词尾或改写为同义词。"
+        "单纯总量、均值或无法确定时返回 UNKNOWN。"
         "否定为 EXCLUDE，并列为 COMPOUND，不得擅自简化。只返回 JSON，不能改写任何词。"
     )
     payload = json.dumps(
@@ -883,17 +899,23 @@ async def confirm_operands(job: ContextJob, result: Intent) -> Intent:
     except ModelFailure:
         # 保留原始依据，缺分子时 Java 按已确认公式门禁拒绝。
         return result
-    if (
-        role.relation != "EQUAL"
-        or role.before + role.state + role.after != goal.measure
-        or not complete_subset(job.question, role.state)
-    ):
+    if role.relation != "EQUAL":
+        # 无法由单个肯定状态表达的计算仍缺少可执行依据。
+        return result
+    state = role.state
+    if state not in goal.measure and (role.before or role.after):
+        # 状态被改写时只能从已核实的两端边界取回原文。边界允许位于度量首尾。
+        if not goal.measure.startswith(role.before) or not goal.measure.endswith(role.after):
+            return result
+        state = goal.measure[len(role.before) : len(goal.measure) - len(role.after)]
+    if state not in goal.measure or not complete_subset(job.question, state):
+        # 原词本身唯一时不依赖模型重复抄录的上下文。否定、歧义和并列不能截断。
         return result
     return result.model_copy(
         update={
             "goal": goal.model_copy(
                 update={
-                    "subset": role.state,
+                    "subset": state,
                     "population": goal.population or goal.whole,
                 }
             )
@@ -955,6 +977,47 @@ def filter_change(
             "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE")),
         }
     )
+
+
+async def verified_filter_change(
+    job: ContextJob, result: QuestionIntent, clauses: list[str]
+) -> Intent:
+    """
+    仅在首份编辑无法定位时独立提取本轮变更。复用补答协议，不重建或重发历史计划。
+    """
+    previous = job.memory["recent"][-1]["plan"]
+    checked = filter_change(result, clauses, previous)
+    if not checked.ambiguous or result.ambiguity not in (None, "SCOPE"):
+        return checked
+    if (
+        result.objectScope != "QUERY"
+        or result.goal.measure
+        and result.goal.measure != previous.get("metric")
+        or set(result.goal.model_dump()) - {"filterOnly", "measure", "ranking"}
+    ):
+        # 其他口径变化不能由局部编辑的复核消除。
+        return checked
+    edit = await understand_supplement(job.model_copy(update={"memory": None}), job.model)
+    if edit.ambiguous or not edit.conditions:
+        return checked
+    current = [term.model_copy(update={"through": None}) for term in edit.conditions]
+    for term in result.conditions or []:
+        # 上次已定位的新值及排除方向不能因二次提取而丢失或改变。
+        if (
+            term.value
+            and term.value in job.question
+            and not any(item.value == term.value and item.mode == term.mode for item in current)
+        ):
+            return checked
+    candidate = result.model_copy(
+        update={
+            "conditions": current,
+            "ambiguous": False,
+            "ambiguity": None,
+            "scopeReference": None,
+        }
+    )
+    return filter_change(candidate, clauses, previous)
 
 
 def reconcile_reference(result: Intent, question: str) -> Intent:
@@ -1228,6 +1291,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                     and job.memory.get("recent")
                     and result.scopeReference
                     and result.scopeReference not in job.question
+                    and not (result.goal and result.goal.filterOnly)
                     and not result.ambiguous
                 ):
                     # 历史计划里的物理列不能作为本轮回指。复用同一次结构纠错，不重试业务歧义。
@@ -1259,22 +1323,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
             if history and result.goal and result.goal.filterOnly:
                 # 变更只能引用本轮原文，不与完整重述、日期和排名计划混用。
-                previous = job.memory["recent"][-1]["plan"]
-                if not result.conditions and not result.ambiguous and not result.scopeReference:
-                    # 只声明筛选变化但未提供动作时，复用补答的分段协议，只读本轮原文。
-                    edit = await understand_supplement(
-                        job.model_copy(update={"memory": None}), job.model
-                    )
-                    if not edit.ambiguous and edit.conditions:
-                        result = result.model_copy(
-                            update={
-                                "conditions": [
-                                    term.model_copy(update={"through": None})
-                                    for term in edit.conditions
-                                ]
-                            }
-                        )
-                return filter_change(result, clauses, previous)
+                return await verified_filter_change(job, result, clauses)
             # 首问没有可追加的旧条件。只归一等价的无位置追加，不抹掉撤销或覆盖的证据。
             terms = [
                 term.model_copy(update={"action": None})

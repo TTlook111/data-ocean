@@ -438,7 +438,10 @@ class QueryWorker {
             // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
             throw QueryFailure.knowledge();
         }
-        var dimension = retrieval.intent() == null ? null : retrieval.intent().scopeReference();
+        // 短答已经指向上轮同一物理筛选时，不再将它的一部分当作另一个待补回指。
+        var dimension = replacement != null || retrieval.intent() == null
+                ? null
+                : retrieval.intent().scopeReference();
         var referencePrompt = dimension == null
                 ? null
                 : output.readableClarification(rules, QueryEvidenceRetrieval.dimensionPrompt(dimension));

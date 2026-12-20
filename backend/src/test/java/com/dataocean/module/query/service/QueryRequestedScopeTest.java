@@ -122,6 +122,53 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 同一物理条件的完整短语和别名不能同时占据分子与外层筛选。
+     */
+    @Test
+    void requiresSamePublishedCodeForRepeatedSubset() {
+        var basis = orderStatus();
+        var status = (ObjectNode)
+                basis.fact("COLUMN", 15L).getContent().path("valueMappings").get(3);
+        status.put("queryAliases", "已退款的交易");
+        var question = "所有交易中已退款的交易占比";
+        var term = new RequestedTerm(question, "已退款", null, "INCLUDE").from("QUESTION");
+        var plan = new Plan(
+                "READY", null, "1", "COUNT_SHARE", "退款率", "%", List.of(new Field("orders", "id"), PAY), List.of());
+        var goal = new QueryGoal(null, null, null, "已退款的交易", null);
+        assertThat(QueryRequestedScope.repeatsScopeRole(List.of(basis), plan, term, goal, question))
+                .isTrue();
+        status.remove("queryAliases");
+        assertThat(QueryRequestedScope.repeatsScopeRole(List.of(basis), plan, term, goal, question))
+                .isFalse();
+    }
+
+    /**
+     * 对已有等值条件的短追问必须先核对映射，缺少名单或缺少历史时不能猜测。
+     */
+    @Test
+    void allowsLookingUpShortValueBeforeAskingForMembers() {
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "金额",
+                "元",
+                List.of(new Field("orders", "amount")),
+                List.of(new Condition(PAY, "PAID")));
+        var memory = new QueryProtocol.Memory(
+                null, List.of(new QueryProtocol.MemoryTurn("prior", "查询", null, plan)), List.of());
+        var intent = new QueryProtocol.Intent("追问", List.of(), true, "MEMBERS", null);
+        assertThat(QueryEvidenceRetrieval.canResolvePreviousValue("那未支付呢？", null, memory, intent))
+                .isTrue();
+        assertThat(QueryEvidenceRetrieval.canResolvePreviousValue("那未支付呢？", "未支付", memory, intent))
+                .isFalse();
+        assertThat(QueryEvidenceRetrieval.canResolvePreviousValue(
+                        "那未支付呢？", null, new QueryProtocol.Memory(null, List.of(), List.of()), intent))
+                .isFalse();
+    }
+
+    /**
      * 名单按已确认的列和值去重。原文重复的同一成员不能凭两个写法凑足要求数量。
      */
     @Test

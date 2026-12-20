@@ -1559,6 +1559,36 @@ def test_operand_recovery_requires_exact_positive_status(monkeypatch, relation):
     assert result.goal.subset == ("完成" if relation == "EQUAL" else None)
 
 
+def test_scope_edit_recovery_uses_only_current_turn(monkeypatch):
+    """
+    上下文只决定沿用什么。原文撤销动作独立定位，旧列名不得触发重复澄清。
+    """
+    question = "撤销分区限制，其他条件保持不变"
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question=question,
+        memory={"recent": [{"plan": {"metric": "产量"}}]},
+    )
+    draft = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        goal={"measure": "产量", "filterOnly": True},
+        conditions=[],
+        scopeReference="分区",
+    )
+    edit = contracts.SupplementIntent(
+        retrievalQuery=question,
+        ambiguous=False,
+        edits=[{"segment": 1, "action": "REMOVE", "field": "分区"}],
+    )
+    generate = AsyncMock(return_value=(edit, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.verified_filter_change(job, draft, [question]))
+    assert not result.ambiguous and not result.scopeReference
+    assert result.conditions[0].action == "REMOVE" and result.conditions[0].field == "分区"
+    assert "memory" not in json.loads(generate.await_args.args[2])
+
+
 def test_unique_group_binding_is_passed_to_planning(monkeypatch):
     """
     规划若提出其他层级须纠正一次，不能静默换成任意属性。
@@ -1579,6 +1609,23 @@ def test_unique_group_binding_is_passed_to_planning(monkeypatch):
     assert asyncio.run(planning.decide("plan", job)) == valid
     assert json.loads(generate.await_args.args[2])["confirmedGroup"] == field.model_dump()
     assert generate.await_count == 2
+
+
+def test_average_preserves_scoped_condition_without_inventing_share():
+    """
+    分母对象带有状态限制时，平均值不能产生重复的占比条件。
+    """
+    phrase = "平均每条已归档记录的耗时"
+    intent = contracts.Intent(
+        retrievalQuery=phrase,
+        goal={"subset": "已归档记录"},
+        conditions=[{"phrase": phrase, "value": "已归档", "mode": "INCLUDE"}],
+    )
+    hint = calculation_hint(phrase)
+    average = understanding.separate_share_operands(intent, hint)
+    assert average.goal.subset is None and average.conditions == intent.conditions
+    missing = intent.model_copy(update={"conditions": []})
+    assert understanding.separate_share_operands(missing, hint).goal.subset == "已归档记录"
 
 
 def test_role_bound_population_is_not_a_global_filter():
