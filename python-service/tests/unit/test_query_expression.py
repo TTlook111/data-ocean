@@ -98,4 +98,57 @@ def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expec
     goal = QueryGoal(subset=subset, population=base)
     source = SimpleNamespace(intent=SimpleNamespace(goal=goal))
     plan = Plan(decision="READY", operation="EXPRESSION", metric="比值")
-    assert (internal_roles(source, plan, [proof]) == {base, subset}) is expected
+    roles = internal_roles(source, plan, [proof])
+    assert (roles is not None and set(roles) == {base, subset}) is expected
+
+
+def test_population_member_is_not_applied_twice():
+    """
+    总体短语与其中的编码原词可能同时由模型提取。
+    只在原话位置、方向和条件列都可证实时消除重复。
+    """
+    from types import SimpleNamespace
+
+    from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
+    from dataocean_ai.query.resolution import Evidence, apply_terms
+
+    status = op("COLUMN", value="line.state")
+    key = op("COLUMN", value="line.id")
+    total = op("WHEN_EQUAL", status, op("LITERAL", value="A"), key)
+    part = op("WHEN_EQUAL", status, op("LITERAL", value="B"), total)
+    tree = op("DIVIDE", op("COUNT_DISTINCT", part), op("COUNT_DISTINCT", total))
+    column = Column(table="line", column="state")
+    definition = {
+        "kind": "COLUMN",
+        "id": "4",
+        "label": "line.state",
+        "mappings": [{"code": "A", "meaning": "已启用"}, {"code": "B", "meaning": "已停运"}],
+    }
+    proof = Evidence(
+        snippet={
+            "metrics": [{"name": "比例", "rule": tree.model_dump_json()}],
+            "semantic": {"concepts": [definition]},
+        },
+        fields={"4": column},
+        dates=[],
+    )
+    question = "本期已启用的线路中，已停运的占几成"
+    plan = Plan(decision="READY", operation="EXPRESSION", metric="比例")
+    term = RequestedTerm(phrase=question, value="已启用", mode="INCLUDE", source="QUESTION")
+    intent = Intent(
+        retrievalQuery=question,
+        conditions=[term],
+        goal={"subset": "已停运", "population": "本期已启用的线路"},
+    )
+    job = SimpleNamespace(intent=intent, context=SimpleNamespace(question=question))
+    assert apply_terms(job, plan, [proof], [], []) == []
+    # 同词重复出现时不再有唯一出处，不能自动删除外层筛选。
+    job.context.question = question + "，另外限定已启用"
+    assert apply_terms(job, plan, [proof], [], [])[0].value == "A"
+    # 方向冲突时不允许把排除条件当作分母的肯定条件。
+    job.context.question = question
+    intent.conditions = [term.model_copy(update={"mode": "EXCLUDE"})]
+    assert apply_terms(job, plan, [proof], [], [])[0].exclude
+    # 即使排除的值与完整分子完全同字，也不能忽略方向。
+    intent.conditions = [term.model_copy(update={"value": "已停运", "mode": "EXCLUDE"})]
+    assert apply_terms(job, plan, [proof], [], [])[0].exclude

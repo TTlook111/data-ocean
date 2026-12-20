@@ -11,7 +11,13 @@ from dataocean_ai.query.contracts import (
     Plan,
     RerankOrder,
 )
-from dataocean_ai.query.roles import complete_subset, independent_unit, names, unavailable
+from dataocean_ai.query.roles import (
+    complete_subset,
+    independent_unit,
+    names,
+    object_tail,
+    unavailable,
+)
 from dataocean_ai.semantics import Expression
 
 
@@ -78,6 +84,26 @@ def share(job: ModelJob, plan: Plan, catalog: list[dict]) -> Plan:
         and measure in job.question
     )
     exact = any(item["code"] == code and subset in names(item) for item in values)
+    requirement = goal.answer.requirement
+    if (
+        not exact
+        and matches == {code}
+        and requirement
+        and requirement.numerator == "EQUAL"
+        and subject
+        and subject in job.question
+        and subset in job.question
+    ):
+        # 分子可能保留了统计对象。状态与完整名称须同属已确认编码，
+        # 且剥离状态后的对象须与总体一致，不靠任意文本相似度放行。
+        approved = {word for item in values if item["code"] == code for word in names(item)}
+        exact = any(
+            (noun := object_tail(subset, word))
+            and word + noun in approved
+            and subject.endswith(noun)
+            and complete_subset(job.question, word)
+            for word in approved
+        )
     if not (
         exact
         and complete_subset(job.question, subset)
@@ -230,6 +256,16 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     required = goal.answer.requirement
     requested = independent_unit(required.unit, goal.measure, job.question) if required else ""
     if rule.get("unitMode") == "FIXED" and (unit := rule.get("unit")):
+        if (
+            requested
+            and requested == goal.qualifier
+            and job.question.count(requested) == 1
+            and not unit_key(requested).endswith(unit_key(unit))
+            and (not plan.unit or unit_key(plan.unit) == unit_key(unit))
+        ):
+            # 已选指标的限定与单位共用唯一原文位置时，没有独立的换算要求。
+            # 只在规划与正式单位一致时去重，带有正式单位的量级变化仍须核对。
+            requested = ""
         for stated in (requested, plan.unit):
             if (
                 stated

@@ -29,6 +29,19 @@ def covers_all(value: str) -> bool:
     return value.startswith(("全部", "所有"))
 
 
+# 取值及其后置对象的连接位置与既有分子边界共用同一语法。
+_ATTRIBUTE_JOIN = re.compile(r"^\s*(?:的\s*)?")
+
+
+def object_tail(text: str, value: str) -> str:
+    """
+    仅在已知完整取值处移除连接成分，剩余对象仍须在同列或总体中独立核实。
+    """
+    if not value or not text.startswith(value):
+        return ""
+    return _ATTRIBUTE_JOIN.sub("", text[len(value) :], count=1).strip()
+
+
 def complete_subset(text: str, state: str) -> bool:
     """
     只接受边界清楚的单一状态。模型漏掉否定、并列或排除关系时保留整段原文。
@@ -39,7 +52,9 @@ def complete_subset(text: str, state: str) -> bool:
     before, _, after = text.partition(state)
     return not (
         re.search(_NEGATED_OR_LIST, before)
-        or re.match(r"\s*(?:的\s*)?(?:以及|或者|以外|之外|[和与及或、])", after)
+        or re.match(
+            r"(?:以及|或者|以外|之外|[和与及或、])", _ATTRIBUTE_JOIN.sub("", after, count=1)
+        )
     )
 
 

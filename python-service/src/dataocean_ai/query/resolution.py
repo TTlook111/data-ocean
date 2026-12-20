@@ -22,7 +22,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
 from dataocean_ai.query.history import HistoricalField, ReferenceInput, select_reference
-from dataocean_ai.query.roles import names
+from dataocean_ai.query.roles import names, object_tail
 from dataocean_ai.semantics import Expression
 
 
@@ -107,7 +107,7 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
             if value in aliases:
                 choices.add(identity)
             elif any(
-                (value.startswith(alias) and value[len(alias) :].strip() in labels)
+                object_tail(value, alias) in labels
                 or (value.endswith(alias) and value[: -len(alias)].strip() in labels)
                 for alias in aliases
             ):
@@ -141,11 +141,20 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
     )
 
 
-def internal_roles(job: Input, plan: Plan, evidence: list[Evidence]) -> set[str] | None:
-    """按确认树中条件列、编码和作用域验证占比。不能用相同算子替换另一状态。"""
+# 每个操作数按物理列、确认编码和比较方向记录，不能只凭原词相似消除条件。
+Predicate = tuple[str, str, str]
+
+
+def internal_roles(
+    job: Input, plan: Plan, evidence: list[Evidence]
+) -> dict[str, set[Predicate]] | None:
+    """
+    按确认树中条件列、编码和作用域验证占比。
+    同一操作数的完整原话和已知取值共享同一份已验证条件。
+    """
     goal = job.intent.goal if job.intent else None
     if not goal or plan.operation != "EXPRESSION" or not goal.subset:
-        return set()
+        return {}
     rules = [
         m["rule"]
         for item in evidence
@@ -165,7 +174,7 @@ def internal_roles(job: Input, plan: Plan, evidence: list[Evidence]) -> set[str]
         None,
     )
     if not ratio:
-        return set()
+        return {}
     tests = []
     for arg in ratio.arguments:
         tests.append(
@@ -197,7 +206,50 @@ def internal_roles(job: Input, plan: Plan, evidence: list[Evidence]) -> set[str]
 
     if not proven(goal.subset, tests[0] - tests[1]) or not proven(goal.population, tests[1]):
         return None
-    return {text for text in [goal.subset, goal.population] if text}
+    roles = {goal.subset: tests[0] - tests[1]}
+    if goal.population:
+        # 分母中另行指定的限制属于分母，不能重复作用到整个数据集。
+        roles[goal.population] = tests[1]
+    return roles
+
+
+def duplicates_operand(
+    term: RequestedTerm,
+    source: str,
+    operands: dict[str, set[Predicate]],
+    evidence: list[Evidence],
+    plan: Plan,
+) -> bool:
+    """
+    只消除同一位置、同一列且同方向的重复提取。
+    独立字段、编辑、重复提及或取值无法唯一定位时保留外部条件。
+    """
+    value = term.value
+    if (
+        not operands
+        or not value
+        or term.field
+        or term.action
+        or term.replyDimension
+        or term.source != "QUESTION"
+        or value not in term.phrase
+        or source.count(value) != 1
+    ):
+        return False
+    if value in operands:
+        # 复述完整短语时也要保留与正式条件方向相反的排除项。
+        return term.mode == "INCLUDE" or (
+            term.mode == "EXCLUDE" and any(op == "WHEN_NOT_EQUAL" for _, _, op in operands[value])
+        )
+    targets = [tests for phrase, tests in operands.items() if phrase in source and value in phrase]
+    if len(targets) != 1 or term.mode not in ("INCLUDE", "EXCLUDE"):
+        return False
+    bound = locate(term, evidence, plan)
+    if not bound:
+        return False
+    identity = f"{bound.field.table}.{bound.field.column}"
+    operator = "WHEN_NOT_EQUAL" if bound.exclude else "WHEN_EQUAL"
+    return (identity, bound.value, operator) in targets[0]
 
 
 def apply_terms(
@@ -226,8 +278,8 @@ def apply_terms(
             base[:] = [item for item in base if item.field not in targets]
             continue
         value = term.value
-        if value in operands and not term.field and not term.action and source.count(value) == 1:
-            # 仅消除完全重复的内部操作数，用户另行给出的限制仍须绑定。
+        if duplicates_operand(term, source, operands, evidence, plan):
+            # 内部条件已在对应聚合中生效，不能扩大到公共筛选。
             continue
         if not term.action and not term.field and term.mode == "INCLUDE" and value:
             if calendar_literal(source, value) and job.frame.calendar.kind not in ("NONE", "MODEL"):

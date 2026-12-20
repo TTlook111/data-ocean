@@ -141,6 +141,26 @@ def test_subset_is_not_a_population_filter(kind, unit):
         ).decision
         == "NO_KNOWLEDGE"
     )
+    # 当模型在分子保留对象时，同时验证状态短名、同编码完整别名及总体对象。
+    from dataocean_ai.query.contracts import Requirement
+
+    current.goal.answer.requirement = Requirement(
+        kind="SHARE", expression="退回的任务", numerator="EQUAL", denominator="", unit=""
+    )
+    aliases = current.evidence[0]["semantic"]["concepts"][1]["mappings"][0]
+    aliases["queryAliases"] = "退回任务"
+    current.goal.population = "所有任务"
+    current.goal.measure = current.goal.subset = "退回的任务"
+    current.question = "所有任务中，退回的任务占百分之几"
+    assert bind_metric(current, plan).decision == "READY"
+    for text in ("未退回的任务", "退回和完成的任务", "退回的其他任务", "退回的订单"):
+        # 不能把前缀、附加条件或者另一对象的词组截为同一个已确认值。
+        current.question = "所有任务中，" + text + "占百分之几"
+        current.goal.measure = current.goal.subset = text
+        assert bind_metric(current, plan).decision == "NO_KNOWLEDGE"
+    current.goal.measure = METRIC
+    current.goal.subset = "退回"
+    current.question = "退回占所有任务的比例"
     current.goal.population = "完成"
     assert bind_metric(current, plan).decision == "MISSING_SHARE_BASE"
     current.goal.population = None
@@ -224,3 +244,33 @@ def test_measure_and_unit_require_independent_spans():
     assert independent_unit("电量", "输入电量", "按机组统计输入电量") == ""
     assert independent_unit("安", "安全电流", "安全电流按安报告") == "安"
     assert independent_unit("万千瓦时", "输入电量", "输入电量按万千瓦时报告") == "万千瓦时"
+
+
+@pytest.mark.parametrize(
+    "qualifier,requested,statement,expected",
+    [
+        ("折算前金额", "折算前金额", "统计运费，只取折算前金额", "READY"),
+        ("万元", "万元", "统计运费，单位万元", "MISSING_UNIT_SCALE"),
+        ("净值", "万元", "统计运费净值，单位万元", "MISSING_UNIT_SCALE"),
+        ("净值", "净值", "统计运费净值，单位净值", "MISSING_UNIT_SCALE"),
+    ],
+)
+def test_qualifier_cannot_masquerade_as_a_separate_result_unit(
+    qualifier, requested, statement, expected
+):
+    """
+    只有一次出现的原词不能同时声明度量限定和独立结果单位。
+    保留独立的单位声明及与正式单位存在量级差异的要求。
+    """
+    from dataocean_ai.query.contracts import Requirement
+
+    current = job(qualifier=qualifier)
+    current.question = statement
+    current.goal.answer.requirement = Requirement(
+        kind="MEASURE", expression=statement, numerator="UNKNOWN", denominator="", unit=requested
+    )
+    actual = bind_metric(current, proposal(unit="元"))
+    assert actual.decision == expected
+    if expected == "READY":
+        # 交付单位始终来自同版的固定规则。
+        assert actual.unit == "元"
