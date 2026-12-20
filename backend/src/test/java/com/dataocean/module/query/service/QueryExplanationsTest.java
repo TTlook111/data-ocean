@@ -336,6 +336,41 @@ class QueryExplanationsTest {
     }
 
     /**
+     * 确定性说明只能按已捕获的时间轴和原计划构造，不能把普通明细当作时间序列。
+     */
+    @Test
+    void preparesOnlyVerifiedTimeSeriesAndPreservesReversePeriodOrder() {
+        var data = datedAmounts(List.of(List.of("2026-12", "23"), List.of("2026-11", "11")));
+        data.setColumns(List.of(new QueryColumnVO("comparison_month", "月份"), new QueryColumnVO("value", "实收")));
+        when(row.result()).thenReturn(json.write(data));
+        assertThat(service.series(row)).isNull();
+        var window = new QueryProtocol.TimeSelection(null, "MONTH_COMPARE", "2026-12-01", "2026-11-30", false);
+        var plan = new QueryProtocol.Plan("READY", null, "1", "SUM", "实收", "元", List.of(), List.of(), window);
+        when(row.reasoning())
+                .thenReturn(json.write(new QueryProtocol.Reasoning(null, "", List.of(), List.of(), plan, 1L)));
+        var input = service.series(row);
+        assertThat(input.start()).isEqualTo("2026-12");
+        assertThat(input.end()).isEqualTo("2026-11");
+        assertThat(input.rows()).isEqualTo(data.getRows());
+        when(models.summarizeSeries(id, input)).thenThrow(QueryFailure.modelUnavailable());
+        assertThat(service.compute(id, input)).isNull();
+        when(row.result()).thenReturn(null);
+        assertThat(service.series(row)).isNull();
+    }
+
+    /**
+     * 计算服务未返回可用说明时，不得重新调用模型或伪造说明。
+     */
+    @Test
+    void unavailableSeriesDoesNotConsumeModelBudget() {
+        when(row.result()).thenReturn(json.write(datedAmounts(List.of())));
+        queued();
+        service.work();
+        verify(revisions).finish(id, 1, "UNAVAILABLE", null, "NOT_AVAILABLE");
+        verify(queries, never()).reserveExplanation(anyString(), anyInt());
+    }
+
+    /**
      * 取数实际覆盖一周时，与结果同时交付两端极值，首行不会冒充区间结论。
      */
     @Test

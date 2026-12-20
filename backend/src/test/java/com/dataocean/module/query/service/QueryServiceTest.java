@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1444,6 +1445,104 @@ class QueryServiceTest {
                         anyString(),
                         isNull(),
                         eq("EXECUTING"));
+    }
+
+    /**
+     * 已捕获的结果只再核验一次交付资格。没有快照或交付竞争时禁止追加说明。
+     */
+    @ParameterizedTest
+    @CsvSource({"true,1", "true,0", "false,0"})
+    void finalizationUsesOnlyTheCapturedResult(boolean present, int deliveredRows) throws SQLException {
+        ready();
+        delivered(row);
+        when(row.state()).thenReturn("FINALIZING");
+        if (!present) {
+            // 模拟过期清理与恢复交错。
+            when(row.result()).thenReturn(null);
+        }
+        var input = new QueryModels.SeriesInput("date", "2026-10-01", "2026-10-02", "件数", "件", List.of());
+        when(explanations.series(row)).thenReturn(present ? input : null);
+        when(explanations.compute(id, input)).thenReturn("已有说明");
+        when(requests.deliver(id, 2)).thenReturn(deliveredRows);
+        worker.work();
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        verify(requests, never()).permit(any());
+        if (deliveredRows == 1) {
+            verify(explanations).initial(row, "已有说明");
+        } else {
+            verify(explanations, never()).initial(any(), any());
+        }
+    }
+
+    /**
+     * 物理参数错误可以在有绑定时修正一次，没有额度或修正后仍无效时不能申请派发。
+     */
+    @ParameterizedTest
+    @CsvSource({"0,false", "43,false", "43,true"})
+    void rebindsOneInvalidParameterBeforeExecution(long revision, boolean valid) throws SQLException {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var compiled = jdbc.compile(basis, plan);
+        // 从夹具取回第一次编译的模拟结果，计数只包含正式工作流。
+        clearInvocations(jdbc);
+        when(jdbc.compile(eq(basis), any()))
+                .thenThrow(QueryFailure.invalidParameter())
+                .thenReturn(compiled);
+        when(models.repairRevision()).thenReturn(revision);
+        var corrected = valid ? plan : new Plan("NO_KNOWLEDGE", null, null, null, null, null, List.of(), List.of());
+        when(models.repairParameter(
+                        any(), eq(revision), anyInt(), anyString(), anyList(), anyList(), eq(plan), any(), isNull()))
+                .thenReturn(corrected);
+        worker.work();
+        verify(models, times(revision == 0 ? 0 : 1))
+                .repairParameter(
+                        any(), eq(revision), anyInt(), anyString(), anyList(), anyList(), eq(plan), any(), isNull());
+        verify(jdbc, times(valid ? 2 : 1)).compile(eq(basis), any());
+        verify(requests, times(valid ? 1 : 0)).permit(any());
+    }
+
+    /**
+     * 路由不能跳过编译前的引用核验，其他轮次的请求标识不能被当作授权。
+     */
+    @Test
+    void rejectsUnrelatedContextBeforeCompiling() throws SQLException {
+        ready();
+        decision("route", new QueryModels.Resolution(QueryModels.Next.READY, plan, null, "unrelated", true, List.of()));
+        worker.work();
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).compile(any(), any());
+        verify(requests)
+                .stop(
+                        eq(id),
+                        eq(2),
+                        eq("KNOWLEDGE_INSUFFICIENT"),
+                        eq("NOT_SUBMITTED"),
+                        anyString(),
+                        anyString(),
+                        any());
+    }
+
+    /**
+     * 局部知识问答仍须执行独立输出复核，拒绝结果不会留下数据或知识交付。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ALLOW", "DENY"})
+    void checksOutputForPublishedChapter(String decision) throws SQLException {
+        ready();
+        restrictedResult("普通说明");
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        when(basis.text()).thenReturn("已确认的章节");
+        when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", "已确认的章节", Map.of(), List.of()));
+        when(models.revision("output-meaning")).thenReturn(71L);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan("KNOWLEDGE", null, "6", null, null, null, List.of(), List.of(), null, null, 0));
+        when(models.check(any(), eq("output"), eq(71L), anyInt(), any(), isNull(), isNull()))
+                .thenReturn(decision);
+        worker.work();
+        verify(models).check(any(), eq("output"), eq(71L), anyInt(), any(), isNull(), isNull());
+        verify(requests, times("ALLOW".equals(decision) ? 1 : 0))
+                .deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), anyString());
+        verify(requests, never()).permit(any());
     }
 
     /**

@@ -239,6 +239,8 @@ class QueryOutputTest {
     @ValueSource(
             strings = {
                 "Cost Center A",
+                "[审批中",
+                "{普通文本",
                 "采购价格2026年版本，仅登记审批进度。",
                 "采购单价：2026-11-26 生效",
                 "{\"cost_center\":12,\"采购价格版本\":2026}",

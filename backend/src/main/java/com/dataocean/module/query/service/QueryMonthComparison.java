@@ -1,7 +1,6 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.module.query.entity.vo.QueryDataVO;
-import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.DateTimeException;
@@ -25,14 +24,6 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
      * JDBC 和交付核对使用的受控月份结果列。
      */
     static final String COLUMN = "comparison_month";
-
-    /**
-     * 比较模式以起始值记录基期的月初，结束值记录对比期的月末。
-     */
-    TimeSelection bind(Field field) {
-        return new TimeSelection(
-                field, MODE, base.atDay(1).toString(), target.atEndOfMonth().toString(), false);
-    }
 
     /**
      * 无论基期是否更早，关联核对始终从真实最早日开始。
@@ -83,7 +74,8 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
         var actual = new HashMap<String, String>();
         for (var row : data.getRows()) {
             // 分组后一个月只允许一行，拒绝实际窗口之外的标签。
-            if (row.size() != 2
+            if (row == null
+                    || row.size() != 2
                     || !base.toString().equals(row.get(0)) && !target.toString().equals(row.get(0))
                     || actual.containsKey(row.get(0))) {
                 throw QueryFailure.technical();

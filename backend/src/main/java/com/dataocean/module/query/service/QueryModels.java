@@ -26,6 +26,7 @@ import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -274,7 +275,11 @@ class QueryModels {
             List<QueryEvidenceSnippetDTO> snippets,
             Intent intent,
             Plan draft) {
-        var evidence = new java.util.ArrayList<Evidence>();
+        // 成对的物理依据和授权片段必须来自同一有序列表。
+        if (bases.size() != snippets.size()) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        var evidence = new ArrayList<Evidence>(bases.size());
         for (int i = 0; i < bases.size(); i++) {
             var basis = bases.get(i);
             var dates = basis.fields().values().stream()
