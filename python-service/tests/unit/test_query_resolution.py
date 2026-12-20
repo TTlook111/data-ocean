@@ -575,3 +575,15 @@ def test_filter_reference_and_adjacent_day_share_the_same_source():
     link = dict(requestId="old", repeat=False, period="NEXT", scope="站点", grouping=False)
     result = decide("这个站点的下一个业务日", previous=previous, intent=intent(link=link))
     assert result.plan.time.start == "2026-11-22" and result.plan.filters == previous.filters
+
+
+def test_comparison_population_requires_matching_authorized_code():
+    """
+    只把明确可核对的总体作为比较范围，不能借原词增加其他业务值。
+    """
+    scope = intent(population="东站网点", measure="运费")
+    text = "比较2026年9月和10月的东站网点运费"
+    current = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    assert decide(text, plan=current, intent=scope).plan.filters == current.filters
+    other = BASE.model_copy(update={"filters": [Condition(field=SITE, value="B")]})
+    assert decide(text, plan=other, intent=scope).action == "GAP"

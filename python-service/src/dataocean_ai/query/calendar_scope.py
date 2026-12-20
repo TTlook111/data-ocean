@@ -199,6 +199,19 @@ def calendar_literal(text: str, value: str) -> bool:
     )
 
 
+def temporal_only(text: str, token: str) -> bool:
+    """
+    只有每一处都已归入日历或日期轴的原词，才不再作为独立计量单位。
+    """
+    if not token or token not in text:
+        return False
+    remaining = text
+    for matcher in (_TAIL, _EXACT, _DAILY, _REL_MONTH, _MONTH, _REL):
+        # 单独要求的单位、名称或其它上下文必须留在原句里。
+        remaining = matcher.sub(" ", remaining)
+    return token not in remaining
+
+
 def has_date(text: str) -> bool:
     """只有用户给出了时间证据，才允许模型绑定未被日历解析的日期。"""
     return any(

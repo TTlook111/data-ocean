@@ -83,3 +83,13 @@ def test_full_day_stays_atomic_when_followed_by_a_dimension():
         == "MONTH"
     )
     assert resolve("不要查2024年2月，按设备分组", qualifier="按设备分组").kind == "MODEL"
+
+
+def test_calendar_axis_does_not_consume_an_explicit_unit():
+    """
+    日期后缀和时间轴不等于独立的单位要求。
+    """
+    from dataocean_ai.query.calendar_scope import temporal_only
+
+    assert temporal_only("2025年2月3日到6日逐日展示", "日")
+    assert not temporal_only("2025年2月3日到6日的工时单位为日", "日")

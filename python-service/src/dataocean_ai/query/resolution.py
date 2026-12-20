@@ -856,6 +856,34 @@ async def resolve(job: Input) -> Resolution:
                 and not locate(term, evidence, plan)
             ):
                 return gap
+    if (
+        goal
+        and goal.population
+        and plan.operation != "COUNT_SHARE"
+        and plan.operation != "EXPRESSION"
+        and calendar.kind == "COMPARE"
+        and not set(goal.answer.calculations if goal.answer else ()).intersection(
+            {"PERCENT", "TENTHS", "DIVISION"}
+        )
+        and job.context.question.count(goal.population) == 1
+    ):
+        # 跨期总体也可能限定业务范围。只有原词、列和正式映射均与提议一致才允许绑定。
+        hint = RequestedTerm(
+            phrase=job.context.question, value=goal.population, mode="INCLUDE", source="QUESTION"
+        )
+        match = locate(hint, evidence, plan)
+        if (
+            match
+            and match in plan.filters
+            and match not in base
+            and match not in fixed
+            and any(
+                field == match.field
+                and any(m["code"] == match.value for m in fact.get("mappings", []))
+                for field, fact in fields(evidence)
+            )
+        ):
+            base.append(match)
     conditions = apply_terms(job, plan, evidence, fixed, base)
     if conditions is None:
         if plan.operation == "EXPRESSION" and internal_roles(job, plan, evidence) is None:

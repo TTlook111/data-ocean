@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.chat import generate
-from dataocean_ai.query.calendar_scope import has_date
+from dataocean_ai.query.calendar_scope import has_date, temporal_only
 from dataocean_ai.query.contracts import (
     ContextJob,
     Intent,
@@ -497,6 +497,8 @@ async def bind_scope(job: ScopeBinding) -> Intent:
 
 def independent_unit(unit: str, measure: str | None, text: str) -> str:
     """单位必须有独立原文位置。只有一次出现且属于度量名称的部分不能承担两个角色。"""
+    if temporal_only(text, unit):
+        return ""
     if unit and measure and unit in measure and measure in text and text.count(unit) == 1:
         return ""
     return unit

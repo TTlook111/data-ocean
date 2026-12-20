@@ -2839,8 +2839,8 @@ def test_new_measure_requires_a_verbatim_time_reference_before_defaulting(
     )
     provider = AsyncMock(
         side_effect=[
-            (turns.TurnChoice(mode="独立查询"), None),
             (turns.PeriodReference(quote=quote), None),
+            (turns.TurnChoice(mode="独立查询"), None),
         ]
     )
     monkeypatch.setattr(turns, "generate", provider)
@@ -3083,3 +3083,28 @@ def test_reference_recovers_only_a_shared_spoken_field(monkeypatch):
     assert asyncio.run(turns.reference_or_missing(job, current, {})).scope == "厂"
     previous["plan"]["filters"][0]["value"] = "internal"
     assert asyncio.run(turns.reference_or_missing(job, current, {})) is None
+
+
+def test_invalid_filter_mode_gets_one_schema_correction(monkeypatch):
+    """
+    结构错误只校正一次，模式和编辑动作不在程序中互相猜测。
+    """
+    from dataocean_ai.adapters.chat import StructuredOutputError
+
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question="北区用量")
+    valid = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        objectScope="QUERY",
+        conditions=[{"phrase": "北区用量", "value": "北区", "mode": "INCLUDE"}],
+        ambiguous=False,
+    )
+    provider = AsyncMock(
+        side_effect=[
+            StructuredOutputError("MODEL_FORMAT", ("conditions:literal_error",)),
+            (valid, None),
+        ]
+    )
+    monkeypatch.setattr(understanding, "generate", provider)
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.conditions[0].mode == "INCLUDE" and provider.await_count == 2
+    assert "不得把替换动作填入 mode" in provider.await_args.args[1]
