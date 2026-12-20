@@ -138,9 +138,20 @@ def program(metric: dict) -> Expression | None:
     """
     if (metric.get("metricRules") or {}).get("operation") != "EXPRESSION":
         return None
-    tree = Expression.model_validate_json(metric["rule"])
-    tree.validate_level()
-    return tree
+    return published_expression(metric.get("rule"))
+
+
+def published_expression(rule: object) -> Expression | None:
+    """目录缺项或公式层级错误时不产生可执行候选，历史重放也遵循相同规则。"""
+    if not isinstance(rule, str):
+        return None
+    try:
+        tree = Expression.model_validate_json(rule)
+        tree.validate_level()
+        return tree
+    except ValueError:
+        # 反序列化与层级校验均可能拒绝受损的发布内容，不能回显原文。
+        return None
 
 
 def programs(job: ModelJob):
@@ -152,6 +163,36 @@ def programs(job: ModelJob):
                 yield snippet["binding"], metric["name"], tree
 
 
+def weight_column(tree: Expression) -> str | None:
+    """权重必须同时参与分子的行内乘积和分母求和，不能只凭运算符集合推断。"""
+    for node in tree.walk():
+        if node.operator != "DIVIDE":
+            continue
+        left, right = node.arguments
+        if left.operator != "SUM" or right.operator != "SUM":
+            continue
+        product, weight = left.arguments[0], right.arguments[0]
+        if (
+            product.operator == "MULTIPLY"
+            and weight.operator == "COLUMN"
+            and weight in product.arguments
+        ):
+            return weight.value
+    return None
+
+
+def confirmed_weight(catalog: list[dict], weight: str, column: str | None) -> bool:
+    """用户明示的权重只允许指向本版唯一的已确认分母列。"""
+    matches = {
+        ".".join(item["label"].split(".")[-2:])
+        for item in catalog
+        if item.get("kind") == "COLUMN"
+        and item.get("label")
+        and any(name.endswith(weight) for name in names(item))
+    }
+    return matches == {column}
+
+
 def satisfies(tree: Expression, reason: str) -> bool:
     """只按已发布树的实际能力筛选候选，业务对象和取值另由独立语义节点核验。"""
     nodes = list(tree.walk())
@@ -161,7 +202,7 @@ def satisfies(tree: Expression, reason: str) -> bool:
     if reason == "MISSING_SUM_GRAIN":
         return tree.operator == "DISTINCT_BY"
     if reason == "MISSING_WEIGHT_BASIS":
-        return {"SUM", "MULTIPLY", "DIVIDE"} <= operators
+        return weight_column(tree) is not None
     if reason == "MISSING_UNIT_SCALE":
         return "NUMBER" in operators and "SUM" in operators
     if reason == "MISSING_SHARE_EXCLUSION":
@@ -286,6 +327,23 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         ):
             return gap
         plan = plan.model_copy(update={"operation": operation, "fields": fields})
+    required = goal.answer.requirement
+    catalog = [
+        c for snippet in selected for c in (snippet.get("semantic") or {}).get("concepts", [])
+    ]
+    weighted = goal.answer.mode != "KNOWLEDGE" and (
+        goal.weight or required and required.kind == "WEIGHTED"
+    )
+    if weighted:
+        # 简写的汇总比值由有序输入核实，完整表达式另核对行内乘积和分母。
+        if not goal.weight or goal.weight not in job.question:
+            return Plan(decision="MISSING_WEIGHT_BASIS")
+        if operation != "EXPRESSION" and (
+            operation != "SUM_RATIO"
+            or len(fields) != 2
+            or not confirmed_weight(catalog, goal.weight, f"{fields[1].table}.{fields[1].column}")
+        ):
+            return Plan(decision="MISSING_WEIGHT_BASIS")
     if operation == "EXPRESSION":
         matches = [
             tree
@@ -295,6 +353,8 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         if not matches or any(tree != matches[0] for tree in matches):
             return gap
         tree = matches[0]
+        if weighted and not confirmed_weight(catalog, goal.weight, weight_column(tree)):
+            return Plan(decision="MISSING_WEIGHT_BASIS")
         reason = unavailable(job)
         if reason and not satisfies(tree, reason.decision):
             return reason
@@ -309,8 +369,8 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         if not fields or not rule.get("unit"):
             return gap
         if (
-            goal.answer.requirement
-            and (unit := goal.answer.requirement.unit)
+            required
+            and (unit := required.unit)
             and unit in job.question
             and unit != rule["unit"]
             and unit_key(unit) != unit_key(rule["unit"])
@@ -332,13 +392,9 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     groups = [f for snippet in selected for f in snippet.get("groupFields") or []]
     if groups and (not plan.grouping or plan.grouping.field.model_dump() not in groups):
         return gap
-    catalog = [
-        c for snippet in selected for c in (snippet.get("semantic") or {}).get("concepts", [])
-    ]
     if plan.operation == "COUNT_SHARE":
         return share(job, plan, catalog)
     # 单位只采用确认的完整形式。对加权均值允许省略已明确的分母，禁止转换量级。
-    required = goal.answer.requirement
     requested = independent_unit(required.unit, goal.measure, job.question) if required else ""
     if rule.get("unitMode") == "FIXED" and (unit := rule.get("unit")):
         if (

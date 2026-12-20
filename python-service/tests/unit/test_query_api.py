@@ -3108,3 +3108,44 @@ def test_invalid_filter_mode_gets_one_schema_correction(monkeypatch):
     result = asyncio.run(understanding.understand_question(job))
     assert result.conditions[0].mode == "INCLUDE" and provider.await_count == 2
     assert "不得把替换动作填入 mode" in provider.await_args.args[1]
+
+
+@pytest.mark.parametrize(
+    "path,body,expected",
+    [
+        (
+            "dispatch",
+            {"version": 3, "stage": "EVIDENCE", "facts": ["INHERIT"]},
+            {"stage": "EVIDENCE", "action": "REUSE"},
+        ),
+        (
+            "priority",
+            {"intent": {"retrievalQuery": "产量"}, "metrics": [[], []]},
+            {"order": [0, 1]},
+        ),
+        (
+            "scope-binding",
+            {"question": "工单数量", "intent": {"retrievalQuery": "工单数量"}, "domains": []},
+            {"retrievalQuery": "工单数量"},
+        ),
+    ],
+)
+def test_observations_use_typed_routes(http, path, body, expected):
+    """
+    经正式路由和输入模型处理观察数据；未知字段不能通过契约。
+    """
+    url = "/internal/v1/query/" + path
+    response = http.post(url, json=body)
+    assert response.status_code == 200
+    assert response.json().items() >= expected.items()
+    assert http.post(url, json=body | {"sql": "outside"}).status_code == 422
+
+
+def test_old_clarification_receipt_does_not_gain_a_snapshot():
+    """
+    旧回执缺少快照，新回执必须保留原来的问题和未完成提示。
+    """
+    saved = contracts.ClarificationContext(answers=["甲区"])
+    assert "snapshot" not in saved.model_dump()
+    saved.snapshot = contracts.Intent(retrievalQuery="能耗", prompt="指定日期")
+    assert saved.model_dump()["snapshot"]["prompt"] == "指定日期"
