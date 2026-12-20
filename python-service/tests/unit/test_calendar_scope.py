@@ -93,3 +93,41 @@ def test_calendar_axis_does_not_consume_an_explicit_unit():
 
     assert temporal_only("2025年2月3日到6日逐日展示", "日")
     assert not temporal_only("2025年2月3日到6日的工时单位为日", "日")
+
+
+@pytest.mark.parametrize(
+    "text,kind",
+    [
+        ("比较2026年1月、2月、3月", "INVALID"),
+        ("比较2026年1月和1月", "MODEL"),
+        ("比较2025年1月与2026年1月，以1月为基准", "INVALID"),
+        ("2026-01-02和2026-02-03", "MODEL"),
+        ("2026-01-02到2026-02-03", "RANGE"),
+        ("今天和昨天", "MODEL"),
+        ("2026-01-02与昨天", "MODEL"),
+        ("2026年3月5日和6日", "MODEL"),
+        ("2026年3月5日至7日、9日", "MODEL"),
+        ("2026年3月5日设备12号机组", "DAY"),
+        ("2026年1月、2月", "MODEL"),
+    ],
+)
+def test_distinct_time_roles_never_flatten_multiple_dates(text, kind):
+    """
+    不能把多月比较、单日清单或相对时间冲突压缩成任意单日。
+    """
+    assert resolve(text).kind == kind
+
+
+def test_calendar_values_require_exact_proof():
+    """
+    日历冲突、空字面值和无效日期均不能移除条件。
+    """
+    from dataocean_ai.query.calendar_scope import calendar_literal
+
+    assert not calendar_literal("不要查询2026年9月", "2026年9月")
+    assert not calendar_literal("2026年2月29日", "2026-02-29")
+    assert not calendar_literal("2026年9月", "")
+    assert not calendar_literal("大前天", "前天")
+    assert not calendar_literal("排除昨天", "昨天")
+    assert calendar_literal("the day before yesterday", "the day before yesterday")
+    assert calendar_literal("2026年9月份数据", "2026年9月份")

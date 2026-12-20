@@ -35,20 +35,27 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.model.service.ModelRegistry;
+import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 复验按限定表名回读冻结发布时的授权、血缘及编译结果。
@@ -354,5 +361,185 @@ class QueryCorpusTest {
         when(binding.buildId()).thenReturn("new-build");
         assertThatThrownBy(() -> corpus.retainHistory(1L, List.of(6L), candidates, usage))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 历史引用必须精确指向冻结的构建、文档和章节。未命中时只允许回查原片段。
+     */
+    @Test
+    void recoversOnlyExactPublishedFragments() {
+        var before = corpus.basis(SOURCE, new Hit("6", 0, "b"));
+        var ref = new QueryUsage.KnowledgeRef("6", "verified-build", "4", 1, List.of("QUERY_BASIS"));
+        var usage = new QueryUsage(1, List.of(ref), List.of(), List.of(), List.of());
+        var pinned = corpus.retainHistory(SOURCE, List.of(BINDING), List.of(before), usage);
+        assertThat(pinned).extracting(QueryCorpus.Basis::text).containsExactly("原表正文", "异表正文");
+        var combined = usage.withBasis(pinned.get(0), pinned, List.of("old", "old"));
+        assertThat(combined.contextRequestIds()).containsExactly("old");
+        assertThat(combined.knowledge())
+                .extracting(QueryUsage.KnowledgeRef::fragment)
+                .containsExactly(1, 0);
+        for (var invalid : Arrays.asList(
+                null,
+                new QueryUsage(1, null, List.of(), List.of(), List.of()),
+                new QueryUsage(1, List.of(), List.of(), List.of(), List.of()),
+                new QueryUsage(
+                        1,
+                        List.of(new QueryUsage.KnowledgeRef("6", "verified-build", "5", 1, List.of())),
+                        List.of(),
+                        List.of(),
+                        List.of()),
+                new QueryUsage(
+                        1,
+                        List.of(new QueryUsage.KnowledgeRef("6", "verified-build", "4", 9, List.of())),
+                        List.of(),
+                        List.of(),
+                        List.of()))) {
+            assertThatThrownBy(() -> corpus.retainHistory(SOURCE, List.of(BINDING), pinned, invalid))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 相同目标编号不能替代对象、类型、世代和修订匹配。
+     */
+    @Test
+    void refusesMismatchedChunkLineage() {
+        for (var ref : List.of(
+                evidence(11, "TABLE", 12, 103),
+                evidence(21, "COLUMN", 12, 103),
+                evidence(11, "COLUMN", 12, 104),
+                new Evidence("11", 2, "COLUMN", "12", "103", "12"),
+                new Evidence("11", 1, "COLUMN", "12", "103", "99"))) {
+            var other = builds.chunks("verified-build").get(0);
+            when(builds.chunks("verified-build"))
+                    .thenReturn(List.of(other, new Chunk(1, "错误引用", json.write(List.of(ref)), "a")));
+            assertThatThrownBy(() -> corpus.basis(SOURCE, new Hit("6", 1, "a"))).isInstanceOf(QueryFailure.class);
+        }
+        assertThatThrownBy(() -> corpus.basis(SOURCE, new Hit("6", 1, "wrong"))).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 目标表补查和片段组装都不能使用已退役、丢失或重建的表。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"deleted", "retired", "generation", "column"})
+    void checksCatalogIdentityBeforeAssembly(String change) {
+        var original = table(11, "biz_a");
+        var current = new Entry(
+                11,
+                "generation".equals(change) ? 2 : 1,
+                "retired".equals(change),
+                original.observation(),
+                "column".equals(change) ? List.of() : original.columns());
+        when(catalog.current(source, 11)).thenReturn("deleted".equals(change) ? null : current);
+        assertThatThrownBy(() -> corpus.basis(SOURCE, new Hit("6", 1, "a"))).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> corpus.targetedScope(
+                        SOURCE,
+                        List.of(BINDING),
+                        List.of(),
+                        Set.of(new QueryTableSelection.Name("biz_a", "deliveries"))))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 历史筛选必须来自同一表世代和同一列修订，只有用于筛选的列才允许继承。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "valid",
+                "table",
+                "generation",
+                "column",
+                "revision",
+                "role",
+                "date",
+                "unknown",
+                "empty",
+                "missing"
+            })
+    void verifiesPhysicalLineageForInheritedFilters(String change) {
+        var basis = corpus.basis(SOURCE, new Hit("6", 1, "a"));
+        var field = new Field("deliveries", "route");
+        var ref = new QueryUsage.ColumnRef(
+                "column".equals(change) ? "7" : "12",
+                "revision".equals(change) ? "91" : "12",
+                List.of("role".equals(change) ? "SELECT" : "FILTER"));
+        var obj = new QueryUsage.ObjectRef(
+                "table".equals(change) ? "21" : "11", "generation".equals(change) ? 2 : 1, "11", List.of(ref));
+        var usage = new QueryUsage(1, List.of(), List.of(obj), null, List.of());
+        var condition = new Condition("unknown".equals(change) ? new Field("other", "route") : field, "甲");
+        var plan = new Plan(
+                "READY",
+                null,
+                "6",
+                "VALUES",
+                null,
+                null,
+                List.of(field),
+                "empty".equals(change) ? null : Collections.singletonList("missing".equals(change) ? null : condition),
+                "date".equals(change)
+                        ? new TimeSelection(new Field("deliveries", "day"), "DAY", "2026-01-01", "2026-01-01", false)
+                        : null);
+        if ("valid".equals(change)) {
+            assertThat(usage.historicalBasis(basis, plan)).isSameAs(basis);
+            assertThat(usage.usedFilter(basis, null)).isFalse();
+            assertThat(usage.sameHistoricalScope(new QueryUsage(1, List.of(), List.of(), null, List.of())))
+                    .isFalse();
+        } else {
+            assertThat(usage.historicalBasis(basis, plan)).isNull();
+        }
+    }
+
+    /**
+     * 复合证据不能将同名不同表合并；只有字段而没有表的资料也不能授权投影。
+     */
+    @Test
+    void rejectsDuplicateLogicalNamesAndUnanchoredColumns() {
+        var pinned = versions.readPinnedEvidenceForQuery(SOURCE, BINDING);
+        var facts = pinned.facts().entrySet().stream().toList();
+        assertThatThrownBy(
+                        () -> QueryCorpus.assemble(source, pinned.binding(), 0, "", facts, n -> table(n, "schema" + n)))
+                .isInstanceOf(QueryFailure.class);
+        var isolated = facts.stream()
+                .filter(entry -> entry.getKey().kind().equals("COLUMN"))
+                .toList();
+        var basis = QueryCorpus.assemble(source, pinned.binding(), 0, "", isolated, n -> table(n, "schema"));
+        assertThat(basis.labels()).isEmpty();
+        isolated.get(0).getValue().setRevisionId("unrelated");
+        assertThatThrownBy(
+                        () -> QueryCorpus.assemble(source, pinned.binding(), 0, "", isolated, n -> table(n, "schema")))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 历史和命中窗口有相同容量边界，不能为强行命中历史而无限制追加依据。
+     */
+    @Test
+    void boundsHistoricalEvidenceToThePlanningWindow() {
+        var binding = versions.requirePinnedForQuery(SOURCE, BINDING);
+        var references = new ArrayList<QueryUsage.KnowledgeRef>();
+        var bases = new ArrayList<QueryCorpus.Basis>();
+        for (int i = 0; i < 9; i++) {
+            references.add(new QueryUsage.KnowledgeRef("6", "verified-build", "4", i, List.of("QUERY_BASIS")));
+            bases.add(new QueryCorpus.Basis(source, binding, i, "", Map.of(), Map.of(), Map.of(), Map.of()));
+        }
+        var history = new QueryUsage(1, references, List.of(), List.of(), List.of());
+        assertThatThrownBy(() -> corpus.retainHistory(SOURCE, List.of(BINDING), bases, history))
+                .hasMessage("RESOURCE_EXCEEDED");
+    }
+
+    /**
+     * 同名业务标签只展示一次，未确认字段不得从相邻章节补名。
+     */
+    @Test
+    void projectsOnlyCurrentColumnNames() {
+        var basis = corpus.basis(SOURCE, new Hit("6", 1, "a"));
+        var fact = basis.fact("COLUMN", 12);
+        var content = (ObjectNode) fact.getContent();
+        content.put("businessName", "线路");
+        assertThat(basis.snippet().getTables().get("deliveries").get("route")).doesNotContain("·");
+        content.put("businessName", "运输线");
+        assertThat(basis.snippet().getTables().get("deliveries").get("route")).startsWith("运输线 · 线路");
     }
 }

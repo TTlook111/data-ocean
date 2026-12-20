@@ -759,3 +759,30 @@ def test_storage_pruning_failure_does_not_turn_a_committed_reply_into_a_retry():
     rid = str(uuid4())
     asyncio.run(journal.prune_receipts(SimpleNamespace(checkpointer=saver), rid))
     saver.aprune.assert_awaited_once_with([rid], keep_last=2)
+
+
+def test_timeout_is_a_known_receipt_not_a_missing_call():
+    """
+    调用超时后保存已完成的错误，禁止改为尚未登记。
+    """
+    invoke = AsyncMock(side_effect=TimeoutError)
+    saved = asyncio.run(journal.invoke_step(invoke, "identity"))
+    assert saved == {"digest": "identity", "value": None, "error": "TIMEOUT"}
+    invoke.assert_awaited_once()
+
+
+def test_close_cancels_a_pending_initializer():
+    """
+    关闭应用时取消未结束的初始化，不能残留后台任务。
+    """
+
+    async def exercise():
+        """在真实事件循环内核对取消和释放。"""
+        store = journal.QueryCheckpoints("local", "prefix")
+        task = store.ready()
+        assert store.ready() is task
+        await store.aclose()
+        assert task.cancelled()
+        await journal.prune_receipts(SimpleNamespace(checkpointer=None), "unused")
+
+    asyncio.run(exercise())

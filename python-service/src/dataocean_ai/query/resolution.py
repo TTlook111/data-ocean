@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from dataocean_ai.query.binding import published_expression
 from dataocean_ai.query.calendar_scope import (
     CalendarInput,
     calendar_literal,
@@ -28,7 +29,6 @@ from dataocean_ai.query.history import (
     select_reference,
 )
 from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail
-from dataocean_ai.semantics import Expression
 
 
 class Evidence(BaseModel):
@@ -176,14 +176,16 @@ def internal_roles(
     if not goal or plan.operation != "EXPRESSION" or not goal.subset:
         return {}
     rules = [
-        m["rule"]
+        m.get("rule")
         for item in evidence
         for m in item.snippet.get("metrics") or []
-        if m["name"] == plan.metric
+        if m.get("name") == plan.metric
     ]
-    if not rules or len(set(rules)) != 1:
+    if not rules or any(rule != rules[0] for rule in rules):
         return None
-    tree = Expression.model_validate_json(rules[0])
+    tree = published_expression(rules[0])
+    if tree is None:
+        return None
     ratio = next(
         (
             node
@@ -335,15 +337,17 @@ def duplicates_operand(
 
 
 def apply_terms(
-    job: Input, plan: Plan, evidence: list[Evidence], fixed: list[Condition], base: list[Condition]
+    job: Input,
+    plan: Plan,
+    evidence: list[Evidence],
+    fixed: list[Condition],
+    base: list[Condition],
+    operands: dict[str, set[Predicate]],
 ) -> list[Condition] | None:
     """按原次序应用用户编辑。禁止清空固定条件或以其他字段的答复覆盖原字段。"""
     goal = job.intent.goal if job.intent else None
     context = job.context
     pending = []
-    operands = internal_roles(job, plan, evidence)
-    if operands is None:
-        return None
     for term in (job.intent.conditions or []) if job.intent else []:
         source = context.supplement if term.source == "SUPPLEMENT" else context.question
         if (
@@ -597,24 +601,24 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
             or not old.end
         ):
             return None
-        try:
-            origin = date.fromisoformat(old.start)
-            if origin.day != 1 or date.fromisoformat(old.end) != month_offset(
-                origin, 1
-            ) - timedelta(days=1):
-                return None
-            start = month_offset(origin, 1 if link.period == "NEXT_MONTH" else -1)
-            change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
-        except (ValueError, OverflowError):
+        origin = date.fromisoformat(old.start)
+        if origin.day != 1 or date.fromisoformat(old.end) != month_offset(origin, 1) - timedelta(
+            days=1
+        ):
             return None
+        start = month_offset(origin, 1 if link.period == "NEXT_MONTH" else -1)
+        change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
     elif link.period in ("NEXT", "PREVIOUS"):
         if not old or not old.start or old.start != old.end or calendar.start:
             return None
         change.update(kind="ADJACENT", offset=1 if link.period == "NEXT" else -1)
     elif link.month and not calendar.start:
-        if not old or not old.start or not old.end or old.start[:4] != old.end[:4]:
+        if not old or not old.start or not old.end:
             return None
-        start = date.fromisoformat(old.start).replace(month=link.month, day=1)
+        first, last = date.fromisoformat(old.start), date.fromisoformat(old.end)
+        if first.year != last.year or first > last:
+            return None
+        start = first.replace(month=link.month, day=1)
         change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
     elif link.period == "SAME" and not calendar.start:
         if not old:
@@ -644,7 +648,11 @@ async def resolve(job: Input) -> Resolution:
         if not turn:
             return gap
         previous = turn.plan
-        changed = linked_history(job, previous)
+        try:
+            changed = linked_history(job, previous)
+        except (ValueError, OverflowError):
+            # 历史窗口损坏或月份位移越界时，不得回退到默认日期。
+            return gap
         if not changed:
             return gap
         history = changed
@@ -884,14 +892,15 @@ async def resolve(job: Input) -> Resolution:
             )
         ):
             base.append(match)
-    conditions = apply_terms(job, plan, evidence, fixed, base)
+    # 只解析一次操作数，避免因目录缺口再次向用户询问已给出的条件。
+    operands = internal_roles(job, plan, evidence)
+    if operands is None:
+        return gap
+    conditions = apply_terms(job, plan, evidence, fixed, base, operands)
     if conditions is None:
-        if plan.operation == "EXPRESSION" and internal_roles(job, plan, evidence) is None:
-            # 口径的操作数不满足时，不能要求用户再说明已给出的条件。
-            return gap
-        if intent and intent.resolvesClarification:
-            return gap
-        return wait("你想包含或排除哪些业务范围？")
+        return (
+            gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
+        )
     # 显式承接时只有已核验的用户条件、所引用的筛选和新指标的固定条件可以生效。
     # 规划复述的旧固定条件不能再次加入。旧协议仍只接受原来的范围。
     for item in plan.filters if not reuse and not link else []:

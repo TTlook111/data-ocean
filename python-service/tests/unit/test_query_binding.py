@@ -1,12 +1,29 @@
 """跨行业验证业务判断归属，所有用例直接运行生产绑定函数。"""
 
 import asyncio
+import json
 
 import pytest
 
-from dataocean_ai.query.binding import Priority, bind_metric, prioritize
-from dataocean_ai.query.contracts import Intent, ModelJob, Plan, QueryGoal
-from dataocean_ai.query.roles import ScopeBinding, bind_scope
+from dataocean_ai.adapters.chat import ModelFailure
+from dataocean_ai.query.binding import Priority, bind_metric, prioritize, share
+from dataocean_ai.query.contracts import (
+    MAX_PLAN_EVIDENCE,
+    Intent,
+    ModelJob,
+    Plan,
+    QueryGoal,
+    Requirement,
+)
+from dataocean_ai.query.roles import (
+    RoleProof,
+    ScopeBinding,
+    apply_proof,
+    bind_scope,
+    independent_unit,
+    negated_atom,
+    unavailable,
+)
 
 AMOUNT = {"table": "routes", "column": "fee"}
 KEY = {"table": "routes", "column": "id"}
@@ -115,23 +132,7 @@ def test_subset_is_not_a_population_filter(kind, unit):
     rule = current.evidence[0]["metrics"][0]["metricRules"]
     rule.update(operation="COUNT_SHARE", fields=[KEY, STATE])
 
-    def expr(operator, *args, value=None):
-        """使用正式目录的条件去重树，避免从文本公式反推。"""
-        return {"operator": operator, "arguments": list(args), "value": value}
-
-    key = expr("COLUMN", value="1")
-    test = expr("WHEN_EQUAL", expr("COLUMN", value="2"), expr("LITERAL", value="R"), key)
-    tree = expr("DIVIDE", expr("COUNT_DISTINCT", test), expr("COUNT_DISTINCT", key))
-    current.evidence[0]["semantic"] = {
-        "concepts": [
-            {"kind": "METRIC", "label": METRIC, "expression": tree},
-            {
-                "kind": "COLUMN",
-                "id": "2",
-                "mappings": [{"code": "R", "meaning": "退回"}, {"code": "C", "meaning": "完成"}],
-            },
-        ]
-    }
+    current.evidence[0]["semantic"] = {"concepts": count_catalog()}
     plan = proposal(operation="COUNT_SHARE", filters=[{"field": STATE, "value": "R"}])
     bound = bind_metric(current, plan)
     assert bound.unit == unit and bound.filters == []
@@ -142,11 +143,8 @@ def test_subset_is_not_a_population_filter(kind, unit):
         == "NO_KNOWLEDGE"
     )
     # 当模型在分子保留对象时，同时验证状态短名、同编码完整别名及总体对象。
-    from dataocean_ai.query.contracts import Requirement
 
-    current.goal.answer.requirement = Requirement(
-        kind="SHARE", expression="退回的任务", numerator="EQUAL", denominator="", unit=""
-    )
+    current.goal.answer.requirement = requirement("SHARE", "退回的任务", numerator="EQUAL")
     aliases = current.evidence[0]["semantic"]["concepts"][1]["mappings"][0]
     aliases["queryAliases"] = "退回任务"
     current.goal.population = "所有任务"
@@ -239,7 +237,6 @@ def test_recall_window_never_creates_an_evidence_identity(by_unit):
 
 def test_measure_and_unit_require_independent_spans():
     """同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。"""
-    from dataocean_ai.query.roles import independent_unit
 
     assert independent_unit("电量", "输入电量", "按机组统计输入电量") == ""
     assert independent_unit("安", "安全电流", "安全电流按安报告") == "安"
@@ -262,13 +259,10 @@ def test_qualifier_cannot_masquerade_as_a_separate_result_unit(
     只有一次出现的原词不能同时声明度量限定和独立结果单位。
     保留独立的单位声明及与正式单位存在量级差异的要求。
     """
-    from dataocean_ai.query.contracts import Requirement
 
     current = job(qualifier=qualifier)
     current.question = statement
-    current.goal.answer.requirement = Requirement(
-        kind="MEASURE", expression=statement, numerator="UNKNOWN", denominator="", unit=requested
-    )
+    current.goal.answer.requirement = requirement("MEASURE", statement, unit=requested)
     actual = bind_metric(current, proposal(unit="元"))
     assert actual.decision == expected
     if expected == "READY":
@@ -291,3 +285,294 @@ def test_column_unit_is_resolved_once_against_confirmed_unit_domain():
     assert bind_metric(current, proposal(unit="千克")).unit == "kg"
     domain.append({"code": "x", "meaning": "千克"})
     assert bind_metric(current, proposal(unit="千克")).decision == "MISSING_UNIT_SCALE"
+
+
+def requirement(kind, expression="", **overrides):
+    """构造已定位的计算声明，测试不得从候选推断未声明的方向。"""
+
+    return Requirement.model_validate(
+        dict(kind=kind, expression=expression, numerator="UNKNOWN", denominator="", unit="")
+        | overrides
+    )
+
+
+def count_catalog():
+    """使用同一个计数键和已核实的两种状态组成条件占比。"""
+    key = {"operator": "COLUMN", "value": "1"}
+    test = {
+        "operator": "WHEN_EQUAL",
+        "arguments": [
+            {"operator": "COLUMN", "value": "2"},
+            {"operator": "LITERAL", "value": "R"},
+            key,
+        ],
+    }
+    tree = {
+        "operator": "DIVIDE",
+        "arguments": [
+            {"operator": "COUNT_DISTINCT", "arguments": [test]},
+            {"operator": "COUNT_DISTINCT", "arguments": [key]},
+        ],
+    }
+    return [
+        {"kind": "METRIC", "label": METRIC, "expression": tree},
+        {
+            "kind": "COLUMN",
+            "id": "2",
+            "mappings": [{"code": "R", "meaning": "退回"}, {"code": "C", "meaning": "完成"}],
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "subset,population,reason",
+    [
+        ("退回", "所有任务", None),
+        ("未退回", "所有任务", "MISSING_SHARE_EXCLUSION"),
+        ("退回和完成", "所有任务", "MISSING_SHARE_UNION"),
+        ("退回", "完成", "MISSING_SHARE_BASE"),
+        (None, "所有任务", None),
+    ],
+)
+def test_detects_incompatible_populations_only_with_catalog_evidence(subset, population, reason):
+    """
+    同列的确认取值可以核对集合，不同总体不能因状态代码相近就复用。
+    """
+
+    current = job(["PERCENT"], subset=subset, population=population)
+    current.goal.answer.requirement = requirement("SHARE")
+    current.evidence[0]["semantic"] = {"concepts": count_catalog()}
+    actual = unavailable(current)
+    assert (actual.decision if actual else None) == reason
+
+
+def test_approved_weight_and_unit_are_independent_constraints():
+    """
+    切换权重或单位时保留缺口，不能将历史中无出处的角色绑定到这一轮。
+    """
+
+    current = job(weight="重量")
+    current.question = "按重量计算运费，单位万元"
+    current.goal.answer.requirement = requirement("WEIGHTED", unit="万元")
+    catalog = count_catalog()
+    catalog[0]["expression"]["arguments"][1] = {"operator": "SUM", "arguments": [{"value": "2"}]}
+    catalog[1]["businessName"] = "件数"
+    current.evidence[0]["semantic"] = {"concepts": catalog}
+    assert unavailable(current).decision == "MISSING_WEIGHT_BASIS"
+    catalog[1]["businessName"] = "实际重量"
+    assert unavailable(current).decision == "MISSING_UNIT_SCALE"
+    current.goal.answer.requirement = requirement("WEIGHTED", "不存在的条件")
+    assert unavailable(current).decision == "NO_KNOWLEDGE"
+    current.goal.answer.requirement = requirement("WEIGHTED", unit="元")
+    assert unavailable(current) is None
+
+
+@pytest.mark.parametrize(
+    "invalid", ["missing", "product", "sum", "predicate", "key", "column", "unit"]
+)
+def test_share_requires_a_single_verified_conditional_key(invalid):
+    """
+    独立改变一个原子条件、运算或键身份时，不能再沿用原公式。
+    """
+
+    current = job(["PERCENT"], subset="退回")
+    current.question = "退回占所有任务的比例"
+    plan = proposal(
+        operation="COUNT_SHARE", fields=[KEY, STATE], filters=[{"field": AMOUNT, "value": "15"}]
+    )
+    catalog = count_catalog()
+    assert share(current, plan, catalog).filters == plan.filters
+    tree = catalog[0]["expression"]
+    left, right = tree["arguments"]
+    match invalid:
+        case "missing":
+            catalog.clear()
+        case "product":
+            tree["operator"] = "MULTIPLY"
+        case "sum":
+            left["operator"] = "SUM"
+        case "predicate":
+            left["arguments"][0]["operator"] = "WHEN_NOT_EQUAL"
+        case "key":
+            right["arguments"] = [{"operator": "COLUMN", "value": "8"}]
+        case "column":
+            catalog.pop()
+        case "unit":
+            plan.unit = "件"
+    assert share(current, plan, catalog).decision == "NO_KNOWLEDGE"
+
+
+def test_ordinal_and_group_guards_are_enforced_when_the_model_omits_evidence():
+    """
+    遇到过多同名口径不静默截断，名单不能变成输出维度。
+    """
+
+    current = job(memberCount=2)
+    assert bind_metric(current, proposal(grouping={"field": KEY})).decision == "NO_KNOWLEDGE"
+    current.evidence[0]["groupFields"] = [KEY]
+    assert bind_metric(current, proposal()).decision == "NO_KNOWLEDGE"
+    assert bind_metric(current, proposal(operation="COUNT_DISTINCT")).decision == "NO_KNOWLEDGE"
+    current.evidence[0]["metrics"] = []
+    assert bind_metric(current, proposal(operation="VALUES")).decision == "READY"
+    duplicate = Priority(
+        intent=Intent(retrievalQuery="运费", goal=current.goal),
+        metrics=[[{"name": "运费"}]] * (MAX_PLAN_EVIDENCE + 1),
+    )
+    with pytest.raises(ModelFailure, match="QUERY_RESOURCE_LIMIT"):
+        asyncio.run(prioritize(duplicate))
+
+
+def test_scope_binding_does_not_guess_an_unconfirmed_dimension():
+    """
+    全量描述只匹配正式名称的唯一后缀，真实取值、重复出现或不同动作不自动消歧。
+    """
+    text = "全部状态的任务数"
+    term = {"phrase": text, "source": "QUESTION", "mode": "INCLUDE", "value": "全部状态"}
+    query = Intent(
+        retrievalQuery=text, conditions=[term], ambiguous=True, ambiguity="SCOPE", goal=job().goal
+    )
+    query.goal.answer.requirement = requirement("COUNT_KEYS")
+    state = {
+        "id": "1",
+        "objectId": "2",
+        "revision": "3",
+        "kind": "COLUMN",
+        "label": "routes.state",
+        "businessName": "运输状态",
+        "mappings": [{"code": "R", "meaning": "退回"}],
+    }
+    current = ScopeBinding(question=text, intent=query, domains=[state])
+    result = asyncio.run(bind_scope(current))
+    assert not result.ambiguous and result.goal.whole == "全部状态"
+    current.question += text
+    assert asyncio.run(bind_scope(current)) == query
+    current.question = text
+    current.intent.conditions[0].field = "状态"
+    assert asyncio.run(bind_scope(current)) == query
+    current.intent.conditions[0].field = None
+    current.domains[0].mappings = []
+    assert asyncio.run(bind_scope(current)) == query
+
+
+def test_role_proof_rejects_unlocated_and_ambiguous_phrases():
+    """
+    只在有独立证据时消除重复时间或全量占位；不能额外丢掉真实范围。
+    """
+
+    assert not negated_atom("未退回又退回", "退回")
+    assert independent_unit("日", None, "2026年10月3日逐日展示") == ""
+    proof = RoleProof(kind="COUNT_KEYS", expression="数量", operator="全部", role="ALL", value="")
+    empty = Intent(retrievalQuery="数量")
+    assert apply_proof(empty, "数量", proof, None) == empty
+    question = "全部状态的数量"
+    target = Intent(
+        retrievalQuery=question,
+        conditions=[{"phrase": question, "value": "全部状态", "mode": "INCLUDE"}],
+        goal=job().goal,
+        ambiguous=True,
+        ambiguity="SCOPE",
+    )
+    whole = apply_proof(target, question, proof, None)
+    assert not whole.ambiguous and whole.goal.whole == "全部状态"
+    target.conditions[0].field = "状态"
+    assert apply_proof(target, question, proof, None).conditions[0].field is None
+    question = "2026年2月的数量"
+    target.conditions[0].field = None
+    target.conditions[0].value = "2026年2月"
+    target.conditions[0].phrase = question
+    proof.period = "2026年2月"
+    assert apply_proof(target, question, proof, None).conditions == []
+    proof = RoleProof(kind="WEIGHTED", role="NONE", value="", weight="件数", expression="加权")
+    weighted = apply_proof(target, "按件数加权", proof, None)
+    assert weighted.goal.weight == "件数"
+    proof = RoleProof(kind="COUNT_KEYS", role="FILTER", value="完成", expression="数量")
+    target.goal = job(subset="完成", dimension="完成记录").goal
+    target.conditions = []
+    count = apply_proof(target, "完成记录数量", proof, None)
+    assert count.conditions[0].value == "完成" and count.goal.dimension is None
+
+
+@pytest.mark.parametrize("problem", ["rule", "unit", "field", "filter", "scale", "weight", None])
+def test_published_expression_requires_complete_matching_evidence(problem):
+    """正式条件不能被额外推广到总体，缺少字段、单位或计算结构时禁止执行。"""
+    current = job()
+    metric = current.evidence[0]["metrics"][0]
+    rules = metric["metricRules"]
+    rules.update(operation="EXPRESSION", fields=[AMOUNT, STATE])
+    metric["rule"] = json.dumps(
+        {
+            "operator": "SUM",
+            "arguments": [
+                {
+                    "operator": "WHEN_EQUAL",
+                    "arguments": [
+                        {"operator": "COLUMN", "value": "routes.state"},
+                        {"operator": "LITERAL", "value": "R"},
+                        {"operator": "COLUMN", "value": "routes.fee"},
+                    ],
+                }
+            ],
+        }
+    )
+    plan = proposal(operation="EXPRESSION", fields=[AMOUNT, STATE])
+    expected = "NO_KNOWLEDGE"
+    if problem == "rule":
+        metric.pop("rule")
+    elif problem == "unit":
+        rules.pop("unit")
+    elif problem == "field":
+        rules.pop("fields")
+    elif problem == "filter":
+        plan = proposal(
+            operation="EXPRESSION", fields=[AMOUNT, STATE], filters=[{"field": STATE, "value": "R"}]
+        )
+    elif problem == "scale":
+        current.question = "用万元显示运费"
+        current.goal.answer.requirement = requirement("MEASURE", unit="万元")
+        expected = "MISSING_UNIT_SCALE"
+    elif problem == "weight":
+        current.question = "按件数加权计算运费"
+        current.goal.weight = "件数"
+        current.goal.answer.requirement = requirement("WEIGHTED", "按件数加权")
+        expected = "MISSING_WEIGHT_BASIS"
+    else:
+        expected = "READY"
+    assert bind_metric(current, plan).decision == expected
+
+
+@pytest.mark.parametrize("operation", ["SUM_RATIO", "EXPRESSION"])
+@pytest.mark.parametrize("variant", ["correct", "other", "ambiguous", "missing", "unquoted"])
+def test_weight_belongs_to_selected_denominator(operation, variant):
+    """相同运算结构的不同权重不能互换，其他版本的正确分母不能补足当前目录。"""
+    current = job(weight="件数")
+    current.question = "按件数加权的运费" if variant != "unquoted" else "运费"
+    current.goal.answer.requirement = requirement("WEIGHTED")
+    source = current.evidence[0]
+    column = {"kind": "COLUMN", "id": "1", "businessName": "实际件数", "label": "routes.id"}
+    current.evidence.append({"binding": "2", "semantic": {"concepts": [column]}})
+    columns = [column]
+    if variant == "missing":
+        columns = []
+    elif variant == "other":
+        columns = [dict(column, businessName="重量")]
+    elif variant == "ambiguous":
+        columns.append(dict(column, id="2", label="routes.other"))
+    source["semantic"] = {"concepts": columns}
+    metric = source["metrics"][0]
+    metric["metricRules"].update(operation=operation, fields=[AMOUNT, KEY])
+    if operation == "EXPRESSION":
+        weight = {"operator": "COLUMN", "value": "routes.id"}
+        product = {
+            "operator": "MULTIPLY",
+            "arguments": [{"operator": "COLUMN", "value": "routes.fee"}, weight],
+        }
+        metric["rule"] = json.dumps(
+            {
+                "operator": "DIVIDE",
+                "arguments": [
+                    {"operator": "SUM", "arguments": [value]} for value in (product, weight)
+                ],
+            }
+        )
+    result = bind_metric(current, proposal(operation=operation))
+    assert result.decision == ("READY" if variant == "correct" else "MISSING_WEIGHT_BASIS")

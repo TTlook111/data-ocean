@@ -220,6 +220,7 @@
       <id>query-coverage</id>
       <properties>
         <query.coverage.line.minimum>0.90</query.coverage.line.minimum>
+        <query.coverage.branch.minimum>0.90</query.coverage.branch.minimum>
         <query.coverage.data>${project.build.directory}/query-coverage.exec</query.coverage.data>
         <query.coverage.report>${project.build.directory}/query-coverage</query.coverage.report>
       </properties>
@@ -254,6 +255,11 @@
                           <counter>LINE</counter>
                           <value>COVEREDRATIO</value>
                           <minimum>${query.coverage.line.minimum}</minimum>
+                        </limit>
+                        <limit>
+                          <counter>BRANCH</counter>
+                          <value>COVEREDRATIO</value>
+                          <minimum>${query.coverage.branch.minimum}</minimum>
                         </limit>
                       </limits>
                     </rule>

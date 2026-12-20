@@ -222,12 +222,15 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
      */
     static KnowledgeMetricValuesDTO observed(KnowledgeMetricRuleDTO rule, QueryDataVO data) throws SQLException {
         boolean single = rule.getFromDate().equals(rule.getToDate());
-        if (data == null || data.isTruncated() || single && data.getRows().size() != 1) {
+        if (data == null
+                || data.getRows() == null
+                || data.isTruncated()
+                || single && data.getRows().size() != 1) {
             throw new SQLException("INVALID_METRIC_ROWS");
         }
         var points = new HashMap<LocalDate, Point>();
         for (var row : data.getRows()) {
-            if (row.size() != (single ? 1 : 2) || !single && row.get(0) == null) {
+            if (row == null || row.size() != (single ? 1 : 2) || !single && row.get(0) == null) {
                 throw new SQLException("INVALID_METRIC_SHAPE");
             }
             try {

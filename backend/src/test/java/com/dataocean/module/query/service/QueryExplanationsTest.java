@@ -32,7 +32,10 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -333,6 +336,41 @@ class QueryExplanationsTest {
         service.work();
 
         verify(revisions).finish(id, 1, "COMPLETED", expected, null);
+    }
+
+    /**
+     * 确定性说明只能按已捕获的时间轴和原计划构造，不能把普通明细当作时间序列。
+     */
+    @Test
+    void preparesOnlyVerifiedTimeSeriesAndPreservesReversePeriodOrder() {
+        var data = datedAmounts(List.of(List.of("2026-12", "23"), List.of("2026-11", "11")));
+        data.setColumns(List.of(new QueryColumnVO("comparison_month", "月份"), new QueryColumnVO("value", "实收")));
+        when(row.result()).thenReturn(json.write(data));
+        assertThat(service.series(row)).isNull();
+        var window = new QueryProtocol.TimeSelection(null, "MONTH_COMPARE", "2026-12-01", "2026-11-30", false);
+        var plan = new QueryProtocol.Plan("READY", null, "1", "SUM", "实收", "元", List.of(), List.of(), window);
+        when(row.reasoning())
+                .thenReturn(json.write(new QueryProtocol.Reasoning(null, "", List.of(), List.of(), plan, 1L)));
+        var input = service.series(row);
+        assertThat(input.start()).isEqualTo("2026-12");
+        assertThat(input.end()).isEqualTo("2026-11");
+        assertThat(input.rows()).isEqualTo(data.getRows());
+        when(models.summarizeSeries(id, input)).thenThrow(QueryFailure.modelUnavailable());
+        assertThat(service.compute(id, input)).isNull();
+        when(row.result()).thenReturn(null);
+        assertThat(service.series(row)).isNull();
+    }
+
+    /**
+     * 计算服务未返回可用说明时，不得重新调用模型或伪造说明。
+     */
+    @Test
+    void unavailableSeriesDoesNotConsumeModelBudget() {
+        when(row.result()).thenReturn(json.write(datedAmounts(List.of())));
+        queued();
+        service.work();
+        verify(revisions).finish(id, 1, "UNAVAILABLE", null, "NOT_AVAILABLE");
+        verify(queries, never()).reserveExplanation(anyString(), anyInt());
     }
 
     /**
@@ -666,5 +704,97 @@ class QueryExplanationsTest {
      */
     private Explanation revision(String state, int version) {
         return new Explanation(id, version, command, state, null, null, null, now.plusMinutes(1), now, now);
+    }
+
+    /**
+     * 日期序列必须完整且有明确的值列，不对残缺或超限快照给出整段结论。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "null", "rows", "columns", "long", "first", "second", "key", "start", "end", "single", "plan", "mode"
+            })
+    void rejectsIncompleteSeries(String change) {
+        var data = datedAmounts(List.of());
+        var date = new QueryColumnVO("date", "日期");
+        var value = new QueryColumnVO("value", "数值");
+        switch (change) {
+            case "rows" -> data.setRows(null);
+            case "columns" -> data.setColumns(null);
+            case "long" -> data.setRows(Collections.nCopies(QueryJdbc.MAX_RESULT_ROWS + 1, List.of("2026-11-10", "1")));
+            case "first" -> data.setColumns(Arrays.asList(null, value));
+            case "second" -> data.setColumns(Arrays.asList(date, null));
+            case "key" -> data.setColumns(List.of(date, date));
+            case "start" -> data.setSeries(new QuerySeriesWindowVO(null, "2026-11-16"));
+            case "end" -> data.setSeries(new QuerySeriesWindowVO("2026-11-10", null));
+            case "single" -> data.setSeries(new QuerySeriesWindowVO("2026-11-10", "2026-11-10"));
+            case "plan", "mode" -> {
+                data.setColumns(List.of(new QueryColumnVO("comparison_month", "月份"), value));
+                var plan = new QueryProtocol.Plan("READY", null, "1", "VALUES", null, null, List.of(), List.of());
+                when(row.reasoning())
+                        .thenReturn(json.write(new QueryProtocol.Reasoning(
+                                null, "", List.of(), List.of(), "plan".equals(change) ? null : plan, 1L)));
+            }
+        }
+        when(row.result()).thenReturn("null".equals(change) ? "null" : json.write(data));
+        assertThat(service.series(row)).isNull();
+        if (Set.of("null", "rows").contains(change)) {
+            service.initial(row, null);
+            verify(revisions).add(id, 1, id, "UNAVAILABLE");
+        }
+    }
+
+    /**
+     * 模型只能引用本次快照中的有效事实，不得用重复、空或越界序号拼装正文。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "empty", "excess", "repeat", "missing"})
+    void refusesInvalidFactSelection(String kind) {
+        queued();
+        List<Integer> selection =
+                switch (kind) {
+                    case "null" -> null;
+                    case "empty" -> List.of();
+                    case "excess" -> IntStream.rangeClosed(1, 100).boxed().toList();
+                    case "repeat" -> List.of(1, 1);
+                    default -> Collections.singletonList(null);
+                };
+        when(models.explain(eq(id), eq(1), eq(5L), eq(22), any(), any())).thenReturn(selection);
+        service.work();
+        verify(revisions).finish(id, 1, "FAILED", null, "EXPLANATION_FAILED");
+    }
+
+    /**
+     * 空记录、空值和零必须生成不同的事实，空单位不应带来额外空格。
+     */
+    @ParameterizedTest
+    @CsvSource({"empty,本次查询没有匹配记录。", "missing,本次查询的净能耗为 暂无数据。", "zero,本次查询的净能耗为 0。"})
+    void preservesAbsenceAndZero(String kind, String text) {
+        queued();
+        var data = dataWithRows(1);
+        data.setRows(
+                "empty".equals(kind)
+                        ? List.of()
+                        : List.of(Collections.singletonList("zero".equals(kind) ? "0" : null)));
+        data.setUnit(" ");
+        when(row.result()).thenReturn(json.write(data));
+        when(models.explain(id, 1, 5L, 22, data.getScope(), List.of(text))).thenReturn(List.of(1));
+        service.work();
+        verify(revisions).finish(id, 1, "COMPLETED", text, null);
+    }
+
+    /**
+     * 重试只针对本人现存结果，首次重试和回放分别使用各自的版本。
+     */
+    @Test
+    void onlyOwnerCanRetryExistingSnapshot() {
+        var data = dataWithRows(1);
+        assertThat(service.snapshot(row, data)).isNull();
+        assertThat(service.retry(id, command).getRevision()).isOne();
+        when(row.userId()).thenReturn(8L);
+        assertThatThrownBy(() -> service.retry(id, command)).isInstanceOf(BizIllegalException.class);
+        when(queries.lock(id)).thenReturn(null);
+        assertThatThrownBy(() -> service.retry(id, command)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> service.retry(null, command)).isInstanceOf(BizIllegalException.class);
     }
 }

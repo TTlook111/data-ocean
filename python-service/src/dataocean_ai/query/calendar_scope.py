@@ -45,10 +45,16 @@ _EXACT = re.compile(
     + r"(?![A-Za-z0-9_/-]|\.\d)"
 )
 _TAIL = re.compile(r"\s*(?:至|到|—|–|~|～)\s*(\d{1,2})\s*(?:日|号" + _END + r")")
-_ONLY = re.compile(
-    r"(?:^|[，。！？、,;；:：.!?（(]|查|查询|看|统计|截至|从|至|到|在|是|按|改为|那|月|月的)\s*([1-9]|[12]\d|3[01]|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*(?:日|号"
+_DAY_TOKEN = (
+    r"([1-9]|[12]\d|3[01]|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*(?:日|号"
     + _END
     + r")"
+)
+# 仅在已有完整日期时检查省略年月的其他日，避免把并列日期截断成单日。
+_ADDITIONAL_DAY = re.compile(_LEFT + _DAY_TOKEN)
+_ONLY = re.compile(
+    r"(?:^|[，。！？、,;；:：.!?（(]|查|查询|看|统计|截至|从|至|到|在|是|按|改为|那|月|月的)\s*"
+    + _DAY_TOKEN
 )
 _NUMBER = _LEFT + r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?!奶)"
 _MONTH = re.compile(_NUMBER + "|" + _LEFT + r"(\d{4})[-/](\d{1,2})(?![\d/-])")
@@ -165,8 +171,11 @@ def time_role(text: str | None) -> bool:
 
 def calendar_literal(text: str, value: str) -> bool:
     """已从同一原话识别的完整日期或日号不重复绑定为普通订单、对象等筛选。"""
-    if not value or _BOUND.search(text):
+    if not value or _BOUND.search(_REL.sub("", text)):
         return False
+    # 仅承认完整的相对日期，不能把复合日期中的局部词当作单独条件。
+    if any(match[0] == value for pattern in (_REL, _REL_MONTH) for match in pattern.finditer(text)):
+        return True
 
     def normal(part: str) -> str:
         """只忽略构成日历表达的空白。"""
@@ -271,21 +280,15 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
     if len(exact) == 1 and not relative:
         point = full_day(exact[0])
         tail = _TAIL.match(text, exact[0].end())
-        if (
-            tail
-            and not _ONLY.search(text[tail.end() :])
-            and not _ONLY.search(text[: exact[0].start()])
+        if _ADDITIONAL_DAY.search(text[: exact[0].start()]) or _ADDITIONAL_DAY.search(
+            text[tail.end() if tail else exact[0].end() :]
         ):
+            return scope
+        if tail:
             return scope.model_copy(
                 update={"kind": "RANGE", "start": point, "end": point.replace(day=int(tail[1]))}
             )
-        if (
-            not tail
-            and not _PERIOD.search(text)
-            and not _ONLY.search(text[exact[0].end() :])
-            and not shifts
-            and len(months) <= 1
-        ):
+        if not _PERIOD.search(text) and not shifts and len(months) <= 1:
             return scope.model_copy(update={"kind": "DAY", "start": point, "end": point})
         return scope
     if exact:

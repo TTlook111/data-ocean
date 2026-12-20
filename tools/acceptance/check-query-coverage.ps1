@@ -21,7 +21,8 @@ function Measure-QueryCoverage {
         linesTotal = $Total
         branchesCovered = $BranchCovered
         branchesTotal = $BranchTotal
-        passed = $Covered * 10 -ge $Total * 9
+        # Java 问数同时检查分支，其他端仍沿用各自的行覆盖率要求。
+        passed = ($Covered * 10 -ge $Total * 9) -and ($Name -ne 'Java' -or $BranchCovered * 10 -ge $BranchTotal * 9)
     }
 }
 

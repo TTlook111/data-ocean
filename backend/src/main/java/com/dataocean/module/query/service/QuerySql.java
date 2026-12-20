@@ -397,9 +397,21 @@ final class QuerySql {
             }
             checkField(basis, filter.field());
         }
+        var time = plan.time();
+        var comparison = QueryMonthComparison.from(time);
+        if (time != null && !QueryCorpus.isDateField(basis, time.field())) {
+            throw QueryFailure.knowledge();
+        }
+        if (comparison != null
+                && (arity == null
+                        || plan.filters().stream()
+                                .anyMatch(filter -> time.field().equals(filter.field())))) {
+            // 必须在合并重复日期条件之前拒绝比较窗口外的额外限制。
+            throw QueryFailure.knowledge();
+        }
         // AND 条件顺序不改变业务含义，固定顺序也使等价执行指纹一致。
         var filters = plan.filters().stream()
-                .filter(item -> plan.time() == null || !plan.time().field().equals(item.field()))
+                .filter(item -> time == null || !time.field().equals(item.field()))
                 .sorted(Comparator.comparing(
                                 (QueryProtocol.Condition item) -> item.field().table())
                         .thenComparing(item -> item.field().column())
@@ -505,9 +517,7 @@ final class QuerySql {
             plan.fields().forEach(field -> columns.add(detailColumn(basis, field)));
         }
 
-        var time = plan.time();
         boolean trend = time != null && "TREND".equals(time.mode());
-        var comparison = QueryMonthComparison.from(time);
         var grouping = plan.grouping();
         if (grouping != null) {
             // 使用同一发布的已确认列，并继续执行正常的关联基数与输出权限检查。
@@ -536,17 +546,7 @@ final class QuerySql {
             usage.field(grouping.field(), "GROUP");
             usage.field(grouping.field(), "ORDER");
         }
-        if (comparison != null
-                && (arity == null
-                        || time.field() == null
-                        || filters.stream().anyMatch(filter -> time.field().equals(filter.field())))) {
-            // 只比较同一确认指标完整的两个自然月，不接受额外限制该业务日期的条件。
-            throw QueryFailure.knowledge();
-        }
         if (time != null) {
-            if (!QueryCorpus.isDateField(basis, time.field())) {
-                throw QueryFailure.knowledge();
-            }
             // 校验闭区间、类型、资源上限及比较窗口，不从原话推算任何日期。
             if (time.start() == null
                     || time.end() == null
@@ -805,7 +805,7 @@ final class QuerySql {
      * 列必须属于同版候选表，带模式时只接受已采集的实际模式。
      */
     private static boolean matchesFieldReference(Basis basis, Field field, String reference) {
-        var table = basis.tables().get(field.table());
+        var table = field == null ? null : basis.tables().get(field.table());
         if (table == null) {
             // 片段外的表不能为公式提供字段。
             return false;

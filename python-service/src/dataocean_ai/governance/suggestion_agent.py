@@ -141,7 +141,16 @@ async def generate_with_evidence[Answer: BaseModel](
                     if getattr(tool, "name", "") != read_field_values.name
                 ]
             )
-        return await handler(request)
+        response = await handler(request)
+        for message in response.result:
+            # 在代理决定下一轮之前检查结构化拒绝，避免把提供方限制当作格式纠正请求。
+            if isinstance(message, AIMessage) and (
+                message.additional_kwargs.get("refusal")
+                or message.response_metadata.get("finish_reason") == "content_filter"
+                or any(block["type"] == "refusal" for block in message.content_blocks)
+            ):
+                raise ModelFailure("MODEL_FORMAT")
+        return response
 
     started = time.monotonic()
     async with model_session(config) as model:
@@ -189,11 +198,8 @@ async def generate_with_evidence[Answer: BaseModel](
             # 无实际回复或正文结构无效时统一按模型格式错误交付。
             answer = schema.model_validate_json(replies[-1].text if replies else "")
         except ValidationError:
-            # 提供方拒绝不属于格式问题，不能通过换结构化方式重试。
-            if not native_final or not replies or replies[-1].additional_kwargs.get("refusal"):
-                raise ModelFailure("MODEL_FORMAT") from None
-            if replies[-1].response_metadata.get("finish_reason") == "content_filter":
-                # 保留提供方的内容限制结果。
+            # 仅发现任务收到未拒绝的普通文本后可使用原修订补齐候选。
+            if not native_final or not replies:
                 raise ModelFailure("MODEL_FORMAT") from None
             await recheck()
             answer, final_call = await generate(

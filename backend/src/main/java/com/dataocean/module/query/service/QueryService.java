@@ -505,15 +505,13 @@ public class QueryService {
         if (!matchesFeedbackReplay(row, origin, actor, source, publishedAt, ruleSignature)) {
             return false;
         }
+        if (!passed) {
+            return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
+        }
         var original = requests.get(origin);
-        return passed
-                ? "RESULT_DELIVERED".equals(row.state())
-                        && "SUCCEEDED".equals(row.executionState())
-                        && row.executedAt() != null
-                        && Objects.equals(row.bindingId(), binding)
-                        && !Objects.equals(original.bindingId(), row.bindingId())
-                        && Objects.equals(row.supplement(), original.supplement())
-                : FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
+        return deliveredReplay(row, original)
+                && Objects.equals(row.bindingId(), binding)
+                && !Objects.equals(original.bindingId(), row.bindingId());
     }
 
     /**
@@ -535,17 +533,23 @@ public class QueryService {
         if (!passed) {
             return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
         }
-        var original = requests.get(origin);
-        if (original == null
-                || !"RESULT_DELIVERED".equals(row.state())
-                || !"SUCCEEDED".equals(row.executionState())
-                || row.executedAt() == null
-                || row.bindingId() == null
-                || !Objects.equals(original.supplement(), row.supplement())) {
+        if (!deliveredReplay(row, requests.get(origin))) {
             return false;
         }
         versions.requireForFeedbackReplay(actor, source, row.bindingId());
         return true;
+    }
+
+    /**
+     * 两类复验都必须有可对照的原问、相同补充和已交付的真实执行结果。
+     */
+    private boolean deliveredReplay(Request row, Request original) {
+        return original != null
+                && "RESULT_DELIVERED".equals(row.state())
+                && "SUCCEEDED".equals(row.executionState())
+                && row.executedAt() != null
+                && row.bindingId() != null
+                && Objects.equals(original.supplement(), row.supplement());
     }
 
     /**

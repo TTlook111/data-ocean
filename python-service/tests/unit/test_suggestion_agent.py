@@ -35,11 +35,17 @@ class FixtureModel(FakeMessagesListChatModel):
 
 
 @pytest.mark.parametrize("revoked", [False, True])
-def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bool) -> None:
+@pytest.mark.parametrize("batch", [False, True])
+def test_agent_reads_current_task_evidence_and_rechecks(
+    monkeypatch, revoked: bool, batch: bool
+) -> None:
     """
     模型要求补取样本时取证，第二轮之前撤权则阻止生成。
     """
     calls = 0
+    # 同一批工具调用也要逐个核对范围。越界字段不占轮次，唯一目标允许省略字段名。
+    fields = ["unrelated", None, None] if batch else ["status"]
+    reads = []
     model = FixtureModel(
         responses=[
             AIMessage(
@@ -47,9 +53,10 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
                 tool_calls=[
                     {
                         "name": "read_field_values",
-                        "args": {"reason": "MEANING", "field": "status"},
-                        "id": "read",
-                    },
+                        "args": {"reason": "MEANING", "field": field},
+                        "id": f"read{i}",
+                    }
+                    for i, field in enumerate(fields)
                 ],
             ),
             AIMessage(
@@ -108,7 +115,8 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
 
     async def sample(_round, _reason, _field):
         """样本工具只供首次调用，下一次生成必须重新核权。"""
-        return {"status": "SUCCEEDED", "values": ["A"], "remaining": 0}
+        reads.append((_round, _field))
+        return {"status": "SUCCEEDED", "values": ["A"], "remaining": 0 if batch else 1}
 
     operation = suggestion_agent.generate_with_evidence(
         settings, prompt, ModelAnswer, recheck, sample
@@ -123,7 +131,7 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
         answer, receipt = asyncio.run(operation)
         assert receipt.revision_id == "17"
         assert answer.fields[0].citations == ["E1"]
-    assert calls == 2
+    assert calls == 2 and reads == [(1, "status")]
 
 
 @pytest.mark.parametrize(
@@ -272,8 +280,8 @@ def test_all_governance_nodes_can_request_a_sample(
     assert "read_field_values" not in fixture.tools_by_call[-1]
 
 
-@pytest.mark.parametrize("revoke", [False, True])
-def test_field_document_first_rechecks_before_any_additional_sample_call(monkeypatch, revoke):
+@pytest.mark.parametrize("sample_case", ["normal", "revoked", "empty", "oversized"])
+def test_field_document_first_rechecks_before_any_additional_sample_call(monkeypatch, sample_case):
     """
     目标资料首轮可见。真实值按需读取且不扩大范围，再次调用前的撤权不能绕过。
     """
@@ -298,9 +306,20 @@ def test_field_document_first_rechecks_before_any_additional_sample_call(monkeyp
     final = ModelAnswer(fields=[{"field": "format", "value": "两位编码", "citations": []}])
     provider = AsyncMock(side_effect=[(initial, receipt), (final, receipt)])
     monkeypatch.setattr(table_description, "generate", provider)
+    revoke = sample_case == "revoked"
     check = AsyncMock(side_effect=[None, ModelFailure("STALE_INPUT") if revoke else None])
-    sample = AsyncMock(return_value={"values": ["01"], "remaining": 0})
+    values = {"empty": [], "oversized": ["字" * table_description.MAX_PROMPT_BYTES]}.get(
+        sample_case, ["01"]
+    )
+    sample = AsyncMock(return_value={"values": values, "remaining": 0})
     task = table_description.propose_column(config, prompt, check, sample)
+    if sample_case in {"empty", "oversized"}:
+        answer, used = asyncio.run(task)
+        assert answer.fields == initial.fields and used == receipt
+        provider.assert_awaited_once()
+        check.assert_awaited_once()
+        sample.assert_awaited_once()
+        return
     if revoke:
         # 补充资料不能在权限收回后继续外发。
         with pytest.raises(ModelFailure, match="STALE_INPUT"):
@@ -312,3 +331,176 @@ def test_field_document_first_rechecks_before_any_additional_sample_call(monkeyp
         assert provider.await_args.args[-1] is ModelAnswer
     sample.assert_awaited_once_with(1, "VALUE_FORMAT", "stage")
     assert check.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "node,status,body,reason",
+    [
+        ("context", 403, {}, "STALE_INPUT"),
+        ("context", 503, {}, "CONTEXT_UNAVAILABLE"),
+        ("context", 200, [], "CONTEXT_UNAVAILABLE"),
+        ("model", 409, {"code": 409005}, "MODEL_UNAVAILABLE"),
+        ("model", 409, {"code": 409403}, "MODEL_RESULT_UNKNOWN"),
+        ("model", 409, {}, "STALE_INPUT"),
+        ("model", 500, {}, "MODEL_RESULT_UNKNOWN"),
+        ("model", 200, {"data": None}, "MODEL_RESULT_UNKNOWN"),
+        ("model", 409, [], "MODEL_RESULT_UNKNOWN"),
+        ("recheck", 404, {}, "STALE_INPUT"),
+        ("recheck", 503, {}, "MODEL_UNAVAILABLE"),
+        ("recheck", 0, {}, "MODEL_UNAVAILABLE"),
+        ("samples", 403, {}, None),
+        ("samples", 200, {"data": []}, None),
+        ("samples", 200, None, None),
+    ],
+)
+def test_governance_transport_errors_are_stable(monkeypatch, node, status, body, reason):
+    """正式内部接口的撤权、无法确认外发和不可用样本必须分开处理。"""
+    monkeypatch.setattr(table_description, "worker_token", lambda: "fixture")
+
+    def handle(request):
+        """每次调用绑定相同任务和代次，不允许重复领取模型。"""
+        assert request.url.path.endswith("/" + node)
+        assert request.url.params["runVersion"] == "2"
+        if not status:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(status, json=body)
+
+    async def call():
+        """保留实际序列化和响应处理。"""
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            task = {
+                "client": client,
+                "java_url": "https://fixture.invalid",
+                "request_id": "test",
+                "run_version": 2,
+            }
+            runtime = SimpleNamespace(context=task)
+            if node == "context":
+                return await table_description.load_context({}, runtime)
+            if node == "model":
+                return await table_description.invoke_model({}, runtime)
+            if node == "recheck":
+                return await table_description.recheck_model(task)
+            return await table_description.read_sample(task, 1, "MEANING", "field")
+
+    if reason:
+        with pytest.raises(ModelFailure, match=reason):
+            asyncio.run(call())
+    else:
+        assert asyncio.run(call()) == {"status": "UNAVAILABLE", "values": [], "remaining": 0}
+
+
+def test_structure_only_graph_uses_no_sampling(monkeypatch):
+    """只有表结构时，完整图只读取获准上下文并领取一次配置。"""
+    paths = []
+
+    def handle(request):
+        """不具备取样权限时不允许任何样本请求。"""
+        node = request.url.path.split("/")[-1]
+        paths.append(node)
+        if node == "context":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "objectName": "events",
+                        "sourceComment": "",
+                        "columns": [{"name": "id", "type": "int", "comment": None}],
+                        "contentPaths": ["rowGrain"],
+                        "notes": [],
+                        "sampleAvailable": False,
+                    }
+                },
+            )
+        assert node == "model"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "revisionId": "17",
+                    "protocol": "OPENAI_CHAT_COMPLETIONS",
+                    "endpoint": "https://model.invalid",
+                    "modelName": "test",
+                    "timeoutSeconds": 15,
+                    "apiKey": "fixture",
+                }
+            },
+        )
+
+    async def answer(config, system, prompt, schema):
+        """仅使用当前表结构生成行粒度。"""
+        assert schema is ModelAnswer and "events" in prompt
+        return ModelAnswer(
+            fields=[{"field": "rowGrain", "value": "每行一条事件记录", "citations": []}]
+        ), CallReceipt(
+            revision_id="17",
+            model_name="test",
+            provider_call_id=None,
+            elapsed_ms=1,
+            input_tokens=None,
+            output_tokens=None,
+        )
+
+    async def run():
+        """按正式节点顺序完成图执行。"""
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            task = {
+                "client": client,
+                "java_url": "https://fixture.invalid",
+                "request_id": "test",
+                "run_version": 2,
+            }
+            return await table_description.graph().ainvoke({}, context=task)
+
+    monkeypatch.setattr(table_description, "worker_token", lambda: "fixture")
+    monkeypatch.setattr(table_description, "generate", answer)
+    state = asyncio.run(run())
+    assert state["result"].content == {"rowGrain": "每行一条事件记录"}
+    assert paths == ["context", "model"]
+
+
+@pytest.mark.parametrize("mode", ["refusal", "content_filter", "block", "invalid"])
+def test_no_sample_or_retry_after_provider_refusal(monkeypatch, mode):
+    """无样本授权时隐藏取证工具，拒答或内容限制不能转另一模型再问。"""
+    from unittest.mock import AsyncMock
+
+    message = AIMessage(
+        content=[{"type": "refusal", "refusal": "restricted"}] if mode == "block" else "无法生成",
+        additional_kwargs={"refusal": "restricted"} if mode == "refusal" else {},
+        response_metadata={"finish_reason": mode},
+    )
+    fixture = FixtureModel(responses=[message])
+
+    @asynccontextmanager
+    async def session(_config):
+        """仅替换外部会话，保留实际工具绑定与结构校验。"""
+        yield fixture
+
+    retry = AsyncMock()
+    monkeypatch.setattr(suggestion_agent, "model_session", session)
+    monkeypatch.setattr(suggestion_agent, "generate", retry)
+    config = ChatConfiguration.model_validate(
+        {
+            "revisionId": "17",
+            "protocol": "OPENAI_CHAT_COMPLETIONS",
+            "endpoint": "https://model.invalid",
+            "modelName": "test",
+            "timeoutSeconds": 15,
+            "apiKey": "fixture",
+        }
+    )
+    check = AsyncMock()
+    # 普通无效输出受调用上限约束，明确拒答则必须在首轮结束。
+    expected = "MODEL_CALL_LIMIT" if mode == "invalid" else "MODEL_FORMAT"
+    with pytest.raises(ModelFailure, match=expected):
+        asyncio.run(
+            suggestion_agent.generate_with_evidence(
+                config, "{}", ModelAnswer, check, native_final=mode != "invalid"
+            )
+        )
+    if mode != "invalid":
+        check.assert_awaited_once()
+    retry.assert_not_awaited()
+    assert fixture.tools_by_call and all(
+        "read_field_values" not in names for names in fixture.tools_by_call
+    )

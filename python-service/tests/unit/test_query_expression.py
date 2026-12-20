@@ -103,6 +103,15 @@ def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expec
     assert (roles is not None and set(roles) == {base, subset}) is expected
 
 
+def bind_operands(job, plan, proof):
+    """同一份证据先核对操作数，再应用独立的用户筛选。"""
+    from dataocean_ai.query.resolution import apply_terms, internal_roles
+
+    roles = internal_roles(job, plan, [proof])
+    assert roles is not None
+    return apply_terms(job, plan, [proof], [], [], roles)
+
+
 def test_population_member_is_not_applied_twice():
     """
     总体短语与其中的编码原词可能同时由模型提取。
@@ -111,7 +120,7 @@ def test_population_member_is_not_applied_twice():
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
-    from dataocean_ai.query.resolution import Evidence, apply_terms
+    from dataocean_ai.query.resolution import Evidence
 
     status = op("COLUMN", value="line.state")
     key = op("COLUMN", value="line.id")
@@ -142,17 +151,17 @@ def test_population_member_is_not_applied_twice():
         goal={"subset": "已停运", "population": "本期已启用的线路"},
     )
     job = SimpleNamespace(intent=intent, context=SimpleNamespace(question=question))
-    assert apply_terms(job, plan, [proof], [], []) == []
+    assert bind_operands(job, plan, proof) == []
     # 同词重复出现时不再有唯一出处，不能自动删除外层筛选。
     job.context.question = question + "，另外限定已启用"
-    assert apply_terms(job, plan, [proof], [], [])[0].value == "A"
+    assert bind_operands(job, plan, proof)[0].value == "A"
     # 方向冲突时不允许把排除条件当作分母的肯定条件。
     job.context.question = question
     intent.conditions = [term.model_copy(update={"mode": "EXCLUDE"})]
-    assert apply_terms(job, plan, [proof], [], [])[0].exclude
+    assert bind_operands(job, plan, proof)[0].exclude
     # 即使排除的值与完整分子完全同字，也不能忽略方向。
     intent.conditions = [term.model_copy(update={"value": "已停运", "mode": "EXCLUDE"})]
-    assert apply_terms(job, plan, [proof], [], [])[0].exclude
+    assert bind_operands(job, plan, proof)[0].exclude
 
 
 def test_required_grain_survives_a_full_planning_window():
@@ -225,7 +234,7 @@ def test_union_operand_cannot_become_a_global_filter():
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
-    from dataocean_ai.query.resolution import Evidence, apply_terms
+    from dataocean_ai.query.resolution import Evidence
 
     flag = op("COLUMN", value="device.state")
     key = op("COLUMN", value="device.id")
@@ -273,15 +282,15 @@ def test_union_operand_cannot_become_a_global_filter():
     )
     job = SimpleNamespace(context=SimpleNamespace(question=question), intent=intent)
     plan = Plan(decision="READY", operation="EXPRESSION", metric="比例")
-    assert apply_terms(job, plan, [proof], [], []) == []
+    assert bind_operands(job, plan, proof) == []
     # 第二处独立限制、相反方向以及局部片段不能替整个并集决定范围。
     job.context.question = question + "，只看离线和维护"
-    assert apply_terms(job, plan, [proof], [], []) is None
+    assert bind_operands(job, plan, proof) is None
     job.context.question = question
     intent.conditions = [term.model_copy(update={"mode": "EXCLUDE"})]
-    assert apply_terms(job, plan, [proof], [], []) is None
+    assert bind_operands(job, plan, proof) is None
     intent.conditions = [term.model_copy(update={"value": "离线和维"})]
-    assert apply_terms(job, plan, [proof], [], []) is None
+    assert bind_operands(job, plan, proof) is None
 
 
 def test_selection_cannot_overwrite_a_confirmed_operator_or_inject_fields():
@@ -348,6 +357,20 @@ def test_approved_display_options_are_not_implicit_join_columns():
     assert [g["field"]["column"] for g in group_options(job, candidate)] == ["label"]
     job.goal.dimension = "机组编号"
     assert [g["field"]["column"] for g in group_options(job, candidate)] == ["id"]
+    records.extend(
+        [
+            records[-1],
+            records[-2],
+            dict(records[-1], label="incomplete"),
+            dict(records[-1], label="unknown.id"),
+        ]
+    )
+    # 重复片段不会扩展可选列，缺少物理表或列的条目不能进入分组。
+    assert len(group_options(job, candidate)) == 1
+    job.goal.dimension = None
+    assert not group_options(job, candidate)
+    job.goal.dimension = "机组"
+    assert len(group_options(job, candidate)) == 1
     metric["dimensions"] = []
     assert group_options(job, candidate) == []
     assert group_options(job, dict(candidate, binding="4")) == []
@@ -438,3 +461,26 @@ def test_negative_subphrase_requires_a_unique_internal_complement():
     )
     domain["mappings"].append({"code": "U", "meaning": "未退回"})
     assert not duplicates_operand(term, text, role, [item], draft)
+
+
+def test_formula_capabilities_require_distinct_operands():
+    """加权、换算和受限分母分别需要对应的运算证据。"""
+    amount = op("COLUMN", value="item.amount")
+    weight = op("COLUMN", value="item.weight")
+    total = op("SUM", amount)
+    scaled = op("DIVIDE", total, op("NUMBER", value="1000"))
+    weighted = op("DIVIDE", op("SUM", op("MULTIPLY", amount, weight)), op("SUM", weight))
+    subset = op("WHEN_EQUAL", op("COLUMN", value="item.flag"), op("LITERAL", value="A"), weight)
+    share = op("DIVIDE", op("COUNT_DISTINCT", amount), op("COUNT_DISTINCT", subset))
+    for tree, reason in [
+        (weighted, "MISSING_WEIGHT_BASIS"),
+        (scaled, "MISSING_UNIT_SCALE"),
+        (share, "MISSING_SHARE_BASE"),
+    ]:
+        tree.validate_level()
+        assert satisfies(tree, reason)
+        assert not satisfies(total, reason)
+    assert not satisfies(share, "UNKNOWN")
+    # 分母换成另一个未参与行内乘积的列时，运算符集合不变，也不能作为权重。
+    mismatch = op("DIVIDE", weighted.arguments[0], op("SUM", op("COLUMN", value="item.count")))
+    assert not satisfies(mismatch, "MISSING_WEIGHT_BASIS")

@@ -671,6 +671,7 @@ class QueryWorker {
         if (plan.section() == null
                 || plan.section() < 0
                 || plan.operation() != null
+                || plan.factor() != null
                 || plan.time() != null
                 || plan.grouping() != null
                 || plan.metric() != null
@@ -911,7 +912,7 @@ class QueryWorker {
         if ("FINALIZING".equals(latest.state())) {
             // 会话关闭前的迟到结果仍可交付。
             finish(latest);
-        } else {
+        } else if ("EXECUTING".equals(latest.state())) {
             // 结算与可能在途的捕获相互排斥，保持原执行编号。
             requests.finishMissing(latest.id(), latest.runVersion(), latest.executionId());
         }
@@ -961,7 +962,7 @@ class QueryWorker {
      * 只在同一发布中查找候选。计划指定的指标存在时，只匹配其确切依据。
      */
     private List<QueryCorpus.Basis> matchingBases(Scope scope, QueryProtocol.Plan plan) {
-        if (plan == null || !"READY".equals(plan.decision()) || plan.fields() == null) {
+        if (plan.fields() == null) {
             // 缺失候选不能携带到业务数据库。
             throw QueryFailure.knowledge();
         }
@@ -973,19 +974,19 @@ class QueryWorker {
             var tables = sameBinding.stream()
                     .flatMap(basis -> basis.tables().keySet().stream())
                     .collect(Collectors.toSet());
+            // 所有 SQL 引用都必须来自本轮获准的表，缺失的字段身份不能绕过这一步。
+            var referenced = new ArrayList<>(plan.fields());
+            for (var condition : plan.filters()) {
+                referenced.add(condition == null ? null : condition.field());
+            }
+            if (plan.time() != null) {
+                referenced.add(plan.time().field());
+            }
+            if (plan.grouping() != null) {
+                referenced.add(plan.grouping().field());
+            }
             if (sameBinding.isEmpty()
-                    || plan.fields().stream().anyMatch(field -> field != null && !tables.contains(field.table()))
-                    || plan.filters() != null
-                            && plan.filters().stream()
-                                    .anyMatch(filter -> filter != null
-                                            && filter.field() != null
-                                            && !tables.contains(filter.field().table()))
-                    || plan.time() != null
-                            && plan.time().field() != null
-                            && !tables.contains(plan.time().field().table())
-                    || plan.grouping() != null
-                            && plan.grouping().field() != null
-                            && !tables.contains(plan.grouping().field().table())) {
+                    || referenced.stream().anyMatch(field -> field == null || !tables.contains(field.table()))) {
                 // 不能把错表提议作为发布知识缺口上报。
                 throw QueryFailure.planTargetMismatch();
             }
@@ -1096,9 +1097,7 @@ class QueryWorker {
                 available.add(new QueryCandidate(plan, basis, compiled, parameters, review));
             } catch (QueryFailure failure) {
                 // 只排除无法绑定的物理候选，权限、模型和运行故障必须立即返回。
-                if (!"KNOWLEDGE_INSUFFICIENT".equals(failure.state())
-                        && !"OUT_OF_SCOPE".equals(failure.state())
-                        && !failure.parameterMismatch()) {
+                if (!"KNOWLEDGE_INSUFFICIENT".equals(failure.state()) && !"OUT_OF_SCOPE".equals(failure.state())) {
                     throw failure;
                 }
                 last = failure;
@@ -1385,6 +1384,10 @@ class QueryWorker {
     private void stop(
             Request row, String state, String execution, String reason, String signature, String gapKey, String phase) {
         var latest = requests.get(row.id());
+        if (latest == null || latest.runVersion() != row.runVersion()) {
+            // 原轮次已移除或被接管，旧工作者无权结算新台账。
+            return;
+        }
         String actual = latest.executionId() == null
                 ? "NOT_SUBMITTED"
                 : "SUCCEEDED".equals(latest.executionState()) || "SUCCEEDED".equals(execution)

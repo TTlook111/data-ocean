@@ -587,3 +587,148 @@ def test_comparison_population_requires_matching_authorized_code():
     assert decide(text, plan=current, intent=scope).plan.filters == current.filters
     other = BASE.model_copy(update={"filters": [Condition(field=SITE, value="B")]})
     assert decide(text, plan=other, intent=scope).action == "GAP"
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [("METRIC", "运费"), ("RANKING", "排序方向"), ("MEMBERS", "编号"), ("SCOPE", "业务范围")],
+)
+def test_only_missing_dimension_is_requested(kind, expected):
+    """澄清限定到意图缺口，保持模型已给出的精确问题。"""
+    current = intent()
+    current.ambiguous = True
+    current.ambiguity = kind
+    result = decide("查一下", intent=current, plan=None)
+    assert result.action == "WAIT" and expected in result.prompt
+    current.prompt = "请给出站点名称"
+    assert decide("查一下", intent=current).prompt == current.prompt
+
+
+def test_required_filter_distinguishes_missing_answer_from_failed_binding():
+    """首次可以补答，已答复而目录无法绑定时停止重复追问。"""
+    proof = evidence()
+    proof.snippet["metrics"][0]["metricRules"]["requiredFilters"] = [SITE]
+    current = intent()
+    assert decide("运费", intent=current, proof=proof).action == "WAIT"
+    current.resolvesClarification = True
+    assert decide("运费", intent=current, proof=proof).action == "GAP"
+    current.conditions = [term("东站", source="SUPPLEMENT")]
+    answered = decide("运费", intent=current, supplement="东站", proof=proof)
+    assert answered.action == "READY" and answered.plan.filters[0].value == "A"
+    assert decide("运费", intent=current, supplement="西站", proof=proof).action == "GAP"
+
+
+def test_removal_requires_bound_field_and_preserves_the_rest():
+    """只撤销曾绑定的字段，并保留日期和另一个过滤条件。"""
+    prior = decide("昨天东站完成运费", intent=intent(term("东站"), term("完成"))).plan
+    clear = intent(term(None, phrase="撤销站点", field="站点", action="REMOVE"), filterOnly=True)
+    result = decide("撤销站点", intent=clear, previous=prior)
+    assert result.plan.time == prior.time
+    assert [item.value for item in result.plan.filters] == ["F"]
+    assert decide("撤销站点", intent=clear, previous=result.plan).action == "WAIT"
+    assert decide("撤销站点", intent=clear).action == "GAP"
+    assert decide("撤销站点", intent=intent(filterOnly=True), previous=prior).action == "GAP"
+
+
+@pytest.mark.parametrize(
+    "period,start,end,month",
+    [
+        ("NEXT_MONTH", "2026-11-02", "2026-11-30", None),
+        ("NEXT_MONTH", "2026-11-01", "2026-11-29", None),
+        ("NEXT_MONTH", "2026-13-01", "2026-13-31", None),
+        ("NEXT_MONTH", "9999-12-01", "9999-12-31", None),
+        ("QUESTION", "2026-11-01", "2027-02-01", 3),
+        ("QUESTION", "2026-11-01", "2026-11-30", None),
+        ("QUESTION", "2026-13-01", "2026-13-31", 2),
+        ("QUESTION", "9999-11-01", "9999-11-30", 12),
+        ("SAME", None, None, None),
+    ],
+)
+def test_incomplete_or_invalid_historical_month_never_executes(period, start, end, month):
+    """历史月份缺损、跨年或越界时应返回受控缺口。"""
+    old = BASE.model_copy()
+    if start:
+        old = Plan(
+            decision="READY",
+            binding="1",
+            metric="运费",
+            operation="SUM",
+            time={"field": DAY, "mode": "RANGE", "start": start, "end": end},
+        )
+    link = dict(requestId="old", repeat=True, period=period, month=month, grouping=False)
+    assert (
+        decide("沿用原统计窗口", plan=None, intent=intent(link=link), previous=old).action == "GAP"
+    )
+
+
+def test_conflicting_evidence_and_unavailable_draft_never_execute():
+    """同版出现矛盾定义、候选失效或选中的展示列不一致时不猜测。"""
+    proof = evidence()
+    proof.snippet["metrics"].append({"name": "运费", "metricRules": {"dateField": SITE}})
+    assert decide("运费", proof=proof).action == "GAP"
+    assert decide("运费", plan=Plan(decision="DENIED")).action == "GAP"
+    assert decide("各站点运费", intent=intent(dimension="站点")).action == "GAP"
+    link = dict(requestId="old", repeat=False, period="QUESTION", grouping=True)
+    assert decide("按原来分组", intent=intent(link=link), previous=BASE).action == "GAP"
+
+
+def test_date_requires_a_unique_column_and_concrete_window():
+    """多日期不能默认今天，单日期缺少指定列时只接受唯一获准列。"""
+    assert decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action == "GAP"
+    proof = evidence()
+    proof.snippet["metrics"][0]["metricRules"].pop("dateField")
+    assert decide("昨天运费", proof=proof).plan.time.field.model_dump() == DAY
+    proof.dates = []
+    assert decide("昨天运费", proof=proof).action == "GAP"
+
+
+@pytest.mark.parametrize(
+    "rule", [None, "{", {"operator": "COLUMN"}, '{"operator":"COLUMN","value":"line.site"}']
+)
+def test_unusable_formula_is_a_gap_before_filter_clarification(rule):
+    """无法证明分子操作数时不得询问已给出的状态，也不能降级成普通聚合。"""
+    proof = evidence()
+    metric = proof.snippet["metrics"][0]
+    metric["metricRules"]["operation"] = "EXPRESSION"
+    if rule is not None:
+        metric["rule"] = rule
+    plan = BASE.model_copy(update={"operation": "EXPRESSION"})
+    result = decide(
+        "完成的占比", intent=intent(term("完成"), subset="完成"), proof=proof, plan=plan
+    )
+    assert result.action == "GAP"
+
+
+def test_remove_exact_member_requires_existing_positive_value():
+    """单值撤销只影响已有同值，不能误清除其他条件。"""
+    prior = decide("东站完成运费", intent=intent(term("东站"), term("完成"))).plan
+    clear = intent(term("东站", action="REMOVE"), filterOnly=True)
+    result = decide("去掉东站", previous=prior, intent=clear)
+    assert [c.value for c in result.plan.filters] == ["F"]
+    assert decide("去掉东站", previous=result.plan, intent=clear).action == "WAIT"
+
+
+@pytest.mark.parametrize(
+    "day,action", [("2026-01-01", "READY"), ("2026-02-30", "GAP"), (None, "WAIT")]
+)
+def test_historical_equality_can_anchor_an_adjacent_day(day, action):
+    """旧等值条件可定位相邻日，日期不合法时不按今天计算。"""
+    filters = [Condition(field=DAY, value=day)] if day else []
+    previous = BASE.model_copy(update={"filters": filters})
+    result = decide("那前一天呢？", previous=previous, plan=None)
+    assert result.action == action
+    if action == "READY":
+        assert result.plan.time.start == "2025-12-31" and not result.plan.filters
+
+
+def test_unmapped_or_missing_literal_cannot_bind_another_dimension():
+    """指定未授权维度、取值未出现在原片段时均不执行。"""
+    for item in [term("东站", field="线路"), term("西站", phrase="东站")]:
+        assert decide("线路东站运费", intent=intent(item)).action == "WAIT"
+
+
+def test_business_date_literal_is_not_an_additional_filter():
+    """日历已经确认的日期不再充当业务条件。"""
+    result = decide("昨天运费", intent=intent(term("昨天")))
+    assert result.action == "READY" and not result.plan.filters
+    assert result.plan.time.start == "2026-11-21"

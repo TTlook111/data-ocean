@@ -296,6 +296,8 @@ public class QueryCorpus {
                         return Ids.text(ref.targetId()).equals(evidence.targetId())
                                 && ref.kind().equals(evidence.kind())
                                 && Ids.text(ref.objectId()).equals(evidence.objectId())
+                                && ref.generation() == evidence.generation()
+                                && Ids.text(ref.structureRevisionId()).equals(evidence.structureRevisionId())
                                 && Ids.text(ref.factRevisionId()).equals(evidence.factRevisionId());
                     })
                     .findFirst()

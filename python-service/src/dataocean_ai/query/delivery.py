@@ -107,16 +107,18 @@ def compare(job: SeriesInput, unit: str) -> str | None:
         # 限定实际 SQL 产生的完整月份标签。
         if date.fromisoformat(month + "-01").isoformat()[:7] != month:
             return None
+    # 空月份不会跳过另一个实测值的完整性检查，禁止将未经核实的文本拼入说明。
+    before = number(a) if a is not None else None
+    after = number(b) if b is not None else None
     left = "暂无数据" if a is None else a + unit
     right = "暂无数据" if b is None else b + unit
     amounts = f"{base} 的{job.label}为 {left}，{target} 为 {right}。"
-    if a is None or b is None:
+    if before is None or after is None:
         return amounts + "有月份缺少数据，无法计算差额和涨跌幅。"
     with localcontext() as ctx:
         # 输入有效位与指数均有上限，差额和除法不得按默认精度提前舍入。
         ctx.prec = 1024
-        before = number(a)
-        delta = number(b) - before
+        delta = after - before
         direction = "减少" if delta < 0 else "增加" if delta > 0 else "持平，差额为"
         detail = f"以 {base} 为基准，{target} {direction} {abs(delta):f}{unit}。"
         if before == 0:
