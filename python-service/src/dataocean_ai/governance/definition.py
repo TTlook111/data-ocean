@@ -7,6 +7,8 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from dataocean_ai.semantics import Expression
+
 
 class Window(BaseModel):
     """已由治理人员确认的含端点区间。"""
@@ -69,6 +71,19 @@ def inspect_definition(job: DefinitionInput) -> Decision:
     text = " ".join((job.meaning or "", job.rule or "", job.usage or ""))
     stripped = re.sub(r"""'(?:''|[^'])*'|"(?:""|[^"])*" """.strip(), "", text)
     refs = list(dict.fromkeys(_QUALIFIED.findall(stripped)))
+    if job.rule and job.rule.strip().startswith("{"):
+        # 树只接受已知算子、授权列和纯参数。层级检查不允许明细冒充聚合。
+        try:
+            tree = Expression.model_validate_json(job.rule)
+            tree.validate_level()
+        except ValueError:
+            return Decision(allowed=False, references=[])
+        columns = list(dict.fromkeys(c.value for c in tree.walk() if c.operator == "COLUMN"))
+        if not 1 <= len(columns) <= 4 or not all(
+            _QUALIFIED.fullmatch(column) for column in columns
+        ):
+            return Decision(allowed=False, references=[])
+        return Decision(allowed=True, references=list(dict.fromkeys(refs + columns)))
     clauses = (
         clause
         for value in [job.meaning, job.rule, job.usage]

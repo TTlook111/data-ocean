@@ -11,7 +11,8 @@ from dataocean_ai.query.contracts import (
     Plan,
     RerankOrder,
 )
-from dataocean_ai.query.roles import complete_subset, names
+from dataocean_ai.query.roles import complete_subset, independent_unit, names, unavailable
+from dataocean_ai.semantics import Expression
 
 
 def compatible(kind: str, plan: Plan) -> bool:
@@ -104,6 +105,52 @@ def unit_key(text: str) -> str:
     return text.strip().replace("／", "/").replace("每", "/")
 
 
+def programs(job: ModelJob):
+    """从已审核指标读取可执行结构，不能从用户原文或模型回包反序列化公式。"""
+    for snippet in job.evidence:
+        for metric in snippet.get("metrics") or []:
+            rules = metric.get("metricRules") or {}
+            if rules.get("operation") != "EXPRESSION":
+                continue
+            tree = Expression.model_validate_json(metric["rule"])
+            tree.validate_level()
+            yield snippet["binding"], metric["name"], tree
+
+
+def satisfies(tree: Expression, reason: str) -> bool:
+    """只按已发布树的实际能力筛选候选，业务对象和取值另由独立语义节点核验。"""
+    nodes = list(tree.walk())
+    operators = {node.operator for node in nodes}
+    if reason == "MISSING_ROW_GRAIN":
+        return "COUNT" in operators
+    if reason == "MISSING_SUM_GRAIN":
+        return tree.operator == "DISTINCT_BY"
+    if reason == "MISSING_WEIGHT_BASIS":
+        return {"SUM", "MULTIPLY", "DIVIDE"} <= operators
+    if reason == "MISSING_UNIT_SCALE":
+        return "NUMBER" in operators and "SUM" in operators
+    if reason == "MISSING_SHARE_EXCLUSION":
+        return "COUNT_DISTINCT" in operators and "WHEN_NOT_EQUAL" in operators
+    if reason == "MISSING_SHARE_UNION":
+        return {"COUNT_DISTINCT", "WHEN_EQUAL", "COALESCE"} <= operators
+    if reason == "MISSING_SHARE_BASE":
+        return any(
+            node.operator == "DIVIDE"
+            and node.arguments[1].operator == "COUNT_DISTINCT"
+            and node.arguments[1].arguments[0].operator == "WHEN_EQUAL"
+            for node in nodes
+        )
+    return False
+
+
+def missing_program(job: ModelJob) -> Plan | None:
+    """只在全部授权候选都缺少所需能力时提前结束。"""
+    gap = unavailable(job)
+    if gap and any(satisfies(tree, gap.decision) for _, _, tree in programs(job)):
+        return None
+    return gap
+
+
 def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     """只接受同版唯一物理定义，按显式引用填入字段，不替换模型已经给出的相反选择。"""
     goal = job.goal
@@ -139,6 +186,31 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         ):
             return gap
         plan = plan.model_copy(update={"operation": operation, "fields": fields})
+    if operation == "EXPRESSION":
+        matches = [
+            tree
+            for binding, label, tree in programs(job)
+            if binding == plan.binding and label == plan.metric
+        ]
+        if not matches or any(tree != matches[0] for tree in matches):
+            return gap
+        tree = matches[0]
+        reason = unavailable(job)
+        if reason and not satisfies(tree, reason.decision):
+            return reason
+        # 表达式的常量和单位来自授权事实，模型只指定目标，不能把公式内的条件提升到整体。
+        predicates = {
+            node.arguments[0].value
+            for node in tree.walk()
+            if node.operator in ("WHEN_EQUAL", "WHEN_NOT_EQUAL")
+        }
+        if any(f"{c.field.table}.{c.field.column}" in predicates for c in plan.filters):
+            return gap
+        if not fields or not rule.get("unit"):
+            return gap
+        return plan.model_copy(update={"unit": rule["unit"], "fields": fields})
+    if any(True for _ in programs(job)) and (reason := unavailable(job)):
+        return reason
     for kind in goal.answer.calculations:
         if not compatible(kind, plan):
             return Plan(decision=f"UNSUPPORTED_{kind}")
@@ -156,7 +228,7 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         return share(job, plan, catalog)
     # 单位只采用确认的完整形式。对加权均值允许省略已明确的分母，禁止转换量级。
     required = goal.answer.requirement
-    requested = required.unit if required else ""
+    requested = independent_unit(required.unit, goal.measure, job.question) if required else ""
     if rule.get("unitMode") == "FIXED" and (unit := rule.get("unit")):
         for stated in (requested, plan.unit):
             if (

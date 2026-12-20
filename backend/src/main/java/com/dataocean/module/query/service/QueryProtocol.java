@@ -339,13 +339,6 @@ public final class QueryProtocol {
         public QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {
             this(measure, dimension, qualifier, subset, weight, null, null);
         }
-
-        /**
-         * 仅业务聚合排序使用结构化的维度、方向与可选组数。
-         */
-        boolean ranked() {
-            return ranking != null && !"NONE".equals(ranking.order());
-        }
     }
 
     /**

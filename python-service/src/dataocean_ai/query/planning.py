@@ -64,6 +64,8 @@ calculationHint 仅标出原文运算。分别核实分子、分母的范围、�
 无法用已发布依据和受控运算完整表达时返回 NO_KNOWLEDGE，歧义影响结果才澄清。
 指标的 rule 是纯计算公式，metricRules 是已确认的执行规则。
 指标逐字复制对应 metricRules.operation 和 metricRules.fields 到计划，保留字段的顺序和完整表名。
+EXPRESSION 只引用已确认指标的运算树。准确复制 metricRules.operation 和 fields，不得输出公式本身。
+它的行内条件、计数方式、单位缩放、权重和去重键已固定，不要把内部条件再放入 filters。
 先选择与问题最终含义一致的完整指标。缺失这种公式时不得拿另一个同单位的简单汇总替代。
 dateField 和 unitField 是 tables 中的实际表列。
 BUSINESS_DAY 使用 dateField；fixedFilters 是指标强制等值条件，由服务端绑定，不能改值或用示例值替换。
@@ -123,6 +125,8 @@ ALLOW、DENY、MISMATCH 或 INSUFFICIENT。对照已发布内容核对日期、�
 判断查询能否按所问口径执行。发布示例中的实值、零值、空值或无记录都是结果示例，由本次数据库执行重新确定。
 核对输出量、计算依据、分母和最终单位。计划与原问冲突时返回 MISMATCH，缺少依据才返回 INSUFFICIENT。
 明确要求加权平均且权重与公式分母相符时，可用完整的已发布复合单位回答简写的分子单位。不得更换分母或换算量级。
+EXPRESSION 按正式 rule 的运算树核对，DISTINCT_BY 表示在各分组内按第二列主键保留一行再汇总第一列。
+WHEN_EQUAL 和 WHEN_NOT_EQUAL 只对符合条件的行返回第三项，COALESCE 取首个非空值，ROUND 保留两位小数。
 复合量逐项核对 metricRules.operation 和 fields。结果名称、计量尺度或输入粒度不符就拒绝。
 乘积先逐行计算，比值先汇总再除。COUNT_SHARE 分子条件不能限制总体，成数为百分数的十分之一。
 逐字核对“所在、所属”后的分组属性。中间对象名称和最终分组维度不同则不能放行。
@@ -402,6 +406,15 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     if planning:
         # 具体能力缺口由程序对照请求与语义目录生成，不让提供方任意选择诊断。
         shape["$defs"]["Condition"]["properties"].pop("exclude", None)
+        if not any(
+            (metric.get("metricRules") or {}).get("operation") == "EXPRESSION"
+            for snippet in job.evidence
+            for metric in snippet.get("metrics") or []
+        ):
+            # 没有结构化治理公式时不向模型提供该操作码。
+            for variant in shape["properties"]["operation"]["anyOf"]:
+                if "enum" in variant:
+                    variant["enum"].remove("EXPRESSION")
         decisions = shape["properties"]["decision"]
         decisions["enum"] = [
             item for item in decisions["enum"] if not item.startswith(("MISSING_", "UNSUPPORTED_"))

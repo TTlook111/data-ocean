@@ -110,7 +110,9 @@ final class QuerySql {
             "SUM_RATIO",
             2,
             "COUNT_SHARE",
-            2);
+            2,
+            "EXPRESSION",
+            0);
 
     /**
      * 指标修订把可执行规则存为固定 JSON，编译时按明确类型读取。
@@ -374,7 +376,7 @@ final class QuerySql {
         }
         var arity = ARITY.get(plan.operation());
         if (arity == null && !"VALUES".equals(plan.operation())
-                || arity != null && arity != plan.fields().size()) {
+                || arity != null && arity != 0 && arity != plan.fields().size()) {
             throw QueryFailure.knowledge();
         }
         var required = new LinkedHashSet<String>();
@@ -410,11 +412,21 @@ final class QuerySql {
         var unit = "";
         var meaning = "";
         Field unitField = null;
-        Object subset = null;
+        com.dataocean.module.governance.service.SemanticCatalog.Expression tree = null;
+        var expressionParameters = new ArrayList<Object>();
         if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
             var metric = metric(basis, plan);
             usage.fact(metric);
+            if ("EXPRESSION".equals(plan.operation())) {
+                // 只读取实际发布快照中的树，列序已由确切公式与依赖匹配。
+                var formula =
+                        MetricFormula.parse(metric.getContent().path("rule").asText());
+                tree = formula.bound(
+                        java.util.stream.IntStream.range(0, plan.fields().size())
+                                .mapToObj(Integer::toString)
+                                .toList());
+            }
             for (var fact : metric.getDependencies()) {
                 if ("COLUMN".equals(fact.getKind())) {
                     // 库存覆盖计数即使只投影商品键也必须关联快照存在性。
@@ -446,8 +458,8 @@ final class QuerySql {
                 }
                 var formula =
                         MetricFormula.parse(metric.getContent().path("rule").asText());
-                subset = bindFilter(basis, new Condition(field, formula.subsetValue()))
-                        .value();
+                expressionParameters.add(bindFilter(basis, new Condition(field, formula.subsetValue()))
+                        .value());
                 usage.field(field, "FILTER");
                 // 只有整轮通过分子核验后才会将这份执行血缘写入许可。
                 usage.field(field, "SHARE_SUBSET");
@@ -564,9 +576,24 @@ final class QuerySql {
         required.forEach(name -> aliases.put(name, "t" + aliases.size()));
         var selected =
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
-        String select =
-                arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, plan.factor());
         String dimension = grouping == null ? null : sqlField(grouping.field(), aliases, mysql);
+        var renderer = new QueryExpression(basis, plan.fields(), selected, expressionParameters, usage);
+        boolean distinct = tree != null && "DISTINCT_BY".equals(tree.operator());
+        String select;
+        if (distinct) {
+            // 只允许唯一键和数值列来自同一物理行，维度保留在内层去重键中。
+            if (trend || comparison != null || grouping != null && grouping.order() != null) {
+                throw QueryFailure.knowledge();
+            }
+            select = renderer.distinctRows(tree);
+            if (dimension != null) {
+                dimension += " AS group_value";
+            }
+        } else if (tree != null) {
+            select = renderer.compile(tree);
+        } else {
+            select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, plan.factor());
+        }
         String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
         var parameters = new ArrayList<Object>();
@@ -589,10 +616,8 @@ final class QuerySql {
                             "dimension", detailColumn(basis, grouping.field()).getLabel()));
             select = dimension + ", " + select;
         }
-        if (subset != null) {
-            // 月份投影的参数在分子之前，公共筛选的参数在分子之后。
-            parameters.add(subset);
-        }
+        // 重复引用的常量按投影与排序实际出现顺序分别绑定。
+        parameters.addAll(expressionParameters);
         if (unitField != null) {
             // SUM、差额和及 COUNT DISTINCT 都忽略空操作数，单位校验使用相同的参与行。
             var identifier = sqlField(unitField, aliases, mysql);
@@ -605,12 +630,14 @@ final class QuerySql {
             select += ", MIN(" + unitValue + "), MIN(" + exactUnit + ") = MAX(" + exactUnit + "), COUNT(" + unitValue
                     + ") = COUNT(" + contribution + "1 END)";
         }
-        var sql = new StringBuilder("SELECT ").append(select).append(" FROM ");
+        var sql = new StringBuilder(distinct ? "SELECT DISTINCT " : "SELECT ")
+                .append(select)
+                .append(" FROM ");
         // 每个去重对象的均值以分母为起点，缺少明细的对象仍计入同一业务范围。
         boolean perKey = "SUM_PER_DISTINCT".equals(plan.operation());
         var first = perKey ? plan.fields().get(1).table() : required.iterator().next();
         sql.append(sqlTable(basis, first, mysql, database)).append(' ').append(aliases.get(first));
-        var path = new QueryJoinPath(review).select(basis, required, first, plan, filters);
+        var path = new QueryJoinPath(review).select(basis, required, first, plan, filters, distinct);
         join(
                 basis,
                 path,
@@ -679,6 +706,11 @@ final class QuerySql {
         if (!predicates.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", predicates));
         }
+        if (distinct) {
+            var outer = dimension == null ? "" : "group_value, ";
+            sql.insert(0, "SELECT " + outer + "SUM(source_value) FROM (").append(") rows_by_key");
+            dimension = "group_value";
+        }
         if (trend) {
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
         } else if (comparison != null) {
@@ -689,10 +721,7 @@ final class QuerySql {
             scope.add("按" + columns.get(0).getLabel() + "分组");
             if (grouping.order() != null) {
                 // 排序取指标投影，维度值只用于消除并列顺序的不确定性。
-                if (subset != null) {
-                    // 排序中的空值判断再次使用同一条件表达式。
-                    parameters.add(subset);
-                }
+                parameters.addAll(expressionParameters);
                 sql.append("CASE WHEN ")
                         .append(measure)
                         .append(" IS NULL THEN 1 ELSE 0 END, 2 ")
@@ -726,7 +755,9 @@ final class QuerySql {
      */
     GovernanceFactVO metric(Basis basis, Plan plan) {
         Integer arity = ARITY.get(plan.operation());
-        if (arity == null || plan.fields() == null || plan.fields().size() != arity) {
+        if (arity == null
+                || plan.fields() == null
+                || arity != 0 && plan.fields().size() != arity) {
             throw QueryFailure.knowledge();
         }
         var metrics = basis.facts().values().stream()

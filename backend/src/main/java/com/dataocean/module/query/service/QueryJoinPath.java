@@ -91,7 +91,8 @@ final class QueryJoinPath {
     /**
      * 按实际筛选确定适用窗口，并从同一条路径证明聚合的行数约束。
      */
-    Map<String, Relation> select(Basis basis, Set<String> required, String first, Plan plan, List<Condition> filters) {
+    Map<String, Relation> select(
+            Basis basis, Set<String> required, String first, Plan plan, List<Condition> filters, boolean distinct) {
         var relationDates = relationDates(basis, first, plan.time(), filters);
         var applicability = new LinkedHashMap<Relation, Applicability>();
         for (var relation : relations(basis)) {
@@ -103,6 +104,8 @@ final class QueryJoinPath {
         List<Field> measures =
                 switch (plan.operation()) {
                     case "SUM", "SUM_DIFFERENCE", "SUM_PRODUCT", "SUM_RATIO" -> plan.fields();
+                        // 普通表达式逐列验证联接基数，已按同表主键和分组去重的子查询由内层强制唯一。
+                    case "EXPRESSION" -> distinct ? List.of() : plan.fields();
                     case "SUM_PER_DISTINCT" -> List.of(plan.fields().get(0));
                     default -> List.of();
                 };

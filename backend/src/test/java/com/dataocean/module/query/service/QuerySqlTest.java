@@ -178,6 +178,52 @@ class QuerySqlTest {
     }
 
     /**
+     * 稳定列引用与外层参数分别编译。甚至类似 SQL 的业务编码也只能作为参数。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void compilesApprovedTreesWithoutExecutingTheirText(boolean mysql) {
+        var basis = orderBasis();
+        var rule =
+                """
+            {"operator":"COUNT_DISTINCT","arguments":[{"operator":"WHEN_NOT_EQUAL","arguments":[
+            {"operator":"COLUMN","value":"orders.payment_state"},
+            {"operator":"LITERAL","value":"X' OR 1=1"},
+            {"operator":"COLUMN","value":"orders.order_id"}]}]}
+            """;
+        var plan = calculation(basis, rule, "EXPRESSION", "条", "18", "103");
+        var result = new QuerySql().compile(basis, plan, mysql, "sales");
+        assertThat(result.sql())
+                .contains("COUNT(DISTINCT CASE WHEN", " <> ? THEN ")
+                .doesNotContain("1=1");
+        assertThat(result.parameters()).containsExactly("X' OR 1=1");
+        for (var invalid : List.of(
+                rule.replace("WHEN_NOT_EQUAL", "EXECUTE"),
+                rule.replace("orders.order_id", "unseen.external"),
+                rule.replace("orders.order_id", "orders.order_id; DELETE"),
+                rule.replace("LITERAL", "NUMBER"))) {
+            // 越权列、伪造操作和非法常量都不能形成可执行计划。
+            var forged = calculation(basis, invalid, "EXPRESSION", "条", "18", "103");
+            assertThatThrownBy(() -> new QuerySql().compile(basis, forged, mysql, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /** 无可核实主键或跨表的去重指令不得改变来源行粒度。 */
+    @Test
+    void refusesUnverifiedDistinctKeys() {
+        var basis = orderBasis();
+        var rule =
+                """
+            {"operator":"DISTINCT_BY","arguments":[{"operator":"COLUMN","value":"orders.amount"},
+            {"operator":"COLUMN","value":"orders.region_id"}]}
+            """;
+        var plan = calculation(basis, rule, "EXPRESSION", "元", "13", "14");
+        assertThatThrownBy(() -> new QuerySql().compile(basis, plan, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 提交给模型的字段和最终编译依据必须同序；缺少去重键时不发布可执行的提议依据。
      */
     @Test
@@ -326,9 +372,9 @@ class QuerySqlTest {
         // 切换到不同的分子条件时，两份发布不能视为等价。
         var other = orderBasis();
         var alternative = calculation(other, rule.replace("VOID", "OPEN"), "COUNT_SHARE", "%", "103", "18");
-        var left = new QueryCandidate(share, basis, percent, false, null, null);
+        var left = new QueryCandidate(share, basis, percent, null, null);
         var right = new QueryCandidate(
-                alternative, other, compiler.compile(other, alternative, false, "sales"), false, null, null);
+                alternative, other, compiler.compile(other, alternative, false, "sales"), null, null);
         assertThat(left.sameOutcome(right, (source, field, first, second) -> true))
                 .isFalse();
         var subset = share.fields().get(1);

@@ -1,5 +1,6 @@
 """治理、知识规划和问数共用的已确认语义。"""
 
+import re
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -11,7 +12,20 @@ class Expression(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     # 叶子保留原始字符串，尤其不能丢失编码前导零。
     operator: Literal[
-        "COLUMN", "LITERAL", "SUM", "COUNT_DISTINCT", "SUBTRACT", "MULTIPLY", "DIVIDE", "WHEN_EQUAL"
+        "COLUMN",
+        "LITERAL",
+        "SUM",
+        "COUNT_DISTINCT",
+        "SUBTRACT",
+        "MULTIPLY",
+        "DIVIDE",
+        "WHEN_EQUAL",
+        "WHEN_NOT_EQUAL",
+        "COALESCE",
+        "DISTINCT_BY",
+        "COUNT",
+        "ROUND",
+        "NUMBER",
     ]
     value: str | None = Field(default=None, min_length=1)
     arguments: list["Expression"] = Field(default_factory=list, max_length=3)
@@ -19,12 +33,56 @@ class Expression(BaseModel):
     @model_validator(mode="after")
     def check_arguments(self) -> Self:
         """元数及叶值必须同时成立。"""
-        arity = {"COLUMN": 0, "LITERAL": 0, "SUM": 1, "COUNT_DISTINCT": 1, "WHEN_EQUAL": 3}.get(
-            self.operator, 2
-        )
+        arity = {
+            "COLUMN": 0,
+            "LITERAL": 0,
+            "SUM": 1,
+            "COUNT_DISTINCT": 1,
+            "WHEN_EQUAL": 3,
+            "WHEN_NOT_EQUAL": 3,
+            "NUMBER": 0,
+            "COUNT": 1,
+            "ROUND": 1,
+        }.get(self.operator, 2)
         if len(self.arguments) != arity or (self.value is None) != (arity != 0):
             raise ValueError("公式参数不完整")
+        if self.operator == "NUMBER" and not re.fullmatch(
+            r"[0-9]{1,12}(?:\.[0-9]{1,8})?", self.value
+        ):
+            raise ValueError("常量格式无效")
         return self
+
+    def walk(self):
+        """按表达式的原始顺序枚举操作数，保留同一列的重复引用。"""
+        yield self
+        for child in self.arguments:
+            yield from child.walk()
+
+    def validate_level(self, level: str = "ROOT", depth: int = 0) -> None:
+        """聚合值、明细操作数与固定参数不能相互代替。"""
+        if depth > 12:
+            raise ValueError("公式超过最大深度")
+        op = self.operator
+        args = self.arguments
+        if op == "DISTINCT_BY" and level == "ROOT" and all(c.operator == "COLUMN" for c in args):
+            return
+        if op == "ROUND" and level in ("ROOT", "TOTAL"):
+            args[0].validate_level("TOTAL", depth + 1)
+            return
+        if op in ("SUM", "COUNT", "COUNT_DISTINCT") and level in ("ROOT", "TOTAL"):
+            args[0].validate_level("ROW", depth + 1)
+            return
+        if op in ("MULTIPLY", "DIVIDE", "SUBTRACT") or op == "COALESCE" and level == "ROW":
+            for child in args:
+                child.validate_level("TOTAL" if level == "ROOT" else level, depth + 1)
+            return
+        if level == "ROW" and op in ("WHEN_EQUAL", "WHEN_NOT_EQUAL"):
+            if args[0].operator == "COLUMN" and args[1].operator == "LITERAL":
+                args[2].validate_level("ROW", depth + 1)
+                return
+        if level == "ROW" and op == "COLUMN" or level in ("TOTAL", "ROW") and op == "NUMBER":
+            return
+        raise ValueError("表达式层级错误")
 
 
 class Mapping(BaseModel):

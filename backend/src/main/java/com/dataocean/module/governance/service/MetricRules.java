@@ -97,6 +97,8 @@ public final class MetricRules {
             return false;
         }
         return switch (formula.operation()) {
+                // 树的列必须能够在同一批准范围内唯一绑定，实际类型在编译对应操作数时检查。
+            case "EXPRESSION" -> formula.expression() != null && ids.stream().allMatch(id -> type.apply(id) != null);
             case "COUNT_DISTINCT" -> true;
             case "SUM_PER_DISTINCT" -> numeric(type.apply(ids.get(0)));
             case "COUNT_SHARE" -> {

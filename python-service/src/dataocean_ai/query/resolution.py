@@ -21,7 +21,9 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
+from dataocean_ai.query.history import HistoricalField, ReferenceInput, select_reference
 from dataocean_ai.query.roles import names
+from dataocean_ai.semantics import Expression
 
 
 class Evidence(BaseModel):
@@ -123,6 +125,65 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
     )
 
 
+def internal_roles(job: Input, plan: Plan, evidence: list[Evidence]) -> set[str] | None:
+    """按确认树中条件列、编码和作用域验证占比。不能用相同算子替换另一状态。"""
+    goal = job.intent.goal if job.intent else None
+    if not goal or plan.operation != "EXPRESSION" or not goal.subset:
+        return set()
+    rules = [
+        m["rule"]
+        for item in evidence
+        for m in item.snippet.get("metrics") or []
+        if m["name"] == plan.metric
+    ]
+    if not rules or len(set(rules)) != 1:
+        return None
+    tree = Expression.model_validate_json(rules[0])
+    ratio = next(
+        (
+            node
+            for node in tree.walk()
+            if node.operator == "DIVIDE"
+            and all(arg.operator == "COUNT_DISTINCT" for arg in node.arguments)
+        ),
+        None,
+    )
+    if not ratio:
+        return set()
+    tests = []
+    for arg in ratio.arguments:
+        tests.append(
+            {
+                (node.arguments[0].value, node.arguments[1].value, node.operator)
+                for node in arg.walk()
+                if node.operator in ("WHEN_EQUAL", "WHEN_NOT_EQUAL")
+            }
+        )
+    if not tests[0]:
+        return None
+    names_by_code = {}
+    for field, fact in fields(evidence):
+        for entry in fact.get("mappings", []):
+            identity = (f"{field.table}.{field.column}", entry["code"])
+            names_by_code.setdefault(identity, set()).update(names(entry))
+
+    def proven(text: str | None, expected: set) -> bool:
+        """同一编码有多个叫法时只计一次，未出现的状态也不能偷偷合并。"""
+        if not text:
+            return not expected
+        columns = {key for key, _, _ in tests[0] | tests[1]}
+        actual = {
+            pair
+            for pair, aliases in names_by_code.items()
+            if pair[0] in columns and any(name in text for name in aliases)
+        }
+        return actual == {(key, code) for key, code, _ in expected}
+
+    if not proven(goal.subset, tests[0] - tests[1]) or not proven(goal.population, tests[1]):
+        return None
+    return {text for text in [goal.subset, goal.population] if text}
+
+
 def apply_terms(
     job: Input, plan: Plan, evidence: list[Evidence], fixed: list[Condition], base: list[Condition]
 ) -> list[Condition] | None:
@@ -130,6 +191,9 @@ def apply_terms(
     goal = job.intent.goal if job.intent else None
     context = job.context
     pending = []
+    operands = internal_roles(job, plan, evidence)
+    if operands is None:
+        return None
     for term in (job.intent.conditions or []) if job.intent else []:
         source = context.supplement if term.source == "SUPPLEMENT" else context.question
         if (
@@ -146,10 +210,13 @@ def apply_terms(
             base[:] = [item for item in base if item.field not in targets]
             continue
         value = term.value
+        if value in operands and not term.field and not term.action and source.count(value) == 1:
+            # 仅消除完全重复的内部操作数，用户另行给出的限制仍须绑定。
+            continue
         if not term.action and not term.field and term.mode == "INCLUDE" and value:
             if calendar_literal(source, value) and job.frame.calendar.kind not in ("NONE", "MODEL"):
                 continue
-            structural = goal and value in (goal.whole, goal.dimension, goal.axis, goal.subset)
+            structural = goal and value in (goal.whole, goal.dimension, goal.axis)
             if structural and not any(
                 value in names(mapping)
                 for _, fact in fields(evidence)
@@ -433,14 +500,24 @@ async def resolve(job: Input) -> Resolution:
         term.source == "SUPPLEMENT" and reference in (term.field, term.replyDimension)
         for term in intent.conditions or []
     ):
-        target = identities(evidence, reference)
-        matches = (
-            [c for c in previous.filters if c.field in target and not c.exclude] if previous else []
-        )
-        if len(matches) != 1:
+        # 只允许同一绑定已核验的原筛选提供回指，不把同名多值或排除成员当成单值。
+        prior_filters = previous.filters if previous and previous.binding == plan.binding else []
+        options = [
+            HistoricalField(
+                index=index,
+                names=sorted(names(fact) | {field.column, fact["label"]}),
+                excluded=bool(item.exclude),
+            )
+            for index, item in enumerate(prior_filters)
+            for field, fact in fields(evidence)
+            if field == item.field
+        ]
+        selected = await select_reference(ReferenceInput(dimension=reference, fields=options))
+        if selected.index is None:
             return wait(f"请补充要查询的{reference}。")
-        if matches[0] not in base:
-            base.append(matches[0])
+        chosen = prior_filters[selected.index]
+        if chosen not in base:
+            base.append(chosen)
         referenced = True
     conditions = apply_terms(job, plan, evidence, fixed, base)
     if conditions is None:

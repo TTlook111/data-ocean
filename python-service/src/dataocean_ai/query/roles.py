@@ -194,7 +194,9 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         denominator=proof.denominator
         if share and proof.denominator in (goal.population or "")
         else "",
-        unit=proof.unit if proof.unit in statement else "",
+        unit=independent_unit(proof.unit, goal.measure, statement)
+        if proof.unit in statement
+        else "",
     )
     answer = goal.answer.model_copy(update={"requirement": need})
     if kind == "COUNT_KEYS" and not share and not goal.population:
@@ -389,6 +391,13 @@ async def bind_scope(job: ScopeBinding) -> Intent:
             "ambiguity": None,
         }
     )
+
+
+def independent_unit(unit: str, measure: str | None, text: str) -> str:
+    """单位必须有独立原文位置。只有一次出现且属于度量名称的部分不能承担两个角色。"""
+    if unit and measure and unit in measure and measure in text and text.count(unit) == 1:
+        return ""
+    return unit
 
 
 def unavailable(job: ModelJob) -> Plan | None:

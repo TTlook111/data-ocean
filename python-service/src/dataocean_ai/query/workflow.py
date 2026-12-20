@@ -14,7 +14,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
-from dataocean_ai.query.binding import bind_metric
+from dataocean_ai.query.binding import bind_metric, missing_program
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope, completes_month
 from dataocean_ai.query.clarification import accumulate, annotate, prepare_answer
@@ -32,7 +32,6 @@ from dataocean_ai.query.contracts import (
 from dataocean_ai.query.explanation import explain_result
 from dataocean_ai.query.planning import decide
 from dataocean_ai.query.retrieval import rank_documents, recall
-from dataocean_ai.query.roles import unavailable
 from dataocean_ai.query.understanding import (
     confirm_ranking,
     grounded_goal,
@@ -241,7 +240,7 @@ async def locate(state: State, runtime: Runtime[Context]) -> State:
 async def propose(state: State, runtime: Runtime[Context]) -> State:
     """规划、参数修正及独立复核沿用分开的实际模型修订。"""
     job = runtime.context["job"]
-    if state["phase"] == "plan" and (gap := unavailable(job)):
+    if state["phase"] == "plan" and (gap := missing_program(job)):
         # 缺少能力和用户未提供条件分开处理，避免向用户重复索取已有条件。
         return {"result": gap}
     result = await decide(state["phase"], job)

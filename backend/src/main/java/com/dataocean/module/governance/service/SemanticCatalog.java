@@ -65,7 +65,12 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
      * @param arguments 依序排列的操作数，除法左侧为分子
      */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    public record Expression(String operator, String value, List<Expression> arguments) {}
+    public record Expression(String operator, String value, List<Expression> arguments) {
+        /** 叶节点的空参数列表可以省略。 */
+        public Expression {
+            arguments = arguments == null ? List.of() : arguments;
+        }
+    }
 
     /**
      * 输入已由调用者限定到同源、同次核验。相同目标的不同修订不能合并。
@@ -145,6 +150,9 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
      * 编译器和语义模型共用同一个受限公式解析结果，分子条件不能移至总体。
      */
     static Expression tree(MetricFormula formula, List<String> ids) {
+        if (formula.expression() != null) {
+            return formula.bound(ids);
+        }
         var first = new Expression("COLUMN", ids.get(0), List.of());
         if (ids.size() == 1) {
             return op(formula.operation(), first);

@@ -1082,7 +1082,7 @@ class QueryWorker {
                                 result.conditions(),
                                 List.of(),
                                 QueryCandidate.candidateEvidence(basis, plan, compiled));
-                available.add(new QueryCandidate(plan, basis, compiled, result.retain(), parameters, review));
+                available.add(new QueryCandidate(plan, basis, compiled, parameters, review));
             } catch (QueryFailure failure) {
                 // 只排除无法绑定的物理候选，权限、模型和运行故障必须立即返回。
                 if (!"KNOWLEDGE_INSUFFICIENT".equals(failure.state())

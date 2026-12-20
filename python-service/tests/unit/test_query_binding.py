@@ -215,3 +215,12 @@ def test_recall_window_never_creates_an_evidence_identity(by_unit):
     order = asyncio.run(prioritize(Priority(intent=result, metrics=metrics))).order
     assert order[:8] == [*range(7), 9]
     assert sorted(order) == list(range(12))
+
+
+def test_measure_and_unit_require_independent_spans():
+    """同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。"""
+    from dataocean_ai.query.roles import independent_unit
+
+    assert independent_unit("电量", "输入电量", "按机组统计输入电量") == ""
+    assert independent_unit("安", "安全电流", "安全电流按安报告") == "安"
+    assert independent_unit("万千瓦时", "输入电量", "输入电量按万千瓦时报告") == "万千瓦时"

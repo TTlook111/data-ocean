@@ -2724,7 +2724,7 @@ class QueryServiceTest {
         var current = Set.of(Set.of(new Field("deliveries", "region_id"), region));
         var historical = Set.of(Set.of(new Field("deliveries", "historical_region_id"), region));
         // 物理冲突判定不依赖重排，也不在 Java 替用户挑选第二份发布。
-        var one = new QueryCandidate(plan, chosen, crossBindingCompiled(left, current, "元"), false, null, null);
+        var one = new QueryCandidate(plan, chosen, crossBindingCompiled(left, current, "元"), null, null);
         var two = new QueryCandidate(
                 plan,
                 sibling,
@@ -2732,7 +2732,6 @@ class QueryServiceTest {
                         right,
                         "keys".equals(conflict) ? historical : current,
                         conflict.startsWith("unit") ? "万元" : "元"),
-                false,
                 null,
                 null);
         assertThat(one.sameOutcome(two, (basis, field, a, b) -> a.equals(b))).isFalse();

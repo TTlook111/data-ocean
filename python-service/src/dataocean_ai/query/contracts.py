@@ -196,6 +196,7 @@ class Plan(BaseModel):
             "SUM_PER_DISTINCT",
             "SUM_RATIO",
             "COUNT_SHARE",
+            "EXPRESSION",
             "VALUES",
         ]
         | None

@@ -525,7 +525,7 @@ public class GovernanceDiscovery {
         if ("METRIC".equals(kind)) {
             // 计算公式及独立的固定筛选均须能用已选目录字段执行。
             var formula = MetricFormula.parse(definition.getRule());
-            if (formula == null) {
+            if (formula == null || formula.expression() != null && !reviewed.allowed()) {
                 throw BizIllegalException.invalid("请填写使用已选依赖的纯计算公式。固定条件请在固定筛选中填写");
             }
             // 只有实际选中的依赖字段才可定义业务日、固定筛选或币种约束。
