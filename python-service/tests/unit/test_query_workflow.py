@@ -249,3 +249,52 @@ def test_period_change_and_subset_percentage_are_independent(monkeypatch, subset
     monkeypatch.setattr(workflow, "understand_question", classify)
     result = asyncio.run(workflow.run("intent", job))
     assert result.goal.answer.calculations == expected
+
+
+def test_provider_aggregation_cannot_override_the_bound_operation():
+    """
+    提供方将基础汇总放入附加运算时仅在模型输入边界归一。
+    原始数据、其他运算及正式传输契约都不能被改写或放宽。
+    """
+    import pytest
+    from pydantic import ValidationError
+
+    from dataocean_ai.query.contracts import Intent, QuestionIntent, SupplementIntent
+
+    goal = {"measure": "用量", "answer": {"mode": "DATA", "calculations": ["SUM"]}}
+    reply = {"goal": goal, "retrievalQuery": "用量", "ambiguous": False}
+    assert QuestionIntent(**reply, objectScope="QUERY").goal.answer.calculations == []
+    assert SupplementIntent(**reply, edits=[]).goal.answer.calculations == []
+    assert goal["answer"]["calculations"] == ["SUM"]
+    with pytest.raises(ValidationError):
+        # 持久化回执不能接受非协议值。
+        Intent(**reply)
+    for invalid in (["SUM", "DIVISION"], ["UNKNOWN"]):
+        # 不允许通过删除无效项把复合运算降级成一个数量。
+        with pytest.raises(ValidationError):
+            QuestionIntent(
+                **{**reply, "goal": {"answer": {"mode": "DATA", "calculations": invalid}}},
+                objectScope="QUERY",
+            )
+
+
+def test_new_question_cannot_claim_a_clarification_receipt():
+    """
+    同一会话的历史回指仍是新问题，只有原轮补答可以确认已解决。
+    """
+    from dataocean_ai.query.contracts import QuestionIntent, SupplementIntent
+
+    assert "resolvesClarification" not in QuestionIntent.model_json_schema()["properties"]
+    assert "resolvesClarification" in SupplementIntent.model_json_schema()["properties"]
+    for flag in [True, False]:
+        # 服务端不能收到会使 Java 拒绝新请求的补答凭据。
+        reply = QuestionIntent(
+            objectScope="QUERY",
+            retrievalQuery="同一站点",
+            scopeReference="站点",
+            goal={"answer": {"mode": "DATA", "calculations": []}},
+            conditions=[],
+            resolvesClarification=flag,
+        )
+        assert reply.scopeReference == "站点" and reply.resolvesClarification is None
+        assert "resolvesClarification" not in reply.model_dump()

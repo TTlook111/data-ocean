@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
@@ -553,11 +554,32 @@ class ShareOperand(BaseModel):
     relation: Literal["EQUAL", "EXCLUDE", "COMPOUND", "UNKNOWN"]
 
 
+def normalize_provider_goal(value: object) -> object:
+    """
+    仅转换模型将基础聚合放进附加运算列表的单一表示。
+    真实公式仍由授权指标决定。混合运算、未知值及跨端回执继续严格校验。
+    """
+    if isinstance(value, dict) and isinstance(answer := value.get("answer"), dict):
+        # 普通汇总不构成额外的复合运算，不向后续节点下发模型指定的 SQL 算子。
+        if answer.get("calculations") == ["SUM"]:
+            return {**value, "answer": {**answer, "calculations": []}}
+    return value
+
+
+# 模型适配只在理解原问及补答时生效，正式 Intent 和 Plan 不放宽枚举。
+ProviderGoal = Annotated[QueryGoal, BeforeValidator(normalize_provider_goal)]
+
+
 class QuestionIntent(Intent):
     """
     首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
     """
 
+    # 对提供方返回的目标先做结构归一，再进入严格的内部协议。
+    goal: ProviderGoal | None = None
+    # 新问题可回指已授权历史，但无权对另一轮澄清作答。该标记仅由补充节点返回。
+    resolvesClarification: SkipJsonSchema[bool | None] = Field(default=None, exclude=True)  # noqa: N815
+    # 单次原问最多提供八项条件，补答由后续节点累计。
     conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
     # 多句任务分别记录是否要求交付数值或定义，仅在理解阶段汇总。
     outputs: list[Literal["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]] | None = Field(
@@ -569,6 +591,14 @@ class QuestionIntent(Intent):
     memberReference: str | None = Field(default=None, exclude=True, max_length=120)  # noqa: N815
     # 独立的分子定位结果只用于理解阶段的原文校验，后续沿用统一目标。
     numerator: ShareOperand | None = Field(default=None, exclude=True)
+
+    @field_validator("resolvesClarification")
+    @classmethod
+    def no_prior_answer(cls, value: bool | None) -> None:
+        """
+        首问没有对应的待答槽位，提供方返回的布尔值不能改变追问状态。
+        """
+        return None
 
 
 class ScopeEdit(BaseModel):
@@ -625,7 +655,7 @@ class SupplementIntent(BaseModel):
     # 每次编辑各占一条。
     edits: list[ScopeEdit] = Field(max_length=8)
     # 补充明确修订或补齐排行时才返回完整目标，单改筛选继续沿用原要求。
-    goal: QueryGoal | None = None
+    goal: ProviderGoal | None = None
     # 只有业务含义存在歧义时为真。
     ambiguous: bool
     # 在实际澄清上下文中确认补充是否明确消解了原问题的缺项。

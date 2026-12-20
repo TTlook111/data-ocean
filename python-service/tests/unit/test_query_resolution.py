@@ -220,6 +220,8 @@ def test_reuse_requires_history_and_exact_column():
     assert result.previousId == "old" and result.plan.filters == prior.filters
     replaced = decide("那西站呢？", plan=None, previous=prior)
     assert replaced.retain and replaced.plan.filters[0].value == "B"
+    # 替换取值不能把上一轮明确的日期重置为请求日。
+    assert replaced.plan.time == prior.time
 
 
 def test_qualified_names_and_shape():
@@ -340,3 +342,38 @@ def test_explicit_enumeration_uses_one_set_without_a_cardinality_hint():
         decide("东站和西站", intent=intent(term("东站"), term("西站"), memberCount=3)).action
         == "WAIT"
     )
+
+
+def test_dimension_and_member_share_a_span_only_with_one_confirmed_binding():
+    """
+    字段别名和成员连写时，完整原词必须能由同一列上的发布名称组成。
+    不能仅凭部分包含匹配，也不能覆盖另一条同名真实编码。
+    """
+    for word in ("东站网点", "站点东站"):
+        # 未提供额外行业词库时，仍可定位含治理别名的唯一字段。
+        result = decide(word, intent=intent(term(word)))
+        assert result.action == "READY"
+        assert result.plan.filters == [Condition(field=SITE, value="A")]
+    for invalid in ("非东站网点", "东站其他网点", "东站状态"):
+        # 任何额外成分都不能被截断为同一个正向条件。
+        assert decide(invalid, intent=intent(term(invalid))).action != "READY"
+    proof = evidence()
+    site = proof.snippet["semantic"]["concepts"][1]
+    site["mappings"].append({"code": "D", "meaning": "东站网点"})
+    assert (
+        decide("东站网点", intent=intent(term("东站网点")), proof=proof).plan.filters[0].value
+        == "D"
+    )
+    site["mappings"][-1] = {"code": "C", "meaning": "东站"}
+    assert decide("东站网点", intent=intent(term("东站网点")), proof=proof).action == "WAIT"
+
+
+def test_filter_edit_preserves_the_bound_period():
+    """
+    更改筛选时保留已执行的区间和独立条件。
+    """
+    prior = decide("上个月东站完成运费合计", intent=intent(term("东站"), term("完成"))).plan
+    edit = intent(term("西站", action="REPLACE"), filterOnly=True)
+    result = decide("改成西站", plan=None, intent=edit, previous=prior)
+    assert result.plan.time == prior.time
+    assert {item.value for item in result.plan.filters} == {"B", "F"}

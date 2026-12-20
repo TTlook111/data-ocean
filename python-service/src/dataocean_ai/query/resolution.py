@@ -92,13 +92,29 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
     if (term.field or term.replyDimension) and not candidates:
         # 明确给出的维度没有同版身份时，不能将其值绑定到任意其他列。
         return None
+    # 正式原值优先于组合解释。同列的字段名与成员名必须完整覆盖原词，
+    # 不允许跨列拼接，也不按相似度挑选不同的编码。
     choices = set()
+    qualified = set()
     for field, fact in fields(evidence):
         if candidates and field not in candidates:
             continue
+        labels = names(fact) | {field.column, fact["label"]}
         for mapping in fact.get("mappings", []):
-            if value in names(mapping):
-                choices.add((field.table, field.column, mapping["code"]))
+            # 只接受当前字段审批过的取值和别名。
+            identity = (field.table, field.column, mapping["code"])
+            aliases = names(mapping)
+            if value in aliases:
+                choices.add(identity)
+            elif any(
+                (value.startswith(alias) and value[len(alias) :].strip() in labels)
+                or (value.endswith(alias) and value[: -len(alias)].strip() in labels)
+                for alias in aliases
+            ):
+                qualified.add(identity)
+    if not choices:
+        # 有多个解释时仍由下方唯一性检查拒绝。
+        choices = qualified
     if not choices:
         # 枚举域不能以任意原文充当真实编码。
         restricted = [field for field, fact in fields(evidence) if fact.get("mappings")]
@@ -478,7 +494,12 @@ async def resolve(job: Input) -> Resolution:
             )
         )
     try:
-        time = bind_period(plan, calendar, dates, rules, history, previous)
+        # 仅替换或编辑历史筛选时，沿用上次实际执行的时间窗。
+        # 明确变更日期仍交给日历节点，不能因本轮没有新日期而退回今天。
+        if reuse and history.kind == "NEW" and calendar.kind == "NONE":
+            time = previous.time
+        else:
+            time = bind_period(plan, calendar, dates, rules, history, previous)
     except (ValueError, OverflowError):
         return gap
     if not time and history.kind in ("ADJACENT", "CHANGE_DATE", "WEEK", "MONTH"):
