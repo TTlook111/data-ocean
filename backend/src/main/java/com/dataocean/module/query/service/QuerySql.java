@@ -162,7 +162,7 @@ final class QuerySql {
             Pattern.compile("这个|那个|这款|那款|那件|同一|同款|同样|继续|刚才|上一轮|原来|[前后上下][一1]天");
 
     /**
-     * 两列求和提议仍要通过既有相减指标的逐字段验证和独立语义核对。
+     * 禁止接收模型自行构造的排除和集合标记。
      */
     static Plan normalize(Plan plan) {
         return normalize(plan, false);
@@ -180,124 +180,7 @@ final class QuerySql {
             // 规划模型不得自行声明排除或集合范围，用户条件由 Java 另行绑定。
             throw QueryFailure.knowledge();
         }
-        if ("SUM".equals(plan.operation())
-                && plan.fields() != null
-                && plan.fields().size() == 2
-                && !includesGroupingField(plan)) {
-            return new Plan(
-                    plan.decision(),
-                    plan.clarification(),
-                    plan.binding(),
-                    "SUM_DIFFERENCE",
-                    plan.metric(),
-                    plan.unit(),
-                    plan.fields(),
-                    plan.filters(),
-                    plan.time(),
-                    plan.grouping());
-        }
         return plan;
-    }
-
-    /**
-     * 模型遗漏聚合字段或把分组列放进公式时，只根据已选发布中唯一的同名指标恢复计算列。
-     */
-    Plan completeMetricFields(Plan plan, List<Basis> bases) {
-        if (plan == null
-                || !"READY".equals(plan.decision())
-                || plan.operation() == null
-                || !ARITY.containsKey(plan.operation())
-                || plan.metric() == null
-                || plan.metric().isBlank()) {
-            // 明细、非执行提议及未指定指标的提议继续由原规则处理。
-            return plan;
-        }
-        boolean supplied = plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan);
-        if (supplied && !"SUM_RATIO".equals(plan.operation())) {
-            // 仅汇总比值存在把去重键误作为求和权重的情形。
-            return plan;
-        }
-        var selected = bases.stream()
-                .filter(basis -> basis.binding() != null
-                        && Ids.text(basis.binding().id()).equals(plan.binding()))
-                .toList();
-        var metrics = selected.stream()
-                .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind())
-                        && plan.metric().equals(fact.getLabel()))
-                .toList();
-        if (metrics.isEmpty()
-                || metrics.stream()
-                                .map(GovernanceFactVO::getRevisionId)
-                                .distinct()
-                                .count()
-                        != 1) {
-            // 同一指标修订可见于多个片段，多个不同修订则不能凭排序选择。
-            return plan;
-        }
-        var metric = metrics.get(0);
-        var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
-        if (formula == null) {
-            return plan;
-        }
-        // 提议将去重键当作权重时，只能按同名唯一修订、完全相同的有序输入恢复分母。
-        boolean distinctDenominator =
-                "SUM_RATIO".equals(plan.operation()) && "SUM_PER_DISTINCT".equals(formula.operation());
-        if (!distinctDenominator && !plan.operation().equals(formula.operation())) {
-            return plan;
-        }
-        var inputs = selected.stream()
-                .filter(basis -> basis.facts().values().stream()
-                        .anyMatch(fact -> metric.getRevisionId().equals(fact.getRevisionId())))
-                .map(basis -> confirmedMetricFields(basis, metric, formula))
-                .filter(fields -> !fields.isEmpty())
-                .distinct()
-                .toList();
-        if (inputs.size() != 1) {
-            // 只有唯一有完整来源依据的有序字段集合才能进入后续核验。
-            return plan;
-        }
-        var confirmed = inputs.get(0);
-        if (distinctDenominator && !confirmed.equals(plan.fields())) {
-            // 缺少输入、倒置分子分母或另选列时，不替模型补写另一种运算。
-            return plan;
-        }
-        if (supplied && !distinctDenominator) {
-            // 已提供的汇总权重仍须逐列核验，不能被已确认字段覆盖。
-            return plan;
-        }
-        if (includesGroupingField(plan)) {
-            // 只移除误填的分组列。已给出的其他计算字段须与实际公式一致。
-            var dimension = plan.grouping().field();
-            var proposed = plan.fields().stream()
-                    .filter(field -> !dimension.equals(field))
-                    .toList();
-            if (confirmed.contains(dimension) || !proposed.isEmpty() && !proposed.equals(confirmed)) {
-                // 分组列本身也是公式输入或另有计算冲突时，沿用正常校验。
-                return plan;
-            }
-        }
-        return new Plan(
-                plan.decision(),
-                plan.clarification(),
-                plan.binding(),
-                formula.operation(),
-                plan.metric(),
-                plan.unit(),
-                confirmed,
-                plan.filters(),
-                plan.time(),
-                plan.grouping());
-    }
-
-    /**
-     * 检查模型是否把同一个物理列同时放入计算与结果分组。
-     */
-    private static boolean includesGroupingField(Plan plan) {
-        return plan.grouping() != null
-                && plan.grouping().field() != null
-                && plan.fields() != null
-                && plan.fields().contains(plan.grouping().field());
     }
 
     /**
@@ -615,90 +498,6 @@ final class QuerySql {
             }
         }
         return mentioned;
-    }
-
-    /**
-     * 已编译的占比必须有独立的分子依据。公共条件由筛选校验负责，去重键与两端字段由公式编译负责。
-     */
-    void requireShareEvidence(Basis basis, Plan plan, String question, QueryGoal goal) {
-        var subset = goal == null ? null : goal.subset();
-        var population = goal == null ? null : goal.population();
-        if (!"COUNT_SHARE".equals(plan.operation())) {
-            if (subset != null || population != null) {
-                // 已明确的占比不能退化成数量或另一个聚合。
-                throw QueryFailure.knowledge();
-            }
-            return;
-        }
-        var fact = metric(basis, plan);
-        var field = plan.fields().get(1);
-        if (population != null
-                && (!question.contains(population)
-                        || !mappedCodes(basis, field, population).isEmpty())) {
-            // 当前公式以所有状态为分母，不接受在分母内另选分子条件列的某个状态。
-            throw QueryFailure.knowledge();
-        }
-        if (approvedSubset(basis, plan, fact, question, subset) == null) {
-            // 缺少映射或只证明了另一个状态时，语义模型无权覆盖拒绝决定。
-            throw QueryFailure.knowledge();
-        }
-    }
-
-    /**
-     * 分子只有一个等值谓词，原值及已确认别名均须唯一匹配。
-     */
-    private Condition approvedSubset(Basis basis, Plan plan, GovernanceFactVO fact, String question, String text) {
-        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-        var field = plan.fields().get(1);
-        var condition = new Condition(field, formula.subsetValue());
-        if (mappedCodes(basis, field, question).stream().anyMatch(code -> !code.equals(condition.value()))) {
-            // 同一状态列还有其他已确认取值，单等式分子无法证明用户要求的并集或不同总体。
-            return null;
-        }
-        if (text == null) {
-            // 只有用户明确点名确切的发布指标时才允许省略状态。
-            return mentionsText(question, fact.getLabel()) ? condition : null;
-        }
-        if (!mentionsText(question, text)) {
-            return null;
-        }
-        // 按完整业务值核对，禁止在否定或并列状态内部截取能匹配的短名称。
-        var matches = QueryRequestedScope.governedValues(basis, text).stream()
-                .filter(candidate -> field.equals(candidate.field()))
-                .toList();
-        if (matches.isEmpty()) {
-            // 用户直接写出公式编码时不依赖中文别名。
-            return text.equals(condition.value()) ? condition : null;
-        }
-        return matches.equals(List.of(condition)) ? condition : null;
-    }
-
-    /**
-     * 模型有时重复提交分子等值条件。仅剔除由原话、同版编码映射和正式公式共同证明的重复项。
-     */
-    Plan separateSubset(Basis basis, Plan plan, String question, QueryGoal goal) {
-        if (!"COUNT_SHARE".equals(plan.operation()) || goal == null || plan.filters() == null) {
-            return plan;
-        }
-        var fact = metric(basis, plan);
-        var subset = approvedSubset(basis, plan, fact, question, goal.subset());
-        if (subset == null) {
-            // 不能证明是分子重复项时，不剔除任何条件。
-            return plan;
-        }
-        var filters = new ArrayList<Condition>();
-        for (var filter : plan.filters()) {
-            if (filter == null || !subset.field().equals(filter.field())) {
-                // 其他维度保留原值；非法条件仍由统一校验拒绝。
-                filters.add(filter);
-                continue;
-            }
-            if (filter.excluded() || !subset.value().equals(filter.value())) {
-                // 不能用分子取值替换其他状态或抹掉用户排除条件。
-                throw QueryFailure.knowledge();
-            }
-        }
-        return withTime(plan, filters, plan.time());
     }
 
     /**
@@ -1527,7 +1326,11 @@ final class QuerySql {
             } else if ("FIXED".equals(rules.getUnitMode())) {
                 // 模型可以省略单位，但不能把不同分母的提议改贴成已确认单位。
                 unit = "COUNT_SHARE".equals(plan.operation()) && "成".equals(plan.unit()) ? "成" : rules.getUnit();
-                QueryMetricOutput.requireUnit(plan.unit(), unit);
+                if (plan.unit() != null
+                        && !plan.unit().isBlank()
+                        && !plan.unit().equals(unit)) {
+                    throw QueryFailure.knowledge();
+                }
             }
             // 实际分组或额外筛选可能改变指标默认描述的统计范围，不能把默认范围拼进本轮说明。
             var fixed = fixedFilters(basis, rules);
@@ -1770,14 +1573,13 @@ final class QuerySql {
         var metrics = basis.facts().values().stream()
                 .filter(f -> "METRIC".equals(f.getTarget().getKind()))
                 .toList();
-        var named =
-                metrics.stream().filter(f -> f.getLabel().equals(plan.metric())).toList();
-        // 没有确切同名项时，只兼容原有的求和表述和未提供名称的旧计划。
-        var matches = (named.isEmpty() ? metrics : named)
-                .stream()
-                        .filter(f -> QueryMetricOutput.matchesName(plan, f.getLabel()))
-                        .filter(f -> matchesFormula(basis, plan, f))
-                        .toList();
+        // 执行端只接受精确引用。没有名称的历史计划也必须能唯一定位物理表达式。
+        var matches = metrics.stream()
+                .filter(f -> plan.metric() == null
+                        || plan.metric().isBlank()
+                        || plan.metric().equals(f.getLabel()))
+                .filter(f -> matchesFormula(basis, plan, f))
+                .toList();
         if (matches.size() != 1) {
             // 指定了已确认的指标时，不用同片段里的其他指标替代它的计算口径。
             throw QueryFailure.knowledge();

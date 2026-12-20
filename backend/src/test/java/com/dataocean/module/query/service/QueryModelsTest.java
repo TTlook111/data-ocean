@@ -102,9 +102,6 @@ class QueryModelsTest {
         var intent = models.understand(new Run("query-a", 3, 0, 2), 31, 10, "单台产量和它的计算依据", memory);
         assertThat(intent.goal().answer().mode()).isEqualTo(QueryProtocol.AnswerMode.MIXED);
         assertThat(intent.goal().answer().calculations()).containsExactly(QueryCalculation.AVERAGE);
-        var total = new QueryProtocol.Plan("READY", null, "6", "SUM", "产量", "件", List.of(), List.of());
-        assertThatThrownBy(() -> QueryCalculation.verify(intent.goal().answer().calculations(), total, false))
-                .isInstanceOf(QueryFailure.class);
     }
 
     /**

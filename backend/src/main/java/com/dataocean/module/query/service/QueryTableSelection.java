@@ -6,7 +6,6 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
 import java.util.BitSet;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -52,78 +51,6 @@ final class QueryTableSelection {
      * 用两个独立标识比对用户指定的对象和目录中的对象。
      */
     record Name(String schema, String table) {}
-
-    /**
-     * 普通查询限额前保留明确点名的指标。只使用已核验的召回集合，同一优先级沿用原顺序。
-     */
-    static Scope metricScope(List<Basis> bases, String question, String supplement, boolean allowUnitHint) {
-        if (bases.size() <= QueryCorpus.MAX_PLAN_EVIDENCE) {
-            // 无截断时不影响既有重排和回放。
-            return new Scope(bases, Set.of());
-        }
-        var input = supplement == null ? question : question + "\n" + supplement;
-        var names = QueryMetricOutput.explicitNames(input, bases);
-        if (names.isEmpty()) {
-            // 已有完整重排时不再用较弱的数量提示改变窗口。
-            return new Scope(allowUnitHint ? retainUnitMatches(bases, input) : bases, Set.of());
-        }
-        var named = bases.stream()
-                .filter(basis -> basis.facts().values().stream()
-                        .anyMatch(
-                                fact -> "METRIC".equals(fact.getTarget().getKind()) && names.contains(fact.getLabel())))
-                .toList();
-        if (named.size() > QueryCorpus.MAX_PLAN_EVIDENCE) {
-            // 同名口径超过规划容量时，不允许用排序静默排除冲突依据。
-            throw QueryFailure.resource();
-        }
-        var prioritized = bases.stream()
-                .sorted(Comparator.comparing(basis -> !named.contains(basis)))
-                .toList();
-        return new Scope(prioritized, Set.of());
-    }
-
-    /**
-     * 只在原话能识别唯一固定单位时，为同单位片段保留名额。其余名额按原次序填充，不推断指标。
-     */
-    private static List<Basis> retainUnitMatches(List<Basis> bases, String input) {
-        var offsets = QueryMetricOutput.quantityOffsets(input);
-        if (offsets.isEmpty()) {
-            // 不带数量线索的问题继续沿用召回顺序。
-            return bases;
-        }
-        var selected = new BitSet(bases.size());
-        String matchedUnit = null;
-        for (int index = 0; index < bases.size(); index++) {
-            // 同一片段可能引用多个指标，按片段位置去重，不从示例文本或表列名提取单位。
-            var basis = bases.get(index);
-            for (var fact : basis.facts().values()) {
-                if (!"METRIC".equals(fact.getTarget().getKind()) || fact.getContent() == null) {
-                    continue;
-                }
-                var rules = QuerySql.confirmedMetricRules(basis, fact);
-                if (rules != null
-                        && "FIXED".equals(rules.getUnitMode())
-                        && QueryMetricOutput.asksForUnit(input, offsets, rules.getUnit())) {
-                    // 不能用两个不同的单位猜用户要哪个量。
-                    if (matchedUnit != null && !matchedUnit.equals(rules.getUnit())) {
-                        return bases;
-                    }
-                    matchedUnit = rules.getUnit();
-                    selected.set(index);
-                }
-            }
-        }
-        int remaining = QueryCorpus.MAX_PLAN_EVIDENCE - selected.cardinality();
-        if (remaining < 0 || selected.length() <= QueryCorpus.MAX_PLAN_EVIDENCE) {
-            // 匹配项自身超出预算或都在前列时，仍按原排名截取。
-            return bases;
-        }
-        for (int i = 0; i < remaining; i++) {
-            // 优先补回原来排名最靠前的其他候选，输出仍保持原始相对次序。
-            selected.set(selected.nextClearBit(0));
-        }
-        return selected.stream().mapToObj(bases::get).toList();
-    }
 
     /**
      * 规划只能读取限定后的候选，派发前再次核对实际使用对象。

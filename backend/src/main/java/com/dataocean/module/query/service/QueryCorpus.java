@@ -176,7 +176,7 @@ public class QueryCorpus {
         var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
             // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
-            return QueryTableSelection.metricScope(recalled, question, supplement, false);
+            return new Scope(recalled, Set.of());
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))
@@ -580,9 +580,8 @@ public class QueryCorpus {
                 // 证据不全时保留原指标正文，由编译器拒绝该执行口径。
                 return null;
             }
-            // 仅传送当前发布可执行的复合公式结构。取值和表达式仍由编译器从治理事实核对。
+            // 提供同版物理表达式和确切有序字段，Python 负责选定并绑定。
             var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-            boolean composite = formula != null && formula.composite();
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,
@@ -597,8 +596,8 @@ public class QueryCorpus {
                             : rules.getRequiredFilterFieldIds().stream()
                                     .map(fields::get)
                                     .toList(),
-                    composite ? formula.operation() : null,
-                    composite ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
+                    formula != null ? formula.operation() : null,
+                    formula != null ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
         }
 
         /**

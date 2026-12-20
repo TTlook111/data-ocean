@@ -31,6 +31,7 @@ from dataocean_ai.query.contracts import (
     ShareOperand,
     SupplementIntent,
 )
+from dataocean_ai.query.roles import complete_subset, covers_all, verify_roles
 
 # 按原话句界定位引用，保留逗号及同句筛选的否定范围。
 QUESTION_BOUNDARY = re.compile(r"[。！？!?；;]")
@@ -245,7 +246,7 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
 
 def repeats_natural_month(term: RequestedTerm, clause: str) -> bool:
     """
-    判断条件是否仅重复一个明确的自然月，日期窗口仍由 Java 的业务日期规则绑定。
+    判断条件是否仅重复一个明确的自然月，日期窗口由日历节点确认。
     """
     if term.mode != "INCLUDE" or term.action:
         # 排除月份或编辑动作必须保留。
@@ -319,7 +320,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
 def reference_value_echo(result: Intent, term: RequestedTerm, memory: dict | None) -> bool:
     """
-    识别模型误抄到原问筛选中的唯一旧等值参数，供 Java 重新绑定实际回指。
+    识别模型误抄到原问筛选中的唯一旧等值参数，供历史节点绑定实际回指。
     """
     dimension = result.scopeReference
     recent = (memory or {}).get("recent") or []
@@ -401,7 +402,7 @@ def restore_question_clauses(
             return result.model_copy(
                 update={"ambiguous": True, "ambiguity": result.ambiguity or "SCOPE"}
             )
-        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍由 Java 核验列与同名值。
+        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍须核验列与同名值。
         if (
             term.value in {"所有", "全部"}
             and not term.field
@@ -428,22 +429,6 @@ def restore_question_clauses(
         ):
             return result.model_copy(update={"conditions": terms, "scopeReference": None})
     return result.model_copy(update={"conditions": terms})
-
-
-def complete_subset(text: str, state: str) -> bool:
-    """
-    只接受边界清楚的单一状态。模型漏掉否定、并列或排除关系时保留整段原文。
-    """
-    if not state or text.count(state) != 1:
-        # 多处出现的原词不能据此判断哪一处属于分子。
-        return False
-    before, _, after = text.partition(state)
-    return not (
-        re.search(
-            r"(?:未|非|不|无|没有|排除|除去|不含|不包括|不是|以外|之外|[和与及或、])\s*$", before
-        )
-        or re.match(r"\s*(?:的\s*)?(?:以及|或者|以外|之外|[和与及或、])", after)
-    )
 
 
 def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
@@ -483,6 +468,9 @@ def schema_prompt(
         # 回指边界来自本地定位，不要求模型提供字符偏移或复制前缀。
         props = shape["$defs"]["QueryGoal"]["properties"]
         props.pop("referenceClause")
+        # 只有独立的角色校验步骤能填写已证实的需求。
+        shape["$defs"]["AnswerIntent"]["properties"].pop("requirement", None)
+        shape["$defs"].pop("Requirement", None)
         if not history:
             # 没有可回用的计划时不能声明只改条件。
             props.pop("filterOnly")
@@ -790,13 +778,13 @@ async def verify_coverage(job: ContextJob, result: Intent, clauses: list[str]) -
         and term.value
         and term.value in term.phrase
         and len(term.phrase) <= 120
-        and (term.value.startswith(("全部", "所有")) or "也" in term.phrase)
+        and (covers_all(term.value) or "也" in term.phrase)
         and job.question.count(term.phrase) == 1
     ]
     if len(candidates) != 1:
         return result
     term = candidates[0]
-    if term.value.startswith(("全部", "所有")):
+    if covers_all(term.value):
         # 仅提升原文的独立全量短语，保留同名业务值，交给 Java 核实。
         fragment = re.split(r"[,，]", term.phrase)[-1].strip()
         if fragment not in (term.value, "含" + term.value, "包含" + term.value):
@@ -1172,6 +1160,9 @@ def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -
         if time_role(value) and value in question:
             updates[name] = None
             updates["axis"] = value
+    if goal.whole and calendar_literal(question, goal.whole):
+        # 日历不能占住全体范围的位置。
+        updates["whole"] = None
     conditions = result.conditions
     if conditions is not None:
         # 排除项、带字段名的限制和修改动作仍须独立核实。
@@ -1473,6 +1464,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 verified = verified.model_copy(
                     update={"ambiguous": True, "ambiguity": "SCOPE" if reference else "MEMBERS"}
                 )
+            verified = await verify_roles(job, verified, hint)
             return confirm_ranking(verified, numbers)
     except TimeoutError:
         # 超出本节点预算时保持待核查语义。

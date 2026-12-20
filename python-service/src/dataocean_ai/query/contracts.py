@@ -107,13 +107,13 @@ class Condition(BaseModel):
 
     field: Column
     value: str = Field(min_length=1, max_length=120)
-    # 排除仅用于 Java 核对后交给复核的实际条件。
+    # 排除只用于交给复核的实际条件。
     exclude: bool | None = None
 
 
 class TimeSelection(BaseModel):
     """
-    日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。
+    日口径只能绑定已确认的实际业务日期，默认值依据冻结锚点计算。
     """
 
     field: Column
@@ -143,7 +143,27 @@ class Plan(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE", "KNOWLEDGE"]
+    decision: Literal[
+        "READY",
+        "CLARIFY",
+        "DENIED",
+        "NO_KNOWLEDGE",
+        "OUT_OF_SCOPE",
+        "KNOWLEDGE",
+        "UNSUPPORTED_PRODUCT",
+        "UNSUPPORTED_AVERAGE",
+        "UNSUPPORTED_DIVISION",
+        "UNSUPPORTED_TENTHS",
+        "UNSUPPORTED_PERCENT",
+        "UNSUPPORTED_PARALLEL",
+        "MISSING_SHARE_EXCLUSION",
+        "MISSING_SHARE_UNION",
+        "MISSING_SHARE_BASE",
+        "MISSING_ROW_GRAIN",
+        "MISSING_WEIGHT_BASIS",
+        "MISSING_UNIT_SCALE",
+        "MISSING_SUM_GRAIN",
+    ]
     # 知识答复只选择发布章节，模型不得返回自拟正文。
     section: StrictInt | None = Field(default=None, ge=0, le=11)
     clarification: str | None = Field(default=None, max_length=180)
@@ -299,6 +319,17 @@ class Ranking(BaseModel):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+class Requirement(BaseModel):
+    """核验过原话位置的运算边界，不能由规划补造。"""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["MEASURE", "COUNT_KEYS", "COUNT_ROWS", "SUM_ONCE", "WEIGHTED", "SHARE", "UNKNOWN"]
+    expression: str = Field(max_length=120)
+    numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"]
+    denominator: str = Field(max_length=120)
+    unit: str = Field(max_length=32)
+
+
 class AnswerIntent(BaseModel):
     """意图阶段冻结数据、定义或混合答复，运算要求独立于物理绑定。"""
 
@@ -307,6 +338,16 @@ class AnswerIntent(BaseModel):
     calculations: list[
         Literal["TENTHS", "PERCENT", "DIVISION", "AVERAGE", "PRODUCT", "PARALLEL"]
     ] = Field(max_length=6)
+    # 只追加到已完成原话核对的意图，历史输入不新增空字段。
+    requirement: Requirement | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unverified(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """沿用原回执形状。"""
+        data = handler(self)
+        if self.requirement is None:
+            data.pop("requirement", None)
+        return data
 
 
 class ChapterChoice(BaseModel):
@@ -649,7 +690,7 @@ class SelectionReview(BaseModel):
 
     # 提取的真实原话片段及其方向。
     terms: list[RequestedTerm] = Field(max_length=16)
-    # Java 绑定后的正式用户范围。
+    # 已绑定的正式用户范围。
     conditions: list[Condition] = Field(max_length=8)
     # 候选不能执行时的实际原因。
     excluded: list[CandidateExclusion] = Field(max_length=16)

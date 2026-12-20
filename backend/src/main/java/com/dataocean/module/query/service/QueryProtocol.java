@@ -176,12 +176,34 @@ public final class QueryProtocol {
     public record Ranking(String order, Integer limit) {}
 
     /**
+     * 仅描述原问中的统计粒度、作用范围和目标单位，不携带物理 SQL。
+     *
+     * @param kind 请求的聚合语义
+     * @param expression 原话证据
+     * @param numerator 分子条件类型
+     * @param denominator 分母专属的状态限定
+     * @param unit 用户明示的输出单位
+     */
+    public record Requirement(String kind, String expression, String numerator, String denominator, String unit) {}
+
+    /**
      * 一次理解确定答复类型与运算要求，后续规划只负责绑定证据。
      *
      * @param mode 数据、定义或混合问题
      * @param calculations 原问明确要求的计算类别，不能由规划自行降级
+     * @param requirement 独立核验的运算角色，旧回执缺省
      */
-    public record AnswerIntent(AnswerMode mode, List<QueryCalculation> calculations) {
+    public record AnswerIntent(
+            AnswerMode mode,
+            List<QueryCalculation> calculations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Requirement requirement) {
+        /**
+         * 保持旧版的构造和回读形状。
+         */
+        public AnswerIntent(AnswerMode mode, List<QueryCalculation> calculations) {
+            this(mode, calculations, null);
+        }
+
         /**
          * 已声明的目标必须完整，不接受空类型或未知运算。
          */

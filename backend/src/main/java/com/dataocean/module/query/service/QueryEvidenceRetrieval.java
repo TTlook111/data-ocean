@@ -145,7 +145,24 @@ class QueryEvidenceRetrieval {
             throw QueryFailure.technical();
         }
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
-        return new RetrievedBasis(ranked.bases(), ranked.modelRevision(), intent);
+        if (Integer.valueOf(3).equals(run.workflowVersion())
+                && row.supplement() == null
+                && memory.recent().isEmpty()) {
+            // 有界编码域用于核对原话中的范围和排除，不能更改发布候选或原问题。
+            runAccess.requireRules(row, signature);
+            intent = models.bindScope(run, row.question(), intent, ranked.bases());
+        }
+        var candidates = ranked.bases();
+        if (intent != null && candidates.size() > QueryCorpus.MAX_PLAN_EVIDENCE) {
+            // 只接受原列表的完整排列，任何越界、重复或丢失都禁止进入规划。
+            runAccess.requireRules(row, signature);
+            var order = models.prioritize(run, intent, candidates).order();
+            if (!QueryReranking.permutation(order, candidates.size())) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+            }
+            candidates = order.stream().map(ranked.bases()::get).toList();
+        }
+        return new RetrievedBasis(candidates, ranked.modelRevision(), intent);
     }
 
     /**
@@ -446,9 +463,8 @@ class QueryEvidenceRetrieval {
             Request row, String signature, RunInput frozen, QueryProtocol.Memory memory, RetrievedBasis retrieval) {
         var recalled = retrieval.bases();
         if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 未配置、超时或无效回包均未实际采用重排，恢复时沿用已冻结的判断。
-            return QueryTableSelection.metricScope(
-                    recalled, row.question(), row.supplement(), retrieval.modelRevision() == null);
+            // 采用 Python 返回的候选次序，容量受平台上限约束。
+            return new Scope(recalled, java.util.Set.of());
         }
         var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
         if (matching.isPresent()) {

@@ -25,8 +25,6 @@ import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
-import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
-import com.dataocean.module.query.service.QueryProtocol.Ranking;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.LocalDate;
@@ -53,34 +51,6 @@ import tools.jackson.databind.node.ObjectNode;
 class QuerySqlTest {
 
     /**
-     * 输出单位以用户明确的指令为准。输入字段、排序和展示要求都不推断为单位。
-     */
-    @Test
-    void checksRequestedUnitsWithoutGuessingFromInputNames() {
-        QueryMetricOutput.checkQuestion("按品类列出折前成交额，用当时成交单价乘售出数量，单位元。", "元");
-        QueryMetricOutput.checkQuestion("按日期从早到晚展示。", "吨");
-        QueryMetricOutput.checkQuestion("按每月展示", "件");
-        QueryMetricOutput.checkQuestion("各分店的客单价，按元每笔报。", "元/笔");
-        QueryMetricOutput.checkQuestion("每人耗时，单位为小时／人。", "小时/人");
-        QueryMetricOutput.requireUnit(" ", "吨");
-        QueryMetricOutput.checkMeasured(null, "运费", null, "元");
-        QueryMetricOutput.checkMeasured(null, "运费", "单位元", "元");
-        QueryMetricOutput.checkMeasured("元", "运费", null, "");
-        QueryMetricOutput.checkMeasured("元", "运费", null, null);
-        assertThatThrownBy(() -> QueryMetricOutput.checkMeasured(null, "运费", "单位美元", "元"))
-                .isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> QueryMetricOutput.checkMeasured("美元", "运费", null, "元"))
-                .isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("只计付款成功的订单，按元每笔报。", "元/件"))
-                .isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("按实际卖出的数量加权，单位元/件。", "元"))
-                .isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("输出单位：kWh", null))
-                .isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> QueryMetricOutput.checkQuestion("单位为MW", "mW")).isInstanceOf(QueryFailure.class);
-    }
-
-    /**
      * 即使命中了唯一的求和公式，未确认的均值名称也不能借用总额的字段。
      */
     @Test
@@ -100,61 +70,8 @@ class QuerySqlTest {
                     .isEqualTo("订单金额");
         }
         var count = new Plan("READY", null, "1", "COUNT_DISTINCT", "设备总量", null, List.of(total), List.of());
-        assertThat(QueryMetricOutput.matchesName(count, "设备")).isFalse();
-    }
-
-    /**
-     * 用能耗指标复现长名称被截短后选错度量表的情形。真实字段只从同版正式指标恢复。
-     */
-    @Test
-    void restoresOnlyTheExplicitLongerMeasureBeforeResolvingInputs() {
-        var binding = mock(Binding.class);
-        when(binding.id()).thenReturn(1L);
-        var data = orderBasis();
-        var basis = new Basis(null, binding, 0, "指标", data.tables(), data.fields(), data.facts(), data.labels());
-        var total = data.facts().get("80");
-        total.setLabel("能耗");
-        var net = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "99"),
-                "99",
-                1,
-                "10",
-                "净能耗",
-                JsonMapper.builder()
-                        .build()
-                        .readTree(
-                                """
-                {"rule":"SUM(orders.gross_amount)","metricRules":{"dateMode":"NONE","fixedFilters":[],"unitMode":"FIXED","unit":"度"}}
-                """),
-                List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
-        data.facts().put("99", net);
-        var bases = List.of(basis);
-        var question = "北站每日净能耗是多少度？";
-        var time = new TimeSelection(data.fields().get("16"), "TREND", "2026-11-01", "2026-11-02", false);
-        var filters = List.of(new Condition(data.fields().get("15"), "北站"));
-        var proposal = new Plan(
-                "READY", null, "1", "SUM", "能耗", "度", List.of(data.fields().get("13")), filters, time);
-        var sql = new QuerySql();
-        var full = QueryMetricOutput.restoreFullName(question, proposal, bases);
-        var actual = sql.completeMetricFields(full, bases);
-        assertThat(actual.metric()).isEqualTo("净能耗");
-        assertThat(actual.fields()).containsExactly(data.fields().get("17"));
-        assertThat(actual.filters()).isEqualTo(filters);
-        assertThat(actual.time()).isEqualTo(time);
-        assertThat(sql.compile(basis, actual, true, "sales").sql()).contains("SUM(t0.`gross_amount`)", "GROUP BY");
-        assertThat(QueryMetricOutput.restoreFullName(question, actual, bases)).isSameAs(actual);
-        assertThat(QueryMetricOutput.restoreFullName("北站的趋势", proposal, bases)).isSameAs(proposal);
-        // 既有口径语义不一致、明确明细及缺少发布时绝不补写另一套公式。
-        for (var name : new String[] {null, "", "用量"}) {
-            var other = new Plan("READY", null, "1", "SUM", name, null, proposal.fields(), filters);
-            assertThat(QueryMetricOutput.restoreFullName(question, other, bases))
-                    .isSameAs(other);
-        }
-        var detail = new Plan("READY", null, "1", "VALUES", "能耗", null, proposal.fields(), filters);
-        assertThat(QueryMetricOutput.restoreFullName(question, detail, bases)).isSameAs(detail);
-        var unclear = new Plan("CLARIFY", "范围？", "1", "SUM", "能耗", null, proposal.fields(), filters);
-        assertThat(QueryMetricOutput.restoreFullName(question, unclear, bases)).isSameAs(unclear);
-        assertThat(sql.completeMetricFields(full, List.of()).fields()).isEmpty();
+        assertThatThrownBy(() -> new QuerySql().compile(orderBasis(), count, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -172,7 +89,7 @@ class QuerySqlTest {
         var conflict = new Plan("READY", null, "1", "SUM", "设备能耗强度", "千瓦时/次", List.of(amount), List.of());
         assertThatThrownBy(() -> compiler.compile(basis, conflict, true, "sales"))
                 .isInstanceOf(QueryFailure.class);
-        var equivalent = new Plan("READY", null, "1", "SUM", "设备能耗强度", "千瓦时每台", List.of(amount), List.of());
+        var equivalent = new Plan("READY", null, "1", "SUM", "设备能耗强度", "千瓦时/台", List.of(amount), List.of());
         assertThat(compiler.compile(basis, equivalent, true, "sales").unit()).isEqualTo("千瓦时/台");
     }
 
@@ -285,87 +202,6 @@ class QuerySqlTest {
     }
 
     /**
-     * 为已编译的物理列提供独立发布的业务名和输入单位。
-     */
-    private void measuredColumn(Basis basis, String id, String name, String unit) {
-        var content = JsonMapper.builder().build().createObjectNode();
-        content.put("businessName", name).put("unit", unit);
-        basis.facts()
-                .put(
-                        "COLUMN:" + id,
-                        new GovernanceFactVO(
-                                new GovernanceTargetVO("1", "COLUMN", id), id, 1, "1", name, content, List.of()));
-    }
-
-    /**
-     * 明确指定加权均值并能确认量纲时接受分子简写，展示与 SQL 保持完整的已发布定义。
-     */
-    @Test
-    void permitsOnlyVerifiedWeightedUnitShorthand() {
-        var basis = orderBasis();
-        var ratio = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "千瓦时/吨", "13", "102");
-        var question = "核算指标，按实际生产的产量加权，单位千瓦时。";
-        var goal = new QueryGoal(ratio.metric(), null, null, null, "产量");
-        var compiled = new QuerySql().compile(basis, QueryCalculation.check(question, ratio, false), true, "sales");
-        var chosen = new QueryCandidate(ratio, basis, compiled, false, null, null);
-        // 依次补齐分母、分子，再核对分母的计量尺度。
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
-                .isInstanceOf(QueryFailure.class);
-        measuredColumn(basis, "102", "成品产量", "千克");
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
-                .isInstanceOf(QueryFailure.class);
-        measuredColumn(basis, "13", "用电量", "千瓦时");
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
-                .isInstanceOf(QueryFailure.class);
-        measuredColumn(basis, "102", "成品产量", "");
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
-                .isInstanceOf(QueryFailure.class);
-        measuredColumn(basis, "102", "成品产量", "吨");
-        QueryMetricOutput.checkFixedUnit(question, chosen, goal);
-        // 即使输出单位完全一致，明确要求的权重也不能由另一列代替。
-        measuredColumn(basis, "17", "时长", "吨");
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(
-                        "核算指标，按时长加权，单位千瓦时/吨。", chosen, new QueryGoal(ratio.metric(), null, null, null, "时长")))
-                .isInstanceOf(QueryFailure.class);
-        // 同一权重的原文修饰语不能改变已确认的分母与量纲。
-        QueryMetricOutput.checkFixedUnit(question, chosen, new QueryGoal(ratio.metric(), null, null, null, "实际生产的产量"));
-        QueryMetricOutput.checkFixedUnit("核算指标，按产量加权，单位千瓦时。", chosen, goal);
-        QueryMetricOutput.checkFixedUnit("核算指标，单位千瓦时每吨。", chosen, null);
-        assertThat(chosen.compiled().unit()).isEqualTo("千瓦时/吨");
-        // 错误的量级、其他权重、缺少原话或有冲突的指令不能借简写绕过校验。
-        for (var wrong : List.of(
-                "核算指标，按产量加权，单位瓦时。",
-                "核算指标，按产量加权，单位千瓦时/台。",
-                "核算指标，按产量加权，单位千瓦时，单位千瓦时/人。",
-                "核算指标，按时长加权，单位千瓦时。",
-                "核算指标，按原料产量加权，单位千瓦时。",
-                "核算指标，按产量加权，按时长加权，单位千瓦时。",
-                "核算指标，单位千瓦时。",
-                "另一项均值，按产量加权，单位千瓦时。")) {
-            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(wrong, chosen, goal))
-                    .isInstanceOf(QueryFailure.class);
-        }
-        for (var missing : List.of(
-                new QueryGoal(null, null, null, null, "产量"),
-                new QueryGoal("其他均值", null, null, null, "产量"),
-                new QueryGoal(ratio.metric(), null, null, null, null),
-                new QueryGoal(ratio.metric(), null, null, null, "量"))) {
-            // 缺失的原话角色不能由结果反推。
-            assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, missing))
-                    .isInstanceOf(QueryFailure.class);
-        }
-        measuredColumn(basis, "17", "半成品产量", "吨");
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, chosen, goal))
-                .isInstanceOf(QueryFailure.class);
-        // 普通乘积不适用，即使用户写出了加权两字。
-        var product = calculation(basis, "SUM(orders.price * orders.quantity)", "SUM_PRODUCT", "千瓦时/吨", "101", "102");
-        var other = new QueryCandidate(
-                product, basis, new QuerySql().compile(basis, product, true, "sales"), false, null, null);
-        assertThatThrownBy(() -> QueryMetricOutput.checkFixedUnit(question, other, goal))
-                .isInstanceOf(QueryFailure.class);
-    }
-
-    /**
      * 提交给模型的字段和最终编译依据必须同序；缺少去重键时不发布可执行的提议依据。
      */
     @Test
@@ -376,7 +212,7 @@ class QuerySqlTest {
         var basis = new Basis(null, binding, 0, "统计口径", data.tables(), data.fields(), data.facts(), data.labels());
         var mapper = JsonMapper.builder().build();
         var standard = basis.snippet().getMetrics().get(0).getMetricRules();
-        assertThat(mapper.writeValueAsString(standard)).doesNotContain("operation", "fields");
+        assertThat(standard.operation()).isEqualTo("SUM");
         // 非受控表达式不能获得可复制的运算，已有的必要范围仍须传给复核节点。
         var content = (ObjectNode) basis.facts().get("80").getContent();
         content.put("rule", "AVG(orders.amount)");
@@ -404,45 +240,6 @@ class QuerySqlTest {
     }
 
     /**
-     * 去重分母只从唯一确认公式恢复。不得纠正其他列、其他运算或没有依据的提议。
-     */
-    @Test
-    void usesConfirmedDenominatorForAnExactPair() {
-        var binding = mock(Binding.class);
-        when(binding.id()).thenReturn(1L);
-        var data = orderBasis();
-        var basis = new Basis(null, binding, 0, "任务均值", data.tables(), data.fields(), data.facts(), data.labels());
-        var approved = calculation(
-                basis, "SUM(orders.amount)/COUNT(DISTINCT orders.order_id)", "SUM_PER_DISTINCT", "元/笔", "13", "103");
-        var proposal = new Plan(
-                "READY", null, "1", "SUM_RATIO", approved.metric(), approved.unit(), approved.fields(), List.of());
-        var sql = new QuerySql();
-        var candidates = List.of(basis);
-        assertThat(sql.completeMetricFields(proposal, candidates)).isEqualTo(approved);
-        var reversed = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM_RATIO",
-                approved.metric(),
-                approved.unit(),
-                List.of(approved.fields().get(1), approved.fields().get(0)),
-                List.of());
-        assertThat(sql.completeMetricFields(reversed, candidates)).isSameAs(reversed);
-        var weighted = calculation(basis, "SUM(orders.amount)/SUM(orders.quantity)", "SUM_RATIO", "元/件", "13", "102");
-        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
-        assertThat(sql.completeMetricFields(weighted, candidates)).isSameAs(weighted);
-        var omitted =
-                new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), List.of(), List.of());
-        assertThat(sql.completeMetricFields(omitted, candidates)).isEqualTo(weighted);
-        // 旧提议完全没有列也可按确切运算恢复，但任意文本公式不能作为修复依据。
-        var missing = new Plan("READY", null, "1", "SUM_RATIO", weighted.metric(), weighted.unit(), null, List.of());
-        assertThat(sql.completeMetricFields(missing, candidates)).isEqualTo(weighted);
-        ((ObjectNode) basis.facts().get("80").getContent()).put("rule", "AVG(orders.amount)");
-        assertThat(sql.completeMetricFields(proposal, candidates)).isSameAs(proposal);
-    }
-
-    /**
      * 两种方言都在关联后按行相乘、按汇总量相除，不允许颠倒输入或复用未确认的物理列。
      */
     @ParameterizedTest
@@ -451,7 +248,6 @@ class QuerySqlTest {
         var basis = orderBasis();
         var compiler = new QuerySql();
         var product = calculation(basis, "SUM(orders.price * orders.quantity)", "SUM_PRODUCT", "元", "101", "102");
-        assertThat(QueryCalculation.check("单价乘以数量再汇总", product, false)).isSameAs(product);
         var compiled = compiler.compile(basis, product, mysql, "sales");
         assertThat(compiled.sql()).contains("SUM(1.0 * ", "price", " * t0.", "quantity");
         assertThat(compiled.projection()).isEqualTo(product.fields());
@@ -466,7 +262,6 @@ class QuerySqlTest {
 
         // 比值保留两位，零分母交给数据库返回空值。
         var ratio = calculation(basis, "SUM(orders.amount)/SUM(orders.gross_amount)", "SUM_RATIO", "倍", "13", "17");
-        assertThat(QueryCalculation.check("两个总额相除", ratio, false)).isSameAs(ratio);
         assertThat(compiler.compile(basis, ratio, mysql, "sales").sql())
                 .contains("ROUND(", "NULLIF(CAST(SUM(", ", 0), 2)");
         var reversed = new Plan(
@@ -500,7 +295,6 @@ class QuerySqlTest {
                 """));
         var plan = calculation(
                 basis, "SUM(orders.amount)/COUNT(DISTINCT region.id)", "SUM_PER_DISTINCT", "元/区", "13", "31");
-        assertThat(QueryCalculation.check("平均每区的金额", plan, false)).isSameAs(plan);
         var result = compiler.compile(basis, plan, true, "sales");
         assertThat(result.sql())
                 .contains(
@@ -516,107 +310,6 @@ class QuerySqlTest {
     }
 
     /**
-     * 分子用治理编码绑定一次，外层只保留真正的总体限制。改值、排除和独立用户限定仍须拒绝。
-     */
-    @Test
-    void separatesApprovedSubsetFromOuterFilters() {
-        var basis = orderBasis();
-        var sql = new QuerySql();
-        var formula = "COUNT(DISTINCT CASE WHEN orders.payment_state='VOID' THEN orders.order_id END)"
-                + "/COUNT(DISTINCT orders.order_id)";
-        var share = calculation(basis, formula, "COUNT_SHARE", "%", "103", "18");
-        var field = share.fields().get(1);
-        var repeated = new Condition(field, "VOID");
-        var site = new Condition(basis.fields().get("15"), "东区");
-        var question = "东区所有任务中，后来撤销的占几成？";
-        var goal = new QueryGoal(null, null, null, "后来撤销的", null);
-        var plan = QueryCalculation.check(question, sql.withTime(share, List.of(repeated, site), null), false);
-        assertThat(sql.separateSubset(basis, plan, question, goal)).isSameAs(plan);
-        // 只有同版字段的取值含义可以连接原文与公式的分子。
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "18"),
-                "18",
-                1,
-                "1",
-                "状态",
-                JsonMapper.builder()
-                        .build()
-                        .readTree(
-                                """
-                {"valueMappings":[{"code":"VOID","meaning":"撤销","queryAliases":"后来撤销的"}]}
-                """),
-                List.of());
-        basis.facts().put("COLUMN:18", fact);
-        var current = sql.separateSubset(basis, plan, question, goal);
-        assertThat(current.filters()).containsExactly(site);
-        // 实际执行门禁独立于去除重复条件。无外层筛选时也必须证明问的就是公式中的分子。
-        sql.requireShareEvidence(basis, current, question, goal);
-        sql.requireShareEvidence(basis, current, share.metric(), null);
-        assertThat(sql.separateSubset(
-                                basis, plan, share.metric(), new QueryGoal(share.metric(), null, null, null, null))
-                        .filters())
-                .containsExactly(site);
-        for (String state : List.of("未撤销", "尚未撤销的", "撤销和完成")) {
-            // 分子状态必须整体命中，不能把排除或并列关系截成某一个正向状态。
-            var requested = new QueryGoal(null, null, null, state, null);
-            assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, state + "占几成", requested))
-                    .isInstanceOf(QueryFailure.class);
-        }
-        // 即使理解只回传一个肯定状态，也要阻断另一项同列取值与公式冲突的占比。
-        ((ObjectNode) fact.getContent())
-                .withArray("valueMappings")
-                .addObject()
-                .put("code", "DONE")
-                .put("meaning", "完成");
-        var truncated = new QueryGoal(null, null, null, "撤销", null);
-        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, "撤销和完成的合计占几成", truncated))
-                .isInstanceOf(QueryFailure.class);
-        var another = "所有任务中已归档的比例";
-        for (var unproven : List.of(
-                new QueryGoal("已归档的比例", null, null, null, null),
-                new QueryGoal(null, null, null, "已归档", null),
-                new QueryGoal(null, null, null, "撤销", null))) {
-            // 错码、缺分子、伪造原文均不可依靠语义复核放行。
-            assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, another, unproven))
-                    .isInstanceOf(QueryFailure.class);
-        }
-        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, another, null))
-                .isInstanceOf(QueryFailure.class);
-        var restrictedPopulation = new QueryGoal(null, null, null, "撤销", null, null, null, "撤销的任务", null, null, null);
-        assertThatThrownBy(() -> sql.requireShareEvidence(basis, share, "撤销的任务中撤销比例", restrictedPopulation))
-                .isInstanceOf(QueryFailure.class);
-        var compiled = sql.compile(basis, current, true, "sales");
-        assertThat(compiled.unit()).isEqualTo("成");
-        assertThat(compiled.parameters()).containsExactly("VOID", "东区");
-        assertThat(compiled.sql()).contains(" * 10.0", "WHERE t0.`outlet_label` = ?");
-        // 代码原值与确认映射等效；没有分子、没有来源原文时不能消除任何条件。
-        var code = new QueryGoal(null, null, null, "VOID", null);
-        assertThat(sql.separateSubset(basis, plan, "VOID 占比多少", code).filters()).containsExactly(site);
-        assertThat(sql.separateSubset(basis, plan, question, null)).isSameAs(plan);
-        assertThat(sql.separateSubset(basis, plan, question, code)).isSameAs(plan);
-        assertThat(sql.separateSubset(basis, plan, question, new QueryGoal(null, null, null, null, null)))
-                .isSameAs(plan);
-        var bad = new Plan("READY", null, "1", share.operation(), share.metric(), "%", share.fields(), null);
-        assertThat(sql.separateSubset(basis, bad, question, goal)).isSameAs(bad);
-        for (var opposite : List.of(new Condition(field, "OTHER"), new Condition(field, "VOID", true))) {
-            // 改变分子或改为排除都不能生成放宽后的查询。
-            var conflict = sql.withTime(plan, List.of(opposite), null);
-            assertThatThrownBy(() -> sql.separateSubset(basis, conflict, question, goal))
-                    .isInstanceOf(QueryFailure.class);
-        }
-        // 独立提出的状态限制仍会再次作用，不能悄悄改变分母。
-        var user = QueryRequestedScope.resolve(
-                List.of(basis),
-                plan,
-                List.of(new QueryProtocol.RequestedTerm("只看撤销", "撤销", null, "INCLUDE")),
-                "只看撤销",
-                null,
-                (source, column, l, r) -> l.equals(r));
-        var narrowed = user.apply(sql, basis, current);
-        assertThatThrownBy(() -> sql.compile(basis, narrowed, true, "sales")).isInstanceOf(QueryFailure.class);
-    }
-
-    /**
      * 按条件去重时，分子条件、公共筛选、排序中的分子和截取数按 SQL 顺序参数化。
      */
     @Test
@@ -626,16 +319,13 @@ class QuerySqlTest {
         var rule = "COUNT(DISTINCT CASE WHEN orders.payment_state='VOID' THEN orders.order_id END)"
                 + "/COUNT(DISTINCT orders.order_id)";
         var share = calculation(basis, rule, "COUNT_SHARE", "%", "103", "18");
-        var percent = compiler.compile(basis, QueryCalculation.check("异常占百分之几", share, false), false, "sales");
+        var percent = compiler.compile(basis, share, false, "sales");
         assertThat(percent.sql())
                 .contains("COUNT(DISTINCT CASE WHEN", " = ? THEN ", " * 100.0", "NULLIF(COUNT(DISTINCT")
                 .doesNotContain("VOID", " WHERE ");
         assertThat(percent.parameters()).containsExactly("VOID");
         assertThat(percent.usage().objects().get(0).columns())
                 .contains(new QueryUsage.ColumnRef("18", "18", List.of("COMPUTE", "FILTER", "SHARE_SUBSET")));
-        var tenth = QueryCalculation.check("异常占几成", share, false);
-        assertThat(QueryCalculation.check("占多少成", tenth, false)).isSameAs(tenth);
-        assertThatThrownBy(() -> QueryCalculation.check("占比多少", tenth, false)).isInstanceOf(QueryFailure.class);
         var group = new Grouping(basis.fields().get("15"), "DESC", 3);
         var ranked = new Plan(
                 "READY",
@@ -643,7 +333,7 @@ class QuerySqlTest {
                 "1",
                 share.operation(),
                 share.metric(),
-                tenth.unit(),
+                "成",
                 share.fields(),
                 List.of(new Condition(basis.fields().get("19"), "USD")),
                 null,
@@ -813,7 +503,7 @@ class QuerySqlTest {
      * 双列提议只有匹配已确认的相减公式才可以绑定并生成 SQL。
      */
     @Test
-    void normalizesAndCompilesVerifiedDifference() {
+    void compilesOnlyVerifiedDifference() {
         var stock = new Field("stock_snapshot", "on_hand");
         var locked = new Field("stock_snapshot", "locked");
         var date = new Field("stock_snapshot", "business_date");
@@ -821,7 +511,7 @@ class QuerySqlTest {
                 "READY",
                 null,
                 "1",
-                "SUM",
+                "SUM_DIFFERENCE",
                 "日末可售量",
                 "箱",
                 List.of(stock, locked),
@@ -1108,224 +798,6 @@ class QuerySqlTest {
     }
 
     /**
-     * 结构化排行只按意图、发布和字段比较，不依赖原话能否被兼容正则识别。
-     */
-    @Test
-    void validatesTheBoundRankWithoutRewritingIt() {
-        var basis = orderBasis();
-        var binding = mock(Binding.class);
-        when(binding.id()).thenReturn(7L);
-        var amount = new Field("orders", "amount");
-        var product = new Field("orders", "outlet_label");
-        var category = new Field("orders", "region_id");
-        var published = new Basis(
-                null,
-                binding,
-                0,
-                "",
-                basis.tables(),
-                basis.fields(),
-                Map.of(),
-                Map.of(product, "商品名称", category, "品类名称", amount, "数量"));
-        var candidates = List.of(published);
-        var goal = new QueryGoal("销量", "商品", null, null, null, new Ranking("ASC", 5), null);
-        var plan = new Plan(
-                "READY",
-                null,
-                "7",
-                "SUM",
-                "销量",
-                "件",
-                List.of(amount),
-                List.of(),
-                null,
-                new Grouping(product, "ASC", 5));
-        assertThat(QueryRanking.matches(plan, goal, candidates)).isTrue();
-        assertThat(QueryRanking.matches(plan, goal, List.of())).isFalse();
-        var total = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of());
-        var none = new QueryGoal("销量", null, null, null, null, new Ranking("NONE", null), null);
-        assertThat(QueryRanking.matches(total, none, candidates)).isTrue();
-        assertThat(QueryRanking.matches(plan, none, candidates)).isFalse();
-        assertThat(QueryRanking.matches(total, goal, candidates)).isFalse();
-        for (var bad : List.of(
-                new Grouping(category, "ASC", 5),
-                new Grouping(product, "DESC", 5),
-                new Grouping(product, "ASC", 4),
-                new Grouping(product, null, null),
-                new Grouping(new Field("orders", "missing"), "ASC", 5))) {
-            // 维度、方向和数量任何一个缺失或冲突都不能依靠原话补救。
-            var wrong = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of(), null, bad);
-            assertThat(QueryRanking.matches(wrong, goal, candidates)).isFalse();
-        }
-        when(binding.id()).thenReturn(8L);
-        assertThat(QueryRanking.matches(plan, goal, candidates)).isFalse();
-    }
-
-    /**
-     * 旧回执的排名对象由同版已确认别名定位，计算列只保留指标输入。
-     */
-    @Test
-    void restoresNamedRankingUsingOnlyTheSelectedPublication() {
-        var basis = orderBasis();
-        var binding = mock(Binding.class);
-        when(binding.id()).thenReturn(7L);
-        var amount = new Field("orders", "amount");
-        var product = new Field("orders", "outlet_label");
-        var category = new Field("orders", "region_id");
-        var name = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "15"),
-                "15",
-                1,
-                "10",
-                "商品名称",
-                JsonMapper.builder().build().readTree("""
-                {"queryAliases":"单品；产品"}
-                """),
-                List.of());
-        var published = new Basis(
-                null,
-                binding,
-                0,
-                "",
-                basis.tables(),
-                basis.fields(),
-                Map.of("COLUMN:15", name),
-                Map.of(product, "商品名称", category, "商品品类", amount, "数量"));
-        var missing = new Plan("READY", null, "7", "SUM", "销量", "件", List.of(amount), List.of());
-        var candidates = List.of(published);
-        // 原样明细与业务排名不能相互替代，原有分档的值仍需通过正常范围校验。
-        var detail = new Plan("READY", null, "7", "VALUES", null, null, List.of(product), List.of());
-        assertThat(QueryRanking.align(detail, "净销量前十的商品有哪些", candidates)).isNull();
-        var band = new QuerySql().withTime(detail, List.of(new Condition(category, "TOP10")), null);
-        assertThat(QueryRanking.align(band, "净销量前十的商品有哪些", candidates)).isSameAs(band);
-        assertThat(QueryRanking.align(detail, "销量最高的五种单品", candidates)).isNull();
-        for (var question : List.of("帮我找出2026年11月销量排在最前面的五种单品，附上卖出的件数。", "2026年11月销量最高的五种单品是什么？", "销量排名前 5 名的产品有哪些？")) {
-            // 两种中文问法与数字名次使用同一个已确认列。
-            var aligned = QueryRanking.align(missing, question, candidates);
-            assertThat(aligned.grouping()).isEqualTo(new Grouping(product, "DESC", 5));
-            assertThat(aligned.fields()).containsExactly(amount);
-            assertThat(aligned.filters()).isEmpty();
-        }
-        assertThat(QueryRanking.align(missing, "2026年11月按已支付订单售出件数列出销量前三的商品品类", candidates)
-                        .grouping())
-                .isEqualTo(new Grouping(category, "DESC", 3));
-        assertThat(QueryRanking.align(missing, "销量最低的十二种产品", candidates).grouping())
-                .isEqualTo(new Grouping(product, "ASC", 12));
-        assertThat(QueryRanking.align(missing, "从少到多取前二十种产品", candidates).grouping())
-                .isEqualTo(new Grouping(product, "ASC", 20));
-        assertThat(QueryRanking.align(missing, "最高的两种产品", candidates).grouping().limit())
-                .isEqualTo(2);
-
-        // 缺少原发布、维度有歧义、超限和多项排名都不能静默退化为总量。
-        when(binding.id()).thenReturn(8L);
-        assertThat(QueryRanking.align(missing, "销量最高的五种单品", candidates)).isNull();
-        when(binding.id()).thenReturn(7L);
-        for (var text : List.of("销量最高的三种规格", "销量最高的0种产品", "销量最高的2001种产品", "销量最高的三种产品，销量最低的两种产品")) {
-            assertThat(QueryRanking.align(missing, text, candidates)).isNull();
-        }
-        for (var text : List.of("前一天", "前一个月", "前五个工作日", "查询设备编号")) {
-            assertThat(QueryRanking.align(missing, text, candidates)).isSameAs(missing);
-        }
-        // 已给出分组列但遗漏方向或数量时，仅补全排名参数。
-        var partial = new Plan(
-                "READY",
-                null,
-                "7",
-                "SUM",
-                "销量",
-                "件",
-                List.of(amount),
-                List.of(),
-                null,
-                new Grouping(product, null, null));
-        assertThat(QueryRanking.align(partial, "销量最高的五种单品", candidates).grouping())
-                .isEqualTo(new Grouping(product, "DESC", 5));
-        // 已给出正式分组列但未匹配到简称，保留该列供同版公式与独立语义复核。
-        assertThat(QueryRanking.align(partial, "销量最高的十个货品", candidates).grouping())
-                .isEqualTo(new Grouping(product, "DESC", 10));
-    }
-
-    /**
-     * 只有指定发布中的唯一指标可以补全字段，原有字段不参与补全。
-     */
-    @Test
-    void leavesIncompletePlansUnchangedWhenMetricEvidenceIsUncertain() {
-        var order = new Field("orders", "amount");
-        var basis = orderBasis("TABLE");
-        var selected = mock(Binding.class);
-        when(selected.id()).thenReturn(6L);
-        var other = mock(Binding.class);
-        when(other.id()).thenReturn(7L);
-        var first = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "80"),
-                "81",
-                1,
-                "10",
-                "订单金额",
-                JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.amount)"),
-                List.of(new GovernanceTargetVO("1", "COLUMN", "13")));
-        var duplicate = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "90"),
-                "91",
-                1,
-                "10",
-                "订单金额",
-                JsonMapper.builder().build().createObjectNode().put("rule", "SUM(orders.gross_amount)"),
-                List.of(new GovernanceTargetVO("1", "COLUMN", "17")));
-        var ambiguous = new Basis(
-                null,
-                selected,
-                0,
-                "",
-                basis.tables(),
-                basis.fields(),
-                Map.of("METRIC:80", first, "METRIC:90", duplicate),
-                basis.labels());
-        var exact = new Basis(
-                null, other, 0, "", basis.tables(), basis.fields(), Map.of("METRIC:80", first), basis.labels());
-        var sql = new QuerySql();
-        var omitted = new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(), List.of());
-        var differentOperation = new Plan("READY", null, "7", "COUNT_DISTINCT", "订单金额", null, List.of(), List.of());
-        var supplied = new Plan("READY", null, "7", "SUM", "订单金额", null, List.of(order), List.of());
-
-        assertThat(sql.completeMetricFields(omitted, List.of(ambiguous, exact))).isSameAs(omitted);
-        assertThat(sql.completeMetricFields(omitted, List.of(exact))).isSameAs(omitted);
-        assertThat(sql.completeMetricFields(differentOperation, List.of(exact))).isSameAs(differentOperation);
-        assertThat(sql.completeMetricFields(supplied, List.of(exact))).isSameAs(supplied);
-
-        // 分组列误填为求和列时，只能从当前发布的唯一已确认公式补回。
-        var dimension = new Field("orders", "outlet_label");
-        var proposal = new Plan(
-                "READY",
-                null,
-                "7",
-                "SUM",
-                "订单金额",
-                null,
-                List.of(dimension),
-                List.of(),
-                null,
-                new Grouping(dimension, "DESC", 5));
-        assertThat(sql.completeMetricFields(proposal, List.of(exact)).fields()).containsExactly(order);
-        assertThat(sql.completeMetricFields(proposal, List.of(exact)).grouping())
-                .isEqualTo(proposal.grouping());
-        assertThat(sql.completeMetricFields(proposal, List.of(ambiguous))).isSameAs(proposal);
-        var wrongInput = new Plan(
-                "READY",
-                null,
-                "7",
-                "SUM",
-                "订单金额",
-                null,
-                List.of(dimension, new Field("orders", "gross_amount")),
-                List.of(),
-                null,
-                proposal.grouping());
-        assertThat(sql.completeMetricFields(QuerySql.normalize(wrongInput), List.of(exact)))
-                .isSameAs(wrongInput);
-    }
-
-    /**
      * 业务别名须来自字段治理，知识里的例子不能肯定还没核实的参数。
      */
     @Test
@@ -1514,11 +986,9 @@ class QuerySqlTest {
 
         assertThatThrownBy(() -> compiler.compile(evidence, mismatch, true, "warehouse"))
                 .isInstanceOf(QueryFailure.class);
-        assertThat(compiler.compile(evidence, alias, true, "warehouse")
-                        .columns()
-                        .get(0)
-                        .getLabel())
-                .isEqualTo("实际在库");
+        // Java 不再自行解释指标名后缀。
+        assertThatThrownBy(() -> compiler.compile(evidence, alias, true, "warehouse"))
+                .isInstanceOf(QueryFailure.class);
     }
 
     /**

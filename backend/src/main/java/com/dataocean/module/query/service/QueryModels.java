@@ -4,6 +4,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.OutputRuleSupport;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
@@ -221,6 +222,37 @@ class QueryModels {
      */
     QueryHistory.Choice reference(Run run, QueryHistory.Reference input) {
         return observe(run, "reference", "/reference", input, QueryHistory.Choice.class);
+    }
+
+    /**
+     * 条件角色只在模型理解和已发布字段域都取得后核对，回读不重新调用外部模型。
+     */
+    Intent bindScope(Run run, String question, Intent intent, List<QueryCorpus.Basis> bases) {
+        var domains = bases.stream()
+                .flatMap(basis -> SemanticCatalog.from(basis.facts().values()).concepts().stream())
+                .filter(concept -> "COLUMN".equals(concept.kind())
+                        && concept.mappings() != null
+                        && !concept.mappings().isEmpty())
+                .distinct()
+                .toList();
+        if (domains.isEmpty() || intent == null) {
+            return intent;
+        }
+        // 只提交当前授权快照，平台不解释原话，也不改写返回的意图。
+        return observe(
+                run,
+                "scope-binding",
+                "/scope-binding",
+                Map.of("question", question, "intent", intent, "domains", domains),
+                Intent.class);
+    }
+
+    /**
+     * 仅提交本轮候选的指标摘要。Python 不能添加片段或扩大平台的规划容量。
+     */
+    RerankOrder prioritize(Run run, Intent intent, List<QueryCorpus.Basis> bases) {
+        var metrics = bases.stream().map(basis -> basis.snippet().getMetrics()).toList();
+        return observe(run, "priority", "/priority", Map.of("intent", intent, "metrics", metrics), RerankOrder.class);
     }
 
     /**

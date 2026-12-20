@@ -1360,7 +1360,10 @@ it('显示当前复验条件与处理后的回告', async () => {
 });
 
 /** 自动来源以独立条件查询，分组和回退沿用同一查询入口。 */
-it('按知识缺口筛选，进入真实事项的默认分派方向', async () => {
+it.each([
+  ['NO_PUBLISHED_KNOWLEDGE', '数据源暂无生效知识'],
+  ['MISSING_SHARE_UNION', '缺少多取值合并的分子口径'],
+])('按知识缺口筛选，进入真实事项的默认分派方向 %s', async (diagnostic, label) => {
   const gap = { ...issue, origin: 'QUERY_KNOWLEDGE_GAP' };
   vi.mocked(api).mockImplementation(async (path) =>
     path === '/feedback/issues/21'
@@ -1375,7 +1378,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
               requestId: 'query-gap-1',
               state: 'KNOWLEDGE_INSUFFICIENT',
               phase: 'RETRIEVING',
-              diagnostic: 'NO_PUBLISHED_KNOWLEDGE',
+              diagnostic,
               executionState: 'NOT_SUBMITTED',
               failedAt: occurredAt,
             },
@@ -1399,9 +1402,7 @@ it('按知识缺口筛选，进入真实事项的默认分派方向', async () =
   fireEvent.click(await screen.findByRole('button', { name: '办理，事项 #21' }));
   expect(await screen.findByRole('heading', { name: '为这条反馈分派负责人' })).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: '原问题与证据' }));
-  expect(
-    within(screen.getByRole('region', { name: '问数诊断' })).getByText('数据源暂无生效知识'),
-  ).toBeVisible();
+  expect(within(screen.getByRole('region', { name: '问数诊断' })).getByText(label)).toBeVisible();
   expect(screen.getByText('query-gap-1')).toBeVisible();
   expect(screen.getByText('理解问题或检索知识')).toBeVisible();
   expect(screen.getByText('未执行')).toBeVisible();

@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute
 
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.governance.security import verify_java
+from dataocean_ai.query.binding import Priority, prioritize
 from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 from dataocean_ai.query.contracts import (
     Check,
@@ -38,6 +39,7 @@ from dataocean_ai.query.history import (
     select_reference,
 )
 from dataocean_ai.query.journal import QueryStepError, journal
+from dataocean_ai.query.roles import ScopeBinding, bind_scope
 from dataocean_ai.query.workflow import run
 
 
@@ -84,6 +86,18 @@ async def history(job: HistoryInput, request: Request) -> HistoryDecision:
 async def reference(job: ReferenceInput, request: Request) -> ReferenceChoice:
     """只在平台已核验的实际筛选中选取回指身份。"""
     return await journal(request, job, lambda: select_reference(job))
+
+
+@router.post("/priority")
+async def priority(job: Priority, request: Request) -> RerankOrder:
+    """在原候选范围内按冻结意图保留正式证据。"""
+    return await journal(request, job, lambda: prioritize(job))
+
+
+@router.post("/scope-binding")
+async def scope_binding(job: ScopeBinding, request: Request) -> Intent:
+    """按本次已验证映射核验初始范围。该步骤不领取新的模型凭据。"""
+    return await journal(request, job, lambda: bind_scope(job))
 
 
 @router.post("/calendar")

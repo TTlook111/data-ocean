@@ -172,6 +172,14 @@ def calendar_literal(text: str, value: str) -> bool:
         """只忽略构成日历表达的空白。"""
         return "".join(part.split())
 
+    # 纯年月是时间范围而非业务成员。只处理唯一的完整年月，不能截短具体日期。
+    months = list(_MONTH.finditer(text))
+    if len(months) == 1 and not _EXACT.search(text) and not _ONLY.search(text):
+        ref = months[0]
+        year = ref[1] or ref[3]
+        month = int(ref[2] or ref[4])
+        if year and 1 <= month <= 12 and normal(value) in (normal(ref[0]), f"{year}-{month:02d}"):
+            return True
     for match in _EXACT.finditer(text):
         try:
             if normal(value) in (normal(match[0]), full_day(match).isoformat()):

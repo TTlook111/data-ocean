@@ -477,6 +477,9 @@ class QueryServiceTest {
     void rejectsAnIncompatibleMeasuredUnitBeforeCapture() throws SQLException {
         ready();
         when(row.question()).thenReturn("查看线路运费，单位美元");
+        // 单位来自 Python 计划，执行端只比较实际返回值。
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan("READY", null, "6", "VALUES", null, "美元", List.of(label), List.of()));
         data.setUnit("元");
         var compiled = new Compiled(
                 "SELECT fee",
@@ -1769,6 +1772,12 @@ class QueryServiceTest {
             when(usable.facts()).thenReturn(Map.of("20", fact));
         }
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        // 回包模拟 Python 只调整窗口，Java 必须保留获准的确切片段。
+        when(models.prioritize(any(), any(), anyList()))
+                .thenReturn(new RerankOrder(
+                        quantity
+                                ? List.of(0, 1, 2, 3, 4, 5, 6, 9, 7, 8, 10, 11)
+                                : List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)));
         when(models.rerankRevision()).thenReturn(disabled ? 0L : 51L);
         var order = new ArrayList<>(List.of(9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11));
         var ranker = when(models.rerank(any(), eq(51L), anyInt(), anyString(), eq(documents)));
@@ -2663,7 +2672,7 @@ class QueryServiceTest {
      * 聚合回执未携带字段时，首次执行使用已确认的公式与日期，并仍须进独立复核。
      */
     @Test
-    void restoresMissingMonthlyAggregationFieldsWithinOriginalRequest() throws SQLException {
+    void compilesBoundMonthlyAggregationFieldsWithinOriginalRequest() throws SQLException {
         ready();
         var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
         var amount = new Field("deliveries", "amount");
@@ -2706,7 +2715,7 @@ class QueryServiceTest {
                         "SUM",
                         "配送金额",
                         "元",
-                        List.of(),
+                        List.of(amount),
                         List.of(new Condition(posted, "POSTED")),
                         new TimeSelection(businessDate, "MONTH_COMPARE", "2026-10-01", "2026-11-30", false)));
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
@@ -2839,7 +2848,18 @@ class QueryServiceTest {
         var group = new Grouping(label, order, count);
         var proposal = new Plan("READY", null, "6", "SUM", "实收运费", "元", List.of(fee), List.of(), null, group);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(intent)))
-                .thenReturn(proposal);
+                .thenReturn(
+                        valid
+                                ? proposal
+                                : new Plan(
+                                        "CLARIFY",
+                                        "请确认按哪个维度排名、排序方向和要取的组数。",
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        List.of(),
+                                        List.of()));
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
             // 执行真实 SQL 编译，后面的语义复核拒绝后不得访问真实业务库。
             return new QuerySql().compile(basis, call.getArgument(1), false, "logistics");
@@ -2927,7 +2947,7 @@ class QueryServiceTest {
             when(basis.facts()).thenReturn(facts);
         }
         var field = Map.of("城市", city, "线路", label, "运输方式", mode).get(group);
-        var dimension = field == null ? null : new Grouping(field, "DESC", 3);
+        var dimension = new Grouping(field == null ? label : field, "DESC", 3);
         var proposal = new Plan(
                 "READY",
                 null,
@@ -2940,7 +2960,10 @@ class QueryServiceTest {
                 null,
                 dimension);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
-                .thenReturn(proposal);
+                .thenReturn(
+                        valid
+                                ? proposal
+                                : new Plan("CLARIFY", "请确认指标和分组。", null, null, null, null, List.of(), List.of()));
         when(jdbc.compile(any(), any())).thenAnswer(call -> {
             // 对照真实编译器生成的指标列与分组。
             return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
@@ -2951,7 +2974,7 @@ class QueryServiceTest {
         worker.work();
         if (valid) {
             // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
-            var expected = dimension == null ? new Grouping(label, "DESC", 3) : dimension;
+            var expected = dimension;
             verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> expected.equals(p.grouping())));
             verify(models)
                     .check(
@@ -3882,8 +3905,11 @@ class QueryServiceTest {
     void neverReturnsOnlyOneOperand(String question, String kind, String detail) throws SQLException {
         ready();
         when(row.question()).thenReturn(question);
-        worker.work();
+        // 运算缺口由 Python 判定，Java 只校验终态、只读派发和公开文案。
         String code = "UNSUPPORTED_" + kind;
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan(code, null, null, null, null, null, List.of(), List.of()));
+        worker.work();
         verify(requests)
                 .stop(
                         id,
@@ -3899,39 +3925,6 @@ class QueryServiceTest {
         when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
         when(row.failureCode()).thenReturn(code);
         assertThat(service.read(id).getFailureDetail()).contains(detail).doesNotContain(question);
-    }
-
-    /**
-     * 并列对照、分组统计与多列明细可以继续核验。权限或通用知识错误不披露内部诊断。
-     */
-    @Test
-    void permitsComparableOutputsWithoutInventingDivision() {
-        var question = "甲和乙分别是多少？";
-        var other = new Field("deliveries", "distance");
-        var values = new Plan("READY", null, "6", "VALUES", null, null, List.of(label, other), List.of());
-        var grouped = new Plan(
-                "READY",
-                null,
-                "6",
-                "SUM",
-                "里程",
-                "公里",
-                List.of(other),
-                List.of(),
-                null,
-                new Grouping(label, null, null));
-        QueryCalculation.check(question, values, false);
-        QueryCalculation.check(question, grouped, false);
-        QueryCalculation.check("上个月和这个月分别是多少？", plan, true);
-        QueryCalculation.check("列出每个设备的能耗", plan, false);
-        QueryCalculation.check("除以下线路外，哪些已到达？", plan, false);
-        QueryCalculation.check("排除以前的记录", plan, false);
-        QueryCalculation.check("用户乘车次数", plan, false);
-        assertThatThrownBy(() -> QueryCalculation.check("当月用电除以上月用电", plan, false))
-                .isInstanceOf(QueryFailure.class);
-        assertThat(QueryCalculation.detail("INSUFFICIENT_KNOWLEDGE")).isNull();
-        var count = new Plan("READY", null, "6", "COUNT_DISTINCT", "线路数", null, List.of(label), List.of());
-        assertThatThrownBy(() -> QueryCalculation.check(question, count, false)).isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -3959,6 +3952,32 @@ class QueryServiceTest {
                         new QueryOutput().signature(List.of()),
                         null);
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
+     * 请求明确但没有合适口径时，按真实边界结案，禁止重复追问或提交 SQL。
+     */
+    @Test
+    void preservesScopeGapWithoutRepeatingQuestion() throws SQLException {
+        ready();
+        var reason = "MISSING_SHARE_UNION";
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan(reason, null, null, null, null, null, List.of(), List.of()));
+        worker.work();
+        verify(requests)
+                .stop(
+                        id,
+                        2,
+                        "KNOWLEDGE_INSUFFICIENT",
+                        "NOT_SUBMITTED",
+                        reason,
+                        new QueryOutput().signature(List.of()),
+                        null);
+        verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
+        verify(requests, never()).permit(any());
+        when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
+        when(row.failureCode()).thenReturn(reason);
+        assertThat(service.read(id).getFailureDetail()).contains("多个取值").doesNotContain(reason);
     }
 
     /**
