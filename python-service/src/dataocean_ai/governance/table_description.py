@@ -291,6 +291,55 @@ def compact_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def fit_discovery(scope: DiscoveryScope, budget: int, limits: set[str]) -> list[dict]:
+    """先保留发起表身份和可用字段，超额时缩去注释，外键必须完整可见。"""
+    tables = []
+    for table in sorted(scope.tables, key=lambda entry: entry.id != scope.anchor):
+        # 未展示的字段不能通过外键附带给模型。
+        value = table.model_dump()
+        size = len(compact_json(value).encode()) + 1
+        if size > budget:
+            limits.add("INPUT_BUDGET")
+            for field in value["fields"]:
+                field["comment"] = None
+            size = len(compact_json(value).encode()) + 1
+        if size > budget and table.id == scope.anchor:
+            # 极宽的主表只保留能完整展示的列，优先标识列；被裁剪部分必须留下诊断。
+            value["fields"].sort(key=lambda field: not field["primary"])
+            value["foreignKeys"] = []
+            while value["fields"] and size > budget:
+                value["fields"].pop()
+                size = len(compact_json(value).encode()) + 1
+        if size <= budget and value["fields"]:
+            tables.append(value)
+            budget -= size
+    if not tables or tables[0]["id"] != scope.anchor:
+        raise ModelFailure("MODEL_FORMAT")
+    visible = {field["id"] for table in tables for field in table["fields"]}
+    for table in tables:
+        # 复合外键缺列时整体移除，不得退化为更宽的关联。
+        table["foreignKeys"] = [
+            key
+            for key in table["foreignKeys"]
+            if key and all(pair["left"] in visible and pair["right"] in visible for pair in key)
+        ]
+    return tables
+
+
+def candidate_fields(candidate: Candidate) -> set[str]:
+    """对照真实发出的字段集合，连同规则附带的维度、筛选和单位列一起核实。"""
+    fields = set(candidate.fields)
+    for pair in candidate.pairs:
+        fields.update((pair.left, pair.right))
+    rules = candidate.metricRules
+    if rules:
+        fields.update(value for value in (rules.dateFieldId, rules.unitFieldId) if value)
+        fields.update(item.fieldId for item in rules.fixedFilters or [])
+        fields.update(rules.requiredFilterFieldIds or [])
+        fields.update(rules.dimensionFieldIds or [])
+    return fields
+
+
 def prepare(state: ModelGraphState) -> ModelGraphState:
     """
     按实际序列化预算准备固定证据，在裁剪时返回明确原因。
@@ -326,17 +375,8 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
             "anchor": context.discovery.anchor,
             "tables": tables,
         }
-        remaining_structure = 11000
-        for table in context.discovery.tables:
-            # 同一表及其给出的技术键作为完整输入。
-            value = table.model_dump()
-            size = len(compact_json(value).encode("utf-8")) + 1
-            if size > remaining_structure:
-                # 超出预算的表不提供给当前模型。
-                limits.add("INPUT_BUDGET")
-                continue
-            tables.append(value)
-            remaining_structure -= size
+        room = min(11000, MAX_PROMPT_BYTES - len(compact_json(payload).encode()))
+        tables.extend(fit_discovery(context.discovery, room, limits))
     remaining = MAX_PROMPT_BYTES - len(compact_json(payload).encode("utf-8"))
     for column in context.columns[:100] if context.discovery is None else []:
         # 逐列计入 JSON 成员和保守的逗号开销。
@@ -591,7 +631,12 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
     if "discovered" in state:
         # 只解析发给模型的来源标号，真实结构关系由 Java 再次核对。
         candidates = []
+        scope = json.loads(state["prompt"])["scope"]
+        visible = {field["id"] for table in scope["tables"] for field in table["fields"]}
         for candidate in state["discovered"].candidates:
+            # Java 再查原始目录，Python 还要核实候选确实看到了这些字段。
+            if not candidate_fields(candidate).issubset(visible):
+                raise ModelFailure("MODEL_FORMAT")
             # 在每个候选内保存实际采用的证据集合。
             evidence = [
                 state["locators"][marker].model_copy(update={"contentPath": "meaning"})

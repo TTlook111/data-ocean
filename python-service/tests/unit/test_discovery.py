@@ -116,3 +116,40 @@ def test_discovery_keeps_unknown_metric_rules_distinct_from_confirmed_none() -> 
     assert rules["fixedFilters"] is None
     assert rules["dateFieldId"] == "12"
     assert rules["unitFieldId"] == "14"
+
+
+def test_discovery_fits_anchor_and_rejects_unseen_columns():
+    """长注释不挤掉整张发起表，跨表外键不能漏列，规则字段须在可见范围。"""
+    from dataocean_ai.governance.discovery import Candidate, DiscoveryScope
+    from dataocean_ai.governance.table_description import candidate_fields, fit_discovery
+
+    field = {
+        "id": "2",
+        "name": "device",
+        "type": "int",
+        "primary": True,
+        "comment": "长注释" * 3000,
+    }
+    anchor = {
+        "id": "1",
+        "name": "machine",
+        "fields": [field],
+        "foreignKeys": [[{"left": "2", "right": "4"}]],
+    }
+    other = {"id": "3", "name": "unit", "fields": [field | {"id": "4"}], "foreignKeys": []}
+    scope = DiscoveryScope(kind="METRIC", anchor="1", tables=[other, anchor])
+    limits = set()
+    selected = fit_discovery(scope, 230, limits)
+    assert len(selected) == 1 and selected[0]["id"] == "1"
+    assert not selected[0]["foreignKeys"] and limits == {"INPUT_BUDGET"}
+    candidate = Candidate(
+        name="设备",
+        meaning="",
+        rule="",
+        usage="",
+        fields=["2"],
+        pairs=[],
+        citations=[],
+        metricRules={"dimensionFieldIds": ["4"], "requiredFilterFieldIds": ["6"]},
+    )
+    assert candidate_fields(candidate) == {"2", "4", "6"}
