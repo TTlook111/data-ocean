@@ -15,7 +15,7 @@ from dataocean_ai.adapters.chat import (
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
-from dataocean_ai.query.calendar_scope import completes_month
+from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope, completes_month
 from dataocean_ai.query.contracts import (
     ChapterChoice,
     ContextJob,
@@ -43,6 +43,8 @@ class State(TypedDict, total=False):
     """仅保存当前获准步骤的业务判断，不持有提供方凭证。"""
 
     phase: str
+    # 同一原始时钟确定的时间操作，独立于指标本身的计算类型。
+    comparison: bool
     result: Any
 
 
@@ -73,7 +75,19 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
             )
         }
     try:
-        return {"result": await understand_question(job, state["phase"] == "amend")}
+        result = await understand_question(job, state["phase"] == "amend")
+        comparison = False
+        if (
+            job.workflowVersion == 3
+            and state["phase"] == "intent"
+            and (job.memory or {}).get("timeAnchor")
+        ):
+            # 时间比较使用原问题的同一份日历规则，不能由规划改写的日期判断。
+            calendar = await calendar_scope(
+                CalendarInput(anchor=job.memory["timeAnchor"], question=job.question)
+            )
+            comparison = calendar.kind == "COMPARE"
+        return {"result": result, "comparison": comparison}
     except StructuredOutputError as failure:
         # 只写协议字段名及验证类型，禁止记录原话、模型返回和配置。
         logging.getLogger(__name__).warning(
@@ -138,6 +152,9 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     ):
         # 单一度量没有两端操作数时，不能接受无依据的相除标记。发布公式仍由独立复核核对。
         required.remove("DIVISION")
+    if state.get("comparison") and not (goal.subset or goal.population):
+        # 跨期百分比是两个完整月结果的后续计算，不等于每月都要做条件计数占比。
+        required = [item for item in required if item != "PERCENT"]
     if hint and answer.mode != "KNOWLEDGE":
         kind = hint["operation"]
         if kind == "share":

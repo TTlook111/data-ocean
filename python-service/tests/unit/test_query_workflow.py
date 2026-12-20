@@ -224,3 +224,25 @@ def test_intent_contract_matches_multiple_clause_requirements():
         == 2
     )
     assert "answer" in shape["$defs"]["QueryGoal"]["required"]
+
+
+@pytest.mark.parametrize("subset,expected", [(None, []), ("合格", ["PERCENT"])])
+def test_period_change_and_subset_percentage_are_independent(monkeypatch, subset, expected):
+    """没有分子条件的两期对比不能被误当作占比，真实子集仍保留该约束。"""
+    job = ContextJob.model_construct(
+        question="比较2024年3月和4月的工单数",
+        workflowVersion=3,
+        memory={"timeAnchor": "2026-12-01T00:00:00Z"},
+    )
+
+    async def classify(job, amendment):
+        """模拟把后续涨跌幅一起标进指标的理解回包。"""
+        return Intent(
+            retrievalQuery="工单",
+            conditions=[],
+            goal=QueryGoal(subset=subset, answer={"mode": "DATA", "calculations": ["PERCENT"]}),
+        )
+
+    monkeypatch.setattr(workflow, "understand_question", classify)
+    result = asyncio.run(workflow.run("intent", job))
+    assert result.goal.answer.calculations == expected
