@@ -15,6 +15,8 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
+import com.dataocean.module.query.service.QueryDispatch.Action;
+import com.dataocean.module.query.service.QueryDispatch.Stage;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryProtocol.SummaryDecision;
@@ -31,6 +33,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -346,9 +349,8 @@ class QueryWorker {
                 row.runVersion(),
                 round == 0 && row.clarificationCommand() != null ? 1 : round,
                 frozen.workflowVersion());
-        var history = history(row, signature, frozen, run);
-        var memory = history.memory();
-        var recent = memory.recent();
+        var flow = new QueryDispatch(models, run);
+        var recent = frozen.memory().recent();
         var previous = recent.isEmpty() ? null : recent.get(recent.size() - 1).plan();
         boolean asksAnotherMonth = row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
         var followupMonth =
@@ -366,8 +368,8 @@ class QueryWorker {
             return null;
         }
         boolean scopedFollowups = Boolean.TRUE.equals(frozen.scopedFollowups());
-        var requestedDay =
-                QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory), scopedFollowups);
+        var requestedDay = QueryDates.requestedDay(
+                row.question(), row.supplement(), businessDay(frozen.memory()), scopedFollowups);
         var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
         boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
         boolean clarifiedAdjacentDate = row.supplement() != null
@@ -389,7 +391,26 @@ class QueryWorker {
         // 仅替换时间的追问已经确定沿用上一份计划，无需模型再次猜测筛选或分组。
         boolean fixedDate = followupMonth != null
                 || Boolean.TRUE.equals(frozen.sharedGoal()) && (adjacentDay != null || asksPreviousWeek);
-        var retrieval = evidenceRetrieval.retrieveBasis(row, signature, question, frozen, run, memory, fixedDate);
+        // 摘要不会改变接受时间和近期轮次。只有图请求摘要时才领取对应修订。
+        var opening = flow.active()
+                ? flow.next(
+                        Stage.OPEN,
+                        Set.of(Action.SUMMARY, Action.UNDERSTAND, Action.RECALL),
+                        frozen.memory().earlier().isEmpty() ? null : "EARLIER",
+                        fixedDate ? "FIXED" : null)
+                : Action.SUMMARY;
+        var history = opening == Action.SUMMARY
+                ? history(row, signature, frozen, run)
+                : new PreparedHistory(frozen.memory(), null);
+        var memory = history.memory();
+        if (flow.active() && opening == Action.SUMMARY) {
+            opening = flow.next(Stage.HISTORY, Set.of(Action.UNDERSTAND, Action.RECALL), fixedDate ? "FIXED" : null);
+        }
+        if (flow.active() && (opening == Action.RECALL) != fixedDate) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        var retrieval = evidenceRetrieval.retrieveBasis(
+                row, signature, question, frozen, run, memory, flow.active() ? opening == Action.RECALL : fixedDate);
         if (!fixedDate && previous != null && row.supplement() == null) {
             // 带独立回指的纯换月仍须在下方核对上一轮真实筛选和执行血缘。
             followupMonth = QueryDates.referencedMonth(row.question(), retrieval.intent(), previous.time());
@@ -409,10 +430,20 @@ class QueryWorker {
                                         QueryRequestedScope.mentionsPreviousDimension(basis, previous, shortValue))
                 ? shortValue
                 : null;
-        if (replacement == null
-                && followupMonth == null
-                && retrieval.intent() != null
-                && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
+        boolean ambiguous = retrieval.intent() != null
+                && Boolean.TRUE.equals(retrieval.intent().ambiguous());
+        boolean edit = retrieval.intent() != null
+                && retrieval.intent().goal() != null
+                && Boolean.TRUE.equals(retrieval.intent().goal().filterOnly());
+        boolean inherited = fixedDate || followupMonth != null || replacement != null || edit && !ambiguous;
+        var bindingAction = flow.active()
+                ? flow.next(
+                        Stage.EVIDENCE,
+                        Set.of(Action.PLAN, Action.REUSE, Action.WAIT),
+                        ambiguous ? "AMBIGUOUS" : null,
+                        inherited ? "INHERIT" : null)
+                : null;
+        if (flow.active() ? bindingAction == Action.WAIT : replacement == null && followupMonth == null && ambiguous) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
             var clarification =
@@ -528,8 +559,13 @@ class QueryWorker {
             waitForAnswer(row, SCOPE_CLARIFICATION);
             return null;
         }
-        boolean generated =
-                !filterOnly && adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
+        if (flow.active() && (inherited != (bindingAction == Action.REUSE) || !inherited && ambiguous)) {
+            // 不允许跳过缺项、猜测新问题的历史计划，或把已确认的承接改成新查询。
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        boolean generated = flow.active()
+                ? bindingAction == Action.PLAN
+                : !filterOnly && adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
         if (generated) {
             // 只有当前回执携带原话条件时才向规划传递目标和筛选，历史输入保持原状。
             verifyEarlier(row, signature, memory);
@@ -566,7 +602,7 @@ class QueryWorker {
             }
             case "KNOWLEDGE" -> {
                 // 只从已核验的正式依据取原文，这条分支不会创建业务库连接。
-                if (!Integer.valueOf(2).equals(frozen.workflowVersion()) || !generated) {
+                if (!QueryProtocol.structured(frozen.workflowVersion()) || !generated) {
                     throw QueryFailure.planTargetMismatch();
                 }
                 deliverKnowledge(row, run, frozen, question, bases, proposed, memory, scopeIntent);
@@ -632,6 +668,15 @@ class QueryWorker {
             }
             // 新任务使用已冻结的修正节点，旧快照依原生成修订恢复同一个检查点。
             long repair = frozen.repairRevision() == null ? generation : frozen.repairRevision();
+            if (flow.active()
+                    && flow.next(
+                                    Stage.INVALID,
+                                    Set.of(Action.REPAIR, Action.STOP),
+                                    "PARAMETER_MISMATCH",
+                                    repair == 0 ? null : "REPAIR_AVAILABLE")
+                            == Action.STOP) {
+                throw repair == 0 ? QueryFailure.modelUnavailable() : invalid;
+            }
             if (repair == 0) {
                 // 缺少独立修正配置时不替用户改用其他节点的模型。
                 throw QueryFailure.modelUnavailable();
@@ -758,7 +803,7 @@ class QueryWorker {
         var chosenEvidence = QueryRequestedScope.snippet(basis, goal, frozen.workflowVersion());
         var review = new QueryModels.Review(question, List.of(chosenEvidence), rules, plan, memory);
         var selection = checked.selection();
-        Runnable outputReview = outputRevision == null
+        Runnable outputReview = !flow.dualReview(outputRevision)
                 ? null
                 : () -> {
                     // 独立线程在外发前使用原发起者核实当前授权、输出规则和历史依据。
@@ -790,7 +835,13 @@ class QueryWorker {
                                 selection,
                                 scopeIntent);
                     } catch (QueryFailure failure) {
-                        if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
+                        if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())
+                                || flow.active()
+                                        && flow.next(
+                                                        Stage.REVIEW_ERROR,
+                                                        Set.of(Action.STOP, Action.RETRY_REVIEW),
+                                                        "FORMAT_CONFIRMED")
+                                                != Action.RETRY_REVIEW) {
                             // 结果未知或其他故障保留原轮次的核实路径。
                             throw failure;
                         }
@@ -942,7 +993,7 @@ class QueryWorker {
                         intent))) {
             throw QueryFailure.knowledge();
         }
-        if (frozen.outputRevision() != null) {
+        if (new QueryDispatch(models, run).dualReview(frozen.outputRevision())) {
             // 自由文本规则必须针对拟披露正文重新审核。
             runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
             if (!"ALLOW"
@@ -2005,7 +2056,7 @@ class QueryWorker {
                     true,
                     true,
                     List.of(),
-                    2);
+                    models.workflowVersion());
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();

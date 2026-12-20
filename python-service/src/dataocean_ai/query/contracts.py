@@ -378,7 +378,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。

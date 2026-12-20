@@ -89,7 +89,7 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     """核实已有运算方向和展示尺度，补充不重新分类原问题。"""
     job = runtime.context["job"]
     result = state["result"]
-    if not isinstance(job, ContextJob) or job.workflowVersion != 2:
+    if not isinstance(job, ContextJob) or job.workflowVersion not in (2, 3):
         return {"result": result}
     goal = result.goal or QueryGoal()
     answer = job.prior.goal.answer if job.prior and job.prior.goal else goal.answer

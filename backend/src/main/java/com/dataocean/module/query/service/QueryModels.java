@@ -27,6 +27,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -171,6 +172,25 @@ class QueryModels {
                 default -> step + "-clarified-" + round;
             };
         }
+    }
+
+    /**
+     * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
+     */
+    int workflowVersion() {
+        return 3;
+    }
+
+    /**
+     * 确定性调度使用同一套执行租约、指纹、原子登记与回读机制。
+     */
+    QueryDispatch.Decision dispatch(Run run, QueryDispatch.Observation input) {
+        var step =
+                run.key("flow-" + input.stage().name().toLowerCase(Locale.ROOT).replace('_', '-'));
+        if (lookupIssuedStep(run, step)) {
+            return call(run.id(), step, true, "/dispatch", input, QueryDispatch.Decision.class);
+        }
+        return callFirst(run, step, "/dispatch", input, input, QueryDispatch.Decision.class);
     }
 
     /**
@@ -379,7 +399,7 @@ class QueryModels {
                 memberCount,
                 prior,
                 Intent.class);
-        if (Integer.valueOf(2).equals(run.workflowVersion())
+        if (QueryProtocol.structured(run.workflowVersion())
                 && "intent".equals(step)
                 && (intent.goal() == null || intent.goal().answer() == null || intent.conditions() == null)) {
             // 新任务不能在原始目标缺失后回到按原话推测运算的过渡路径。

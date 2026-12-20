@@ -27,6 +27,7 @@ from dataocean_ai.query.contracts import (
     RerankOrder,
     Retrieval,
 )
+from dataocean_ai.query.dispatch import Decision, Observation, next_action
 from dataocean_ai.query.journal import QueryStepError, journal
 from dataocean_ai.query.workflow import run
 
@@ -62,6 +63,12 @@ class QueryRoute(APIRoute):
 router = APIRouter(
     prefix="/internal/v1/query", dependencies=[Depends(verify_java)], route_class=QueryRoute
 )
+
+
+@router.post("/dispatch")
+async def dispatch(job: Observation, request: Request) -> Decision:
+    """同一轮同一观察只推进一次，恢复时重用原决定。"""
+    return await journal(request, job, lambda: next_action(job))
 
 
 @router.post("/retrieve")

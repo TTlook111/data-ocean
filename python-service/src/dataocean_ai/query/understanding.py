@@ -1268,7 +1268,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "撤销整列限制填写 action=REMOVE 和原文 field，value、mode 均为空。"
             "本轮修改的字段不填 scopeReference。日期、指标、分组或排名变化不能标为只改筛选。"
         )
-    if job.workflowVersion == 2:
+    if job.workflowVersion in (2, 3):
         # 由独立理解节点先确定输出类型。用户问法只作为业务输入，不能跳过权限核验。
         prompt += (
             "必须给出 goal.answer，包含 mode 和 calculations 两个键。"
@@ -1297,7 +1297,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         async with asyncio.timeout(job.model.timeout):
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
-                if job.workflowVersion == 2 and not (result.goal and result.goal.answer):
+                if job.workflowVersion in (2, 3) and not (result.goal and result.goal.answer):
                     raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
                 if (
                     not result.scopeReference
@@ -1347,7 +1347,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
             if (
                 result.conditions is None
-                or job.workflowVersion == 2
+                or job.workflowVersion in (2, 3)
                 and not (result.goal and result.goal.answer)
             ):
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。

@@ -5,6 +5,8 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryDispatch.Action;
+import com.dataocean.module.query.service.QueryDispatch.Stage;
 import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
@@ -12,6 +14,7 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -85,9 +88,18 @@ class QueryEvidenceRetrieval {
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
                 intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen);
-                if (Boolean.TRUE.equals(intent.ambiguous())
-                        && "MEMBERS".equals(intent.ambiguity())
-                        && !canResolvePreviousValue(row.question(), row.supplement(), memory, intent)) {
+                var flow = new QueryDispatch(models, run);
+                boolean missing = Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity());
+                boolean candidate =
+                        missing && canResolvePreviousValue(row.question(), row.supplement(), memory, intent);
+                if (flow.active()
+                        ? flow.next(
+                                        Stage.INTENT,
+                                        Set.of(Action.RECALL, Action.WAIT),
+                                        missing ? "MEMBERS_MISSING" : null,
+                                        candidate ? "VALUE_CANDIDATE" : null)
+                                == Action.WAIT
+                        : missing && !candidate) {
                     // 还缺少名单时不调用向量和重排，保留原问与已识别的部分成员继续等待。
                     return new RetrievedBasis(List.of(), null, intent);
                 }
@@ -186,7 +198,7 @@ class QueryEvidenceRetrieval {
         // 新版补充只解析最新答复，较早的条件从本轮已核权回执还原。
         boolean structured = original.goal() != null && original.goal().ranking() != null;
         boolean needsMembers = "MEMBERS".equals(original.ambiguity());
-        boolean unified = Integer.valueOf(2).equals(frozen.workflowVersion());
+        boolean unified = QueryProtocol.structured(frozen.workflowVersion());
         boolean includeContext = unified && row.clarification() != null || scopeReference != null || structured;
         var terms = new ArrayList<QueryProtocol.RequestedTerm>();
         if (original.conditions() != null) {
@@ -471,7 +483,20 @@ class QueryEvidenceRetrieval {
             List<QueryProtocol.Hit> hits) {
         var bases = verifiedBasis(row, signature, memory, hits);
         Long revision = frozen.rerankRevision();
-        if (revision == null || revision == 0L || hits.size() < 2) {
+        var flow = new QueryDispatch(models, run);
+        boolean available = revision != null && revision != 0L;
+        boolean rerank = flow.active()
+                ? flow.next(
+                                Stage.HITS,
+                                Set.of(Action.USE_HITS, Action.RERANK),
+                                available ? "RERANK_AVAILABLE" : null,
+                                hits.size() > 1 ? "MULTIPLE" : null)
+                        == Action.RERANK
+                : available && hits.size() > 1;
+        if (rerank && (!available || hits.size() < 2)) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        if (!rerank) {
             // 旧快照、单候选和未配置模型都沿用现有召回路径。
             return new RetrievedBasis(bases, null);
         }

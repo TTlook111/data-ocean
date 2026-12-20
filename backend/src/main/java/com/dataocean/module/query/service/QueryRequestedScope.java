@@ -899,7 +899,7 @@ record QueryRequestedScope(
      */
     static QueryEvidenceSnippetDTO snippet(Basis basis, QueryProtocol.QueryGoal goal, Integer version) {
         var snippet = basis.snippet();
-        if (Integer.valueOf(2).equals(version)) {
+        if (QueryProtocol.structured(version)) {
             // 在同一授权片段上派生，不能外查缺项。
             snippet.setSemantic(SemanticCatalog.from(basis.facts().values()));
             if (!basis.composed()) {

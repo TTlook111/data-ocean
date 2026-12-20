@@ -34,6 +34,16 @@ public final class QueryProtocol {
     private QueryProtocol() {}
 
     /**
+     * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
+     */
+    static boolean structured(Integer version) {
+        if (version != null && version != 2 && version != 3) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return version != null;
+    }
+
+    /**
      * 先前已经核验的提问、补充与结构化口径。
      */
     public record MemoryTurn(String requestId, String question, String supplement, Plan plan) {}

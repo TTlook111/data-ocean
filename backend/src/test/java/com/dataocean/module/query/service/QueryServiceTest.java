@@ -277,6 +277,8 @@ class QueryServiceTest {
      */
     @BeforeEach
     void setup() {
+        // 已有场景覆盖迁移前的冻结请求，版本三通过独立的调度用例核对。
+        when(models.workflowVersion()).thenReturn(2);
         SecurityContextHolder.getContext()
                 .setAuthentication(
                         new UsernamePasswordAuthenticationToken(new IamPrincipal(USER, 1L, "fixture", "物流操作员"), null));
@@ -4298,6 +4300,45 @@ class QueryServiceTest {
         });
         assertThat(captured.getValue().goal().measure()).isEqualTo(last);
         verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
+    }
+
+    /**
+     * 版本三按真实工具边界推进，不能接受跳过复核的跨阶段动作。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void checksAuthorizedTransitions(boolean crossed) throws SQLException {
+        ready();
+        when(models.workflowVersion()).thenReturn(3);
+        var actions = new ArrayList<QueryDispatch.Stage>();
+        when(models.dispatch(any(), any())).thenAnswer(call -> {
+            var observation = call.<QueryDispatch.Observation>getArgument(1);
+            actions.add(observation.stage());
+            var action =
+                    switch (observation.stage()) {
+                        case OPEN -> QueryDispatch.Action.UNDERSTAND;
+                        case INTENT -> QueryDispatch.Action.RECALL;
+                        case HITS -> QueryDispatch.Action.USE_HITS;
+                        case EVIDENCE -> crossed ? QueryDispatch.Action.REVIEW : QueryDispatch.Action.PLAN;
+                        case COMPILED -> QueryDispatch.Action.REVIEW;
+                        default -> throw new AssertionError();
+                    };
+            return new QueryDispatch.Decision(observation.stage(), action);
+        });
+        worker.work();
+        if (crossed) {
+            verify(requests, never()).permit(any());
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+            return;
+        }
+        assertThat(actions)
+                .containsExactly(
+                        QueryDispatch.Stage.OPEN,
+                        QueryDispatch.Stage.INTENT,
+                        QueryDispatch.Stage.HITS,
+                        QueryDispatch.Stage.EVIDENCE,
+                        QueryDispatch.Stage.COMPILED);
+        verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), any());
     }
 
     /**
