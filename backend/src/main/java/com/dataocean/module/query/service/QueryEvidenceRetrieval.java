@@ -238,6 +238,25 @@ class QueryEvidenceRetrieval {
                 && ("METRIC".equals(original.ambiguity())
                         || amendment.conditions() != null
                                 && !amendment.conditions().isEmpty());
+        if (resolved
+                && amendment.conditions() != null
+                && scopeReference == null
+                && !needsMembers
+                && answers.size() <= 1) {
+            // 已回答唯一缺项时只移走空占位，用户其他原始条件和补充的真实出处保持不变。
+            var missing = missingDimension(row.question(), original);
+            if (missing != null
+                    && amendment.conditions().size() == 1
+                    && QueryRequestedScope.answersReference(
+                            amendment.conditions().get(0).from("SUPPLEMENT"),
+                            row.supplement(),
+                            missing,
+                            dimensionPrompt(missing).equals(row.clarification()))) {
+                terms.removeIf(term ->
+                        "QUESTION".equals(term.source()) && term.value() == null && missing.equals(term.field()));
+                scopeReference = missing;
+            }
+        }
         // 名单和回指都须得到有效补充，空回答不能把已限定的集合放宽到全体。
         boolean originalAmbiguous =
                 (scopeReference != null || needsMembers) && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
@@ -260,6 +279,42 @@ class QueryEvidenceRetrieval {
                 scopeReference,
                 null,
                 goal);
+    }
+
+    /**
+     * 只接受原话中明确、唯一且缺值的正向维度。分组、名单和否定条件不作单值补全。
+     */
+    static String missingDimension(String question, QueryProtocol.Intent intent) {
+        if (!"SCOPE".equals(intent.ambiguity()) || intent.scopeReference() != null || intent.conditions() == null) {
+            return null;
+        }
+        var missing = intent.conditions().stream()
+                .filter(term -> term.value() == null)
+                .toList();
+        if (missing.size() != 1) {
+            // 多个缺项不得自动分配同一个答复。
+            return null;
+        }
+        var term = missing.get(0);
+        var field = term.field();
+        return "INCLUDE".equals(term.mode())
+                        && term.action() == null
+                        && field != null
+                        && !field.isBlank()
+                        && field.length() <= 80
+                        && term.phrase() != null
+                        && term.phrase().contains(field)
+                        && question.contains(term.phrase())
+                        && (intent.goal() == null || !field.equals(intent.goal().dimension()))
+                ? field
+                : null;
+    }
+
+    /**
+     * 缺值提示与回执匹配共用同一原话维度，不让模型自拟的提问改变值的归属。
+     */
+    static String dimensionPrompt(String dimension) {
+        return "请补充要查询的" + dimension + "。";
     }
 
     /**

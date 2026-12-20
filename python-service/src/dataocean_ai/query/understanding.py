@@ -463,6 +463,7 @@ def schema_prompt(
     schema: type[Intent] | type[SupplementIntent] | type[MemberList],
     numbers: dict[str, int] | None = None,
     share: bool = False,
+    history: bool = False,
 ) -> str:
     """
     首问与补充都给 JSON 模式提供完整结构，避免两份手写字段清单与契约漂移。
@@ -470,7 +471,11 @@ def schema_prompt(
     shape = schema.model_json_schema()
     if "QueryGoal" in shape.get("$defs", {}):
         # 回指边界来自本地定位，不要求模型提供字符偏移或复制前缀。
-        shape["$defs"]["QueryGoal"]["properties"].pop("referenceClause")
+        props = shape["$defs"]["QueryGoal"]["properties"]
+        props.pop("referenceClause")
+        if not history:
+            # 没有可回用的计划时不能声明只改条件。
+            props.pop("filterOnly")
     if schema is QuestionIntent:
         if share:
             # 已知占比的两个操作数时，模型只定位分子的状态，不能另行改写总体。
@@ -481,10 +486,13 @@ def schema_prompt(
             # 其他计算沿用通用意图形状。
             shape["properties"].pop("numerator")
             shape["$defs"].pop("ShareOperand")
-        # 原问模型不填写服务端来源、补充动作或位置。历史回执仍使用原有完整契约。
+        # 来源及位置由服务端确定。仅历史追问可以声明字段撤销。
         fields = shape["$defs"]["RequestedTerm"]["properties"]
-        for name in ("source", "action", "through"):
+        for name in ("source", "through"):
+            # 不接受模型自报来源或字符偏移。
             fields.pop(name)
+        if not history:
+            fields.pop("action")
         # 数字只限制模型可以引用的范围，是否排行仍由理解节点决定。
         limits = sorted({n for n in (numbers or {}).values() if 1 <= n <= 2000})
         shape["$defs"]["Ranking"]["properties"]["limit"] = {"enum": [*limits, None]}
@@ -635,7 +643,23 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
             update={"goal": result.goal.model_copy(update={"subset": None, "population": None})}
         )
     if not hint or hint["operation"] != "share":
-        return result
+        goal = result.goal
+        if not goal or not goal.population or not goal.subset:
+            return result
+        # 没有单独的运算提示时仍沿用明确的两端角色，不能把分母本身作为额外等值条件。
+        return result.model_copy(
+            update={
+                "conditions": [
+                    term
+                    for term in result.conditions or []
+                    if term.field
+                    or term.action
+                    or term.mode != "INCLUDE"
+                    or term.value not in (goal.subset, goal.population)
+                    or term.value not in term.phrase
+                ]
+            }
+        )
     # 运算提示标记整段操作数。状态必须来自分子一侧，不能将时间、量词一并绑定到状态列。
     goal = result.goal or QueryGoal()
     numerator = hint["numerator"]
@@ -819,6 +843,51 @@ async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str])
     )
 
 
+def filter_change(result: QuestionIntent, clauses: list[str]) -> Intent:
+    """
+    只编辑历史范围时固定每个新值或撤销动作的原文位置，禁止模型复制上轮参数。
+    """
+    unclear = result.model_copy(
+        update={"ambiguous": True, "ambiguity": "SCOPE", "scopeReference": None}
+    )
+    goal = result.goal
+    if (
+        not result.conditions
+        or result.ambiguous
+        or result.ambiguity
+        or result.scopeReference
+        or result.objectScope != "QUERY"
+        or not goal
+        or set(goal.model_dump()) - {"ranking", "filterOnly"}
+        or goal.ranking
+        and (goal.ranking.order != "NONE" or goal.ranking.limit is not None)
+    ):
+        return unclear
+    terms = []
+    for term in result.conditions:
+        # 同一字段的多个值不能由模型任选一个；仍由范围校验逐一绑定。
+        matches = [c for c in clauses if term.phrase.strip("。！？!?；;") in c]
+        clear = term.action == "REMOVE"
+        if (
+            len(matches) != 1
+            or term.source
+            or term.through
+            or (term.field and term.field not in matches[0])
+            or (clear and (not term.field or term.mode or term.value))
+            or (not clear and (not term.value or term.value not in matches[0] or not term.mode))
+        ):
+            return unclear
+        terms.append(
+            term.model_copy(update={"phrase": matches[0], "action": "REMOVE" if clear else None})
+        )
+    return result.model_copy(
+        update={
+            "conditions": terms,
+            "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE")),
+        }
+    )
+
+
 def reconcile_reference(result: Intent, question: str) -> Intent:
     """
     在交给 Java 之前核对本轮回指与显式取值。无法定位的列不传给后续节点。
@@ -950,6 +1019,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "subset 必须完整引用分子的状态词，保留所有否定、排除和并列成分，"
         "去掉日期、计数单位及无关修饰。population 是明确的总体原文。"
         "所有组共同适用的筛选仍保留在 conditions。其他运算均省略这两个字段。"
+        "若用户用动作描述分子，完整动作原词也要填 subset，分母说明不能列为等值条件。"
+        "计次方式和去重规则只保留在 retrievalQuery，不能当成条件。"
+        "统计对象带状态时单独保留状态限定。"
         "goal.weight 仅在明确要求加权平均时引用权重名词。例如‘按实际生产的吨数加权’填‘吨数’，"
         "普通相除、总量或权重不明确时留空。"
         "例如各站点平均每台用电量，dimension 是站点，站点不是条件，台是分母粒度。"
@@ -1028,7 +1100,27 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     prompt += RANKING_PROMPT + "缺成员用 ambiguity=MEMBERS，排行歧义用 RANKING。"
     hint = calculation_hint(job.question)
     share = bool(hint and hint["operation"] == "share")
-    prompt += schema_prompt(QuestionIntent, numbers, share)
+    history = bool(job.memory and job.memory.get("recent") and job.memory["recent"][-1].get("plan"))
+    if history:
+        # 理解层只接收用户原话与业务目标，避免历史编码、物理列被当作本轮原词。
+        memory = user_input["memory"]
+        for turn in memory.get("recent", []) + memory.get("earlier", []):
+            if turn.get("plan"):
+                # 全量计划仍保留在 Java 与复核节点中，理解节点只能提出本轮变化。
+                turn["plan"] = {
+                    key: value
+                    for key, value in turn["plan"].items()
+                    if key in ("metric", "unit", "time", "operation")
+                }
+                if turn["plan"].get("time"):
+                    turn["plan"]["time"].pop("field", None)
+        prompt += (
+            "仅当用户只修改上一轮业务筛选、沿用其余范围和指标时，goal 只填 filterOnly=true。"
+            "conditions 仅记录本轮改动，新增或换值填写当前原文值和字段，不提供历史值。"
+            "撤销整列限制填写 action=REMOVE 和原文 field，value、mode 均为空。"
+            "本轮修改的字段不填 scopeReference。日期、指标、分组或排名变化不能标为只改筛选。"
+        )
+    prompt += schema_prompt(QuestionIntent, numbers, share, history)
     if hint:
         # 运算类型只在本节点定位原文，字段的实际值由治理映射确认。
         user_input["calculationHint"] = hint
@@ -1049,8 +1141,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
                 if (
-                    not result.ambiguous
-                    and not result.scopeReference
+                    not result.scopeReference
+                    and (not result.ambiguous or result.ambiguity == "SCOPE")
                     and any(
                         term.field
                         and term.field not in job.question
@@ -1096,6 +1188,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             if result.conditions is None:
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
+            if history and result.goal and result.goal.filterOnly:
+                # 变更只能引用本轮原文，不与完整重述、日期和排名计划混用。
+                return filter_change(result, clauses)
             # 首问没有可追加的旧条件。只归一等价的无位置追加，不抹掉撤销或覆盖的证据。
             terms = [
                 term.model_copy(update={"action": None})

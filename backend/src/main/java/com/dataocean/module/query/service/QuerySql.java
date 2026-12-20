@@ -699,16 +699,15 @@ final class QuerySql {
      * 跨表去重的集合还须有明确的指标身份或经核实的度量范围，不能从明细表的存在猜总体。
      */
     static boolean needsGroupScope(Basis basis, Plan draft, List<Condition> verified, String question) {
-        if (!basis.composed()) {
-            // 单片段仍走原有参数及公式核验。
-            return false;
-        }
-        if (draft.filters() == null
-                || draft.filters().stream()
-                        .anyMatch(filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field()))) {
+        if (basis.composed()
+                && (draft.filters() == null
+                        || draft.filters().stream()
+                                .anyMatch(
+                                        filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field())))) {
             // 既不能采纳未获授权的值，也不能删掉后放行范围更大的答案。
             return true;
         }
+        // 即使新发布已把关联放在单个片段中，跨表去重仍不能丢失用户限定。
         return crossTableCount(draft)
                 && !mentionsText(question, draft.metric())
                 && verified.stream().noneMatch(condition -> condition

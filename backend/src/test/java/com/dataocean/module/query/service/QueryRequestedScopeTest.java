@@ -80,6 +80,48 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 已执行范围的撤销必须精确命中旧列，不能将不存在的条件当作成功编辑。
+     */
+    @Test
+    void appliesOnlyGroundedHistoricalChanges() {
+        var basis = orderStatus();
+        var question = "撤销支付状态的限制";
+        var existing = new Condition(PAY, "UNPAID");
+        var plan = new Plan(
+                "READY", null, "1", "SUM", "金额", "元", List.of(new Field("orders", "amount")), List.of(existing));
+        var clear = new RequestedTerm(question, null, "支付状态", null, "QUESTION", "REMOVE");
+        var sql = new QuerySql();
+        ValueComparison exact = (b, f, left, right) -> left.equals(right);
+        var scope = QueryRequestedScope.resolve(List.of(basis), plan, List.of(clear), question, null, exact);
+        assertThat(scope.validChange(plan)).isTrue();
+        assertThat(scope.validChange(sql.withTime(plan, List.of(), null))).isFalse();
+        assertThat(scope.apply(sql, basis, plan).filters()).isEmpty();
+        // 状态和属性名粘在一起时用两段已发布信息交叉验证，保留排除方向。
+        var exclude = new RequestedTerm("排除未支付支付状态", "未支付支付状态", null, "EXCLUDE", "QUESTION", null);
+        var other = QueryRequestedScope.resolve(List.of(basis), plan, List.of(exclude), exclude.phrase(), null, exact);
+        assertThat(other.conditions()).containsExactly(new Condition(PAY, "UNPAID", true));
+    }
+
+    /**
+     * 只有唯一且不属于结果维度的空条件才可原位补值。
+     */
+    @Test
+    void identifiesOneMissingDimensionWithoutReaskingKnownValues() {
+        var question = "查指定区域内白班的产量";
+        var missing = new RequestedTerm(question, null, "区域", "INCLUDE");
+        var shift = new RequestedTerm(question, "白班", null, "INCLUDE");
+        var intent = new QueryProtocol.Intent(question, List.of(missing, shift), true, "SCOPE", null);
+        assertThat(QueryEvidenceRetrieval.missingDimension(question, intent)).isEqualTo("区域");
+        var grouped = new QueryProtocol.Intent(
+                question, List.of(missing), true, "SCOPE", null, null, new QueryGoal("产量", "区域", null, null, null));
+        assertThat(QueryEvidenceRetrieval.missingDimension(question, grouped)).isNull();
+        assertThat(QueryEvidenceRetrieval.missingDimension("另一个问题", intent)).isNull();
+        assertThat(QueryEvidenceRetrieval.missingDimension(
+                        question, new QueryProtocol.Intent(question, List.of(missing, missing), true, "SCOPE", null)))
+                .isNull();
+    }
+
+    /**
      * 名单按已确认的列和值去重。原文重复的同一成员不能凭两个写法凑足要求数量。
      */
     @Test

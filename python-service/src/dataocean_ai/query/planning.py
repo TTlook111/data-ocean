@@ -393,9 +393,22 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         # 只调整绑定类型错误，保留已确认的业务条件。
         system += "\n输入 plan 的值与字段实际类型不兼容。用同一已发布依据校正对应列，保留原条件。"
     # JSON 模式不会把 Pydantic 的嵌套 Schema 自动发送给提供方。
-    contract = json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+    shape = schema.model_json_schema()
+    whole_group = bool(
+        planning
+        and job.goal
+        and job.goal.whole
+        and job.goal.dimension
+        and job.requestedTerms == []
+        and not (job.memory or {}).get("recent")
+    )
+    if whole_group:
+        # 全量逐组统计没有用户指定的枚举成员，固定筛选由执行端绑定，日期使用独立时间窗口。
+        shape["properties"]["filters"]["maxItems"] = 0
+        system += "\n本轮没有业务取值筛选。filters 必须是空数组，分组字段只在 grouping 中出现。"
+    contract = json.dumps(shape, ensure_ascii=False, separators=(",", ":"))
     system += "\n严格依照以下 JSON Schema 输出单个对象，键与类型必须相同：" + contract
-    if planning:
+    if planning and not whole_group:
         # 解释双层字段和条件，不把验收题或固定业务答案写入提示。
         system += (
             '\nREADY 的形状示例为 {"decision":"READY","binding":"1",'

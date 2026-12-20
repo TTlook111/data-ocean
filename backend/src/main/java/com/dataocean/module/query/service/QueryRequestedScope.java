@@ -1005,6 +1005,19 @@ record QueryRequestedScope(
     }
 
     /**
+     * 范围修改至少改变一个已定位字段。撤销项须来自上轮实际使用的非固定筛选。
+     */
+    boolean validChange(Plan previous) {
+        if (edited.isEmpty() || previous.filters() == null) {
+            return false;
+        }
+        var assigned = conditions().stream().map(Condition::field).collect(Collectors.toSet());
+        return edited.stream()
+                .allMatch(field -> assigned.contains(field)
+                        || previous.filters().stream().anyMatch(filter -> field.equals(filter.field())));
+    }
+
+    /**
      * 为当前候选补入与其他候选相同的用户条件。
      */
     Plan apply(QuerySql compiler, Basis basis, Plan plan) {
@@ -1016,6 +1029,15 @@ record QueryRequestedScope(
         // 当前明确指定的范围覆盖追问中保留的同列旧值，其他列继续按原范围执行。
         filters.removeIf(filter -> filter != null && filter.field() != null && edited.contains(filter.field()));
         var fixed = compiler.provenFixedFilters(basis, plan);
+        if (terms.stream().anyMatch(term -> "QUESTION".equals(term.source()) && clearsField(term))
+                && fixed.stream()
+                        .anyMatch(rule -> edited.contains(rule.field())
+                                && current.stream()
+                                        .noneMatch(
+                                                condition -> condition.field().equals(rule.field())))) {
+            // 上轮的固定口径不能通过撤销表面条件改变。
+            throw QueryFailure.knowledge();
+        }
         // 已核对相容的固定等值范围采用发布原值。排除条件仍进入 SQL 再落实一次。
         current.stream()
                 .filter(condition -> condition.excluded()
@@ -1103,7 +1125,9 @@ record QueryRequestedScope(
                 && ("SUPPLEMENT".equals(term.source())
                         ? term.action() != null
                                 && Set.of("APPEND", "REPLACE", "REMOVE").contains(term.action())
-                        : term.action() == null || "APPEND".equals(term.action()))
+                        : term.action() == null
+                                || "APPEND".equals(term.action())
+                                || "QUESTION".equals(term.source()) && clearsField(term))
                 && (clearsField(term)
                         ? term.field() != null && term.mode() == null
                         : term.value() != null
@@ -1182,7 +1206,15 @@ record QueryRequestedScope(
                     if (sameLiteral(basis, field, term.value(), code, comparison)
                             || term.value().equals(meaning)
                             || QueryAliases.matches(mapping, term.value())
-                            || named && !meaning.isBlank() && term.value().equals(meaning + term.field())) {
+                            || !meaning.isBlank()
+                                    && term.value().startsWith(meaning)
+                                    && term.value().length() > meaning.length()
+                                    && matchesDimension(
+                                            basis, field, term.value().substring(meaning.length()))
+                                    && (named
+                                            || term.field() == null
+                                                    && governedValues(basis, term.value())
+                                                            .isEmpty())) {
                         // 描述性尾词只对已有确认映射生效，仍须唯一绑定实际列。
                         values.add(code);
                     }

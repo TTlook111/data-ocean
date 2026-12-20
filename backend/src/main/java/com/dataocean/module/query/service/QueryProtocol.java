@@ -166,6 +166,7 @@ public final class QueryProtocol {
      * @param axis 时间序列的原文依据，独立于按业务分组的聚合值排名
      * @param whole 明确覆盖全体的原文，与具体筛选值分开核对
      * @param referenceClause 已在本轮原话定位的独立回指前缀
+     * @param filterOnly 只编辑已核验的上轮范围，保留原公式、日期和分组
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryGoal(
@@ -179,7 +180,38 @@ public final class QueryProtocol {
             String population,
             String axis,
             String whole,
-            String referenceClause) {
+            String referenceClause,
+            Boolean filterOnly) {
+        /**
+         * 兼容尚未声明筛选编辑意图的原始回执。
+         */
+        public QueryGoal(
+                String measure,
+                String dimension,
+                String qualifier,
+                String subset,
+                String weight,
+                Ranking ranking,
+                Integer memberCount,
+                String population,
+                String axis,
+                String whole,
+                String referenceClause) {
+            this(
+                    measure,
+                    dimension,
+                    qualifier,
+                    subset,
+                    weight,
+                    ranking,
+                    memberCount,
+                    population,
+                    axis,
+                    whole,
+                    referenceClause,
+                    null);
+        }
+
         /**
          * 普通指标不要求额外的总体或时间轴。
          */

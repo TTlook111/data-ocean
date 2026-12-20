@@ -505,9 +505,16 @@ public class QueryCorpus {
                 var typed = new LinkedHashMap<String, String>();
                 table.columns().forEach((column, label) -> {
                     // 编码与外键含义可能相似，规划时仍需要知道实际绑定类型。
+                    var physical = table.entry().named(column);
+                    var fact = fact("COLUMN", physical.columnId());
+                    var businessName = fact == null
+                            ? ""
+                            : fact.getContent().path("businessName").asText("").strip();
+                    // 规划和复核直接看到已确认的业务名，避免把名称列和上级分类混同。
                     typed.put(
                             column,
-                            label + "（字段类型 " + table.entry().named(column).nativeType() + "）");
+                            (businessName.isBlank() || businessName.equals(label) ? "" : businessName + " · ") + label
+                                    + "（字段类型 " + physical.nativeType() + "）");
                 });
                 columns.put(name, typed);
             });

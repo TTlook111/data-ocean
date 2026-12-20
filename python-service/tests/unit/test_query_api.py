@@ -1485,6 +1485,63 @@ def test_unresolved_history_edit_never_inherits_an_unquoted_column():
     assert result.scopeReference is None and result.ambiguous and result.ambiguity == "SCOPE"
 
 
+@pytest.mark.parametrize("remove", [False, True])
+def test_filter_only_history_never_exposes_physical_codes(monkeypatch, remove):
+    """
+    解释追问时只展示先前业务决定，新增和撤销都要定位到原句。
+    """
+    question = "撤销区域限制" if remove else "区域改为北区"
+    memory = {
+        "recent": [
+            {
+                "question": "统计各班次产量",
+                "plan": {
+                    "metric": "产量",
+                    "fields": [{"column": "private_col"}],
+                    "filters": [{"value": "private_code"}],
+                    "time": {"field": {"column": "private_day"}, "start": "2026-01-01"},
+                },
+            }
+        ]
+    }
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question, memory=memory
+    )
+    term = {"phrase": question, "field": "区域"}
+    term.update({"action": "REMOVE"} if remove else {"value": "北区", "mode": "INCLUDE"})
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY",
+        goal={"filterOnly": True},
+        conditions=[term],
+        retrievalQuery=question,
+        ambiguous=False,
+    )
+    generate = AsyncMock(return_value=(intent, None))
+    monkeypatch.setattr(understanding, "generate", generate)
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.goal.filterOnly and not result.ambiguous
+    assert result.conditions[0].action == ("REMOVE" if remove else None)
+    assert "private_" not in generate.await_args.args[2]
+    assert job.memory["recent"][0]["plan"]["filters"][0]["value"] == "private_code"
+    assert understanding.filter_change(intent, ["另一个维度"]).ambiguous
+
+
+def test_role_bound_population_is_not_a_global_filter():
+    """
+    非固定句式也只能在分子使用状态，保留其他独立筛选。
+    """
+    intent = contracts.Intent(
+        retrievalQuery="有效完成率",
+        goal={"population": "全部任务", "subset": "有效完成"},
+        conditions=[
+            {"phrase": word, "value": word, "mode": "INCLUDE"}
+            for word in ["全部任务", "有效完成", "北区"]
+        ],
+    )
+    result = understanding.separate_share_operands(intent, None)
+    assert [term.value for term in result.conditions] == ["北区"]
+
+
 def test_restatement_keeps_explicit_value_without_inventing_a_history_reference():
     """
     完整重述含明确业务值，不能再添加原话没有提到的历史维度。

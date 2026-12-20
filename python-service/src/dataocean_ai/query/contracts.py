@@ -346,6 +346,8 @@ class QueryGoal(BaseModel):
     whole: str | None = Field(default=None, min_length=1, max_length=120)
     # 由理解节点按原文边界确认的独立回指前缀，模型不能填写。
     referenceClause: str | None = Field(default=None, min_length=1, max_length=120)  # noqa: N815
+    # 本轮只编辑历史筛选，保留其余已核实计划，旧回执没有此标志。
+    filterOnly: bool | None = None  # noqa: N815
     # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
     weight: str | None = Field(default=None, min_length=1, max_length=80)
     # 与分组原词共同确定业务排行，旧检查点不增加空对象。

@@ -418,7 +418,13 @@ class QueryWorker {
                         case "METRIC" -> evidenceRetrieval.metricClarification(retrieval.bases());
                         case "RANKING" -> RANKING_CLARIFICATION;
                         case "MEMBERS" -> retrieval.intent().memberPrompt();
-                        default -> SCOPE_CLARIFICATION;
+                        default -> {
+                            // 明确缺少哪个字段时只询问该值，答复可以沿用已确认的原话位置。
+                            var missing = QueryEvidenceRetrieval.missingDimension(row.question(), retrieval.intent());
+                            yield missing == null
+                                    ? SCOPE_CLARIFICATION
+                                    : QueryEvidenceRetrieval.dimensionPrompt(missing);
+                        }
                     };
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
@@ -433,8 +439,9 @@ class QueryWorker {
             throw QueryFailure.knowledge();
         }
         var dimension = retrieval.intent() == null ? null : retrieval.intent().scopeReference();
-        var referencePrompt =
-                dimension == null ? null : output.readableClarification(rules, "请补充要查询的" + dimension + "。");
+        var referencePrompt = dimension == null
+                ? null
+                : output.readableClarification(rules, QueryEvidenceRetrieval.dimensionPrompt(dimension));
         boolean isReferenceReply = referencePrompt != null && referencePrompt.equals(row.clarification());
         var answered = dimension == null || terms == null
                 ? null
@@ -492,7 +499,29 @@ class QueryWorker {
         }
         QueryProtocol.Plan proposed;
         boolean followsWeek = asksPreviousWeek;
-        boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
+        boolean filterOnly = goal != null && Boolean.TRUE.equals(goal.filterOnly());
+        if (filterOnly
+                && (previous == null
+                        || terms == null
+                        || terms.isEmpty()
+                        || goal.ranked()
+                        || goal.measure() != null
+                        || goal.dimension() != null
+                        || goal.axis() != null
+                        || goal.subset() != null
+                        || goal.memberCount() != null
+                        || dimension != null
+                        || requestedDay != null
+                        || month != null
+                        || explicitRange != null
+                        || requestedComparison != null
+                        || row.supplement() != null)) {
+            // 编辑不得冒充新问题，也不能忽略同时要求改变的日期或输出。
+            waitForAnswer(row, SCOPE_CLARIFICATION);
+            return null;
+        }
+        boolean generated =
+                !filterOnly && adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
         if (generated) {
             // 只有当前回执携带原话条件时才向规划传递目标和筛选，历史输入保持原状。
             verifyEarlier(row, signature, memory);
@@ -531,7 +560,7 @@ class QueryWorker {
         runAccess.requireRules(row, signature);
         HistoricalFollowup historicalFollowup = null;
         var timeCompiler = new QuerySql();
-        boolean keepsPastDates = timeCompiler.keepsBusinessDay(question);
+        boolean keepsPastDates = filterOnly || timeCompiler.keepsBusinessDay(question);
         boolean changesConfirmedDate = followupMonth != null
                 || clarifiedHistoryDate
                 || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
@@ -554,7 +583,7 @@ class QueryWorker {
                 offset = context.adjacentDay(row.question());
             }
             historicalFollowup = new HistoricalFollowup(
-                    previous, offset, followsWeek, changesConfirmedDate, followupMonth, replacement, usage);
+                    previous, offset, followsWeek, changesConfirmedDate, followupMonth, replacement, usage, filterOnly);
         }
         QueryCandidate checked;
         try {
@@ -641,6 +670,9 @@ class QueryWorker {
                     "基准月 " + requestedComparison.base()
                             + "，对比月 " + requestedComparison.target()
                             + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月的值为分母");
+        } else if (filterOnly) {
+            // 复核以实际编辑和上轮计划核对本次有效范围，不要求再次说出未修改的值。
+            question = withBusinessDate(question, "沿用上一轮已核实的指标、时间和分组，仅应用本轮明确的筛选变更");
         } else if (replacement != null) {
             // 告知复核本轮只替换了经发布映射核实的条件，仍检查原指标、时段和基数。
             String confirmed = question + "\n本轮只将上一轮同源筛选替换为「" + replacement + "」，月份、比较基准、指标公式及其余条件继续采用前一轮已核验口径。";
@@ -1161,8 +1193,20 @@ class QueryWorker {
                     businessTerms.add(term);
                 }
             }
+            boolean editing = followup != null && followup.filterOnly();
+            if (!editing
+                    && businessTerms.stream()
+                            .anyMatch(term -> "QUESTION".equals(term.source()) && "REMOVE".equals(term.action()))) {
+                // 首问禁止借撤销动作删除条件。
+                throw QueryFailure.knowledge();
+            }
             requested = QueryRequestedScope.resolve(
                     relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);
+            if (editing && requested != null && !requested.validChange(followup.previous())) {
+                // 撤销只能指向上轮确实存在的筛选，不能将空编辑视为成功。
+                waitForAnswer(row, "请确认要修改的筛选字段和取值。");
+                return null;
+            }
             if (requested != null && intent.goal() != null && intent.goal().memberCount() != null) {
                 // 只有意图声明的名单才允许无分组集合查询，模型自报的参数数量不能决定范围。
                 requested = requested.withMembers(intent.goal().memberCount());
@@ -1184,11 +1228,15 @@ class QueryWorker {
             // 用户原话所绑定的列由服务端负责。未覆盖的模型排除仍须拒绝。
             plan = QuerySql.normalize(requested.comparisonPlan(compiler, plan));
         }
-        if (followup == null && candidates.get(0).composed()) {
+        if (followup == null && (candidates.get(0).composed() || QuerySql.crossTableCount(plan))) {
             // 组合候选按同一用户范围核对，不能在删去条件后依靠语义复核重新授权。
             var confirmed = requested == null ? List.<QueryProtocol.Condition>of() : requested.conditions();
             for (var candidate : candidates) {
-                if (requested == null || QuerySql.needsGroupScope(candidate, plan, confirmed, question)) {
+                // 固定条件同样来自已核准的指标修订，不需要用户再次给出。
+                var constraints = new ArrayList<>(confirmed);
+                constraints.addAll(compiler.provenFixedFilters(candidate, plan));
+                if (candidate.composed() && requested == null
+                        || QuerySql.needsGroupScope(candidate, plan, constraints, question)) {
                     // 无法将范围绑定到统计对象时，在原请求取得明确限定。
                     waitForAnswer(row, "请确认要统计哪些记录，以及需要包含或排除的条件。");
                     return null;
@@ -1261,13 +1309,14 @@ class QueryWorker {
                     addExclusion(requested, basis, exclusions, "HISTORICAL_SCOPE_MISMATCH", resolved, compiled);
                     continue;
                 }
-                var parameterUse = compiler.checkFilterEvidence(
-                        basis,
-                        resolved,
-                        question,
-                        memory,
-                        requested == null ? List.of() : requested.conditions(),
-                        dates.month());
+                var verified = requested == null ? List.<QueryProtocol.Condition>of() : requested.conditions();
+                if (followup != null && followup.filterOnly()) {
+                    // 已独立核验的历史参数只在同一发布和执行血缘下复用，来源轮次记入许可。
+                    verified = Stream.concat(verified.stream(), followup.previous().filters().stream())
+                            .toList();
+                }
+                var parameterUse =
+                        compiler.checkFilterEvidence(basis, resolved, question, memory, verified, dates.month());
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())) {
@@ -1649,6 +1698,10 @@ class QueryWorker {
             String question,
             QueryDates.DateSelection dates) {
         var previous = followup.previous();
+        if (followup.filterOnly()) {
+            // 原范围完整保留，只有已定位的编辑能在 requested.apply 中改变它。
+            return previous;
+        }
         var requestedDay = dates.day();
         if (followup.replacement() != null) {
             // 只应用唯一确认的值映射，直接保留上轮完整时间计划。
@@ -1713,7 +1766,8 @@ class QueryWorker {
             boolean changesConfirmedDate,
             YearMonth month,
             String replacement,
-            QueryUsage usage) {}
+            QueryUsage usage,
+            boolean filterOnly) {}
 
     /**
      * 澄清和任务恢复都沿用请求接收时的北京时间日期。
