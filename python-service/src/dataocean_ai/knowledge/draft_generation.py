@@ -101,6 +101,17 @@ class DraftResult(BaseModel):
     changes: list[Change] = Field(max_length=12)
 
 
+def restore_numbers(result: DraftResult, numbers: list[int]) -> DraftResult:
+    """只还原确实选择的主动依据，不代填模型遗漏的章节引用。"""
+    changes = []
+    for change in result.changes:
+        if any(index < 1 or index > len(numbers) for index in change.basis):
+            raise ModelFailure("MODEL_FORMAT")
+        mapped = list(dict.fromkeys(numbers[index - 1] for index in change.basis))
+        changes.append(change.model_copy(update={"basis": mapped}))
+    return DraftResult(changes=changes)
+
+
 @router.post("/document-drafts")
 async def document_drafts(request: Request) -> DraftResult:
     """
@@ -138,7 +149,18 @@ async def document_drafts(request: Request) -> DraftResult:
         {"sectionIndex": index, **section.model_dump()}
         for index, section in enumerate(job.original)
     ]
-    payload = {"brief": job.brief.model_dump(), "original": original}
+    # 主动依据使用紧凑的本轮编号；展开依赖只作为佐证，不能被误作引用根。
+    brief = job.brief.model_dump()
+    active = [fact for fact in brief["facts"] if fact["selected"]]
+    numbers = [fact["number"] for fact in active]
+    if not numbers or len(set(numbers)) != len(numbers):
+        raise HTTPException(status_code=422, detail="KNOWLEDGE_DRAFT_INPUT_INVALID")
+    brief["dependencies"] = [fact["fact"] for fact in brief["facts"] if not fact["selected"]]
+    brief["facts"] = [fact | {"number": i} for i, fact in enumerate(active, 1)]
+    payload = {"brief": brief, "original": original}
+    system += (
+        f"唯一可引用的 basis 编号为 1 到 {len(active)}，dependencies 无编号，不可作为独立引用。"
+    )
     if job.semantic is not None:
         # 对应实际目录中已确认的计算分支，明确分母与分子条件。
         payload["semantic"] = job.semantic.model_dump(exclude_defaults=True)
@@ -152,7 +174,7 @@ async def document_drafts(request: Request) -> DraftResult:
         with model_call_scope(module, node, job.taskId):
             # 适配器复用固定修订、预算及真实用量记账。
             result, _ = await generate(job.model, system, data, DraftResult)
-        return result
+        return restore_numbers(result, numbers)
     except ModelFailure as failure:
         # 返回稳定失败分类，提供方正文不进入对外诊断。
         raise HTTPException(status_code=503, detail=str(failure)) from None
