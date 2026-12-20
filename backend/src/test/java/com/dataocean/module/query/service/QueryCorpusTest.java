@@ -39,6 +39,7 @@ import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -309,5 +310,37 @@ class QueryCorpusTest {
                 false,
                 observation,
                 List.of(new Column(id + 1, id + 1, "route", "character varying", false, "", 1)));
+    }
+
+    /**
+     * 历史原章节排在第九位时仍保留，其他修订或未授权绑定拒绝。
+     */
+    @Test
+    void pinsTheActualHistoricalFragmentBeforeWindowing() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(6L);
+        when(binding.buildId()).thenReturn("build");
+        when(binding.documentRevisionId()).thenReturn(8L);
+        var candidates = new ArrayList<QueryCorpus.Basis>();
+        for (int i = 0; i < 12; i++) {
+            var basis = mock(QueryCorpus.Basis.class);
+            when(basis.binding()).thenReturn(binding);
+            when(basis.ordinal()).thenReturn(i);
+            candidates.add(basis);
+        }
+        var usage = new QueryUsage(
+                2,
+                List.of(new QueryUsage.KnowledgeRef("6", "build", "8", 8, List.of("QUERY_BASIS"))),
+                List.of(),
+                List.of(),
+                List.of());
+        var ranked = corpus.retainHistory(1L, List.of(6L), candidates, usage);
+        assertThat(ranked).hasSize(12);
+        assertThat(ranked.get(0)).isSameAs(candidates.get(8));
+        assertThatThrownBy(() -> corpus.retainHistory(1L, List.of(7L), candidates, usage))
+                .isInstanceOf(QueryFailure.class);
+        when(binding.buildId()).thenReturn("new-build");
+        assertThatThrownBy(() -> corpus.retainHistory(1L, List.of(6L), candidates, usage))
+                .isInstanceOf(QueryFailure.class);
     }
 }

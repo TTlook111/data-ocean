@@ -527,7 +527,21 @@ class QueryWorker {
         var terms = replacement != null || retrieval.intent() == null
                 ? null
                 : retrieval.intent().conditions();
-        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval);
+        var evidenceOrder = retrieval;
+        if (reference != null
+                && previous != null
+                && (inherited
+                        || retrieval.intent() != null && retrieval.intent().scopeReference() != null)) {
+            // 回指决策只决定是否需要历史，仍须在本人授权下核对原始执行和发布身份。
+            var retained = runAccess.asActor(row, () -> {
+                runAccess.requireRules(row, signature);
+                var usage = context.executionUsage(row, signature, recent.get(recent.size() - 1));
+                return corpus.retainHistory(row.sourceId(), frozen.bindings(), retrieval.bases(), usage);
+            });
+            evidenceOrder =
+                    new QueryEvidenceRetrieval.RetrievedBasis(retained, retrieval.modelRevision(), retrieval.intent());
+        }
+        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, evidenceOrder);
         var bases = scope.bases();
         if (bases.isEmpty()) {
             // 定向核对也没有可用依据，不凭空断言治理事实缺失。

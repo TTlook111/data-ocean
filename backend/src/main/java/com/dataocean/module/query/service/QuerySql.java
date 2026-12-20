@@ -1335,6 +1335,8 @@ final class QuerySql {
             if (follows) {
                 // 同一发布上已核验的原参数可以在明确沿用时保留。
                 var inherited = Stream.concat(memory.recent().stream(), memory.earlier().stream())
+                        // 新回指只认本轮选定的历史来源，不把同值的更早轮次误写成提供者。
+                        .filter(turn -> reference == null || turn.requestId().equals(reference.previousId()))
                         .filter(turn -> turn.plan() != null
                                 && Objects.equals(turn.plan().binding(), plan.binding())
                                 && turn.plan().filters() != null

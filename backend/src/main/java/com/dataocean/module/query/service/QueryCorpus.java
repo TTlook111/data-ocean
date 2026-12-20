@@ -33,8 +33,10 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.stream.Collectors;
@@ -202,6 +204,45 @@ public class QueryCorpus {
             throw QueryFailure.technical();
         }
         return chunks;
+    }
+
+    /**
+     * 承接已授权的历史查询时，保障上次实际使用的章节不会被候选限额挤掉。
+     * 固定绑定、构建和文档修订必须同时匹配，缺失时只可从同一固定发布补读。
+     */
+    List<Basis> retainHistory(long source, List<Long> frozen, List<Basis> recalled, QueryUsage usage) {
+        if (usage == null || usage.knowledge() == null || usage.knowledge().isEmpty()) {
+            throw QueryFailure.knowledge();
+        }
+        var selected = new LinkedHashSet<Basis>();
+        for (var ref : usage.knowledge()) {
+            long binding = Ids.parse(ref.bindingId());
+            if (!frozen.contains(binding)) {
+                throw QueryFailure.knowledge();
+            }
+            var basis = recalled.stream()
+                    .filter(item -> item.binding().id() == binding && item.ordinal() == ref.fragment())
+                    .findFirst()
+                    .orElseGet(() -> {
+                        // 完全未召回时用原片段摘要定位，仍复用普通回读的完整权限和依赖核验。
+                        var pinned = versions.requirePinnedForQuery(source, binding);
+                        var fragment = verifiedChunks(pinned).stream()
+                                .filter(chunk -> chunk.ordinal() == ref.fragment())
+                                .findFirst()
+                                .orElseThrow(QueryFailure::knowledge);
+                        return basis(source, new Hit(ref.bindingId(), ref.fragment(), fragment.digest()));
+                    });
+            if (!Objects.equals(ref.buildId(), basis.binding().buildId())
+                    || !Ids.text(basis.binding().documentRevisionId()).equals(ref.documentRevisionId())) {
+                throw QueryFailure.knowledge();
+            }
+            selected.add(basis);
+        }
+        if (selected.size() > MAX_PLAN_EVIDENCE) {
+            throw QueryFailure.resource();
+        }
+        selected.addAll(recalled);
+        return List.copyOf(selected);
     }
 
     /**
