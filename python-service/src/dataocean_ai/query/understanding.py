@@ -1396,6 +1396,21 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 fields = "、".join(error.issues) or "JSON 结构"
                 logging.getLogger(__name__).info("理解节点校正字段=%s", fields)
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                if "goal:literal_error" in error.issues:
+                    # 按当前协议给出准确的嵌套结构，禁止把其它节点的运算码或上下文角色抄入目标。
+                    spec = QuestionIntent.model_json_schema()["$defs"]
+                    answer = spec["AnswerIntent"]["properties"]
+                    rank = spec["Ranking"]["properties"]["order"]
+                    correction += (
+                        "goal.answer.mode 只能为 "
+                        + str(answer["mode"]["enum"])
+                        + "。goal.answer.calculations 数组成员只能来自 "
+                        + str(answer["calculations"]["items"]["enum"])
+                        + "，普通汇总或计数填空数组 []。goal.ranking.order 严格使用 "
+                        + str(rank["anyOf"][0]["enum"])
+                        + "。"
+                        "名单数量属于 goal.memberCount，不属于排序或运算枚举。\n"
+                    )
                 if "scopeReference" in error.issues:
                     # 回指和本轮新条件互斥，保留未修改条件由原有历史范围核验负责。
                     correction += (

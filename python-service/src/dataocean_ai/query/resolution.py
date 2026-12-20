@@ -170,15 +170,46 @@ def apply_terms(
             base[:] = [item for item in base if item.field != bound.field]
         if bound not in base:
             base.append(bound)
-        pending.append(bound)
-    if goal and goal.memberCount:
-        members = [item for item in pending if not item.exclude]
-        groups = {(item.field.table, item.field.column) for item in members}
-        if len(groups) != 1 or len({item.value for item in members}) != goal.memberCount:
+        pending.append((bound, term))
+    # 以最终仍有效的包含条件按物理列分组。清单数量只用于检查是否缺项，
+    # 同一原句中已逐一列出的不同成员不能变成同一列上的多个互斥等式。
+    grouped = {}
+    for item, term in pending:
+        if item not in base or item.exclude:
+            continue
+        key = (item.field.table, item.field.column)
+        grouped.setdefault(key, {})[item.value] = term
+    count = goal.memberCount if goal else None
+    verified = set()
+    for key, members in grouped.items():
+        if len(members) < 2:
+            continue
+        if not count:
+            sources = {(term.source, term.phrase) for term in members.values()}
+            if len(sources) != 1 or any(
+                term.action or term.mode != "INCLUDE" for term in members.values()
+            ):
+                return None
+            # 每个成员必须有独立原文位置，不能将较长名称内部的短名称拆为另一项。
+            ranges = sorted(
+                (term.phrase.find(term.value), term.phrase.find(term.value) + len(term.value))
+                for term in members.values()
+            )
+            if any(a[1] > b[0] for a, b in zip(ranges, ranges[1:], strict=False)):
+                return None
+        elif len(members) != count:
             return None
-        base = [
-            item.model_copy(update={"member": True}) if item in members else item for item in base
-        ]
+        verified.add(key)
+    if count and count > 1 and len(verified) != 1:
+        return None
+    base = [
+        item.model_copy(update={"member": True})
+        if (item.field.table, item.field.column) in verified
+        and not item.exclude
+        and item.value in grouped[(item.field.table, item.field.column)]
+        else item
+        for item in base
+    ]
     # 固定条件作为单独的发布约束，不得被用户编辑覆盖。
     for condition in fixed:
         if any(

@@ -300,3 +300,43 @@ def test_missing_mapping_or_group_identity_cannot_be_filled_by_example():
     assert result.action != "READY"
     invented = BASE.model_copy(update={"filters": [Condition(field=STATE, value="1")]})
     assert decide("2026年11月运费", plan=invented, intent=intent()).action == "GAP"
+
+
+def test_model_repeating_exclusion_does_not_decide_direction(monkeypatch):
+    """不信任草案的排除位。只有独立意图与同版值域重新绑定的条件才进入最终计划。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from dataocean_ai.adapters.chat import ModelFailure
+    from dataocean_ai.query import workflow
+
+    draft = BASE.model_copy(update={"filters": [Condition(field=STATE, value="V", exclude=True)]})
+    monkeypatch.setattr(workflow, "decide", AsyncMock(return_value=draft))
+    user = intent(term("退回", mode="EXCLUDE"))
+    job = SimpleNamespace(goal=None, requestedTerms=user.conditions)
+    runtime = SimpleNamespace(context={"job": job})
+    result = asyncio.run(workflow.propose({"phase": "plan"}, runtime))["result"]
+    assert result.filters[0].exclude is None
+    final = decide("排除退回", plan=result, intent=user)
+    assert final.plan.filters == draft.filters
+    job.requestedTerms = []
+    with pytest.raises(ModelFailure):
+        asyncio.run(workflow.propose({"phase": "plan"}, runtime))
+
+
+def test_explicit_enumeration_uses_one_set_without_a_cardinality_hint():
+    """完整列举不依赖模型报告数量，其他列与排除项保持独立。"""
+    phrase = "东站和西站的完成量"
+    target = intent(term("东站", phrase), term("西站", phrase), term("完成", phrase))
+    result = decide(phrase, intent=target)
+    assert [(item.value, item.member) for item in result.plan.filters] == [
+        ("A", True),
+        ("B", True),
+        ("F", None),
+    ]
+    # 冲突的独立分句不能擅自合并。
+    assert decide("东站。西站。", intent=intent(term("东站"), term("西站"))).action == "WAIT"
+    assert (
+        decide("东站和西站", intent=intent(term("东站"), term("西站"), memberCount=3)).action
+        == "WAIT"
+    )

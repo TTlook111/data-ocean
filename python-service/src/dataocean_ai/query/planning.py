@@ -401,6 +401,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     shape = schema.model_json_schema()
     if planning:
         # 具体能力缺口由程序对照请求与语义目录生成，不让提供方任意选择诊断。
+        shape["$defs"]["Condition"]["properties"].pop("exclude", None)
         decisions = shape["properties"]["decision"]
         decisions["enum"] = [
             item for item in decisions["enum"] if not item.startswith(("MISSING_", "UNSUPPORTED_"))

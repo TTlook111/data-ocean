@@ -247,10 +247,19 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
     result = await decide(state["phase"], job)
     if isinstance(result, Plan) and (
         result.factor is not None
-        or any(c.member or c.exclude for c in result.filters)
+        or any(c.member for c in result.filters)
         or result.decision.startswith(("MISSING_", "UNSUPPORTED_"))
     ):
         raise ModelFailure("QUERY_PLAN_INVALID")
+    if isinstance(result, Plan) and any(item.exclude for item in result.filters):
+        # 模型可能同时复述排除标志。只有冻结的用户意图可授权它，实际方向由绑定节点独立生成。
+        if not any(term.mode == "EXCLUDE" for term in job.requestedTerms or []):
+            raise ModelFailure("QUERY_PLAN_INVALID")
+        result = result.model_copy(
+            update={
+                "filters": [item.model_copy(update={"exclude": None}) for item in result.filters]
+            }
+        )
     return {"result": result}
 
 

@@ -213,6 +213,33 @@ class QueryPersistenceIT {
     }
 
     /**
+     * Python 可在召回前就要求澄清。只有当前租约的检索或生成阶段可以暂停。
+     */
+    @Test
+    void acceptsWaitOnlyBeforeReviewOnTheActiveLease() {
+        withSession(session -> {
+            var requests = session.getMapper(QueryRequestMapper.class);
+            var source = seedSource(session);
+            for (var stage : java.util.List.of("RETRIEVING", "GENERATING", "CHECKING")) {
+                var id = UUID.randomUUID().toString();
+                requests.insert(new Input(id, -77301, 1, source, id, null, "范围", id, false, null, null, null));
+                assertThat(requests.claim(id, 0)).isOne();
+                assertThat(requests.stage(id, 1, stage)).isOne();
+                assertThat(requests.waitForAnswer(id, 2, "旧代次")).isZero();
+                boolean allowed = !"CHECKING".equals(stage);
+                assertThat(requests.waitForAnswer(id, 1, "请提供名单")).isEqualTo(allowed ? 1 : 0);
+                assertThat(requests.waitForAnswer(id, 1, "重复回执")).isZero();
+                var actual = requests.get(id);
+                assertThat(actual.state()).isEqualTo(allowed ? "WAITING" : stage);
+                assertThat(actual.executionState()).isEqualTo("NOT_SUBMITTED");
+                if (allowed) {
+                    assertThat(actual.clarification()).isEqualTo("请提供名单");
+                }
+            }
+        });
+    }
+
+    /**
      * 实际台账交付知识答复后不能重写或创建业务执行事实。
      */
     @Test
