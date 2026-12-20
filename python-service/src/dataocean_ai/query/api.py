@@ -29,6 +29,14 @@ from dataocean_ai.query.contracts import (
     Retrieval,
 )
 from dataocean_ai.query.dispatch import Decision, Observation, next_action
+from dataocean_ai.query.history import (
+    HistoryDecision,
+    HistoryInput,
+    ReferenceChoice,
+    ReferenceInput,
+    resolve_history,
+    select_reference,
+)
 from dataocean_ai.query.journal import QueryStepError, journal
 from dataocean_ai.query.workflow import run
 
@@ -64,6 +72,18 @@ class QueryRoute(APIRoute):
 router = APIRouter(
     prefix="/internal/v1/query", dependencies=[Depends(verify_java)], route_class=QueryRoute
 )
+
+
+@router.post("/history")
+async def history(job: HistoryInput, request: Request) -> HistoryDecision:
+    """仅使用原请求的获准摘要，禁止从其它会话取值。"""
+    return await journal(request, job, lambda: resolve_history(job))
+
+
+@router.post("/reference")
+async def reference(job: ReferenceInput, request: Request) -> ReferenceChoice:
+    """只在平台已核验的实际筛选中选取回指身份。"""
+    return await journal(request, job, lambda: select_reference(job))
 
 
 @router.post("/calendar")

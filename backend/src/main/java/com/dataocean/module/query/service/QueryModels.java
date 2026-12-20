@@ -185,23 +185,54 @@ class QueryModels {
      * 确定性调度使用同一套执行租约、指纹、原子登记与回读机制。
      */
     QueryDispatch.Decision dispatch(Run run, QueryDispatch.Observation input) {
-        var step =
-                run.key("flow-" + input.stage().name().toLowerCase(Locale.ROOT).replace('_', '-'));
-        if (lookupIssuedStep(run, step)) {
-            return call(run.id(), step, true, "/dispatch", input, QueryDispatch.Decision.class);
-        }
-        return callFirst(run, step, "/dispatch", input, input, QueryDispatch.Decision.class);
+        return observe(
+                run,
+                "flow-" + input.stage().name().toLowerCase(Locale.ROOT).replace('_', '-'),
+                "/dispatch",
+                input,
+                QueryDispatch.Decision.class);
+    }
+
+    /**
+     * 同一受控观察由原步骤回读，不重复解释已确定的用户动作。
+     */
+    private <T> T observe(Run run, String name, String path, Object input, Class<T> type) {
+        var step = run.key(name);
+        return lookupIssuedStep(run, step)
+                ? call(run.id(), step, true, path, input, type)
+                : callFirst(run, step, path, input, input, type);
+    }
+
+    /**
+     * 回指前缀只在独立意图已经核实后进入第二步。
+     */
+    QueryHistory history(Run run, QueryHistory.Input input) {
+        return observe(
+                        run,
+                        input.referenceClause() == null ? "history" : "history-clause",
+                        "/history",
+                        input,
+                        QueryHistory.class)
+                .verify(input);
+    }
+
+    /**
+     * 映射只可选择现有候选序号。
+     */
+    QueryHistory.Choice reference(Run run, QueryHistory.Reference input) {
+        return observe(run, "reference", "/reference", input, QueryHistory.Choice.class);
     }
 
     /**
      * 日期归一不领取模型凭据。度量限定仅在确有歧义时追加一次核对。
      */
     QueryCalendar calendar(Run run, QueryCalendar.Input input) {
-        var step = run.key(input.qualifier() == null ? "calendar" : "qualified-calendar");
-        if (lookupIssuedStep(run, step)) {
-            return call(run.id(), step, true, "/calendar", input, QueryCalendar.class);
-        }
-        return callFirst(run, step, "/calendar", input, input, QueryCalendar.class);
+        return observe(
+                run,
+                input.qualifier() == null ? "calendar" : "qualified-calendar",
+                "/calendar",
+                input,
+                QueryCalendar.class);
     }
 
     /**

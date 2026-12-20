@@ -983,6 +983,14 @@ final class QuerySql {
      * 以实际历史条件为底稿，仅替换明确指定的日期和其他筛选。
      */
     Plan historicalConditions(Basis basis, Plan plan, Plan previous, String question, TimeSelection change) {
+        return historicalConditions(basis, plan, previous, question, change, null);
+    }
+
+    /**
+     * 只按确认的回指范围核验旧筛选，实际变更必须命中原物理列。
+     */
+    Plan historicalConditions(
+            Basis basis, Plan plan, Plan previous, String question, TimeSelection change, Boolean retain) {
         if (plan.operation() == null
                 || plan.filters() == null
                 || !Objects.equals(plan.binding(), previous.binding())
@@ -992,7 +1000,7 @@ final class QuerySql {
             // 历史条件只能并入同一已核验口径的有效计划。
             return null;
         }
-        boolean keepOthers = change != null || keepsOtherConditions(question);
+        boolean keepOthers = change != null || (retain != null ? retain : keepsOtherConditions(question));
         var changes = plan.filters().stream()
                 .filter(filter -> !QueryCorpus.isDateField(basis, filter.field()))
                 .filter(filter -> !keepOthers || requestedFilter(basis, filter, question))
@@ -1215,6 +1223,13 @@ final class QuerySql {
      * 只移动已验证日指标的时间范围，按日保留原计算和筛选，避免快照跨日相加。
      */
     Plan followPreviousWeek(Basis basis, Plan previous, LocalDate anchor) {
+        return bindWeek(basis, previous, QueryDates.previousMonday(anchor));
+    }
+
+    /**
+     * 自然周已在日历服务核验，只检查授权列和聚合条件。
+     */
+    Plan bindWeek(Basis basis, Plan previous, LocalDate monday) {
         var time = previous.time();
         if (time == null
                 || time.field() == null
@@ -1229,7 +1244,6 @@ final class QuerySql {
         var filters = previous.filters().stream()
                 .filter(filter -> !date.equals(filter.field()))
                 .toList();
-        var monday = QueryDates.previousMonday(anchor);
         return withTime(
                 previous,
                 filters,
@@ -1272,17 +1286,33 @@ final class QuerySql {
             QueryProtocol.Memory memory,
             List<Condition> requested,
             YearMonth month) {
+        return checkWithHistory(basis, plan, question, memory, requested, month, null);
+    }
+
+    /**
+     * 只有显式承接时可检查历史参数，仍须逐项证明字段和值的归属。
+     */
+    QueryUsage.ParameterUse checkWithHistory(
+            Basis basis,
+            Plan plan,
+            String question,
+            QueryProtocol.Memory memory,
+            List<Condition> requested,
+            YearMonth month,
+            QueryHistory reference) {
         boolean published = false;
         var context = new LinkedHashSet<String>();
-        boolean follows = CONDITION_CONTINUATION.matcher(question).find()
-                || keepsOtherConditions(question)
-                || QueryDates.previousWeekFollowup(question)
-                || QueryRequestedScope.shortFollowupValue(question) != null
-                || memory.recent().stream()
-                        .anyMatch(turn -> turn.plan() != null
-                                && QueryDates.followupMonth(
-                                                question, turn.plan().time())
-                                        != null);
+        boolean follows = reference != null
+                ? reference.continuation()
+                : CONDITION_CONTINUATION.matcher(question).find()
+                        || keepsOtherConditions(question)
+                        || QueryDates.previousWeekFollowup(question)
+                        || QueryRequestedScope.shortFollowupValue(question) != null
+                        || memory.recent().stream()
+                                .anyMatch(turn -> turn.plan() != null
+                                        && QueryDates.followupMonth(
+                                                        question, turn.plan().time())
+                                                != null);
         var fixed = provenFixedFilters(basis, plan);
         var monthFilter = confirmedMonthFilter(basis, plan, month);
 

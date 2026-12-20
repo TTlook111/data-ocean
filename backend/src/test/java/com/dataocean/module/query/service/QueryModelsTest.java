@@ -129,6 +129,21 @@ class QueryModelsTest {
     }
 
     /**
+     * 禁止以其它会话的轮次或任意偏移替换已核实的上文。
+     */
+    @Test
+    void rejectsForeignHistory() {
+        var prior = new QueryHistory.Prior("one", "昨天", "能耗", null, true);
+        var input = new QueryHistory.Input("那前一天呢", null, "NONE", null, prior, null);
+        var correct = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        assertThat(correct.verify(input)).isSameAs(correct);
+        var foreign = new QueryHistory("two", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        var arbitrary = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, 3, null, true, "能耗");
+        assertThatThrownBy(() -> foreign.verify(input)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> arbitrary.verify(input)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 提交与检查点回读必须携带同一份目标与用户条件。
      */
     @Test

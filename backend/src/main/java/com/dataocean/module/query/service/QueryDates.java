@@ -558,13 +558,15 @@ final class QueryDates {
      * @param range 原话指定且可唯一绑定的区间
      * @param month 按原话和意图角色共同核实的自然月
      * @param calendar 版本三的冻结日历证据
+     * @param reference 本轮已授权的回指决定
      */
-    record DateSelection(LocalDate day, DayRange range, YearMonth month, QueryCalendar calendar) {
+    record DateSelection(
+            LocalDate day, DayRange range, YearMonth month, QueryCalendar calendar, QueryHistory reference) {
         /**
          * 旧输入仍然由原有解析路径生成。
          */
         DateSelection(LocalDate day, DayRange range, YearMonth month) {
-            this(day, range, month, null);
+            this(day, range, month, null, null);
         }
 
         /**

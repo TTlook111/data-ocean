@@ -80,8 +80,9 @@ class QueryEvidenceRetrieval {
             QueryModels.Run run,
             QueryProtocol.Memory memory,
             boolean fixedDateFollowup,
-            QueryCalendar calendar) {
-        String search = retrievalText(question, memory);
+            QueryCalendar calendar,
+            QueryHistory reference) {
+        String search = reference != null ? reference.search() : retrievalText(question, memory);
         QueryProtocol.Intent intent = null;
         if (frozen.intentRevision() != null && !fixedDateFollowup) {
             // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
@@ -91,8 +92,12 @@ class QueryEvidenceRetrieval {
                 intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen, calendar);
                 var flow = new QueryDispatch(models, run);
                 boolean missing = Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity());
-                boolean candidate =
-                        missing && canResolvePreviousValue(row.question(), row.supplement(), memory, intent);
+                boolean candidate = missing
+                        && (reference != null
+                                ? reference.shortValue() != null
+                                        && (intent.goal() == null
+                                                || intent.goal().memberCount() == null)
+                                : canResolvePreviousValue(row.question(), row.supplement(), memory, intent));
                 if (flow.active()
                         ? flow.next(
                                         Stage.INTENT,

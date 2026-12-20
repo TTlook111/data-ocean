@@ -4322,6 +4322,8 @@ class QueryServiceTest {
                         false,
                         false,
                         false));
+        when(models.history(any(), any()))
+                .thenReturn(new QueryHistory(null, QueryHistory.Kind.NEW, null, null, null, null, false, "物流状态"));
         var actions = new ArrayList<QueryDispatch.Stage>();
         when(models.dispatch(any(), any())).thenAnswer(call -> {
             var observation = call.<QueryDispatch.Observation>getArgument(1);

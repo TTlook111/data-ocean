@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -97,6 +98,73 @@ record QueryRequestedScope(
             return new QueryRequestedScope(
                     scope.terms(), List.copyOf(conditions), Set.copyOf(governed), Set.copyOf(edited));
         }
+    }
+
+    /**
+     * 从上次实际使用的授权列构造封闭候选。只外发名称及方向，不外发值或无关列。
+     */
+    static ReferencedFilter authorizedReference(
+            List<Basis> bases,
+            QueryProtocol.MemoryTurn previous,
+            QueryUsage usage,
+            String dimension,
+            Function<QueryHistory.Reference, QueryHistory.Choice> select) {
+        if (previous == null || usage == null || previous.plan().filters() == null) {
+            return null;
+        }
+        var entries = new LinkedHashMap<VerifiedCondition, Set<String>>();
+        for (var basis : bases) {
+            if (!Ids.text(basis.binding().id()).equals(previous.plan().binding())) {
+                continue;
+            }
+            for (var condition : previous.plan().filters()) {
+                var field = condition.field();
+                var column = QueryCorpus.confirmedColumn(basis, field);
+                if (column == null || QueryCorpus.isDateField(basis, field) || !usage.usedFilter(basis, field)) {
+                    continue;
+                }
+                // 相同物理条件可能来自多个章节，合并同一身份的授权名称。
+                var verified = new VerifiedCondition(physical(basis, field), condition);
+                var names = entries.computeIfAbsent(verified, key -> new LinkedHashSet<>());
+                names.add(field.column());
+                names.add(basis.labels().get(field));
+                var fact = basis.fact("COLUMN", column.columnId());
+                if (fact != null) {
+                    names.add(fact.getLabel());
+                    names.add(fact.getContent().path("businessName").asText(""));
+                    QueryAliases.names(fact.getContent()).forEach(names::add);
+                }
+            }
+        }
+        if (entries.isEmpty()) {
+            return null;
+        }
+        var verified = List.copyOf(entries.keySet());
+        var fields = new ArrayList<QueryHistory.Field>();
+        entries.forEach((key, names) -> fields.add(new QueryHistory.Field(
+                fields.size(),
+                names.stream()
+                        .filter(Objects::nonNull)
+                        .filter(name -> !name.isBlank())
+                        .sorted()
+                        .toList(),
+                key.condition().excluded())));
+        var choice = select.apply(new QueryHistory.Reference(dimension, fields));
+        var index = choice.index();
+        if (index == null) {
+            return null;
+        }
+        if (index < 0
+                || index >= verified.size()
+                || verified.get(index).condition().excluded()) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        // 用原执行和当前发布独立验证唯一性，Python 不能通过序号授权另一个字段。
+        var proof = resolveReference(bases, previous, usage, dimension);
+        if (proof == null || !proof.verified().equals(verified.get(index))) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        return proof;
     }
 
     /**

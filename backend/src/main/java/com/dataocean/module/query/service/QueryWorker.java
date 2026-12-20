@@ -360,9 +360,23 @@ class QueryWorker {
                                         frozen.memory().timeAnchor(), row.question(), row.supplement(), null))
                         .verify(businessDay(frozen.memory()))
                 : null;
-        boolean asksAnotherMonth = row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
-        var followupMonth =
-                asksAnotherMonth && previous != null ? QueryDates.followupMonth(row.question(), previous.time()) : null;
+        // 只把原轮次真正等待的补充类型交给 Python，不能按本轮答复反推问题。
+        String reply = replyKind(row);
+        QueryHistory.Prior priorInput =
+                QueryHistory.Prior.from(previous == null ? null : recent.get(recent.size() - 1));
+        var reference = flow.active()
+                ? models.history(
+                        run,
+                        new QueryHistory.Input(row.question(), row.supplement(), reply, calendar, priorInput, null))
+                : null;
+        boolean asksAnotherMonth = reference != null
+                ? reference.kind() == QueryHistory.Kind.ASK_MONTH
+                : row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
+        var followupMonth = reference != null
+                ? reference.month()
+                : asksAnotherMonth && previous != null
+                        ? QueryDates.followupMonth(row.question(), previous.time())
+                        : null;
         if (asksAnotherMonth && followupMonth == null) {
             // 不从其他会话或系统日期猜测未核验的月份和业务口径。
             updateStage(row, "GENERATING");
@@ -391,10 +405,14 @@ class QueryWorker {
                         || LEGACY_DATE_CLARIFICATION.equals(row.clarification()));
         boolean clarifiedHistoryDate = clarifiedAdjacentDate
                 || row.supplement() != null && PREVIOUS_WEEK_CLARIFICATION.equals(row.clarification());
-        Integer adjacentDay = keepsDateFollowup ? context.adjacentDay(row.question()) : null;
-        boolean asksPreviousWeek = frozen.historySummaryRevision() != null
-                && keepsDateFollowup
-                && QueryDates.previousWeekFollowup(row.question());
+        Integer adjacentDay = reference != null
+                ? (reference.kind() == QueryHistory.Kind.ADJACENT ? reference.offset() : null)
+                : keepsDateFollowup ? context.adjacentDay(row.question()) : null;
+        boolean asksPreviousWeek = reference != null
+                ? reference.kind() == QueryHistory.Kind.WEEK
+                : frozen.historySummaryRevision() != null
+                        && keepsDateFollowup
+                        && QueryDates.previousWeekFollowup(row.question());
         if ((adjacentDay != null || asksPreviousWeek) && previous == null) {
             // 纯追问没有上文时先向本人求证，不从别的对话或文档示例猜测。
             updateStage(row, "GENERATING");
@@ -431,20 +449,42 @@ class QueryWorker {
                 run,
                 memory,
                 flow.active() ? opening == Action.RECALL : fixedDate,
-                calendar);
-        if (!fixedDate && previous != null && row.supplement() == null) {
+                calendar,
+                reference);
+        if (reference != null
+                && !fixedDate
+                && previous != null
+                && row.supplement() == null
+                && hasReferenceClause(row.question(), retrieval.intent())) {
+            // 核实回指前缀为用户原话，时间尾句的解释交给同一 Python 工作流。
+            var scoped = models.history(
+                    run,
+                    new QueryHistory.Input(
+                            row.question(),
+                            null,
+                            reply,
+                            calendar,
+                            priorInput,
+                            retrieval.intent().goal().referenceClause()));
+            if (scoped.kind() == QueryHistory.Kind.MONTH) {
+                reference = scoped;
+                followupMonth = scoped.month();
+            }
+        } else if (reference == null && !fixedDate && previous != null && row.supplement() == null) {
             // 带独立回指的纯换月仍须在下方核对上一轮真实筛选和执行血缘。
             followupMonth = QueryDates.referencedMonth(row.question(), retrieval.intent(), previous.time());
         }
-        var shortValue = row.supplement() == null
-                        && previous != null
-                        && previous.filters() != null
-                        && !previous.filters().isEmpty()
-                        && followupMonth == null
-                        && !asksPreviousWeek
-                        && adjacentDay == null
-                ? QueryRequestedScope.shortFollowupValue(row.question())
-                : null;
+        var shortValue = reference != null
+                ? reference.shortValue()
+                : row.supplement() == null
+                                && previous != null
+                                && previous.filters() != null
+                                && !previous.filters().isEmpty()
+                                && followupMonth == null
+                                && !asksPreviousWeek
+                                && adjacentDay == null
+                        ? QueryRequestedScope.shortFollowupValue(row.question())
+                        : null;
         var replacement = shortValue != null
                         && retrieval.bases().stream()
                                 .anyMatch(basis ->
@@ -514,7 +554,10 @@ class QueryWorker {
             var prior = previous == null ? null : recent.get(recent.size() - 1);
             var usage =
                     prior == null ? null : runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
-            referenced = QueryRequestedScope.resolveReference(bases, prior, usage, dimension);
+            referenced = flow.active()
+                    ? QueryRequestedScope.authorizedReference(
+                            bases, prior, usage, dimension, input -> models.reference(run, input))
+                    : QueryRequestedScope.resolveReference(bases, prior, usage, dimension);
             if (referenced == null) {
                 updateStage(row, "GENERATING");
                 waitForAnswer(row, referencePrompt);
@@ -569,7 +612,7 @@ class QueryWorker {
         var month = calendar != null
                 ? calendar.month()
                 : QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
-        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month, calendar);
+        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month, calendar, reference);
         if (month != null) {
             // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
             planningQuestion += "\n已核对的统计月份：" + month + "。";
@@ -658,10 +701,15 @@ class QueryWorker {
         runAccess.requireRules(row, signature);
         HistoricalFollowup historicalFollowup = null;
         var timeCompiler = new QuerySql();
-        boolean keepsPastDates = filterOnly || timeCompiler.keepsBusinessDay(question);
+        boolean keepsPastDates = filterOnly
+                || (reference != null
+                        ? reference.kind() == QueryHistory.Kind.KEEP_DATE
+                                || reference.kind() == QueryHistory.Kind.KEEP_SCOPE
+                        : timeCompiler.keepsBusinessDay(question));
         boolean changesConfirmedDate = followupMonth != null
-                || clarifiedHistoryDate
-                || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
+                || (reference != null
+                        ? reference.kind() == QueryHistory.Kind.CHANGE_DATE
+                        : clarifiedHistoryDate || !keepsPastDates && timeCompiler.keepsOtherConditions(question));
         if (previous != null
                 && (adjacentDay != null
                         || followsWeek
@@ -676,7 +724,9 @@ class QueryWorker {
                 throw QueryFailure.knowledge();
             }
             var offset = adjacentDay;
-            if (clarifiedAdjacentDate && !timeCompiler.requestsDate(row.supplement())) {
+            if (reference != null) {
+                offset = reference.offset();
+            } else if (clarifiedAdjacentDate && !timeCompiler.requestsDate(row.supplement())) {
                 // 用户只选了日期列，保留原追问的相邻日偏移。
                 offset = context.adjacentDay(row.question());
             }
@@ -956,6 +1006,43 @@ class QueryWorker {
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
         return new PreparedPlan(basis, compiled, reasoning, usage, referenced == null ? null : referenced.previous());
+    }
+
+    /**
+     * 只标记平台生成的既有追问类型，用户答复不得更改该身份。
+     */
+    private String replyKind(Request row) {
+        if (row.supplement() == null) {
+            return "NONE";
+        }
+        if (TABLE_CLARIFICATION.equals(row.clarification())) {
+            return "TABLE";
+        }
+        if (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
+                || LEGACY_DATE_CLARIFICATION.equals(row.clarification())) {
+            return "ADJACENT";
+        }
+        return PREVIOUS_WEEK_CLARIFICATION.equals(row.clarification()) ? "WEEK" : "OTHER";
+    }
+
+    /**
+     * 回指不能隐去额外条件、名单或排名。
+     */
+    private boolean hasReferenceClause(String question, QueryProtocol.Intent intent) {
+        if (intent == null
+                || intent.scopeReference() == null
+                || intent.goal() == null
+                || intent.conditions() == null
+                || !intent.conditions().isEmpty()
+                || intent.ambiguity() != null && !"SCOPE".equals(intent.ambiguity())) {
+            return false;
+        }
+        var prefix = intent.goal().referenceClause();
+        return prefix != null
+                && question.strip().startsWith(prefix)
+                && prefix.endsWith(intent.scopeReference())
+                && !intent.goal().ranked()
+                && intent.goal().memberCount() == null;
     }
 
     /**
@@ -1559,8 +1646,8 @@ class QueryWorker {
                     verified = Stream.concat(verified.stream(), followup.previous().filters().stream())
                             .toList();
                 }
-                var parameterUse =
-                        compiler.checkFilterEvidence(basis, resolved, question, memory, verified, dates.month());
+                var parameterUse = compiler.checkWithHistory(
+                        basis, resolved, question, memory, verified, dates.month(), dates.reference());
                 complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())) {
@@ -1761,13 +1848,14 @@ class QueryWorker {
                     addExclusion(requested, basis, exclusions, missing, resolved, other);
                     continue;
                 }
-                var parameterUse = compiler.checkFilterEvidence(
+                var parameterUse = compiler.checkWithHistory(
                         basis,
                         resolved,
                         question,
                         memory,
                         requested == null ? List.of() : requested.conditions(),
-                        dates.month());
+                        dates.month(),
+                        dates.reference());
                 alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
             } catch (QueryFailure failure) {
                 if ("OUT_OF_SCOPE".equals(failure.state())
@@ -1968,7 +2056,9 @@ class QueryWorker {
         }
         if (followup.previousWeek()) {
             // 上周使用本轮接受日所在的自然周，其他条件仍来自原轮次。
-            var shifted = compiler.followPreviousWeek(basis, previous, day);
+            var shifted = dates.reference() != null
+                    ? compiler.bindWeek(basis, previous, dates.reference().start())
+                    : compiler.followPreviousWeek(basis, previous, day);
             return shifted == null
                     ? null
                     : compiler.historicalConditions(basis, shifted, previous, question, shifted.time());
@@ -1989,7 +2079,13 @@ class QueryWorker {
                     ? null
                     : compiler.historicalConditions(basis, shifted, previous, question, shifted.time());
         }
-        return compiler.historicalConditions(basis, plan, previous, question, null);
+        return compiler.historicalConditions(
+                basis,
+                plan,
+                previous,
+                question,
+                null,
+                dates.reference() == null ? null : dates.reference().kind() == QueryHistory.Kind.KEEP_SCOPE);
     }
 
     /**
