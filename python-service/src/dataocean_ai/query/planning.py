@@ -389,6 +389,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     planning = kind in {"plan", "repair-parameter"}
     schema = Plan if planning else Check
     system = PLAN_PROMPT if planning else CHECK_PROMPTS[kind]
+    if step == "plan" and job.resolvedClarification:
+        # 已核实澄清不会变成一次新的业务意图推断。
+        system += (
+            "已核实用户补充消解了追问。仅绑定现有目标与条件。若发布材料不足，返回 NO_KNOWLEDGE。"
+        )
     if step == "repair-parameter":
         # 只调整绑定类型错误，保留已确认的业务条件。
         system += "\n输入 plan 的值与字段实际类型不兼容。用同一已发布依据校正对应列，保留原条件。"
@@ -481,6 +486,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         text = json.dumps(data, ensure_ascii=False)
                     try:
                         result, _receipt = await generate(job.model, system, text, schema)
+                        if result.decision == "CLARIFY" and job.resolvedClarification:
+                            # 与其他结构异常共用一次纠正预算，不重新派发问题理解。
+                            raise StructuredOutputError("MODEL_FORMAT", ("resolvedClarification",))
                         if (
                             result.decision == "READY"
                             and unique_group

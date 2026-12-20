@@ -148,9 +148,9 @@ class QueryModelsTest {
                         """
                 {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
                 """));
-        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null);
+        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null, null);
         assertThat(missing.resolvesClarification()).isNull();
-        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null);
+        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null, null);
         assertThat(complete.resolvesClarification()).isTrue();
         assertThat(complete.goal().measure()).isEqualTo("净能耗");
     }
@@ -415,7 +415,7 @@ class QueryModelsTest {
 
         assertThat(models.rerank(run, 31, 26, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
         assertThat(models.rerank(run, 31, 6, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
-        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null))
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
         assertThat(seen).containsExactly("rag-rerank:false", "rag-rerank:true", "supplement-scope:true");

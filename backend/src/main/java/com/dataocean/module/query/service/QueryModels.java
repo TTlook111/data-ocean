@@ -292,6 +292,7 @@ class QueryModels {
                 null,
                 null,
                 null,
+                null,
                 HistorySummary.class);
     }
 
@@ -299,7 +300,7 @@ class QueryModels {
      * 使用问题理解自己的配置整理检索表述，恢复时回读同一阶段的已登记结果。
      */
     Intent understand(Run run, long revision, int seconds, String question, Memory memory) {
-        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null, null);
+        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null, null, null);
     }
 
     /**
@@ -313,7 +314,8 @@ class QueryModels {
             Memory memory,
             String clarification,
             String originalQuestion,
-            Integer memberCount) {
+            Integer memberCount,
+            QueryProtocol.ClarificationContext prior) {
         return understood(
                 run,
                 run.key("supplement-scope"),
@@ -323,7 +325,8 @@ class QueryModels {
                 memory,
                 clarification,
                 originalQuestion,
-                memberCount);
+                memberCount,
+                prior);
     }
 
     /**
@@ -338,7 +341,8 @@ class QueryModels {
             Memory memory,
             String clarification,
             String originalQuestion,
-            Integer memberCount) {
+            Integer memberCount,
+            QueryProtocol.ClarificationContext prior) {
         var intent = contextStep(
                 run,
                 step,
@@ -350,6 +354,7 @@ class QueryModels {
                 clarification,
                 originalQuestion,
                 memberCount,
+                prior,
                 Intent.class);
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
@@ -385,16 +390,29 @@ class QueryModels {
             String clarification,
             String originalQuestion,
             Integer memberCount,
+            QueryProtocol.ClarificationContext prior,
             Class<T> type) {
         boolean lookup = lookupIssuedStep(run, step);
         var reference = new QueryContextInputDTO<>(
-                models.revisionReference(revision), question, memory, clarification, originalQuestion, memberCount);
+                models.revisionReference(revision),
+                question,
+                memory,
+                clarification,
+                originalQuestion,
+                memberCount,
+                prior);
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
         var input = new QueryContextInputDTO<>(
-                invocation(revision, seconds, path), question, memory, clarification, originalQuestion, memberCount);
+                invocation(revision, seconds, path),
+                question,
+                memory,
+                clarification,
+                originalQuestion,
+                memberCount,
+                prior);
         return callFirst(run, step, path, input, reference, type);
     }
 
@@ -571,8 +589,18 @@ class QueryModels {
         // 首次派发和恢复使用同一个经原文核对的目标，避免更换检查点输入。
         var terms = intent == null ? null : intent.conditions();
         var goal = intent == null ? null : intent.goal();
+        var resolved = intent == null ? null : intent.resolvesClarification();
         var reference = new QueryModelInputDTO<>(
-                models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection, goal);
+                models.revisionReference(revision),
+                question,
+                evidence,
+                ruleText,
+                plan,
+                memory,
+                terms,
+                selection,
+                goal,
+                resolved);
         if (lookup) {
             // 旧回执使用原输入和修订匹配指纹。
             return call(run.id(), step, true, "/model/" + kind, reference, type);
@@ -586,7 +614,8 @@ class QueryModels {
                 memory,
                 terms,
                 selection,
-                goal);
+                goal,
+                resolved);
         return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 
@@ -712,6 +741,8 @@ class QueryModels {
                     "MODEL_FORMAT",
                     "MODEL_RESULT_UNKNOWN",
                     "MODEL_SEMANTIC_RESPONSE_INVALID",
+                    "QUERY_PLAN_INVALID",
+                    "QUERY_BINDING_CONFLICT",
                     "MODEL_RECORD_UNAVAILABLE",
                     "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
             default -> "QUERY_STEP_FAILED";

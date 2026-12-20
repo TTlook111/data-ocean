@@ -1,5 +1,6 @@
 package com.dataocean.module.query.entity.dto;
 
+import com.dataocean.module.query.service.QueryProtocol.ClarificationContext;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -49,4 +50,10 @@ public class QueryContextInputDTO<T> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Integer memberCount;
+
+    /**
+     * 同一轮次已核实目标及此前答复，新请求才携带。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ClarificationContext prior;
 }

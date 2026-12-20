@@ -54,6 +54,14 @@ public final class QueryProtocol {
     public record Clarification(String command, String prompt, String answer, Intent intent, RerankDecision rerank) {}
 
     /**
+     * 补充理解只接收已核实的目标和此前答复，不接收未经批准的模型猜测。
+     *
+     * @param goal 上一次已核验的完整目标
+     * @param answers 本轮已接收的更早答复，最新答复由 question 单独传入
+     */
+    public record ClarificationContext(QueryGoal goal, List<String> answers) {}
+
+    /**
      * 首次派发前固化许可及模型修订，任何凭据都不保存。
      *
      * @param repairRevision 修正节点固定修订，零表示本轮未配置，空值用于旧版已冻结输入

@@ -810,6 +810,8 @@ public class QueryService {
                     case "MODEL_CONFIGURATION_UNAVAILABLE" -> "此步骤的模型节点当前不可用，请联系管理员。";
                     case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
                     case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
+                    case "QUERY_BINDING_CONFLICT" -> "已收到你的补充，但没有匹配到一致的已发布口径。";
+                    case "QUERY_PLAN_INVALID" -> "查询计划引用了本轮依据之外的内容，已停止执行。";
                     case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
                     case "MODEL_RESULT_UNKNOWN" -> "未能确认模型服务的返回结果，请联系管理员核对模型连接和调用记录。";
                     case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";

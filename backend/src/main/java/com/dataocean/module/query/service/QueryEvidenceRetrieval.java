@@ -186,7 +186,8 @@ class QueryEvidenceRetrieval {
         // 新版补充只解析最新答复，较早的条件从本轮已核权回执还原。
         boolean structured = original.goal() != null && original.goal().ranking() != null;
         boolean needsMembers = "MEMBERS".equals(original.ambiguity());
-        boolean includeContext = scopeReference != null || structured;
+        boolean unified = Integer.valueOf(2).equals(frozen.workflowVersion());
+        boolean includeContext = unified && row.clarification() != null || scopeReference != null || structured;
         var terms = new ArrayList<QueryProtocol.RequestedTerm>();
         if (original.conditions() != null) {
             // 旧回执可只有检索文字，完整回执保留原问条件。
@@ -195,7 +196,7 @@ class QueryEvidenceRetrieval {
         var answers = frozen.clarifications();
         var current = answers.isEmpty() ? null : answers.get(answers.size() - 1);
         var prefix = new StringBuilder();
-        var goal = structured ? original.goal() : null;
+        var goal = unified || structured ? original.goal() : null;
         for (int i = 0; i < answers.size() - 1; i++) {
             // 原始位置按同一分隔符平移，不能用后一次回复重解释前一次的排除和覆盖。
             var past = answers.get(i);
@@ -220,7 +221,15 @@ class QueryEvidenceRetrieval {
                     memory,
                     includeContext ? row.clarification() : null,
                     includeContext ? row.question() : null,
-                    expected == null || expected <= received ? null : expected - received);
+                    expected == null || expected <= received ? null : expected - received,
+                    unified
+                            ? new QueryProtocol.ClarificationContext(
+                                    goal,
+                                    answers.stream()
+                                            .limit(Math.max(0, answers.size() - 1))
+                                            .map(QueryProtocol.Clarification::answer)
+                                            .toList())
+                            : null);
             if (current != null
                     && requests.freezeDecision(
                                     row.id(), row.runVersion(), run.answerPath("intent"), json.write(amendment))
@@ -266,7 +275,9 @@ class QueryEvidenceRetrieval {
             // 跨答复重复的同名成员不能抵扣数量。真实源列等价仍在范围核验时去重。
             originalAmbiguous = true;
         }
-        if (!needsMembers && amendment.goal() != null && amendment.goal().ranking() != null) {
+        if (!needsMembers
+                && amendment.goal() != null
+                && (unified || amendment.goal().ranking() != null)) {
             // 只有补充节点给出的完整目标可以替换此前排行，不能从检索改写恢复。
             goal = amendment.goal();
         } else if ("RANKING".equals(original.ambiguity())) {
@@ -279,7 +290,12 @@ class QueryEvidenceRetrieval {
                 originalAmbiguous ? Boolean.TRUE : amendment.ambiguous(),
                 originalAmbiguous ? original.ambiguity() : amendment.ambiguity(),
                 scopeReference,
-                null,
+                unified
+                                && !originalAmbiguous
+                                && Boolean.TRUE.equals(amendment.resolvesClarification())
+                                && Boolean.FALSE.equals(amendment.ambiguous())
+                        ? Boolean.TRUE
+                        : null,
                 goal);
     }
 

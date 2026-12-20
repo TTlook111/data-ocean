@@ -206,7 +206,7 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             "resolvesClarification。只有本次答复明确解决实际所问的歧义，"
                             "且其他独立歧义都已明确时填 true。"
                             "含糊答复或只回答了另一条件时填 false。"
-                            "只在答复补齐或修改排行时额外给出 goal，结合原问保留完整目标。"
+                            "答复明确补齐或修改统计目标时给出 goal，引用原问和答复中的原词。"
                             "仅修改筛选时不返回 goal。" + RANKING_PROMPT
                         )
                     reply, _ = await generate(model, prompt, payload, SupplementIntent)
@@ -221,6 +221,9 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             else None
                         ),
                     )
+                    if job.originalQuestion and job.prior is not None:
+                        # 当次只抽取补充的变更；合并及合法性检查由工作流统一完成。
+                        return result.model_copy(update={"goal": reply.goal})
                     if job.originalQuestion and reply.goal and reply.goal.ranking:
                         # 只用用户的两段原话给补充目标定位，不把系统的澄清提示当作证据。
                         source = job.originalQuestion + "\n" + job.question

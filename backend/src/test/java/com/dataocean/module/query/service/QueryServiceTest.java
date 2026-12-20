@@ -1990,7 +1990,8 @@ class QueryServiceTest {
                         any(),
                         eq("还差一个"),
                         eq(question),
-                        eq(1)))
+                        eq(1),
+                        any()))
                 .thenReturn(current);
         when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifications[1].intent"), anyString()))
                 .thenReturn(1);
@@ -3191,7 +3192,7 @@ class QueryServiceTest {
             // 同一轮保留原问题回执，最新范围只从补充节点取得。
             when(row.supplement()).thenReturn(correction);
             when(models.understandSupplement(
-                            any(), eq(31L), anyInt(), eq(correction), any(), isNull(), isNull(), isNull()))
+                            any(), eq(31L), anyInt(), eq(correction), any(), isNull(), isNull(), isNull(), any()))
                     .thenReturn(new Intent(correction, List.of(revised), false));
         }
         if (collated) {
@@ -3656,7 +3657,7 @@ class QueryServiceTest {
             when(row.supplement()).thenReturn(answer);
             var term = new RequestedTerm(answer, answer, null, "INCLUDE", null, "REPLACE", answer);
             when(models.understandSupplement(
-                            any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question), isNull()))
+                            any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question), isNull(), any()))
                     .thenReturn(new Intent(answer, List.of(term), false, null, null, null));
         }
         if (scenario.endsWith("answer")) {
@@ -3670,7 +3671,15 @@ class QueryServiceTest {
             when(row.clarification()).thenReturn(livePrompt);
             when(row.supplement()).thenReturn(supplied);
             when(models.understandSupplement(
-                            any(), eq(31L), anyInt(), eq(supplied), any(), eq(livePrompt), eq(question), isNull()))
+                            any(),
+                            eq(31L),
+                            anyInt(),
+                            eq(supplied),
+                            any(),
+                            eq(livePrompt),
+                            eq(question),
+                            isNull(),
+                            any()))
                     .thenReturn(new Intent(supplied, List.of(term), false, null, null, resolvedAmbiguity));
         }
         boolean mustAsk =
@@ -4237,7 +4246,20 @@ class QueryServiceTest {
                 .thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
-        when(models.understandSupplement(any(), eq(31L), anyInt(), anyString(), any(), isNull(), isNull(), isNull()))
+        when(models.understandSupplement(
+                        any(), eq(31L), anyInt(), anyString(), any(), isNull(), isNull(), isNull(), any()))
+                .thenReturn(new Intent("按已确认线路统计物流状态"));
+        // 新任务的日期澄清也要携带实际追问、原问和固定上下文。
+        when(models.understandSupplement(
+                        any(),
+                        eq(31L),
+                        anyInt(),
+                        anyString(),
+                        any(),
+                        anyString(),
+                        anyString(),
+                        isNull(),
+                        any(QueryProtocol.ClarificationContext.class)))
                 .thenReturn(new Intent("按已确认线路统计物流状态"));
         var hit = new Hit("6", 0, "digest");
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(List.of(hit));

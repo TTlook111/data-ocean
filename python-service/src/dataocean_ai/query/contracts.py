@@ -242,38 +242,6 @@ class RerankOrder(BaseModel):
     )
 
 
-class ContextJob(BaseModel):
-    """
-    检索前的上下文节点接收原话、获准记忆和必要的澄清问题。
-    """
-
-    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
-    # 首次调用含有凭据，回读只校验同一修订的身份。
-    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
-    # 用户本轮原话及补充内容。
-    question: str = Field(min_length=1, max_length=1210, repr=False)
-    # Java 核验过的同源历史和原业务时间锚点。
-    memory: dict | None = Field(default=None, repr=False)
-    # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
-    clarification: str | None = Field(default=None, max_length=180, repr=False)
-    # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
-    originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
-    # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
-    memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
-
-    @model_serializer(mode="wrap")
-    def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """
-        省略未使用的澄清问题，保持既有节点的回执指纹。
-        """
-        data = handler(self)
-        for key in ("clarification", "originalQuestion", "memberCount"):
-            # 新旧可选字段都不改变既有节点的回读指纹。
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
-
-
 class RequestedTerm(BaseModel):
     """
     用户明确指定的筛选片段及肯定或否定方向。
@@ -363,6 +331,48 @@ class QueryGoal(BaseModel):
         原问中没有的目标成分不参与后续调用和回执指纹。
         """
         return {k: v for k, v in handler(self).items() if v is not None}
+
+
+class ClarificationContext(BaseModel):
+    """同一次问数此前的明确目标与已核验答复。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    goal: QueryGoal | None = None
+    answers: list[str] = Field(repr=False)
+
+
+class ContextJob(BaseModel):
+    """
+    检索前的上下文节点接收原话、获准记忆和必要的澄清问题。
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    # 首次调用含有凭据，回读只校验同一修订的身份。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
+    # 用户本轮原话及补充内容。
+    question: str = Field(min_length=1, max_length=1210, repr=False)
+    # Java 核验过的同源历史和原业务时间锚点。
+    memory: dict | None = Field(default=None, repr=False)
+    # 新请求的补充理解不丢失此前已经给出的目标。
+    prior: ClarificationContext | None = Field(default=None, repr=False)
+    # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
+    clarification: str | None = Field(default=None, max_length=180, repr=False)
+    # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
+    originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
+    # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
+    memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        省略未使用的澄清问题，保持既有节点的回执指纹。
+        """
+        data = handler(self)
+        for key in ("clarification", "originalQuestion", "memberCount", "prior"):
+            # 新旧可选字段都不改变既有节点的回读指纹。
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class MetricChoice(BaseModel):
@@ -634,6 +644,8 @@ class ModelJob(BaseModel):
     requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
     # 当前问题理解节点提取的目标，不得代替已发布指标。
     goal: QueryGoal | None = Field(default=None, repr=False)
+    # 补充理解已消解当前歧义。
+    resolvedClarification: bool | None = None  # noqa: N815
     # 仅语义复核读取服务端核对过的选路。
     selection: SelectionReview | None = Field(default=None, repr=False)
 
@@ -653,7 +665,7 @@ class ModelJob(BaseModel):
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
         data = handler(self)
-        for name in ("requestedTerms", "selection", "goal"):
+        for name in ("requestedTerms", "selection", "goal", "resolvedClarification"):
             # 明确的空条件列表属于新请求，仍保留。
             if data.get(name) is None:
                 data.pop(name, None)
