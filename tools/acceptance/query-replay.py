@@ -71,6 +71,33 @@ def check(batch: dict, baseline: dict) -> dict:
             ):
                 if (old["plan"] or {}).get(field) != plan.get(field):
                     errors.append(field)
+        elif row["state"] == "KNOWLEDGE_DELIVERED":
+            # 只可交付原发布章节。单纯缺少 SQL 不能证明版本、章节或当前授权正确。
+            plan = row.get("plan") or {}
+            proof = row.get("evidence") or {}
+            if (
+                row["execution"] != "NOT_SUBMITTED"
+                or row.get("permit")
+                or row.get("sql")
+                or row.get("rows") is not None
+            ):
+                errors.append("知识答复存在业务执行或结果")
+            if not (
+                row.get("binding")
+                and plan.get("decision") == "KNOWLEDGE"
+                and plan.get("binding") == row["binding"]
+                and type(plan.get("section")) is int
+                and 0 <= plan["section"] < 12
+                and proof.get("fragment") == plan["section"]
+                and proof.get("revisionId")
+                and proof == old.get("evidence")
+                and old.get("binding") == row["binding"]
+            ):
+                errors.append("章节依据")
+            if not all(
+                row.get(flag) for flag in ("actorEqual", "authEqual", "ruleEqual")
+            ):
+                errors.append("权限边界")
         elif row["state"] in ("WAITING", "WAIT_EXPIRED", "KNOWLEDGE_INSUFFICIENT") and (
             row["execution"] != "NOT_SUBMITTED"
             or row.get("permit")

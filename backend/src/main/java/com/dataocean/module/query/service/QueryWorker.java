@@ -675,6 +675,10 @@ class QueryWorker {
         }
         if (!"VALUES".equals(plan.operation())
                 && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
+            if (answer != null) {
+                // 已核实的意图与编译结果不一致属于计划冲突，不能让用户重复提供条件。
+                throw QueryFailure.technical("QUERY_SEMANTIC_MISMATCH");
+            }
             // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
             waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
             return null;
@@ -1161,6 +1165,16 @@ class QueryWorker {
     }
 
     /**
+     * 只有用户仍有未明确范围时才继续追问。已核实答复无法绑定属于计划失败。
+     */
+    private void requestScope(Request row, QueryProtocol.Intent intent) {
+        if (intent != null && Boolean.TRUE.equals(intent.resolvesClarification())) {
+            throw QueryFailure.technical("QUERY_BINDING_CONFLICT");
+        }
+        waitForAnswer(row, SCOPE_CLARIFICATION);
+    }
+
+    /**
      * 基于原轮次的澄清使用同一等待和取消检查。
      */
     private void waitForAnswer(Request row, String text) {
@@ -1274,6 +1288,9 @@ class QueryWorker {
             }
             if (plan == null
                     || goal != null && goal.ranking() != null && !QueryRanking.matches(plan, goal, scope.bases())) {
+                if (goal != null && goal.answer() != null && !Boolean.TRUE.equals(intent.ambiguous())) {
+                    throw QueryFailure.technical("QUERY_BINDING_CONFLICT");
+                }
                 // 不修改规划提出的方向、维度或组数。
                 waitForAnswer(row, RANKING_CLARIFICATION);
                 return null;
@@ -1290,8 +1307,10 @@ class QueryWorker {
             plan = compiler.withHistoricalMetric(plan, followup.previous());
         }
         if (followup == null
-                && (intent == null || intent.goal() == null || !intent.goal().ranked())) {
-            // 在查找物理列之前对齐用户明确指定的完整名称，不切换追问沿用的原指标。
+                && (intent == null
+                        || intent.goal() == null
+                        || intent.goal().answer() == null && !intent.goal().ranked())) {
+            // 仅旧回执缺少完整意图时保留原来的名称恢复，新版不在编译前改换指标。
             plan = QueryMetricOutput.restoreFullName(question, plan, scope.bases());
         }
         plan = compiler.completeMetricFields(plan, scope.bases());
@@ -1348,7 +1367,7 @@ class QueryWorker {
                 requested = requested.withMembers(intent.goal().memberCount());
             }
             if (requested == null) {
-                waitForAnswer(row, SCOPE_CLARIFICATION);
+                requestScope(row, intent);
                 return null;
             }
         }
@@ -1356,7 +1375,7 @@ class QueryWorker {
             // 历史参数也参加发布筛选冲突和物理字段核对。
             requested = referenced.merge(requested);
             if (requested == null) {
-                waitForAnswer(row, SCOPE_CLARIFICATION);
+                requestScope(row, intent);
                 return null;
             }
         }

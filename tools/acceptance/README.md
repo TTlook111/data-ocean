@@ -124,3 +124,5 @@ node tools/acceptance/iam-dependency-faults.mjs
 ## 问数回执对照
 
 在仓库根目录运行 `python-service/.venv/Scripts/python.exe tools/acceptance/query-replay.py 基线/audit.json 候选/audit.json`。两份文件均使用按题号保存的问数台账，包含实际计划、执行许可、权限比对、结果和会话引用。工具报告差异，排序、单位和物理绑定变化需逐项核对。相同回执的自检只能证明结构与许可一致，不能替代独立只读 SQL 或真实问数验收。
+
+纯知识答复台账使用 `KNOWLEDGE_DELIVERED`，保留 `binding`、`plan.section`、`evidence.fragment`、`evidence.revisionId` 和实时核权结果。回放同时核对无业务执行许可、无 SQL、无结果行，以及与基线一致的发布和章节。

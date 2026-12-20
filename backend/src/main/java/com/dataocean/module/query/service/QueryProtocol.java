@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
@@ -417,6 +418,7 @@ public final class QueryProtocol {
      * @param mode INCLUDE 或 EXCLUDE
      * @param source Java 记录的原问或补充来源
      * @param action 补充对用户条件执行 APPEND、REPLACE 或 REMOVE
+     * @param replyDimension 由平台按实际追问和当次答复还原的维度，不允许从模型请求中读入
      * @param through 补充原文从开头到本次编辑值或字段末尾的原样前缀
      */
     public record RequestedTerm(
@@ -426,7 +428,16 @@ public final class QueryProtocol {
             String mode,
             @JsonInclude(JsonInclude.Include.NON_NULL) String source,
             @JsonInclude(JsonInclude.Include.NON_NULL) String action,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String through) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String through,
+            @JsonIgnore String replyDimension) {
+        /**
+         * 模型只能提交原话，不能自行将短答指定给某一维度。
+         */
+        public RequestedTerm(
+                String phrase, String value, String field, String mode, String source, String action, String through) {
+            this(phrase, value, field, mode, source, action, through, null);
+        }
+
         /**
          * 模型及旧回执使用没有来源键的形状。
          */

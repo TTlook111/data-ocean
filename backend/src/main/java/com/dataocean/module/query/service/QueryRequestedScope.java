@@ -158,6 +158,7 @@ record QueryRequestedScope(
                 && "INCLUDE".equals(term.mode())
                 && ("APPEND".equals(term.action()) || "REPLACE".equals(term.action()))
                 && (dimension.equalsIgnoreCase(term.field())
+                        || dimension.equals(term.replyDimension())
                         || isReferenceReply
                                 && term.field() == null
                                 && term.value() != null

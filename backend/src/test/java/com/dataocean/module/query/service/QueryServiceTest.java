@@ -4239,6 +4239,68 @@ class QueryServiceTest {
     }
 
     /**
+     * 同一问题先回答范围再明确指标时，已答的范围留在同一意图里，不重问或换成历史值。
+     */
+    @Test
+    void keepsEarlierResolvedDimensionWhenNextAnswerOnlyNamesMetric() throws SQLException {
+        ready();
+        var question = "指定线路的运费";
+        var first = "东线";
+        var last = "净运费";
+        var goal = new QueryGoal("运费", null, null, null, null, new Ranking("NONE", null), null);
+        var original = new Intent(
+                question, List.of(new RequestedTerm(question, null, "线路", "INCLUDE")), true, "SCOPE", null, null, goal);
+        var prior = new Intent(
+                first,
+                List.of(new RequestedTerm(first, first, null, "INCLUDE", null, "APPEND", first)),
+                false,
+                null,
+                null,
+                true,
+                goal);
+        var revised = new QueryGoal(last, null, null, null, null, new Ranking("NONE", null), null);
+        var current = new Intent(last, List.of(), false, null, null, true, revised);
+        var answers = List.of(
+                new Clarification(command, QueryEvidenceRetrieval.dimensionPrompt("线路"), first, prior, null),
+                new Clarification("second", "哪种运费？", last, current, null));
+        var frozen = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                0L,
+                null,
+                null,
+                true,
+                true,
+                answers,
+                2);
+        when(row.runInput()).thenReturn(json.write(frozen));
+        when(row.question()).thenReturn(question);
+        when(row.supplement()).thenReturn(first + "；" + last);
+        when(row.clarification()).thenReturn("哪种运费？");
+        when(row.clarificationCommand()).thenReturn("second");
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(original);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
+                .thenThrow(QueryFailure.knowledge());
+        worker.work();
+        var captured = ArgumentCaptor.forClass(Intent.class);
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), captured.capture());
+        assertThat(captured.getValue().conditions()).singleElement().satisfies(term -> {
+            assertThat(term.value()).isEqualTo(first);
+            assertThat(term.replyDimension()).isEqualTo("线路");
+        });
+        assertThat(captured.getValue().goal().measure()).isEqualTo(last);
+        verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
+    }
+
+    /**
      * 纯知识答复只交付确切审核章节，错误章节不能进入 JDBC 或正式交付。
      */
     @ParameterizedTest

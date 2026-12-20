@@ -21,6 +21,7 @@ import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -100,6 +101,28 @@ class QueryRequestedScopeTest {
         var exclude = new RequestedTerm("排除未支付支付状态", "未支付支付状态", null, "EXCLUDE", "QUESTION", null);
         var other = QueryRequestedScope.resolve(List.of(basis), plan, List.of(exclude), exclude.phrase(), null, exact);
         assertThat(other.conditions()).containsExactly(new Condition(PAY, "UNPAID", true));
+    }
+
+    /**
+     * 其它答复不能遮住先前已解决的缺项，也不能借用该维度的短答资格。
+     */
+    @Test
+    void keepsReplyBoundToItsActualPrompt() {
+        var terms = new ArrayList<RequestedTerm>();
+        var value = new RequestedTerm("东站", "东站", null, "INCLUDE", null, "APPEND", "东站");
+        var answer = new QueryProtocol.Intent("东站", List.of(value), false, null, null, true);
+        var prompt = QueryEvidenceRetrieval.dimensionPrompt("站点");
+        var correct = new QueryProtocol.Clarification("1", prompt, "东站", answer, null);
+        var unrelated = new QueryProtocol.Clarification("2", "哪条线路？", "东站", answer, null);
+        QueryEvidenceRetrieval.addTerms(terms, answer, "白班；", "站点", correct);
+        QueryEvidenceRetrieval.addTerms(terms, answer, "白班；东站；", "站点", unrelated);
+        assertThat(terms.get(0).through()).isEqualTo("白班；东站");
+        assertThat(QueryRequestedScope.answersReference(terms.get(0), "白班；东站；东站", "站点", false))
+                .isTrue();
+        assertThat(QueryRequestedScope.answersReference(terms.get(1), "白班；东站；东站", "站点", false))
+                .isFalse();
+        assertThat(QueryRequestedScope.answersReference(terms.get(0), "白班；东站；东站", "线路", false))
+                .isFalse();
     }
 
     /**

@@ -6,6 +6,7 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -107,7 +108,9 @@ final class QueryMetricOutput {
      */
     static boolean agreesWithQuestion(String question, QueryCandidate chosen, List<Basis> candidates, QueryGoal goal) {
         var plan = chosen.plan();
-        var explicit = explicitNames(question, candidates);
+        // 当前目标已经独立理解，旧原话中被修订的指标不能重新覆盖最新答复。
+        var structured = goal != null && goal.answer() != null;
+        var explicit = explicitNames(structured ? Objects.toString(goal.measure(), "") : question, candidates);
         if (explicit.size() == 1
                 && chosen.compiled().columns().stream()
                         .noneMatch(column -> "value".equals(column.getName())
@@ -121,7 +124,7 @@ final class QueryMetricOutput {
             // 时间轴必须落实在实际业务日期上，不能退化成区间合计或指标排名。
             return false;
         }
-        if (plan.grouping() != null && QuerySql.requestsDailyBreakdown(question)) {
+        if (!structured && plan.grouping() != null && QuerySql.requestsDailyBreakdown(question)) {
             // 当前时间轴不能同时承载额外的业务分组，逐日要求不能被替换成按某个对象汇总。
             return false;
         }
@@ -136,6 +139,11 @@ final class QueryMetricOutput {
         if (grouped && !matchesGroup(chosen, dimension)) {
             // 已识别维度约束实际分组，原话中其他明确的分组要求仍须逐一核对。
             return false;
+        }
+        if (structured) {
+            // 分组必须由明确的分组目标支持。历史筛选编辑保持原分组。
+            return Boolean.TRUE.equals(goal.filterOnly())
+                    || (dimension == null ? plan.grouping() == null : plan.grouping() != null);
         }
         var groups = GROUP.matcher(question);
         while (groups.find()) {

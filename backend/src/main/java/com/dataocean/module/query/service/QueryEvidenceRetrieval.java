@@ -195,13 +195,17 @@ class QueryEvidenceRetrieval {
         }
         var answers = frozen.clarifications();
         var current = answers.isEmpty() ? null : answers.get(answers.size() - 1);
+        // 仅允许本轮已经明确定位到的唯一缺项，不能从当前答复反推另一个字段。
+        var pending = unified && !needsMembers
+                ? (scopeReference == null ? missingDimension(row.question(), original) : scopeReference)
+                : null;
         var prefix = new StringBuilder();
         var goal = unified || structured ? original.goal() : null;
         for (int i = 0; i < answers.size() - 1; i++) {
             // 原始位置按同一分隔符平移，不能用后一次回复重解释前一次的排除和覆盖。
             var past = answers.get(i);
             if (past.intent() != null) {
-                addTerms(terms, past.intent(), prefix.toString());
+                addTerms(terms, past.intent(), prefix.toString(), pending, past);
                 if (!needsMembers && past.intent().goal() != null) {
                     goal = past.intent().goal();
                 }
@@ -242,8 +246,16 @@ class QueryEvidenceRetrieval {
             // 不改变旧检索回执的形状。
             return amendment;
         }
-        addTerms(terms, amendment, prefix.toString());
-        // 只有当前补充实际消解了原歧义，才用新判断取代原状态。
+        addTerms(terms, amendment, prefix.toString(), pending, current);
+        boolean answeredEarlier =
+                pending != null && terms.stream().anyMatch(term -> pending.equals(term.replyDimension()));
+        if (answeredEarlier) {
+            // 已在对应轮次回答的占位不能随下一次补充复活。
+            terms.removeIf(
+                    term -> "QUESTION".equals(term.source()) && term.value() == null && pending.equals(term.field()));
+            scopeReference = pending;
+        }
+        // 当前补充、此前的有效回答与未补齐名单分别核对。
         boolean resolved = Boolean.FALSE.equals(amendment.ambiguous())
                 && Boolean.TRUE.equals(amendment.resolvesClarification())
                 && ("METRIC".equals(original.ambiguity())
@@ -269,8 +281,10 @@ class QueryEvidenceRetrieval {
             }
         }
         // 名单和回指都须得到有效补充，空回答不能把已限定的集合放宽到全体。
-        boolean originalAmbiguous =
-                (scopeReference != null || needsMembers) && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
+        boolean originalAmbiguous = (scopeReference != null || needsMembers)
+                && Boolean.TRUE.equals(original.ambiguous())
+                && !resolved
+                && !answeredEarlier;
         if (expected != null && QueryProtocol.Intent.suppliedMembers(terms) != expected) {
             // 跨答复重复的同名成员不能抵扣数量。真实源列等价仍在范围核验时去重。
             originalAmbiguous = true;
@@ -356,9 +370,36 @@ class QueryEvidenceRetrieval {
     /**
      * 所有补充共用来源与原文位置核验，未提供条件的旧回执不产生筛选。
      */
-    private static void addTerms(List<QueryProtocol.RequestedTerm> terms, QueryProtocol.Intent intent, String prefix) {
-        if (intent.conditions() != null) {
-            intent.conditions().forEach(term -> terms.add(term.after(prefix)));
+    static void addTerms(
+            List<QueryProtocol.RequestedTerm> terms,
+            QueryProtocol.Intent intent,
+            String prefix,
+            String pending,
+            QueryProtocol.Clarification turn) {
+        if (intent.conditions() == null) {
+            return;
+        }
+        for (var raw : intent.conditions()) {
+            var term = raw.after(prefix);
+            if (pending != null
+                    && turn != null
+                    && intent.conditions().size() == 1
+                    && Boolean.FALSE.equals(intent.ambiguous())
+                    && Boolean.TRUE.equals(intent.resolvesClarification())
+                    && dimensionPrompt(pending).equals(turn.prompt())
+                    && QueryRequestedScope.answersReference(term, turn.answer(), pending, true)) {
+                // 先核对这一次短答，不把累计补充串当成多个待绑定成员。
+                term = new QueryProtocol.RequestedTerm(
+                        term.phrase(),
+                        term.value(),
+                        term.field(),
+                        term.mode(),
+                        term.source(),
+                        term.action(),
+                        term.through(),
+                        pending);
+            }
+            terms.add(term);
         }
     }
 

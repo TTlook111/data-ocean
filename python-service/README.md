@@ -20,6 +20,8 @@
 | [governance/suggestion_agent.py](src/dataocean_ai/governance/suggestion_agent.py) | 按需取用目录、资料和 Java 提供的少量字段样本，每轮调用前向 Java 核对权限 |
 | [adapters/chat.py](src/dataocean_ai/adapters/chat.py)、[probe.py](src/dataocean_ai/adapters/probe.py) | 双协议模型调用及受认证的合成连接测试 |
 | [adapters/model_receipts.py](src/dataocean_ai/adapters/model_receipts.py) | 为生成、向量和重排请求登记和结算调用。响应不完整时按原编号回写未知结果 |
+| [semantics.py](src/dataocean_ai/semantics.py) | 核对确认目录、缺失依赖、表达式和稳定字段编号 |
+| [query/workflow.py](src/dataocean_ai/query/workflow.py) | 按已授权步骤进入 LangGraph，合并补充目标，选择知识章节或数据计划并核对答复类型 |
 | [query/api.py](src/dataocean_ai/query/api.py)、[contracts.py](src/dataocean_ai/query/contracts.py)、[journal.py](src/dataocean_ai/query/journal.py) | 问数内部路由、传输模型及 Redis 检查点，按请求和步骤恢复已有回执 |
 | [query/understanding.py](src/dataocean_ai/query/understanding.py)、[retrieval.py](src/dataocean_ai/query/retrieval.py)、[planning.py](src/dataocean_ai/query/planning.py)、[explanation.py](src/dataocean_ai/query/explanation.py) | 提取原问、回指和补充条件，检索与重排，生成和复核计划，整理已交付结果的说明 |
 | [knowledge/index.py](src/dataocean_ai/knowledge/index.py)、[validation.py](src/dataocean_ai/knowledge/validation.py)、[readback.py](src/dataocean_ai/knowledge/readback.py) | 候选索引构建、逐题验证和发布索引回读 |
