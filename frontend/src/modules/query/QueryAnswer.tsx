@@ -29,6 +29,7 @@ export const statusText: Record<string, string> = {
   WAITING: '需要补充条件',
   PERMISSION_DENIED: '当前权限不允许交付所请求的信息。',
   OUT_OF_SCOPE: '该问题超出了当前问数范围。',
+  KNOWLEDGE_DELIVERED: '当前知识章节不可读取。',
   KNOWLEDGE_INSUFFICIENT: '已发布知识还不足以确认本次查询口径。',
   RESOURCE_EXCEEDED: '本次查询超过可用资源上限。',
   TECHNICAL_FAILURE: '本次查询未能完成。',
@@ -114,6 +115,18 @@ export function QueryAnswer({
   const [historyRatingRequested, setHistoryRatingRequested] = useState(false);
   const panelId = useId();
   const result = row.result;
+  if (row.state === 'KNOWLEDGE_DELIVERED' && row.knowledge && row.evidence) {
+    // 已核验的正式原文以纯文本显示，保留章节定位，不出现查询导出或 SQL 操作。
+    return (
+      <article className={styles.answer} aria-label="知识答复">
+        <p className={styles.explanation}>{row.knowledge}</p>
+        <div className={styles.explanationState}>
+          <BookOutlined aria-hidden /> {row.evidence.title} · 第 {row.evidence.revision} 版 · 第{' '}
+          {row.evidence.fragment + 1} 节
+        </div>
+      </article>
+    );
+  }
   if (!result) {
     const info =
       row.state === 'RESULT_DELIVERED' ? '本次结果已超过保留期。' : statusText[row.state];
@@ -267,6 +280,16 @@ export function QueryAnswer({
               <p className={styles.explanation}>{explanation}</p>
             )}
           </>
+        )}
+        {/* 混合问题将同一正式章节与实际结果一起呈现。 */}
+        {row.knowledge && row.evidence && (
+          <details open>
+            <summary>
+              <BookOutlined aria-hidden /> {row.evidence.title} · 第 {row.evidence.revision} 版 · 第{' '}
+              {row.evidence.fragment + 1} 节
+            </summary>
+            <p className={styles.explanation}>{row.knowledge}</p>
+          </details>
         )}
         {/* 已交付结果的说明等待使用行内动效，停止入口留在原处。 */}
         {thinking && (

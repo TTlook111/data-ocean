@@ -82,6 +82,8 @@ type Definition = {
 type FormDefinition = Definition & {
   /** 区分待核实、无条件和有固定筛选的编辑状态。 */
   fixedFilterMode?: FixedFilterMode;
+  /** 分开表示未限定、仅整体汇总和显式的列清单。 */
+  dimensionMode?: 'DEFAULT' | 'NONE' | 'FIELDS';
 };
 
 /**
@@ -90,6 +92,12 @@ type FormDefinition = Definition & {
 function metricRules(values: FormDefinition): MetricRules {
   const rules = values.metricRules;
   return {
+    ...(rules?.grain?.trim() && { grain: rules.grain.trim() }),
+    ...(values.dimensionMode === 'NONE'
+      ? { dimensionFieldIds: [] }
+      : values.dimensionMode === 'FIELDS'
+        ? { dimensionFieldIds: rules?.dimensionFieldIds }
+        : {}),
     dateMode: rules?.dateMode ?? null,
     dateFieldId: rules?.dateMode === 'BUSINESS_DAY' ? (rules.dateFieldId ?? null) : null,
     fixedFilters:
@@ -603,6 +611,12 @@ function CandidateEditor({
   if (!definition) return <Alert type="warning" title="当前权限无法查看该候选依据" />;
   const initial: FormDefinition = {
     ...definition,
+    dimensionMode:
+      definition.metricRules?.dimensionFieldIds == null
+        ? 'DEFAULT'
+        : definition.metricRules.dimensionFieldIds.length
+          ? 'FIELDS'
+          : 'NONE',
     fixedFilterMode:
       definition.metricRules?.fixedFilters == null
         ? undefined
@@ -610,6 +624,19 @@ function CandidateEditor({
           ? 'FIELDS'
           : 'NONE',
   };
+  /**
+   * 校验当前实际展示的字段，禁止空的白名单被静默当成无约束。
+   */
+  async function submitDefinition(action: 'SAVE' | 'CONFIRM') {
+    try {
+      const values = await form.validateFields();
+      save.mutate({ action, values });
+    } catch {
+      // Ant Design 在原字段提示失败原因，保留当前编辑值。
+      const invalid = form.getFieldsError().find((field) => field.errors.length);
+      if (invalid) form.focusField(invalid.name);
+    }
+  }
   // 右侧只放日常核对的字段摘要，完整结构仍能在原快照里回看。
   const structureRefs = candidate.basis.structures;
   const previewRefs = structureRefs.slice(0, 6);
@@ -824,7 +851,7 @@ function CandidateEditor({
           {edit && (
             <Button
               disabled={save.isPending || changed || (creating && !dirty)}
-              onClick={() => save.mutate({ action: 'SAVE', values: form.getFieldsValue() })}
+              onClick={() => void submitDefinition('SAVE')}
             >
               保存草稿
             </Button>
@@ -834,7 +861,7 @@ function CandidateEditor({
               type="primary"
               disabled={changed || (creating && !dirty)}
               loading={save.isPending}
-              onClick={() => save.mutate({ action: 'CONFIRM', values: form.getFieldsValue() })}
+              onClick={() => void submitDefinition('CONFIRM')}
             >
               确认治理
             </Button>

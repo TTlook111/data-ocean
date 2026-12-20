@@ -87,7 +87,8 @@ record QueryUsage(
                         basis.tables(),
                         basis.fields(),
                         selected,
-                        basis.labels());
+                        basis.labels(),
+                        basis.dimensionOrdinal());
     }
 
     /**
@@ -169,9 +170,19 @@ record QueryUsage(
         }
         var ordered = new ArrayList<KnowledgeRef>();
         ordered.add(primary);
+        if (basis.composed()) {
+            // 维度和联接依据另记确切片段，复核时可按同一构建还原两份原文。
+            ordered.add(new KnowledgeRef(
+                    primary.bindingId(),
+                    primary.buildId(),
+                    primary.documentRevisionId(),
+                    basis.dimensionOrdinal(),
+                    List.of("DIMENSION_BASIS")));
+        }
         ordered.addAll(refs);
         return new QueryUsage(
-                schemaVersion,
+                // 第二版组合血缘在编译前独立核对了范围，旧记录不补写核验结论。
+                basis.composed() ? 2 : schemaVersion,
                 List.copyOf(ordered),
                 objects,
                 facts,

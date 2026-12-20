@@ -26,17 +26,19 @@ import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Fragment;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Index;
+import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryTableSelection.Name;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
@@ -143,7 +145,7 @@ public class QueryCorpus {
     /**
      * 按实际库表身份补查本轮冻结的发布。匹配后仍用常规依据复核正文。
      */
-    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, String question, String supplement) {
+    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, Set<Name> requested) {
         var source = catalog.source(sourceId, false);
         var directories = new HashMap<Long, GovernanceCatalog.Entry>();
         var available = new ArrayList<TableHit>();
@@ -169,11 +171,9 @@ public class QueryCorpus {
                 available.add(new TableHit(new Hit(Ids.text(id), chunk.ordinal(), chunk.digest()), Set.copyOf(tables)));
             }
         }
-        var names = available.stream().flatMap(hit -> hit.tables().stream()).collect(Collectors.toSet());
-        var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
             // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
-            return QueryTableSelection.metricScope(recalled, question, supplement, false);
+            return new Scope(recalled, Set.of());
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))
@@ -201,6 +201,45 @@ public class QueryCorpus {
             throw QueryFailure.technical();
         }
         return chunks;
+    }
+
+    /**
+     * 承接已授权的历史查询时，保障上次实际使用的章节不会被候选限额挤掉。
+     * 固定绑定、构建和文档修订必须同时匹配，缺失时只可从同一固定发布补读。
+     */
+    List<Basis> retainHistory(long source, List<Long> frozen, List<Basis> recalled, QueryUsage usage) {
+        if (usage == null || usage.knowledge() == null || usage.knowledge().isEmpty()) {
+            throw QueryFailure.knowledge();
+        }
+        var selected = new LinkedHashSet<Basis>();
+        for (var ref : usage.knowledge()) {
+            long binding = Ids.parse(ref.bindingId());
+            if (!frozen.contains(binding)) {
+                throw QueryFailure.knowledge();
+            }
+            var basis = recalled.stream()
+                    .filter(item -> item.binding().id() == binding && item.ordinal() == ref.fragment())
+                    .findFirst()
+                    .orElseGet(() -> {
+                        // 完全未召回时用原片段摘要定位，仍复用普通回读的完整权限和依赖核验。
+                        var pinned = versions.requirePinnedForQuery(source, binding);
+                        var fragment = verifiedChunks(pinned).stream()
+                                .filter(chunk -> chunk.ordinal() == ref.fragment())
+                                .findFirst()
+                                .orElseThrow(QueryFailure::knowledge);
+                        return basis(source, new Hit(ref.bindingId(), ref.fragment(), fragment.digest()));
+                    });
+            if (!Objects.equals(ref.buildId(), basis.binding().buildId())
+                    || !Ids.text(basis.binding().documentRevisionId()).equals(ref.documentRevisionId())) {
+                throw QueryFailure.knowledge();
+            }
+            selected.add(basis);
+        }
+        if (selected.size() > MAX_PLAN_EVIDENCE) {
+            throw QueryFailure.resource();
+        }
+        selected.addAll(recalled);
+        return List.copyOf(selected);
     }
 
     /**
@@ -257,6 +296,8 @@ public class QueryCorpus {
                         return Ids.text(ref.targetId()).equals(evidence.targetId())
                                 && ref.kind().equals(evidence.kind())
                                 && Ids.text(ref.objectId()).equals(evidence.objectId())
+                                && ref.generation() == evidence.generation()
+                                && Ids.text(ref.structureRevisionId()).equals(evidence.structureRevisionId())
                                 && Ids.text(ref.factRevisionId()).equals(evidence.factRevisionId());
                     })
                     .findFirst()
@@ -369,7 +410,91 @@ public class QueryCorpus {
     }
 
     /**
+     * 只为缺少分组列的具名指标补充一份同版维度依据。原片段必须独立证明公式及全部指标依赖。
+     * 补充片段须覆盖度量所在表，跨表联接、时间适用性和行粒度仍由编译器逐一证明。
+     */
+    static List<Basis> groupedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
+        if (plan.grouping() == null
+                || plan.grouping().field() == null
+                || plan.fields().isEmpty()) {
+            // 缺少明确的分组或度量时不做组合。
+            return List.of();
+        }
+        var group = plan.grouping().field();
+        var result = new ArrayList<Basis>();
+        for (var metric : metrics) {
+            // 不允许借另一片段补造公式输入或缺失的固定条件。
+            if (metric.binding() == null
+                    || metric.composed()
+                    || !metric.labels().keySet().containsAll(plan.fields())
+                    || metric.facts().values().stream()
+                            .noneMatch(fact -> "METRIC".equals(fact.getTarget().getKind())
+                                    && fact.getLabel().equals(plan.metric())
+                                    && fact.getDependencies() != null
+                                    && fact.getDependencies().stream()
+                                            .filter(ref -> "COLUMN".equals(ref.getKind()))
+                                            .allMatch(ref -> metric.fields().containsKey(ref.getTargetId())))) {
+                continue;
+            }
+            for (var dimension : recalled) {
+                // 同一次授权回读共用固定发布和目录实例。不得跨版本、跨来源或递归扩展。
+                if (metric.binding() != dimension.binding()
+                        || metric.source() != dimension.source()
+                        || dimension.composed()
+                        || metric.ordinal() == dimension.ordinal()
+                        || confirmedColumn(dimension, group) == null
+                        || !dimension.tables().containsKey(plan.fields().get(0).table())
+                        || dimension.tables().entrySet().stream()
+                                .anyMatch(entry -> metric.tables().containsKey(entry.getKey())
+                                        && metric.tables().get(entry.getKey()).entry()
+                                                != entry.getValue().entry())) {
+                    continue;
+                }
+                result.add(withDimension(metric, dimension));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 表和列来自同一次固定修订核对，维度片段的其他指标及其固定条件不能替换原指标。
+     */
+    private static Basis withDimension(Basis metric, Basis dimension) {
+        var tables = new LinkedHashMap<>(metric.tables());
+        dimension
+                .tables()
+                .forEach((name, table) -> tables.merge(name, table, (left, right) -> {
+                    // 合并同一目录对象上的确认列，不修改原候选。
+                    var columns = new LinkedHashMap<>(left.columns());
+                    columns.putAll(right.columns());
+                    return new Table(left.entry(), columns);
+                }));
+        var facts = new LinkedHashMap<>(metric.facts());
+        dimension.facts().forEach((key, fact) -> {
+            // 治理事实在本次发布内按类型及稳定编号唯一定位。
+            if (!"METRIC".equals(fact.getTarget().getKind())) {
+                facts.putIfAbsent(key, fact);
+            }
+        });
+        var fields = new LinkedHashMap<>(metric.fields());
+        fields.putAll(dimension.fields());
+        var labels = new LinkedHashMap<>(metric.labels());
+        labels.putAll(dimension.labels());
+        return new Basis(
+                metric.source(),
+                metric.binding(),
+                metric.ordinal(),
+                metric.text() + "\n同版分组依据（仅用于维度和关联）\n" + dimension.text(),
+                tables,
+                fields,
+                facts,
+                labels,
+                dimension.ordinal());
+    }
+
+    /**
      * Java 唯一可信的片段结构，模型不能回填 SQL 标识。
+     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供分组与关联的同版片段。
      */
     record Basis(
             Source source,
@@ -379,7 +504,30 @@ public class QueryCorpus {
             Map<String, Table> tables,
             Map<String, Field> fields,
             Map<String, GovernanceFactVO> facts,
-            Map<Field, String> labels) {
+            Map<Field, String> labels,
+            Integer dimensionOrdinal) {
+
+        /**
+         * 普通发布片段和候选验证均只有一份来源。
+         */
+        Basis(
+                Source source,
+                Binding binding,
+                int ordinal,
+                String text,
+                Map<String, Table> tables,
+                Map<String, Field> fields,
+                Map<String, GovernanceFactVO> facts,
+                Map<Field, String> labels) {
+            this(source, binding, ordinal, text, tables, fields, facts, labels, null);
+        }
+
+        /**
+         * 是否有另一份分组依据。零是合法的片段序号，不能用作缺省值。
+         */
+        boolean composed() {
+            return dimensionOrdinal != null;
+        }
 
         /**
          * 同一片段上读取某类稳定目标的确切治理修订。
@@ -391,15 +539,37 @@ public class QueryCorpus {
         /**
          * 模型上下文仅含已授权确认内容及逻辑表列。
          */
+        static QueryEvidenceSnippetDTO evidenceSnippet(Basis basis, Integer version) {
+            var result = basis.snippet();
+            if (QueryProtocol.structured(version)) {
+                result.setSemantic(com.dataocean.module.governance.service.SemanticCatalog.from(
+                        basis.facts().values()));
+                if (!basis.composed()) {
+                    result.setSection(basis.ordinal());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * 仅提供逻辑表列与当前已确认的事实。
+         */
         QueryEvidenceSnippetDTO snippet() {
             var columns = new LinkedHashMap<String, Map<String, String>>();
             tables.forEach((name, table) -> {
                 var typed = new LinkedHashMap<String, String>();
                 table.columns().forEach((column, label) -> {
                     // 编码与外键含义可能相似，规划时仍需要知道实际绑定类型。
+                    var physical = table.entry().named(column);
+                    var fact = fact("COLUMN", physical.columnId());
+                    var businessName = fact == null
+                            ? ""
+                            : fact.getContent().path("businessName").asText("").strip();
+                    // 规划和复核直接看到已确认的业务名，避免把名称列和上级分类混同。
                     typed.put(
                             column,
-                            label + "（字段类型 " + table.entry().named(column).nativeType() + "）");
+                            (businessName.isBlank() || businessName.equals(label) ? "" : businessName + " · ") + label
+                                    + "（字段类型 " + physical.nativeType() + "）");
                 });
                 columns.put(name, typed);
             });
@@ -424,9 +594,8 @@ public class QueryCorpus {
                 // 证据不全时保留原指标正文，由编译器拒绝该执行口径。
                 return null;
             }
-            // 仅传送当前发布可执行的复合公式结构。取值和表达式仍由编译器从治理事实核对。
+            // 提供同版物理表达式和确切有序字段，Python 负责选定并绑定。
             var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-            boolean composite = formula != null && formula.composite();
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,
@@ -441,8 +610,8 @@ public class QueryCorpus {
                             : rules.getRequiredFilterFieldIds().stream()
                                     .map(fields::get)
                                     .toList(),
-                    composite ? formula.operation() : null,
-                    composite ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
+                    formula != null ? formula.operation() : null,
+                    formula != null ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
         }
 
         /**

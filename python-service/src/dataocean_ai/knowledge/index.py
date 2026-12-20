@@ -62,6 +62,8 @@ class IndexInput(BaseModel):
     fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
     collection: str = Field(pattern="^[A-Za-z][A-Za-z0-9_]{1,95}$")
     question: str = Field(min_length=1)
+    # 其余代表问也按文档修订的顺序核对，同轮写入和搜索。
+    additionalQuestions: list[str] = Field(default_factory=list, max_length=9)  # noqa: N815
     fragments: list[Fragment] = Field(min_length=1, max_length=12)
     model: ModelConfiguration = Field(repr=False)
     remainingSeconds: int = Field(ge=1, le=180)  # noqa: N815
@@ -141,13 +143,13 @@ async def _vectors(_state: IndexState, runtime: Runtime[IndexContext]) -> IndexS
     """
     ctx = runtime.context
     job = ctx["source"]
-    texts = [fragment.body for fragment in job.fragments] + [job.question]
+    texts = [fragment.body for fragment in job.fragments] + [job.question, *job.additionalQuestions]
     vectors: list[list[float]] = []
     for offset in range(0, len(texts), BATCH_SIZE):
         # 同一配置的下一批也必须仍然具备外发资格。
         await authority(ctx["client"], ctx["endpoint"], "recheck", ctx["run"])
         vectors.extend(await embed(job.model, texts[offset : offset + BATCH_SIZE]))
-    if any(len(row) != len(vectors[0]) for row in vectors):
+    if len(vectors) != len(texts) or any(len(row) != len(vectors[0]) for row in vectors):
         # SDK 各批成功也不能混用不同维数。
         raise ModelFailure("MODEL_FORMAT")
     return {"vectors": vectors}
@@ -229,7 +231,9 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
                 name,
                 [
                     {**payload[fragment.ordinal], "vector": vector}
-                    for fragment, vector in zip(job.fragments, vectors[:-1], strict=True)
+                    for fragment, vector in zip(
+                        job.fragments, vectors[: len(job.fragments)], strict=True
+                    )
                 ],
                 timeout=12,
             )
@@ -247,17 +251,22 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
                 raise ModelFailure("INDEX_READBACK_MISMATCH")
             matches = client.search(
                 name,
-                data=[vectors[-1]],
+                data=vectors[len(job.fragments) :],
                 limit=min(3, len(payload)),
                 output_fields=[*identity, "digest"],
                 consistency_level="Strong",
                 timeout=10,
-            )[0]
-            if not matches or any(
-                hit["id"] not in readback
-                or any(hit["entity"].get(key) != value for key, value in identity.items())
-                or hit["entity"].get("digest") != readback[hit["id"]]["digest"]
-                for hit in matches
+            )
+            if (
+                len(matches) != 1 + len(job.additionalQuestions)
+                or not all(matches)
+                or any(
+                    hit["id"] not in readback
+                    or any(hit["entity"].get(key) != value for key, value in identity.items())
+                    or hit["entity"].get("digest") != readback[hit["id"]]["digest"]
+                    for group in matches
+                    for hit in group
+                )
             ):
                 # 代表性查询必须实际命中同代次、同正文和同治理依据。
                 raise ModelFailure("INDEX_READBACK_MISMATCH")
@@ -268,7 +277,8 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
                 observed=[
                     Verified(ordinal=i, digest=readback[i]["digest"]) for i in sorted(readback)
                 ],
-                hits=[hit["id"] for hit in matches],
+                # 所有逐题校验都通过后才交付去重的章节集合，兼容既有证据读取。
+                hits=list(dict.fromkeys(hit["id"] for group in matches for hit in group)),
             )
     except (MilvusException, OSError, TimeoutError):
         # 依赖故障保留稳定编码，不把连接及原始数据打进日志。

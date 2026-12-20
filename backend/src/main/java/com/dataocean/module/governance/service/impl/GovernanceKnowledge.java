@@ -5,8 +5,10 @@ import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactOptionVO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
@@ -53,6 +56,11 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      * 直接复用治理条目对确认和当前禁止的判断。
      */
     private final GovernanceQueries queries;
+
+    /**
+     * 仅解析已通过使用核验的业务定义。
+     */
+    private final JsonCodec json;
 
     /**
      * 关联及指标的已审核定义与依赖。
@@ -131,11 +139,36 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      */
     @Override
     public Map<GovernanceTarget, GovernanceFactVO> requireAll(Source source, List<GovernanceTarget> targets) {
-        var read = entries.reader(source);
+        var fields = targets.stream()
+                .filter(target ->
+                        target.source() == source.id() && (target.isColumn() || "TABLE".equals(target.kind())))
+                .distinct()
+                .toList();
+        var read = entries.reader(source, fields);
+        var ids = fields.stream()
+                .map(read)
+                .filter(entry -> "AVAILABLE".equals(entry.availability()) && entry.item() != null)
+                .map(entry -> entry.item().getId())
+                .toList();
+        Map<Long, GovernanceRevisionPO> revisions = ids.isEmpty()
+                ? Map.of()
+                : reads.availableRevisions(source.id(), ids).stream()
+                        .collect(Collectors.toMap(GovernanceRevisionPO::getItemId, Function.identity()));
         var facts = new LinkedHashMap<GovernanceTarget, GovernanceFactVO>();
         for (var target : targets) {
             // 同一事实被多个章节引用时，其固定修订仍由知识模块逐项核对。
-            facts.computeIfAbsent(target, key -> confirmed(source, key, false, read));
+            facts.computeIfAbsent(
+                    target,
+                    key -> confirmed(source, key, read, entry -> {
+                        // 目录读取与正文读取之间若切换了确认修订，不能用新版回填本次检查。
+                        var item = entry.item();
+                        var revision = item == null ? null : revisions.get(item.getId());
+                        return revision != null
+                                        && revision.getId().equals(item.getHeadRevisionId())
+                                        && revision.getId().equals(item.getLastConfirmedRevisionId())
+                                ? revision
+                                : null;
+                    }));
         }
         return facts;
     }
@@ -153,6 +186,17 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
      */
     private GovernanceFactVO confirmed(
             Source source, GovernanceTarget target, boolean rollback, Function<GovernanceTarget, Context> read) {
+        return confirmed(source, target, read, entry -> queries.confirmedForKnowledge(entry, rollback));
+    }
+
+    /**
+     * 批量与单条只在正文读取方式上有差别，候选依赖、目录身份与事实组装共用同一入口。
+     */
+    private GovernanceFactVO confirmed(
+            Source source,
+            GovernanceTarget target,
+            Function<GovernanceTarget, Context> read,
+            Function<Context, GovernanceRevisionPO> revision) {
         if (source.id() != target.source() || !KINDS.contains(target.kind())) {
             throw BizIllegalException.missing();
         }
@@ -164,7 +208,7 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
             throw BizIllegalException.missing();
         }
         var entry = read.apply(target);
-        var item = queries.confirmedForKnowledge(entry, rollback);
+        var item = revision.apply(entry);
         if (item == null) {
             throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "所选治理定义尚未确认、待复核或已禁止使用");
         }
@@ -175,11 +219,11 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
                 : List.<GovernanceTargetVO>of();
         return new GovernanceFactVO(
                 target.view(),
-                item.getRevisionId(),
+                Long.toString(item.getId()),
                 entry.entry().generation(),
                 Long.toString(entry.structureRevision()),
                 label,
-                item.getContent(),
+                json.mapper().readTree(item.getContent()),
                 dependencies);
     }
 

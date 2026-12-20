@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -22,10 +23,13 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.impl.QuerySourceConnectionsServiceImpl;
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceJdbc;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
@@ -38,6 +42,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +55,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 补齐大量结果、可疑执行账号、计量字段与源端取消失败。
@@ -111,7 +119,7 @@ class QueryJdbcTest {
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
         when(statement.executeQuery()).thenReturn(rows);
         var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, mock(SourceSecretCodec.class));
-        query = new QueryJdbc(connections, sourceJdbc);
+        query = new QueryJdbc(connections, sourceJdbc, org.mockito.Mockito.mock(DefinitionReview.class));
     }
 
     /**
@@ -286,19 +294,51 @@ class QueryJdbcTest {
         assertThat(query.compile(basis, plan).sql()).contains("FROM `energy`.`meter`");
 
         when(sourceJdbc.open(any(), any(), eq("do-query-compare"))).thenReturn(connection);
-        when(sourceJdbc.compareText(connection, Type.MYSQL, object, "site", "华东", "華東", 3))
-                .thenReturn(true)
+        var pair = new TextPair("华东", "華東");
+        when(sourceJdbc.compareText(connection, Type.MYSQL, object, "site", List.of(pair), 3))
+                .thenReturn(Map.of(pair, true))
                 .thenThrow(new SQLException("no confirmed collation"));
-        assertThat(query.sameTextValue(basis, site, "华东", "華東", 3)).isTrue();
-        assertThatThrownBy(() -> query.sameTextValue(basis, site, "华东", "華東", 3))
+        assertThat(query.compareText(basis, site, List.of(pair), 3)).containsEntry(pair, true);
+        assertThatThrownBy(() -> query.compareText(basis, site, List.of(pair), 3))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
 
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(false);
-        assertThatThrownBy(() -> query.sameTextValue(basis, site, "华东", "華東", 3))
+        assertThatThrownBy(() -> query.compareText(basis, site, List.of(pair), 3))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("PERMISSION_DENIED");
         verify(statement, never()).executeQuery();
+    }
+
+    /**
+     * 五个名单成员在同列上只访问一次源库。反向比较复用结果，每批前后核权。
+     */
+    @Test
+    void batchesSymmetricMemberComparisonsWithinOneColumn() {
+        var jdbc = mock(QueryJdbc.class);
+        var access = mock(Runnable.class);
+        var site = new Field("meter", "site");
+        var entry = new Entry(1, 1, false, null, List.of(new Column(2, 3, "site", "varchar", false, "", 1)));
+        var table = new Table(entry, Map.of("site", "站点"));
+        var basis = new Basis(source, null, 0, "", Map.of("meter", table), Map.of(), Map.of(), Map.of(site, "站点"));
+        var members = List.of("甲", "乙", "丙", "丁", "戊");
+        var compare = new QueryTextComparison(jdbc, access, members);
+        when(jdbc.compareText(eq(basis), eq(site), any(), eq(30))).thenAnswer(call -> {
+            // 每个无序对只绑定一次。
+            List<TextPair> pairs = call.getArgument(2);
+            assertThat(pairs).hasSize(10).doesNotHaveDuplicates();
+            var answers = new HashMap<TextPair, Boolean>();
+            pairs.forEach(pair -> answers.put(pair, false));
+            return answers;
+        });
+        for (String left : members) {
+            for (String right : members) {
+                // 自身相同不发出请求，不同文本按源端结果决定。
+                assertThat(compare.same(basis, site, left, right)).isEqualTo(left.equals(right));
+            }
+        }
+        verify(jdbc).compareText(eq(basis), eq(site), any(), eq(30));
+        verify(access, times(2)).run();
     }
 
     /**
@@ -316,5 +356,83 @@ class QueryJdbcTest {
                 null,
                 null,
                 Set.of());
+    }
+
+    /**
+     * 成员和治理编码复用源端排序规则。批量读取有限且不能越过列名和本轮核权。
+     */
+    @Test
+    void boundsAndReusesOnlyVerifiedMappingComparisons() {
+        var jdbc = mock(QueryJdbc.class);
+        var access = mock(Runnable.class);
+        var site = new Field("meter", "site");
+        var entry = new Entry(1, 1, false, null, List.of(new Column(2, 3, "site", "varchar", false, "", 1)));
+        var table = new Table(entry, Map.of("site", "站点"));
+        var content = JsonMapper.builder().build().createObjectNode();
+        var mappings = content.putArray("valueMappings");
+        mappings.addObject().put("code", " ");
+        for (int i = 0; i < 80; i++) {
+            mappings.addObject().put("code", "C" + i);
+        }
+        var fact = mock(GovernanceFactVO.class);
+        when(fact.getContent()).thenReturn(content);
+        var basis = new Basis(
+                source, null, 0, "", Map.of("meter", table), Map.of(), Map.of("COLUMN:2", fact), Map.of(site, "站点"));
+        var comparison = new QueryTextComparison(jdbc, access, List.of("甲", "乙"));
+        when(jdbc.compareText(eq(basis), eq(site), any(), eq(30))).thenAnswer(call -> {
+            List<TextPair> pairs = call.getArgument(2);
+            assertThat(pairs).hasSize(SourceJdbc.MAX_TEXT_PAIRS).doesNotHaveDuplicates();
+            var result = new HashMap<TextPair, Boolean>();
+            for (var pair : pairs) {
+                result.put(pair, pair.equals(new TextPair("乙", "C0")));
+            }
+            return result;
+        });
+        assertThat(comparison.same(basis, site, "甲", "外部值")).isFalse();
+        assertThat(comparison.same(basis, site, "C0", "乙")).isTrue();
+        assertThat(comparison.same(basis, site, 1, "1")).isFalse();
+        assertThat(comparison.same(basis, site, "1", 1)).isFalse();
+        verify(access, times(2)).run();
+        verify(jdbc).compareText(eq(basis), eq(site), any(), eq(30));
+    }
+
+    /**
+     * 来源没有返回指定值对时不能推断不等，任何失败都必须再次复查访问资格。
+     */
+    @Test
+    void missingComparisonReceiptNeverMeansInequality() {
+        var jdbc = mock(QueryJdbc.class);
+        var access = mock(Runnable.class);
+        var field = new Field("meter", "site");
+        var table = new Table(
+                new Entry(1, 1, false, null, List.of(new Column(2, 3, "site", "varchar", false, "", 1))), Map.of());
+        var basis = new Basis(source, null, 0, "", Map.of("meter", table), Map.of(), Map.of(), Map.of(field, "站点"));
+        for (var members : List.of(List.of("原值"), Collections.nCopies(9, "原值"))) {
+            var comparison = new QueryTextComparison(jdbc, access, members);
+            assertThatThrownBy(() -> comparison.same(basis, field, "原值", "候选")).hasMessage("TECHNICAL_FAILURE");
+        }
+        verify(access, times(4)).run();
+    }
+
+    /**
+     * 没有剩余预算时禁止开连接，空值行不应污染同组其它有效值的单位。
+     */
+    @Test
+    void exhaustsBudgetBeforeJdbcAndKeepsSparseValues() throws SQLException {
+        assertThatThrownBy(() -> query.execute(source, "x", plan(false), 0, permit, ignored -> true))
+                .hasMessage("QUERY_BUDGET_EXHAUSTED");
+        verify(sourceJdbc, never()).open(any(), any(), any());
+        when(rows.next()).thenReturn(true, true, true, false);
+        when(rows.getString(1)).thenReturn(null, "4", "5");
+        when(rows.getString(2)).thenReturn("kWh");
+        when(rows.getBoolean(3)).thenReturn(true);
+        when(rows.getBoolean(4)).thenReturn(true);
+        var saved = new AtomicReference<QueryDataVO>();
+        query.execute(source, "x", plan(true), permit, data -> {
+            saved.set(data);
+            return true;
+        });
+        assertThat(saved.get().getUnit()).isEqualTo("kWh");
+        assertThat(saved.get().getRows()).containsExactly(Collections.singletonList(null), List.of("4"), List.of("5"));
     }
 }

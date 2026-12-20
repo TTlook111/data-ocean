@@ -176,6 +176,7 @@ const failureLabels: Record<string, string> = {
   VALIDATION_TIMEOUT: '本轮验证超时',
   MODEL_AUTH: '向量服务鉴权失败',
   MODEL_FORMAT: '向量服务响应不可用',
+  MODEL_QUOTA: '模型服务额度不足，请联系管理员核对。',
   MODEL_RATE_LIMIT: '向量服务暂时限流',
   MODEL_RESULT_UNKNOWN: '向量服务结果待核实',
 };

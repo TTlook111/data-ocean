@@ -322,7 +322,6 @@ public class KnowledgeRollbacks {
             rows.add(publications.row(
                     member.taskId(),
                     member.title(),
-                    source.id(),
                     current,
                     target,
                     target == null ? null : target.revision(),

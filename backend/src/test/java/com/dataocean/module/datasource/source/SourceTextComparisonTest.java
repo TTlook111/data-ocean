@@ -8,12 +8,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.module.datasource.source.SourceConnection.Type;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -43,23 +46,28 @@ class SourceTextComparisonTest {
         when(comparison.executeQuery()).thenReturn(result);
         when(result.next()).thenReturn(true);
         when(result.getBoolean(1)).thenReturn(equal);
+        when(result.getBoolean(2)).thenReturn(!equal);
 
         var jdbc = new SourceJdbc(null);
         var object = new ObjectRef("sales", "", "orders", "TABLE", null, null, null);
-        assertThat(jdbc.compareText(connection, Type.MYSQL, object, "payment_state", "PAID", "paid", 3))
-                .isEqualTo(equal);
+        var first = new TextPair("PAID", "paid");
+        var second = new TextPair("west", "WEST");
+        assertThat(jdbc.compareText(connection, Type.MYSQL, object, "payment_state", List.of(first, second), 3))
+                .isEqualTo(Map.of(first, equal, second, !equal));
 
         // 目录用绑定值定位列，实际比较只执行同一声明排序规则下的标量查询。
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, times(2)).prepareStatement(sql.capture());
         assertThat(sql.getAllValues().get(0)).contains("information_schema.COLUMNS", "column_name = ?");
-        assertThat(sql.getAllValues().get(1))
-                .isEqualTo("SELECT (CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE " + collation
-                        + ") = (CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE " + collation + ")");
+        var term = "(CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE " + collation + ")";
+        var predicate = term + " = " + term;
+        assertThat(sql.getAllValues().get(1)).isEqualTo("SELECT " + predicate + ", " + predicate);
         verify(metadata).setString(1, "sales");
         verify(metadata).setString(2, "orders");
         verify(metadata).setString(3, "payment_state");
         verify(comparison).setString(1, "PAID");
         verify(comparison).setString(2, "paid");
+        verify(comparison).setString(3, "WEST");
+        verify(comparison).setString(4, "west");
     }
 }

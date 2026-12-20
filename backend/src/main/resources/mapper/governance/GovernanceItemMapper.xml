@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.governance.mapper.GovernanceItemMapper">
+    <!-- 只读取当前发布引用的同源稳定身份。 -->
+    <select id="forKnowledge" resultType="com.dataocean.module.governance.entity.po.GovernanceItemPO">
+        SELECT i.* FROM gov_item i
+        WHERE i.source_id=#{source} AND (i.object_id,i.kind,i.target_id) IN
+        <foreach collection="targets" item="key" open="(" separator="," close=")">
+            (#{key.object},#{key.kind},#{key.target})
+        </foreach>
+    </select>
+</mapper>

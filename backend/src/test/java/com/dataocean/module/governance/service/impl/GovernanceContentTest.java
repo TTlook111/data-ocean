@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import com.dataocean.common.ErrorVO.FieldErrorVO;
 import com.dataocean.common.exception.FieldValidationException;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.governance.service.DefinitionReview;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,7 +23,12 @@ class GovernanceContentTest {
     @Test
     void confirmsOnlyExplicitUnitRequirements() {
         var mapper = JsonMapper.builder().build();
-        var content = new GovernanceContent(new JsonCodec(mapper));
+        var review = org.mockito.Mockito.mock(DefinitionReview.class);
+        var allowed = new DefinitionReview.ContentDecision(java.util.List.of());
+        var missing = new DefinitionReview.ContentDecision(java.util.List.of(DefinitionReview.Missing.unit));
+        org.mockito.Mockito.when(review.content(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(allowed, allowed, missing, allowed);
+        var content = new GovernanceContent(new JsonCodec(mapper), review);
         var flag = mapper.createObjectNode().put("meaning", "是否已核销维修金额");
         content.confirm(true, "tinyint(1)", content.normalize(true, flag), "");
         flag.put("unitRequirement", "OPTIONAL");

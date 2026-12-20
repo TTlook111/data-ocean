@@ -12,9 +12,12 @@ import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
+import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.mapper.QueryAiStepMapper;
 import com.dataocean.module.query.service.QueryModels.Run;
 import com.dataocean.module.query.service.QueryProtocol.Index;
@@ -22,15 +25,21 @@ import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -39,10 +48,45 @@ import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 /**
  * 通过真实 RestClient 协议核对数据源准入、节点身份、恢复手势和错误分类。
  */
 class QueryModelsTest {
+
+    /**
+     * 只有明确许可才能进入后续流程，错误的响应和缺少判定均须阻断。
+     */
+    @Test
+    void requestReviewFailsClosed() {
+        var allow = client((request, bytes, execution) -> {
+            assertThat(request.getURI().getPath()).endsWith("/request-review");
+            return response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
+        });
+        allow.checkRequest("q", "测试", List.of("PROCUREMENT"));
+        for (var body : List.of("{}", "{\"decision\":\"DENY\"}", "{\"decision\":\"ALLOW\",\"sql\":\"extra\"}")) {
+            var deny = client((request, bytes, execution) -> response(HttpStatus.OK, body));
+            assertThatThrownBy(() -> deny.checkRequest("q", "测试", List.of("PROCUREMENT")))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 显式引用可越过相邻轮次，但不能从摘要或其它会话自行恢复原始条件。
+     */
+    @Test
+    void onlyCurrentAuthorizedTurnsCanBeReferenced() {
+        var first = new QueryProtocol.MemoryTurn("first", null, null, null);
+        var recent = new QueryProtocol.MemoryTurn("last", null, null, null);
+        var older = new QueryProtocol.MemoryTurn("summary", null, null, null);
+        var memory = new Memory(null, List.of(first, recent), List.of(older));
+
+        assertThat(memory.requireRecent("first")).isSameAs(first);
+        assertThatThrownBy(() -> memory.requireRecent("summary")).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> memory.requireRecent("unknown")).isInstanceOf(QueryFailure.class);
+    }
 
     /**
      * 当前节点分配与外发登记由测试明确给出。
@@ -57,12 +101,252 @@ class QueryModelsTest {
     /**
      * 固定请求与执行代次，区分同一轮次的调用。
      */
-    private final Run run = new Run("query-a", 3, false);
+    private final Run run = new Run("query-a", 3, 0);
 
     /**
      * 使用固定参考时间和空历史隔离本轮模型输入。
      */
     private final Memory memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
+
+    /**
+     * 确定性快照说明无需取得或重放模型额度，异常正文不能交付。
+     */
+    @Test
+    void validatesSummaryResponsesAndNeverFallsBackToGeneration() {
+        var input = new QueryModels.SeriesInput("date", "2026-01-01", "2026-01-02", "产量", "件", List.of());
+        for (var invalid : List.of(" ", "长".repeat(1001))) {
+            var models =
+                    client((request, bytes, execution) -> response(HttpStatus.OK, "{\"text\":\"" + invalid + "\"}"));
+            assertThatThrownBy(() -> models.summarizeSeries("query-a", input)).isInstanceOf(QueryFailure.class);
+        }
+        var models = client((request, bytes, execution) -> {
+            assertThat(request.getURI().getPath()).endsWith("/series-summary");
+            return response(HttpStatus.OK, "{\"text\":\"统计结果\"}");
+        });
+        assertThat(models.summarizeSeries("query-a", input)).isEqualTo("统计结果");
+        assertThat(client((r, b, e) -> response(HttpStatus.OK, "{\"text\":null}"))
+                        .summarizeSeries("query-a", input))
+                .isNull();
+        var unavailable = client((r, b, e) -> response(HttpStatus.BAD_GATEWAY, "{}"));
+        unavailable.checkRequest("query-a", "问题", List.of());
+        assertThatThrownBy(() -> unavailable.summarizeSeries("query-a", input)).isInstanceOf(QueryFailure.class);
+        verify(registry, never()).invocation(anyLong(), anyInt());
+    }
+
+    /**
+     * 预检和无副作用观察的许可相互独立。已派发的观察只读取相同台账。
+     */
+    @Test
+    void observesOnlyPermittedDispatchAndReplay() {
+        when(steps.issue("query-a", 3, "flow-open")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "flow-open")).thenReturn(true);
+        var replay = new AtomicBoolean();
+        var models = client((r, b, e) -> {
+            assertThat(r.getHeaders().getFirst("X-Query-Lookup")).isEqualTo(Boolean.toString(replay.getAndSet(true)));
+            return response(HttpStatus.OK, "{\"stage\":\"OPEN\",\"action\":\"UNDERSTAND\"}");
+        });
+        var flow = new QueryDispatch(models, new Run("query-a", 3, 0, models.workflowVersion()));
+        assertThat(flow.active()).isTrue();
+        assertThat(flow.next(QueryDispatch.Stage.OPEN, Set.of(QueryDispatch.Action.UNDERSTAND), "EARLIER", null))
+                .isEqualTo(QueryDispatch.Action.UNDERSTAND);
+        assertThatThrownBy(() -> flow.next(QueryDispatch.Stage.OPEN, Set.of(QueryDispatch.Action.RECALL)))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 恢复时区分暂缺回执与输入冲突，空内容不视作成功。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"QUERY_CHECKPOINT_UNAVAILABLE", "QUERY_STEP_OUTCOME_UNKNOWN", "QUERY_STEP_CONFLICT", ""})
+    void keepsRecoveryDistinctFromChangedInput(String detail) {
+        when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
+        var models = client((request, bytes, execution) -> detail.isEmpty()
+                ? response(HttpStatus.OK, "")
+                : response(HttpStatus.CONFLICT, "{\"detail\":\"" + detail + "\"}"));
+        assertThatThrownBy(() -> models.check(
+                        run,
+                        "semantic",
+                        31,
+                        10,
+                        new QueryModels.Review("库存", List.of(), List.of(), null, memory),
+                        null,
+                        null))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> {
+                    // 输入冲突须终止并保留复核阶段，未决回执仍允许恢复。
+                    if ("QUERY_STEP_CONFLICT".equals(detail)) {
+                        assertThat(failure.phase()).isEqualTo("CHECKING");
+                        assertThat(failure.diagnostic()).isEqualTo("QUERY_STEP_INPUT_CHANGED");
+                    } else {
+                        assertThat(failure).hasMessage("RECOVERY_PENDING");
+                    }
+                });
+    }
+
+    /**
+     * 两个索引复用同一修订，首次发出完整配置，回读只携带固定身份。
+     */
+    @Test
+    void freezesEmbeddingIdentityAcrossReceiptLookup() {
+        var embedding = new RevisionReference("41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample");
+        var indexes = List.of(
+                new Index<>("6", "7", "8", "digest", "fixture-a", List.of(), embedding),
+                new Index<>("9", "10", "11", "second", "fixture-b", List.of(), embedding));
+        when(steps.issue("query-a", 3, "retrieve")).thenReturn(1, 0);
+        when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
+        when(registry.invocation(41L, 16))
+                .thenReturn(new ModelInvocation(
+                        "41", "OPENAI_EMBEDDINGS", "https://provider.invalid", "sample", 16, "synthetic-value"));
+        var payloads = new ArrayList<String>();
+        var models = client((request, bytes, execution) -> {
+            payloads.add(new String(bytes, StandardCharsets.UTF_8));
+            return response(HttpStatus.OK, "[]");
+        });
+        assertThat(models.retrieve(run, "能耗", indexes, 23)).isEmpty();
+        assertThat(models.retrieve(run, "能耗", indexes, 23)).isEmpty();
+        assertThat(payloads.get(0)).contains("fixture-a", "fixture-b", "synthetic-value");
+        assertThat(payloads.get(1)).contains("fixture-a", "fixture-b", "41").doesNotContain("synthetic-value");
+        verify(registry).invocation(41L, 16);
+    }
+
+    /**
+     * 缺失客户端时禁止执行模型节点。
+     */
+    @Test
+    void rejectsMissingWorkerBeforeDispatch() {
+        var clients = new StaticListableBeanFactory().getBeanProvider(RestClient.class);
+        assertThatThrownBy(new QueryModels(clients, registry, steps)::requireWorker)
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 只有状态和载荷一致的绑定回包才能交给工作者。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "null",
+                "{}",
+                "{\"action\":\"READY\",\"retain\":false,\"conditions\":[]}",
+                "{\"action\":\"WAIT\",\"retain\":false,\"conditions\":[]}",
+                "{\"action\":\"WAIT\",\"retain\":false,\"conditions\":[],\"prompt\":\" \"}",
+                "{\"action\":\"GAP\",\"conditions\":[],\"retain\":true}",
+                "{\"action\":\"GAP\",\"retain\":false,\"conditions\":[],\"previousId\":\"other\"}",
+                "{\"action\":\"GAP\",\"retain\":false,\"conditions\":[],\"prompt\":\"extra\"}",
+                "{\"action\":\"PLAN\",\"retain\":false,\"conditions\":[],\"plan\":{}}",
+                "{\"action\":\"GAP\",\"conditions\":[{}]}",
+                "{\"action\":\"GAP\",\"retain\":false}"
+            })
+    void rejectsInconsistentBindingPayloads(String body) {
+        when(steps.issue("query-a", 3, "route")).thenReturn(1);
+        var models = client((r, b, e) -> response(HttpStatus.OK, body));
+        assertThatThrownBy(() -> models.resolve(run, "route", null, null, List.of(), List.of(), null, null))
+                .isInstanceOfSatisfying(
+                        QueryFailure.class, f -> assertThat(f.diagnostic()).isEqualTo("QUERY_PROTOCOL_INVALID"));
+    }
+
+    /**
+     * 核对授权片段的顺序和绑定关系，不能将不同数量的目录传给执行端。
+     */
+    @Test
+    void forwardsAlignedEvidenceWithoutInventingValueDomains() {
+        var snippet = new QueryEvidenceSnippetDTO("1", "说明", Map.of(), List.of());
+        var basis = mock(QueryCorpus.Basis.class);
+        when(basis.snippet()).thenReturn(snippet);
+        var intent = new QueryProtocol.Intent("用量", List.of(), false, null, null);
+        var models = client((r, b, e) -> {
+            if (r.getURI().getPath().endsWith("/priority")) {
+                return response(HttpStatus.OK, "{\"order\":[1,0]}");
+            }
+            assertThat(new String(b, StandardCharsets.UTF_8)).contains("说明");
+            return response(
+                    HttpStatus.OK, "{\"action\":\"WAIT\",\"prompt\":\"选哪一个区域？\",\"retain\":false,\"conditions\":[]}");
+        });
+        when(steps.issue("query-a", 3, "route")).thenReturn(1);
+        when(steps.issue("query-a", 3, "priority")).thenReturn(1);
+        assertThat(models.bindScope(run, "用量", intent, List.of(basis))).isSameAs(intent);
+        assertThat(models.prioritize(run, intent, List.of(basis, basis)).order())
+                .containsExactly(1, 0);
+        assertThatThrownBy(() -> models.resolve(run, "route", null, null, List.of(basis), List.of(), intent, null))
+                .isInstanceOf(QueryFailure.class);
+        assertThat(models.resolve(run, "route", null, null, List.of(basis), List.of(snippet), intent, null)
+                        .action())
+                .isEqualTo(QueryModels.Next.WAIT);
+    }
+
+    /**
+     * 机器协议拒绝任意 SQL、重复决定、尾随内容和字符串序号。
+     */
+    @Test
+    void rejectsNonCanonicalAnswers() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        for (var body : List.of(
+                "{\"decision\":\"READY\",\"sql\":\"forbidden\"}",
+                "{\"decision\":\"READY\",\"decision\":\"DENIED\"}",
+                "{\"decision\":\"READY\"} {}",
+                "{\"decision\":\"KNOWLEDGE\",\"section\":\"0\"}")) {
+            // 仅检查受控诊断，无效内容不得回显。
+            var models = client((request, bytes, execution) -> response(HttpStatus.OK, body));
+            assertThatThrownBy(() -> models.plan(run, 31, 10, "定义", List.of(), List.of(), memory, null))
+                    .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.diagnostic())
+                            .isEqualTo("QUERY_PROTOCOL_INVALID"));
+        }
+    }
+
+    /**
+     * 新协议明确回答方式和计算请求，不允许从重写后的检索表达猜测。
+     */
+    @Test
+    void readsTypedOperationAndMode() {
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var models = client((request, bytes, execution) -> {
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("\"workflowVersion\":2");
+            return response(
+                    HttpStatus.OK,
+                    """
+                    {"retrievalQuery":"生产量","conditions":[],"ambiguous":false,
+                     "goal":{"answer":{"mode":"MIXED","calculations":["AVERAGE"]}}}
+                    """);
+        });
+        var intent = models.understand(new Run("query-a", 3, 0, 2), 31, 10, "单台产量和它的计算依据", memory);
+        assertThat(intent.goal().answer().mode()).isEqualTo(QueryProtocol.AnswerMode.MIXED);
+        assertThat(intent.goal().answer().calculations()).containsExactly(QueryCalculation.AVERAGE);
+    }
+
+    /**
+     * 真实 Jackson 读取日期，拒绝错误时钟和跨月冒充整月。
+     */
+    @Test
+    void checksCalendarEvidence() {
+        when(steps.issue("query-a", 3, "frame")).thenReturn(1);
+        var models = client(
+                (request, bytes, execution) -> response(
+                        HttpStatus.OK,
+                        """
+                {"calendar":{"anchor":"2026-11-22","kind":"MONTH","start":"2026-10-01","end":"2026-10-31",
+                 "daily":false,"total":true,"needsMonth":false,"restated":false},
+                "history":{"kind":"NEW","search":"合计","continuation":false},"targets":[],"earlier":[],"action":"UNDERSTAND"}
+                """));
+        var day = LocalDate.parse("2026-11-22");
+        var result = models.frame(run, new QueryModels.FrameInput("上月合计", null, null, memory))
+                .calendar();
+        assertThat(result.verify(day).start().toString()).isEqualTo("2026-10-01");
+        assertThatThrownBy(() -> result.verify(day.plusDays(1))).isInstanceOf(QueryFailure.class);
+        var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false);
+        assertThatThrownBy(() -> wrong.verify(day)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 禁止以其它会话的轮次或任意偏移替换已核实的上文。
+     */
+    @Test
+    void rejectsForeignHistory() {
+        var correct = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        assertThat(correct.verify("one", null)).isSameAs(correct);
+        var foreign = new QueryHistory("two", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        var arbitrary = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, 3, null, true, "能耗");
+        assertThatThrownBy(() -> foreign.verify("one", null)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> arbitrary.verify("one", null)).isInstanceOf(QueryFailure.class);
+    }
 
     /**
      * 提交与检查点回读必须携带同一份目标与用户条件。
@@ -76,7 +360,7 @@ class QueryModelsTest {
             var body = new String(bytes, StandardCharsets.UTF_8);
             assertThat(body)
                     .contains("\"measure\":\"净能耗\"", "\"requestedTerms\":[]")
-                    .doesNotContain("改写字样");
+                    .doesNotContain("改写字样", "\"ranking\"");
             return response(HttpStatus.OK, "{\"decision\":\"NO_KNOWLEDGE\"}");
         });
         var intent = new QueryProtocol.Intent(
@@ -86,6 +370,53 @@ class QueryModelsTest {
             assertThat(models.plan(run, 9, 10, "查询净能耗", List.of(), List.of(), memory, intent)
                             .decision())
                     .isEqualTo("NO_KNOWLEDGE");
+        }
+    }
+
+    /**
+     * 初次绑定、受控修正、语义复核及格式重试共享同一份排行要求。
+     */
+    @Test
+    void keepsRankingThroughRepairAndSemanticReview() {
+        var rank = new QueryProtocol.Ranking("ASC", 5);
+        var goal = new QueryProtocol.QueryGoal("销量", "商品", null, null, null, rank, null);
+        var intent = new QueryProtocol.Intent("检索内容", List.of(), false, null, null, null, goal);
+        for (var stage : List.of("plan", "repair-parameter", "semantic", "semantic-retry")) {
+            // 首发与回读必须使用相同的键和目标。
+            when(steps.issue("query-a", 3, stage)).thenReturn(1, 0);
+            when(steps.canLookup("query-a", 3, stage)).thenReturn(true);
+        }
+        var models = client((request, bytes, execution) -> {
+            // 不传入检索改写，校验结构化参数和实际模型路由。
+            assertThat(new String(bytes, StandardCharsets.UTF_8))
+                    .contains("\"order\":\"ASC\"", "\"limit\":5", "\"dimension\":\"商品\"")
+                    .doesNotContain("检索内容");
+            var decision = request.getURI().getPath().contains("semantic") ? "ALLOW" : "NO_KNOWLEDGE";
+            return response(HttpStatus.OK, "{\"decision\":\"" + decision + "\"}");
+        });
+        for (int index = 0; index < 2; index++) {
+            // 同一轮重放已登记者，不能二次推断方向。
+            var q = "按销量由少到多取前五种商品";
+            models.plan(run, 9, 10, q, List.of(), List.of(), memory, intent);
+            models.repairParameter(run, 9, 10, q, List.of(), List.of(), null, memory, intent);
+            assertThat(models.check(
+                            run,
+                            "semantic",
+                            11,
+                            10,
+                            new QueryModels.Review(q, List.of(), List.of(), null, memory),
+                            null,
+                            intent))
+                    .isEqualTo("ALLOW");
+            assertThat(models.check(
+                            run,
+                            "semantic-retry",
+                            11,
+                            12,
+                            new QueryModels.Review(q, List.of(), List.of(), null, memory),
+                            null,
+                            intent))
+                    .isEqualTo("ALLOW");
         }
     }
 
@@ -101,9 +432,9 @@ class QueryModelsTest {
                         """
                 {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
                 """));
-        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null);
-        assertThat(missing.resolvesClarification()).isNull();
-        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗");
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null, null))
+                .isInstanceOf(QueryFailure.class);
+        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null, null);
         assertThat(complete.resolvesClarification()).isTrue();
         assertThat(complete.goal().measure()).isEqualTo("净能耗");
     }
@@ -142,12 +473,20 @@ class QueryModelsTest {
         models.requireWorker();
         assertThat(models.revision("sql-generate")).isEqualTo(9);
         assertThat(models.retrieve(run, "净能耗", List.of(), 10).get(0).binding()).isEqualTo("6");
-        Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory);
+        Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory, null);
         assertThat(plan.decision()).isEqualTo("READY");
-        assertThat(models.repairParameter(new Run("query-a", 3, true), 9, 10, "净能耗", List.of(), List.of(), plan, memory)
+        assertThat(models.repairParameter(
+                                new Run("query-a", 3, 1), 9, 10, "净能耗", List.of(), List.of(), plan, memory, null)
                         .decision())
                 .isEqualTo("READY");
-        assertThat(models.check(run, "semantic", 11, 12, "净能耗", List.of(), List.of(), plan, memory))
+        assertThat(models.check(
+                        run,
+                        "semantic",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), plan, memory),
+                        null,
+                        null))
                 .isEqualTo("ALLOW");
         assertThat(models.explain("query-a", 2, 11, 8, "末轮范围", List.of("妥投量为 4 件。")))
                 .containsExactly(1);
@@ -166,7 +505,7 @@ class QueryModelsTest {
     @Test
     void semanticRetryHasAnIndependentResumableReceipt() {
         var key = "semantic-retry";
-        var resumed = new Run("query-a", 4, false);
+        var resumed = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 3, key)).thenReturn(1);
         when(steps.canLookup("query-a", 4, key)).thenReturn(true);
         var lookups = new ArrayList<String>();
@@ -184,9 +523,23 @@ class QueryModelsTest {
             }
             return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
         });
-        assertThat(models.retrySemantic(run, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+        assertThat(models.check(
+                        run,
+                        "semantic-retry",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("DENY");
-        assertThat(models.retrySemantic(resumed, 11, 12, "净能耗", List.of(), List.of(), null, memory, null))
+        assertThat(models.check(
+                        resumed,
+                        "semantic-retry",
+                        11,
+                        12,
+                        new QueryModels.Review("净能耗", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("DENY");
         assertThat(lookups).containsExactly("false", "true");
         verify(registry).invocation(11L, 12);
@@ -197,7 +550,7 @@ class QueryModelsTest {
      */
     @Test
     void defersConfirmedUnstartedStepUntilItCanBeDispatchedAgain() {
-        var resumed = new Run("query-a", 4, false);
+        var resumed = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 3, "intent")).thenReturn(1);
         when(steps.issue("query-a", 4, "intent")).thenReturn(1);
         var lookups = new ArrayList<String>();
@@ -242,7 +595,7 @@ class QueryModelsTest {
      */
     @Test
     void expiredGenerationCannotReserveAnUnissuedStepInRedis() {
-        var owner = new Run("query-a", 4, false);
+        var owner = new Run("query-a", 4, 0);
         when(steps.issue("query-a", 4, "retrieve")).thenReturn(1);
         var calls = new ArrayList<String>();
         var models = client((request, bytes, execution) -> {
@@ -346,7 +699,7 @@ class QueryModelsTest {
 
         assertThat(models.rerank(run, 31, 26, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
         assertThat(models.rerank(run, 31, 6, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
-        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory))
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
         assertThat(seen).containsExactly("rag-rerank:false", "rag-rerank:true", "supplement-scope:true");
@@ -431,7 +784,7 @@ class QueryModelsTest {
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         var models = client((request, bytes, execution) ->
                 response(HttpStatus.FAILED_DEPENDENCY, "{\"detail\":\"MODEL_RATE_LIMIT\"}"));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, error -> {
                     // 诊断应保留限流类别和原规划阶段。
                     assertThat(error.diagnostic()).isEqualTo("MODEL_RATE_LIMIT");
@@ -449,7 +802,7 @@ class QueryModelsTest {
 
         // 通过真实 RestClient 解码，未识别内容不会进入用户诊断。
         var models = client((request, bytes, execution) -> response(HttpStatus.FAILED_DEPENDENCY, body));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, error -> assertThat(error.diagnostic())
                         .isEqualTo(diagnostic));
     }
@@ -520,7 +873,7 @@ class QueryModelsTest {
         assertThatThrownBy(() -> models.retrieve(run, "物流状态", List.of(), 19))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
-        assertThat(models.retrieve(new Run("query-a", 4, false), "物流状态", List.of(), 19))
+        assertThat(models.retrieve(new Run("query-a", 4, 0), "物流状态", List.of(), 19))
                 .isEmpty();
         assertThat(calls).containsExactly("false", "true", "true");
     }
@@ -574,13 +927,21 @@ class QueryModelsTest {
             };
         });
 
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("RECOVERY_PENDING");
         offline.set(false);
-        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory).decision())
+        assertThat(models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null)
+                        .decision())
                 .isEqualTo("READY");
-        assertThat(models.check(run, "semantic", 31, 10, "库存", List.of(), List.of(), null, memory))
+        assertThat(models.check(
+                        run,
+                        "semantic",
+                        31,
+                        10,
+                        new QueryModels.Review("库存", List.of(), List.of(), null, memory),
+                        null,
+                        null))
                 .isEqualTo("ALLOW");
         assertThat(models.retrieve(run, "库存", List.of(index), 10)).isEmpty();
         verify(registry, never()).invocation(anyLong(), anyInt());
@@ -594,7 +955,7 @@ class QueryModelsTest {
         when(steps.canLookup("query-a", 3, "plan")).thenReturn(true);
         var models = client(
                 (request, bytes, execution) -> response(HttpStatus.GONE, "{\"detail\":\"QUERY_STEP_UNRECOVERABLE\"}"));
-        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory))
+        assertThatThrownBy(() -> models.plan(run, 31, 10, "库存", List.of(), List.of(), memory, null))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> {
                     // 台账使用原规划阶段而不是接管前推进到的阶段。
                     assertThat(failure.phase()).isEqualTo("GENERATING");
@@ -630,7 +991,7 @@ class QueryModelsTest {
         });
 
         assertThat(models.summarize(run, 31, 60, "那上周呢？", memory).requestIds()).containsExactly("old");
-        var clarified = new QueryModels.Run("query-a", 3, true);
+        var clarified = new QueryModels.Run("query-a", 3, 1);
         assertThat(models.summarize(clarified, 31, 60, "那上周呢？", memory).requestIds())
                 .containsExactly("old");
         assertThat(seen).containsExactly("false", "true");
@@ -709,5 +1070,187 @@ class QueryModelsTest {
         var response = new MockClientHttpResponse(json.getBytes(StandardCharsets.UTF_8), status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         return response;
+    }
+
+    /**
+     * 回包缺少任何必需分区都不能继续到历史检索，等待提示必须与状态一致。
+     */
+    @Test
+    void validatesFramesThroughRealJson() {
+        var mapper = JsonMapper.builder().build();
+        var valid = (ObjectNode)
+                mapper.readTree(
+                        """
+ {"calendar":{"anchor":"2026-11-22","kind":"NONE","daily":false,"total":false,"needsMonth":false,"restated":false},
+ "history":{"kind":"NEW","search":"原问","continuation":false},"targets":[],"earlier":[],"action":"WAIT","clarification":"指定哪一天？"}
+ """);
+        when(steps.issue("query-a", 3, "frame")).thenReturn(1);
+        var input = new QueryModels.FrameInput("能耗", null, null, memory);
+        assertThat(client((r, b, e) -> response(HttpStatus.OK, valid.toString()))
+                        .frame(run, input)
+                        .clarification())
+                .isEqualTo("指定哪一天？");
+        for (var key : List.of("calendar", "history", "targets", "earlier", "action", "clarification")) {
+            var partial = valid.deepCopy();
+            partial.remove(key);
+            assertInvalidFrame(partial, input);
+        }
+        var restated = valid.deepCopy();
+        ((ObjectNode) restated.get("calendar")).put("restated", true);
+        assertInvalidFrame(restated, input);
+        assertInvalidFrame(restated, new QueryModels.FrameInput("能耗", " ", null, memory));
+        assertInvalidFrame(valid.deepCopy().put("action", "UNDERSTAND"), input);
+        assertInvalidFrame(valid.deepCopy().put("clarification", " "), input);
+        assertInvalidFrame(valid.deepCopy().put("clarification", "字".repeat(181)), input);
+    }
+
+    /**
+     * 通过真实 HTTP 消息转换拒绝缺失的帧字段。
+     */
+    private void assertInvalidFrame(ObjectNode body, QueryModels.FrameInput input) {
+        var models = client((r, b, e) -> response(HttpStatus.OK, body.toString()));
+        assertThatThrownBy(() -> models.frame(run, input))
+                .isInstanceOfSatisfying(
+                        QueryFailure.class, f -> assertThat(f.diagnostic()).isEqualTo("QUERY_PROTOCOL_INVALID"));
+    }
+
+    /**
+     * 调度器不能跨阶段重放，也不能在有输出约束时降级为单重审核。
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "OPEN,REVIEW,false,false",
+        "COMPILED,,true,false",
+        "COMPILED,REVIEW,true,false",
+        "COMPILED,DUAL_REVIEW,false,false",
+        "COMPILED,DUAL_REVIEW,true,true",
+        "COMPILED,REVIEW,false,true"
+    })
+    void rejectsCrossStageReview(String stage, String action, boolean required, boolean valid) {
+        var body = JsonMapper.builder()
+                .build()
+                .createObjectNode()
+                .put("stage", stage)
+                .put("action", action);
+        when(steps.issue("query-a", 3, "flow-compiled")).thenReturn(1);
+        var models = client((r, b, e) -> response(HttpStatus.OK, body.toString()));
+        var flow = new QueryDispatch(models, new Run("query-a", 3, 0, 3));
+        Long revision = required ? 17L : null;
+        if (valid) {
+            assertThat(flow.dualReview(revision)).isEqualTo(required);
+        } else {
+            assertThatThrownBy(() -> flow.dualReview(revision)).isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 新版回执必须带有完整目标和有限检索输入；无效回包不允许触发第二次外发。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "goal",
+                "answer",
+                "conditions",
+                "blank",
+                "missing",
+                "oversized",
+                "prompt",
+                "longPrompt",
+                "tooMany"
+            })
+    void rejectsIncompleteIntent(String field) {
+        var body = (ObjectNode)
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+ {"retrievalQuery":"能耗","conditions":[],"ambiguous":false,"goal":{"answer":{"mode":"DATA","calculations":[]}}}
+ """);
+        switch (field) {
+            case "answer" -> ((ObjectNode) body.get("goal")).remove("answer");
+            case "blank" -> body.put("retrievalQuery", " ");
+            case "missing" -> body.remove("retrievalQuery");
+            case "oversized" -> body.put("retrievalQuery", "量".repeat(601));
+            case "prompt" -> body.put("prompt", " ");
+            case "longPrompt" -> body.put("prompt", "量".repeat(181));
+            case "tooMany" -> body.putArray("conditions")
+                    .addAll(Collections.nCopies(
+                            17, JsonMapper.builder().build().createObjectNode().put("phrase", "范围")));
+            default -> body.remove(field);
+        }
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var models = client((r, b, e) -> response(HttpStatus.OK, body.toString()));
+        assertThatThrownBy(() -> models.understand(new Run("query-a", 3, 0, 3), 31, 10, "能耗", memory))
+                .isInstanceOf(QueryFailure.class);
+        verify(steps).issue("query-a", 3, "intent");
+    }
+
+    /**
+     * 可选节点未配置时不代用其他修订，已登记的解释只能由持有回读资格的工作者继续。
+     */
+    @Test
+    void neverSubstitutesAnOptionalRevision() {
+        var models = client((r, b, e) -> {
+            throw new AssertionError("无资格时不应外发");
+        });
+        when(registry.activeBinding("sql-repair")).thenReturn(null, 11L);
+        when(registry.activeBinding(ModelRegistry.HISTORY_SUMMARY)).thenReturn(null, 12L);
+        when(registry.activeBinding(ModelRegistry.RAG_RERANK)).thenReturn(null, 13L);
+        assertThat(models.repairRevision()).isZero();
+        assertThat(models.historySummaryRevision()).isZero();
+        assertThat(models.rerankRevision()).isZero();
+        assertThat(models.repairRevision()).isEqualTo(11);
+        assertThat(models.historySummaryRevision()).isEqualTo(12);
+        assertThat(models.rerankRevision()).isEqualTo(13);
+        assertThatThrownBy(() -> models.explain("query-a", 2, 31, 10, "范围", List.of()))
+                .hasMessage("RECOVERY_PENDING");
+    }
+
+    /**
+     * 只把同版且带映射的确认字段传给范围绑定，不允许混入未确认列或指标。
+     */
+    @Test
+    void sendsOnlyApprovedColumnMappings() {
+        var mapper = JsonMapper.builder().build();
+        var basis = mock(QueryCorpus.Basis.class);
+        var column = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "8"),
+                "8",
+                1,
+                "11",
+                "line.state",
+                mapper.readTree("""
+ {"businessName":"状态","valueMappings":[{"code":"A","meaning":"运行"}]}
+ """),
+                List.of());
+        var other = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "9"),
+                "9",
+                1,
+                "12",
+                "line.key",
+                mapper.readTree("{\"valueMappings\":[]}"),
+                List.of());
+        var table = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "TABLE", "7"),
+                "7",
+                1,
+                "10",
+                "line.header",
+                mapper.readTree("{}"),
+                List.of());
+        when(basis.facts()).thenReturn(Map.of("8", column, "9", other, "7", table));
+        when(steps.issue("query-a", 3, "scope-binding")).thenReturn(1);
+        var models = client((r, b, e) -> {
+            assertThat(new String(b, StandardCharsets.UTF_8))
+                    .contains("line.state", "运行")
+                    .doesNotContain("line.key", "line.header");
+            return response(HttpStatus.OK, "{\"retrievalQuery\":\"能耗\",\"conditions\":[],\"ambiguous\":false}");
+        });
+        assertThat(models.bindScope(run, "能耗", null, List.of(basis))).isNull();
+        var intent = new QueryProtocol.Intent("能耗", List.of(), false, null, null);
+        assertThat(models.bindScope(run, "能耗", intent, List.of(basis)).retrievalQuery())
+                .isEqualTo("能耗");
     }
 }

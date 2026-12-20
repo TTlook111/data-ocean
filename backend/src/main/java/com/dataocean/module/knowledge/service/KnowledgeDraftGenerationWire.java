@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.service;
 
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.model.service.ModelInvocation;
 
@@ -85,6 +86,7 @@ final class KnowledgeDraftGenerationWire {
      * @param model 已固定的正文节点模型凭据
      * @param brief 本轮正文所用范围
      * @param original 更新时传入原章节
+     * @param semantic 所选主动依据与依赖共用的确认目录
      * @param feedbackChapter 是否按反馈节点计次及限制单章修订
      */
     record Request(
@@ -92,7 +94,26 @@ final class KnowledgeDraftGenerationWire {
             ModelInvocation model,
             Brief brief,
             List<KnowledgeDocumentVO.Section> original,
-            boolean feedbackChapter) {}
+            boolean feedbackChapter,
+            SemanticCatalog semantic) {
+        /**
+         * 正文和规划都只从本次快照派生语义。
+         */
+        Request(
+                String taskId,
+                ModelInvocation model,
+                Brief brief,
+                List<KnowledgeDocumentVO.Section> original,
+                boolean feedbackChapter) {
+            this(
+                    taskId,
+                    model,
+                    brief,
+                    original,
+                    feedbackChapter,
+                    SemanticCatalog.from(brief.facts().stream().map(Basis::fact).toList()));
+        }
+    }
 
     /**
      * Python 返回的结构化建议。

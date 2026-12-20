@@ -1,17 +1,12 @@
 package com.dataocean.module.query.service;
 
-import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.HistorySummary;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
-import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.SummaryDecision;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 
 /**
  * 将历史压缩为可追溯的原计划，模型只能选择来源编号。
@@ -29,19 +24,15 @@ final class QueryHistorySummary {
     private QueryHistorySummary() {}
 
     /**
-     * 同绑定、指标与字段的查询口径，便于确定其最近一次已验证条件。
+     * 历史编号由 Python 在获准记录内选择，平台只能回填原计划并移除历史正文。
      */
-    private record Scope(String binding, String operation, String metric, List<Field> fields) {}
-
-    /**
-     * 可提供给摘要模型的证据只保留各口径最近有效旧轮次，近期只传前后比较所需的计划。
-     */
-    static Memory input(Memory frozen) {
-        Map<Scope, MemoryTurn> older = latest(frozen.earlier());
-        Map<Scope, MemoryTurn> recent = latest(frozen.recent());
+    static Memory input(Memory frozen, List<String> ids) {
+        var available = frozen.earlier().stream().map(MemoryTurn::requestId).toList();
+        if (ids == null || !available.containsAll(ids) || new HashSet<>(ids).size() != ids.size()) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
         var earlier = frozen.earlier().stream()
-                .filter(turn -> Objects.equals(older.get(scope(turn.plan())), turn))
-                .filter(turn -> !replacedBy(turn, recent.get(scope(turn.plan()))))
+                .filter(turn -> ids.contains(turn.requestId()))
                 .map(QueryHistorySummary::planOnly)
                 .toList();
         var plans = frozen.recent().stream()
@@ -56,44 +47,6 @@ final class QueryHistorySummary {
      */
     private static MemoryTurn planOnly(MemoryTurn turn) {
         return new MemoryTurn(turn.requestId(), null, null, turn.plan());
-    }
-
-    /**
-     * 按实际时间顺序选择原计划。同口径的旧商品或其他筛选不能压过更晚的确认。
-     */
-    private static Map<Scope, MemoryTurn> latest(List<MemoryTurn> turns) {
-        var plans = new HashMap<Scope, MemoryTurn>();
-        for (var turn : turns) {
-            // 无可复用结构的回答不参与历史摘要。
-            if (turn.plan() != null) {
-                plans.put(scope(turn.plan()), turn);
-            }
-        }
-        return plans;
-    }
-
-    /**
-     * 仅同一业务口径比较筛选；不同指标的条件不会替换原口径。
-     */
-    private static Scope scope(Plan plan) {
-        return plan == null ? null : new Scope(plan.binding(), plan.operation(), plan.metric(), plan.fields());
-    }
-
-    /**
-     * 同列已有更新的确认值时，不再把包含旧值的执行口径交给模型。
-     */
-    private static boolean replacedBy(MemoryTurn older, MemoryTurn newer) {
-        if (newer == null || older.plan().filters() == null || newer.plan().filters() == null) {
-            // 尚无较新条件可以确认替换。
-            return false;
-        }
-        if (older.plan().equals(newer.plan())) {
-            // 近期已经含有同一确切口径，无需再次摘要。
-            return true;
-        }
-        return older.plan().filters().stream().anyMatch(old -> newer.plan().filters().stream()
-                .anyMatch(
-                        now -> Objects.equals(now.field(), old.field()) && !Objects.equals(now.value(), old.value())));
     }
 
     /**

@@ -242,6 +242,7 @@ export const modelFailureLabels: Record<string, string> = {
   CONTEXT_UNAVAILABLE: '暂时无法读取本次生成所需的资料。',
   MODEL_UNAVAILABLE: '当前节点的模型已停用或不可用。',
   MODEL_AUTH: '模型服务拒绝访问，请核对凭据。',
+  MODEL_QUOTA: '模型服务额度不足，请联系管理员核对。',
   MODEL_RATE_LIMIT: '模型服务限流，请稍后重试。',
   MODEL_TIMEOUT: '本次生成已超过处理时限。',
   MODEL_CALL_LIMIT: '已达到本次生成的模型调用次数上限。',

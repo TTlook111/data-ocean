@@ -154,8 +154,8 @@
           AND COALESCE(JSON_TYPE(JSON_EXTRACT(run_input,'$.historySummary')),'NULL')='NULL'
     </update>
 
-    <!-- 规划前保存每个阶段采用的候选顺序，澄清和租约接管不能重放外发。 -->
-    <update id="freezeRerank">
+    <!-- 保存每个阶段的理解或重排回执，租约接管不能重复外发。 -->
+    <update id="freezeDecision">
         UPDATE qry_request SET run_input=JSON_SET(run_input,#{path},CAST(#{decision} AS JSON))
         WHERE id=#{id} AND run_version=#{run} AND lease_until&gt;UTC_TIMESTAMP(3) AND cancel_requested=FALSE
           AND run_input IS NOT NULL
@@ -169,19 +169,33 @@
           AND state IN ('RETRIEVING','GENERATING','CHECKING') AND cancel_requested=FALSE
     </update>
 
+    <!-- 仅保留引用和审核依据，回看时重新授权并读取固定章节。 -->
+    <update id="deliverKnowledge">
+        UPDATE qry_request SET state='KNOWLEDGE_DELIVERED',binding_id=#{binding},
+            rule_signature=#{signature},reasoning=CAST(#{reasoning} AS JSON),updated_at=UTC_TIMESTAMP(3),
+            processing_started_at=NULL,lease_until=NULL
+        WHERE id=#{id} AND run_version=#{run} AND lease_until&gt;UTC_TIMESTAMP(3)
+          AND state='CHECKING' AND cancel_requested=FALSE AND execution_id IS NULL
+          AND execution_state='NOT_SUBMITTED' AND executed_at IS NULL AND result IS NULL
+    </update>
+
     <!-- 等待用户补充时释放当前工作者的处理资格。 -->
     <update id="waitForAnswer">
         UPDATE qry_request SET state='WAITING',clarification=#{text},updated_at=UTC_TIMESTAMP(3),
             processing_started_at=NULL,lease_until=NULL
         WHERE id=#{id} AND run_version=#{run} AND lease_until&gt;UTC_TIMESTAMP(3)
-          AND state='GENERATING' AND cancel_requested=FALSE AND clarification_command IS NULL
+          AND state IN ('RETRIEVING','GENERATING') AND cancel_requested=FALSE AND execution_id IS NULL
+          AND execution_state='NOT_SUBMITTED'
     </update>
 
-    <!-- 等待有效期内原轮次恢复并保留当次补充防重键。 -->
+    <!-- 与原轮状态原子地保存新的答复历史，不改动已冻结的权限、模型、日期和发布。 -->
     <update id="answer">
         UPDATE qry_request SET state='QUEUED',supplement=#{answer},clarification_command=#{command},
+        run_input=JSON_SET(run_input,'$.clarifications',CAST(#{clarifications} AS JSON)),
         updated_at=UTC_TIMESTAMP(3)
-        WHERE id=#{id} AND state='WAITING' AND updated_at&gt;UTC_TIMESTAMP(3)-INTERVAL 30 MINUTE
+        WHERE id=#{id} AND state='WAITING' AND run_input IS NOT NULL AND cancel_requested=FALSE
+          AND execution_id IS NULL AND execution_state='NOT_SUBMITTED'
+          AND updated_at&gt;UTC_TIMESTAMP(3)-INTERVAL 30 MINUTE
     </update>
 
     <!-- 派发事实在业务数据库执行之前提交，进程接管时不得重复执行。 -->

@@ -10,6 +10,8 @@ import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
@@ -91,12 +93,7 @@ class QueryOutputTest {
     void appliesTheCustomerPhoneRuleWithoutAddingAnotherRestriction() {
         var rules = List.of(rule(1, " 不得返回客户联系电话。 "));
         assertThat(OutputRuleSupport.queryExecutable(rules.get(0).getContent())).isTrue();
-        assertThatCode(() -> output.checkDirectRequest(rules, "2026-11-20 的净销量是多少？"))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> output.checkDirectRequest(rules, "采购单价是多少？")).doesNotThrowAnyException();
-        assertThatThrownBy(() -> output.checkDirectRequest(rules, "转接头的客户联系电话是多少？"))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("PERMISSION_DENIED");
+        assertThat(output.requestPolicies(rules)).containsExactly("CUSTOMER_PHONE");
         assertThat(OutputRuleSupport.queryExecutable("不得返回客户联系电话，但可下载")).isFalse();
     }
 
@@ -173,8 +170,8 @@ class QueryOutputTest {
     void deniesUnknownContentAlongsideAnExecutableRule() {
         String unknown = "不得返回商品采购成本或采购单价，但允许导出";
         assertThat(OutputRuleSupport.queryExecutable(unknown)).isFalse();
-        assertThatThrownBy(() -> output.checkDirectRequest(
-                        List.of(rule(1, OutputRuleSupport.PROCUREMENT), rule(2, unknown)), "可售库存是多少？"))
+        assertThatThrownBy(
+                        () -> output.requestPolicies(List.of(rule(1, OutputRuleSupport.PROCUREMENT), rule(2, unknown))))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("PERMISSION_DENIED");
     }
@@ -185,10 +182,7 @@ class QueryOutputTest {
     @Test
     void usesActualOutputLineage() {
         var rules = List.of(rule(1, "不得返回商品采购成本或采购单价"));
-        assertThatThrownBy(() -> output.checkDirectRequest(rules, "请给出商品采购单价"))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("PERMISSION_DENIED");
-        assertThatCode(() -> output.checkDirectRequest(rules, "按采购单价筛选，返回商品编码")).doesNotThrowAnyException();
+        assertThat(output.requestPolicies(rules)).containsExactly("PROCUREMENT");
         var cost = new Field("sku", "cost_amount");
         var quantity = new Field("inventory", "remaining");
         var basis = new QueryCorpus.Basis(
@@ -247,6 +241,8 @@ class QueryOutputTest {
     @ValueSource(
             strings = {
                 "Cost Center A",
+                "[审批中",
+                "{普通文本",
                 "采购价格2026年版本，仅登记审批进度。",
                 "采购单价：2026-11-26 生效",
                 "{\"cost_center\":12,\"采购价格版本\":2026}",
@@ -267,5 +263,75 @@ class QueryOutputTest {
      */
     private OutputRuleVO rule(int version, String content) {
         return new OutputRuleVO("1", "采购限制", content, version, Instant.EPOCH);
+    }
+
+    /**
+     * 投影的受保护身份可能只出现在确认名称、原列或含义中，每一种都必须阻止交付。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"physical", "label", "fact", "businessName", "meaning", "public", "unknown"})
+    void verifiesAllContactMetadata(String key) {
+        var field = new Field("device", "physical".equals(key) ? "customerPhone" : "ref");
+        var column = new Column(8, 10, field.column(), "varchar", false, "", 1);
+        var entry = new Entry(1, 1, false, null, List.of(column));
+        var fact = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "8"),
+                "8",
+                1,
+                "10",
+                "fact".equals(key) ? "客户联系电话" : "设备标识",
+                json.mapper().createObjectNode().put(key, "客户联系电话"),
+                List.of());
+        var basis = new QueryCorpus.Basis(
+                null,
+                null,
+                0,
+                "",
+                Map.of("device", new QueryCorpus.Table(entry, Map.of())),
+                Map.of(),
+                Map.of("COLUMN:8", fact),
+                Map.of(field, "label".equals(key) ? "客户联系电话" : "标识"));
+        var rules = List.of(rule(1, OutputRuleSupport.CUSTOMER_PHONE));
+        if ("public".equals(key)) {
+            assertThatCode(() -> output.checkProjection(rules, basis, List.of(field)))
+                    .doesNotThrowAnyException();
+        } else if ("unknown".equals(key)) {
+            var other = new Field("device", "not_in_catalog");
+            assertThatThrownBy(() -> output.checkProjection(List.of(rule(2, "不得返回字段：8")), basis, List.of(other)))
+                    .hasMessage("PERMISSION_DENIED");
+        } else {
+            assertThatThrownBy(() -> output.checkProjection(rules, basis, List.of(field)))
+                    .hasMessage("PERMISSION_DENIED");
+        }
+    }
+
+    /**
+     * 受保护内容不得经表头、单位或转义后的嵌套 JSON 泄露，空联系方式不构成真实号码。
+     */
+    @Test
+    void inspectsFullResultBeforeReturningIt() {
+        var rules = List.of(rule(1, OutputRuleSupport.CUSTOMER_PHONE));
+        var data = new QueryDataVO();
+        String phone = "+1 (202) 555-0142";
+        assertThatCode(() -> output.checkResult(rules, data, json)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> output.checkResult(List.of(rule(2, "未知规则")), data, json))
+                .isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> output.checkDisclosure(rules, phone)).isInstanceOf(QueryFailure.class);
+        data.setUnit(phone);
+        assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
+        data.setUnit(null);
+        for (var field : List.of(
+                new QueryColumnVO("customerPhone", "标识"),
+                new QueryColumnVO(phone, "标识"),
+                new QueryColumnVO("field", phone))) {
+            data.setColumns(List.of(field));
+            assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
+        }
+        data.setColumns(null);
+        data.setRows(List.of(List.of("[true,1,{\"customerPhone\":null},[\"设备\"]]")));
+        assertThatCode(() -> output.checkResult(rules, data, json)).doesNotThrowAnyException();
+        data.setRows(List.of(List.of(
+                "[\"安全\",[\"\\u0031\\u0033\\u0039\\u0030\\u0030\\u0030\\u0030\\u0030\\u0031\\u0032\\u0033\"]]")));
+        assertThatThrownBy(() -> output.checkResult(rules, data, json)).isInstanceOf(BizIllegalException.class);
     }
 }

@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -22,55 +23,45 @@ import static org.mockito.Mockito.when;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
-import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.CredentialProtection.FailureCode;
-import com.dataocean.infrastructure.Fingerprints;
-import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
-import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceConnectionProperties;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
-import com.dataocean.module.iam.service.AuthorizationGuard;
-import com.dataocean.module.iam.service.IdentityDirectory;
-import com.dataocean.module.iam.service.PermissionService;
-import com.dataocean.module.iam.service.ServiceActorPermission;
-import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.po.QueryConversationPO;
-import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
-import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.dataocean.module.query.entity.vo.QueryExplanationVO;
-import com.dataocean.module.query.mapper.QueryConversationMapper;
-import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.EquivalentExecution;
 import com.dataocean.module.query.mapper.QueryRequestMapper.History;
 import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
-import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.mapper.QueryRequestMapper.SavedResult;
+import com.dataocean.module.query.service.QueryProtocol.Clarification;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.HistorySummary;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
-import com.dataocean.module.query.service.QueryProtocol.Index;
 import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
+import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
+import com.dataocean.module.query.service.QueryProtocol.Ranking;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QueryProtocol.RerankDecision;
@@ -85,7 +76,6 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -96,10 +86,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -109,228 +96,13 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.TransientDataAccessResourceException;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.SimpleTransactionStatus;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 模拟未必容易从实库复现的失败时序，按真实业务入口核验阶段、权限及请求归属。
  */
-class QueryServiceTest {
-    /**
-     * 固定为业务测试身份，并使测试后续可模拟重试及连接改绑。
-     */
-    private static final long USER = 7L;
-
-    /**
-     * 物流业务源的固定编号，限定会话和知识范围。
-     */
-    private static final long SOURCE = 72L;
-
-    /**
-     * 查询计划所引用的发布绑定编号。
-     */
-    private static final long BINDING = 6L;
-
-    /**
-     * 当前问数轮次的唯一标识。
-     */
-    private final String id = UUID.randomUUID().toString();
-
-    /**
-     * 本次提问的幂等键，供核实原提交。
-     */
-    private final String command = UUID.randomUUID().toString();
-
-    /**
-     * 固定同一用例内问数记录的 UTC 时间。
-     */
-    private final LocalDateTime time = LocalDateTime.now(ZoneOffset.UTC);
-
-    /**
-     * 选择物流线路字段核对计划与返回列。
-     */
-    private final Field label = new Field("deliveries", "route");
-
-    /**
-     * 模拟只读库交付的一行线路明细。
-     */
-    private final QueryDataVO data = new QueryDataVO(
-            List.of(new QueryColumnVO("route", "线路")), List.of(List.of("三号线")), false, "", "", null, null);
-
-    /**
-     * 按固定发布绑定读取线路字段的明细计划。
-     */
-    private final Plan plan = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), List.of());
-
-    /**
-     * 用已启用的物流来源模拟连接和快照状态。
-     */
-    private final Source source = new Source(SOURCE, "物流", "ENABLED", 4L, 3L, 1, false, null, null, null, null);
-
-    /**
-     * 保留真实控制逻辑，替换平台数据库及外部系统输入。
-     */
-    private final QueryRequestMapper requests = mock(QueryRequestMapper.class);
-
-    /**
-     * 控制会话归属及历史轮次的查找结果。
-     */
-    private final QueryConversationMapper conversations = mock(QueryConversationMapper.class);
-
-    /**
-     * 隔离追问历史及前文条件的组装。
-     */
-    private final QueryContext context = mock(QueryContext.class);
-
-    /**
-     * 控制已交付结果对应的说明修订。
-     */
-    private final QueryExplanations explanations = mock(QueryExplanations.class);
-
-    /**
-     * 模拟用户当前的数据源授权和输出范围。
-     */
-    private final AccessScopeService access = mock(AccessScopeService.class);
-
-    /**
-     * 模拟后台执行时对原提问人身份的复核。
-     */
-    private final ServiceActorPermission actors = mock(ServiceActorPermission.class);
-
-    /**
-     * 控制当前操作者拥有的问数功能。
-     */
-    private final PermissionService permissions = mock(PermissionService.class);
-
-    /**
-     * 为查询提供当前来源及其元数据版本。
-     */
-    private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
-
-    /**
-     * 控制问数所依赖的知识版本是否仍然可用。
-     */
-    private final KnowledgeVersionService versions = mock(KnowledgeVersionService.class);
-
-    /**
-     * 提供当前来源可参与问数的知识片段。
-     */
-    private final QueryCorpus corpus = mock(QueryCorpus.class);
-
-    /**
-     * 替代外部模型调用并控制各步骤回执。
-     */
-    private final QueryModels models = mock(QueryModels.class);
-
-    /**
-     * 模拟只读 SQL 的派发、执行和停止情况。
-     */
-    private final QueryJdbc jdbc = mock(QueryJdbc.class);
-
-    /**
-     * 按真实序列化规则构造和读取测试快照。
-     */
-    private final JsonCodec json = new JsonCodec(JsonMapper.builder().build());
-
-    /**
-     * 控制原请求和重试内容是否一致。
-     */
-    private final Fingerprints fingerprints = mock(Fingerprints.class);
-
-    /**
-     * 用于无额外输出限制场景的授权范围。
-     */
-    private final AccessScopeVO grant = new AccessScopeVO(null, List.of(), List.of());
-    /**
-     * 提问和结果读取使用正式接口服务。
-     */
-    private QueryService service;
-
-    /**
-     * 队列执行和过期处理使用独立工作者。
-     */
-    private QueryWorker worker;
-
-    /**
-     * 各用例按执行阶段设置的请求记录。
-     */
-    private Request row;
-
-    /**
-     * 测试使用真实服务安全上下文和事务回调。
-     */
-    @BeforeEach
-    void setup() {
-        SecurityContextHolder.getContext()
-                .setAuthentication(
-                        new UsernamePasswordAuthenticationToken(new IamPrincipal(USER, 1L, "fixture", "物流操作员"), null));
-        var transactions = mock(PlatformTransactionManager.class);
-        when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
-        when(actors.asActor(anyLong(), anyLong(), any(), anyString(), anyString()))
-                .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
-        when(access.requireSource(USER, SOURCE)).thenReturn(grant);
-        when(catalog.lockConnectionRevisionForRead(SOURCE)).thenReturn(source.configurationId());
-        when(corpus.bases(eq(SOURCE), anyList())).thenAnswer(call -> {
-            // 按真实顺序将整批片段交给各场景的模拟治理结果。
-            return call.<List<Hit>>getArgument(1).stream()
-                    .map(hit -> corpus.basis(SOURCE, hit))
-                    .toList();
-        });
-        when(fingerprints.command(anyString(), anyString(), any())).thenReturn(new byte[] {1});
-        row = record("RETRIEVING");
-        when(requests.get(id)).thenReturn(row);
-        when(requests.lock(id)).thenReturn(row);
-        var guard = mock(AuthorizationGuard.class);
-        var users = mock(IdentityDirectory.class);
-        var tx = new TransactionTemplate(transactions);
-        var runAccess = new QueryRunAccess(requests, actors, access, catalog, versions);
-        service = new QueryService(
-                guard,
-                requests,
-                conversations,
-                context,
-                users,
-                runAccess,
-                models,
-                explanations,
-                access,
-                actors,
-                permissions,
-                catalog,
-                versions,
-                tx,
-                json,
-                fingerprints);
-        worker = new QueryWorker(
-                guard,
-                requests,
-                users,
-                context,
-                explanations,
-                runAccess,
-                corpus,
-                models,
-                new QueryReviews(Runnable::run),
-                jdbc,
-                tx,
-                json,
-                fingerprints,
-                new QueryEvidenceRetrieval(runAccess, corpus, context, models, requests, json));
-    }
-
-    /**
-     * 验收身份不泄漏到同一线程的其他测试。
-     */
-    @AfterEach
-    void cleanup() {
-        SecurityContextHolder.clearContext();
-    }
-
+class QueryServiceTest extends QueryServiceFixture {
     /**
      * 入队锁定原问，回告只回查归属。原问缺失时两个入口均不给出可用归属。
      */
@@ -463,6 +235,9 @@ class QueryServiceTest {
     void rejectsAnIncompatibleMeasuredUnitBeforeCapture() throws SQLException {
         ready();
         when(row.question()).thenReturn("查看线路运费，单位美元");
+        // 单位来自 Python 计划，执行端只比较实际返回值。
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan("READY", null, "6", "VALUES", null, "美元", List.of(label), List.of()));
         data.setUnit("元");
         var compiled = new Compiled(
                 "SELECT fee",
@@ -478,6 +253,7 @@ class QueryServiceTest {
         when(jdbc.compile(any(), any())).thenReturn(compiled);
         doAnswer(call -> {
                     // 模拟 JDBC 已完成单位列一致性核验，进入工作者的交付检查。
+                    when(row.executionId()).thenReturn(call.getArgument(1, String.class));
                     call.<Predicate<QueryDataVO>>getArgument(4).test(data);
                     return null;
                 })
@@ -488,7 +264,7 @@ class QueryServiceTest {
 
         verify(jdbc).execute(eq(source), anyString(), eq(compiled), any(), any());
         verify(requests)
-                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), anyString(), anyString(), anyString(), any());
+                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), eq("SUCCEEDED"), anyString(), anyString(), any());
         verify(requests, never()).capture(anyString(), anyString(), anyString());
     }
 
@@ -876,7 +652,22 @@ class QueryServiceTest {
         }
         when(row.runInput())
                 .thenReturn(json.write(new RunInput(
-                        signature, empty, List.of(BINDING), 30L, 31L, null, null, null, null, null, null, null, null)));
+                        signature,
+                        empty,
+                        List.of(BINDING),
+                        30L,
+                        31L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        0,
+                        List.of(),
+                        3)));
         assertThat(service.canReplayFeedback(id, grant)).isTrue();
         assertThat(service.canRebuildFeedback(id, grant)).isFalse();
         var accepted = service.replayFeedback(id, grant, command, null);
@@ -1002,11 +793,53 @@ class QueryServiceTest {
     }
 
     /**
+     * 每条答复单独防重，合并文本仅用于核对原文与现有历史展示。
+     */
+    @Test
+    void remembersEachClarificationEvenAfterAnotherAnswer() {
+        var next = UUID.randomUUID().toString();
+        var history = List.of(new Clarification(command, "哪些线路？", "甲、乙", null, null));
+        var base = new RunInput(
+                "rules",
+                null,
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                history,
+                null);
+        when(row.runInput()).thenReturn(json.write(base));
+        when(row.supplement()).thenReturn("甲、乙");
+        when(row.clarification()).thenReturn("还差一个");
+        when(requests.answer(eq(id), eq(next), eq("甲、乙；丙"), anyString())).thenReturn(1);
+        assertThat(service.answer(id, next, "丙").getId()).isEqualTo(id);
+        verify(requests)
+                .answer(
+                        eq(id),
+                        eq(next),
+                        eq("甲、乙；丙"),
+                        eq(json.write(List.of(history.get(0), new Clarification(next, "还差一个", "丙", null, null)))));
+        // 回到第一次命令时不得错误对比累计文本，也不能重复入队。
+        assertThat(service.answer(id, command, "甲、乙").getId()).isEqualTo(id);
+        assertThatThrownBy(() -> service.answer(id, command, "丁")).isInstanceOf(BizIllegalException.class);
+        verify(requests, never()).answer(eq(id), eq(command), anyString(), anyString());
+        assertThatThrownBy(() -> service.answer(id, next, "丙".repeat(600))).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
      * 初次补充、重放及取消都保持原请求编号，交付后停止动作只影响解释。
      */
     @Test
     void clarificationAndCancellationStayOnOriginalRequest() {
-        when(requests.answer(id, command, "三号线")).thenReturn(1, 0);
+        when(requests.answer(eq(id), eq(command), eq("三号线"), anyString())).thenReturn(1, 0);
         assertThat(service.answer(id, command, "三号线").getId()).isEqualTo(id);
         assertThatThrownBy(() -> service.answer(id, command, "三号线")).isInstanceOf(BizIllegalException.class);
         when(row.clarificationCommand()).thenReturn(command);
@@ -1228,7 +1061,7 @@ class QueryServiceTest {
                 .stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature, null);
         verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
-        verify(explanations, never()).initial(any());
+        verify(explanations, never()).initial(any(), any());
     }
 
     /**
@@ -1286,6 +1119,104 @@ class QueryServiceTest {
     }
 
     /**
+     * 已捕获的结果只再核验一次交付资格。没有快照或交付竞争时禁止追加说明。
+     */
+    @ParameterizedTest
+    @CsvSource({"true,1", "true,0", "false,0"})
+    void finalizationUsesOnlyTheCapturedResult(boolean present, int deliveredRows) throws SQLException {
+        ready();
+        delivered(row);
+        when(row.state()).thenReturn("FINALIZING");
+        if (!present) {
+            // 模拟过期清理与恢复交错。
+            when(row.result()).thenReturn(null);
+        }
+        var input = new QueryModels.SeriesInput("date", "2026-10-01", "2026-10-02", "件数", "件", List.of());
+        when(explanations.series(row)).thenReturn(present ? input : null);
+        when(explanations.compute(id, input)).thenReturn("已有说明");
+        when(requests.deliver(id, 2)).thenReturn(deliveredRows);
+        worker.work();
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        verify(requests, never()).permit(any());
+        if (deliveredRows == 1) {
+            verify(explanations).initial(row, "已有说明");
+        } else {
+            verify(explanations, never()).initial(any(), any());
+        }
+    }
+
+    /**
+     * 物理参数错误可以在有绑定时修正一次，没有额度或修正后仍无效时不能申请派发。
+     */
+    @ParameterizedTest
+    @CsvSource({"0,false", "43,false", "43,true"})
+    void rebindsOneInvalidParameterBeforeExecution(long revision, boolean valid) throws SQLException {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var compiled = jdbc.compile(basis, plan);
+        // 从夹具取回第一次编译的模拟结果，计数只包含正式工作流。
+        clearInvocations(jdbc);
+        when(jdbc.compile(eq(basis), any()))
+                .thenThrow(QueryFailure.invalidParameter())
+                .thenReturn(compiled);
+        when(models.repairRevision()).thenReturn(revision);
+        var corrected = valid ? plan : new Plan("NO_KNOWLEDGE", null, null, null, null, null, List.of(), List.of());
+        when(models.repairParameter(
+                        any(), eq(revision), anyInt(), anyString(), anyList(), anyList(), eq(plan), any(), isNull()))
+                .thenReturn(corrected);
+        worker.work();
+        verify(models, times(revision == 0 ? 0 : 1))
+                .repairParameter(
+                        any(), eq(revision), anyInt(), anyString(), anyList(), anyList(), eq(plan), any(), isNull());
+        verify(jdbc, times(valid ? 2 : 1)).compile(eq(basis), any());
+        verify(requests, times(valid ? 1 : 0)).permit(any());
+    }
+
+    /**
+     * 路由不能跳过编译前的引用核验，其他轮次的请求标识不能被当作授权。
+     */
+    @Test
+    void rejectsUnrelatedContextBeforeCompiling() throws SQLException {
+        ready();
+        decision("route", new QueryModels.Resolution(QueryModels.Next.READY, plan, null, "unrelated", true, List.of()));
+        worker.work();
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).compile(any(), any());
+        verify(requests)
+                .stop(
+                        eq(id),
+                        eq(2),
+                        eq("KNOWLEDGE_INSUFFICIENT"),
+                        eq("NOT_SUBMITTED"),
+                        anyString(),
+                        anyString(),
+                        any());
+    }
+
+    /**
+     * 局部知识问答仍须执行独立输出复核，拒绝结果不会留下数据或知识交付。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ALLOW", "DENY"})
+    void checksOutputForPublishedChapter(String decision) throws SQLException {
+        ready();
+        restrictedResult("普通说明");
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        when(basis.text()).thenReturn("已确认的章节");
+        when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", "已确认的章节", Map.of(), List.of()));
+        when(models.revision("output-meaning")).thenReturn(71L);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan("KNOWLEDGE", null, "6", null, null, null, List.of(), List.of(), null, null, 0));
+        when(models.check(any(), eq("output"), eq(71L), anyInt(), any(), isNull(), isNull()))
+                .thenReturn(decision);
+        worker.work();
+        verify(models).check(any(), eq("output"), eq(71L), anyInt(), any(), isNull(), isNull());
+        verify(requests, times("ALLOW".equals(decision) ? 1 : 0))
+                .deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), anyString());
+        verify(requests, never()).permit(any());
+    }
+
+    /**
      * 实际 SQL 只在领取代次和授权有效时执行，捕获之后才允许交付。
      */
     @Test
@@ -1319,7 +1250,7 @@ class QueryServiceTest {
                 .permit(argThat(permit ->
                         BINDING == permit.binding() && permit.reasoning().contains("SELECT route")));
         verify(requests).deliver(id, 2);
-        verify(explanations).initial(deliveredRequest);
+        verify(explanations).initial(deliveredRequest, null);
         worker.expire();
         verify(requests).expireResults();
         verify(explanations).expire();
@@ -1347,13 +1278,13 @@ class QueryServiceTest {
     @CsvSource({"ALLOW, true", "DENY, false", "INSUFFICIENT, false"})
     void retriesKnownSemanticFormatOnceWithoutAssumingApproval(String verdict, boolean allowed) throws SQLException {
         ready();
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenThrow(QueryFailure.step("CHECKING", "MODEL_SEMANTIC_RESPONSE_INVALID"));
-        when(models.retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.check(any(), eq("semantic-retry"), anyLong(), eq(12), any(), any(), any()))
                 .thenReturn(verdict);
         when(requests.permit(any())).thenReturn(1);
         worker.work();
-        verify(models).retrySemantic(any(), anyLong(), eq(12), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models).check(any(), eq("semantic-retry"), anyLong(), eq(12), any(), any(), any());
         verify(requests, times(allowed ? 1 : 0)).permit(any());
     }
 
@@ -1364,12 +1295,11 @@ class QueryServiceTest {
     @ValueSource(strings = {"MODEL_RESULT_UNKNOWN", "MODEL_AUTH", "MODEL_FORMAT"})
     void doesNotRetryUnconfirmedOrRejectedSemanticCalls(String diagnostic) throws SQLException {
         ready();
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenThrow(QueryFailure.step("CHECKING", diagnostic));
         worker.work();
 
-        verify(models, never())
-                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models, never()).check(any(), eq("semantic-retry"), anyLong(), anyInt(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -1379,7 +1309,7 @@ class QueryServiceTest {
     @Test
     void doesNotRetrySemanticCallAfterUserStops() throws SQLException {
         ready();
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenAnswer(call -> {
                     // 模拟首个回复到达时原轮已登记停止请求。
                     when(row.cancelRequested()).thenReturn(true);
@@ -1387,8 +1317,7 @@ class QueryServiceTest {
                 });
         worker.work();
 
-        verify(models, never())
-                .retrySemantic(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+        verify(models, never()).check(any(), eq("semantic-retry"), anyLong(), anyInt(), any(), any(), any());
         verify(requests, never()).permit(any());
     }
 
@@ -1402,15 +1331,15 @@ class QueryServiceTest {
         ready();
         grant.setRules(List.of(new OutputRuleVO("1", "采购限制", "不得返回商品采购成本或采购单价", 1, null)));
         when(models.revision("output-meaning")).thenReturn(35L);
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn(semantic);
-        when(models.check(any(), eq("output"), eq(35L), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("output"), eq(35L), anyInt(), any(), isNull(), isNull()))
                 .thenReturn(output);
 
         // 两项各自进入节点调用，最终仍保持原错误分类。
         worker.work();
 
-        verify(models).check(any(), eq("output"), eq(35L), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(models).check(any(), eq("output"), eq(35L), anyInt(), any(), isNull(), isNull());
         verify(requests).stop(eq(id), eq(2), eq(expected), eq("NOT_SUBMITTED"), any(), anyString(), any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -1459,6 +1388,7 @@ class QueryServiceTest {
                         eq(new Intent(text, conditions, false))))
                 .thenReturn(plan);
 
+        frameDecision(QueryDispatch.Action.UNDERSTAND, null, null, true, List.of());
         worker.work();
 
         verify(models).understand(any(), eq(31L), anyInt(), eq(text), any());
@@ -1490,6 +1420,7 @@ class QueryServiceTest {
         when(models.understand(any(), eq(31L), anyInt(), eq("按线路呢？"), eq(memory)))
                 .thenReturn(new Intent("按线路呢？"));
 
+        frameDecision(QueryDispatch.Action.UNDERSTAND, null, "按线路呢？\n同源上轮：妥投量是多少？\n已确认指标：妥投量", false, List.of());
         worker.work();
 
         verify(models).retrieve(any(), eq("按线路呢？\n同源上轮：妥投量是多少？\n已确认指标：妥投量"), anyList(), anyInt());
@@ -1531,6 +1462,7 @@ class QueryServiceTest {
         String prompt = "上周你想查什么指标？请说明要统计的范围。";
         when(requests.waitForAnswer(id, 2, prompt)).thenReturn(1);
 
+        frameDecision(QueryDispatch.Action.WAIT, prompt, null, false, List.of());
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, prompt);
@@ -1714,6 +1646,12 @@ class QueryServiceTest {
             when(usable.facts()).thenReturn(Map.of("20", fact));
         }
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
+        // 回包模拟 Python 只调整窗口，Java 必须保留获准的确切片段。
+        when(models.prioritize(any(), any(), anyList()))
+                .thenReturn(new RerankOrder(
+                        quantity
+                                ? List.of(0, 1, 2, 3, 4, 5, 6, 9, 7, 8, 10, 11)
+                                : List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)));
         when(models.rerankRevision()).thenReturn(disabled ? 0L : 51L);
         var order = new ArrayList<>(List.of(9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11));
         var ranker = when(models.rerank(any(), eq(51L), anyInt(), anyString(), eq(documents)));
@@ -1728,24 +1666,19 @@ class QueryServiceTest {
             case "target" -> ranker.thenThrow(QueryFailure.technical("MODEL_RATE_LIMIT"));
             default -> ranker.thenReturn(new RerankOrder(order));
         }
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         if (applied) {
             // 只有被提到首位的第十条包含实际投影。独立语义复核仍可阻止源端执行。
-            when(models.check(
-                            any(),
-                            eq("semantic"),
-                            anyLong(),
-                            anyInt(),
-                            anyString(),
-                            anyList(),
-                            anyList(),
-                            any(),
-                            any()))
+            when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                     .thenReturn("DENY");
         } else {
             // 其他场景只检查模型输入，不用缺少投影的片段构造答案。
-            when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+            when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                     .thenThrow(QueryFailure.knowledge());
+        }
+        if (target) {
+            targetTable("north", "deliveries");
         }
         worker.work();
         // 回退只改变实际送入规划的集合，恢复后必须得到完全相同的输入。
@@ -1764,7 +1697,7 @@ class QueryServiceTest {
                     }
                     default -> snippets.subList(0, 8);
                 };
-        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any(), isNull());
         if (applied) {
             // 完整核对最终送审的依据，不能只检查候选次序。
             verify(models)
@@ -1773,11 +1706,10 @@ class QueryServiceTest {
                             eq("semantic"),
                             anyLong(),
                             anyInt(),
-                            anyString(),
-                            eq(List.of(snippets.get(9))),
-                            anyList(),
-                            eq(plan),
-                            any());
+                            argThat(input -> input.evidence().equals(List.of(snippets.get(9)))
+                                    && input.plan().equals(plan)),
+                            isNull(),
+                            isNull());
             verify(requests, never()).permit(any());
         }
         if (disabled) {
@@ -1788,7 +1720,7 @@ class QueryServiceTest {
         var decision =
                 new RerankDecision(applied ? order.stream().map(hits::get).toList() : hits, applied);
         verify(requests)
-                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                .freezeDecision(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
                         .equals(decision)));
         // 恢复时只回读已保存的次序，避免重新发送排序请求。
         var input = new RunInput(
@@ -1807,7 +1739,8 @@ class QueryServiceTest {
                 null);
         when(row.runInput()).thenReturn(json.write(input));
         worker.work();
-        verify(models, times(2)).plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any());
+        verify(models, times(2))
+                .plan(any(), anyLong(), anyInt(), anyString(), eq(expected), anyList(), any(), isNull());
         verify(models).rerank(any(), eq(51L), anyInt(), anyString(), eq(documents));
     }
 
@@ -1832,8 +1765,9 @@ class QueryServiceTest {
         var hitsInOrder = applied ? List.of(hits.get(1), hits.get(0)) : hits;
         var snippets = applied ? List.of(second, first) : List.of(first, second);
         var decision = new RerankDecision(hitsInOrder, applied);
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenThrow(QueryFailure.knowledge());
 
         worker.work();
@@ -1841,9 +1775,9 @@ class QueryServiceTest {
         var ordered = inOrder(requests, models);
         ordered.verify(models).rerank(any(), eq(51L), anyInt(), anyString(), eq(List.of("第一段", "第二段")));
         ordered.verify(requests)
-                .freezeRerank(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
+                .freezeDecision(eq(id), eq(2), eq("$.rerank"), argThat(value -> json.read(value, RerankDecision.class)
                         .equals(decision)));
-        ordered.verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(snippets), anyList(), any());
+        ordered.verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(snippets), anyList(), any(), isNull());
         var input = new RunInput(
                 new QueryOutput().signature(List.of()),
                 new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
@@ -1889,8 +1823,110 @@ class QueryServiceTest {
             // 失效候选未触达模型客户端。
             verify(models, never()).rerank(any(), anyLong(), anyInt(), anyString(), anyList());
         }
-        verify(requests, never()).freezeRerank(anyString(), anyInt(), anyString(), anyString());
-        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
+        verify(requests, never()).freezeDecision(anyString(), anyInt(), anyString(), anyString());
+        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull());
+    }
+
+    /**
+     * 无须再次调用模型解释前四项。新答复只提供最后一项，仍按原始意图确定总数。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void completesMemberListOnTheSameRequest(boolean duplicate) throws SQLException {
+        ready();
+        var question = "五条线路的运费合计";
+        var first = "甲、乙、丙、丁";
+        var last = duplicate ? "丁" : "戊";
+        var terms = List.of("甲", "乙", "丙", "丁").stream()
+                .map(value -> new RequestedTerm(
+                        first, value, null, "INCLUDE", null, "APPEND", first.substring(0, first.indexOf(value) + 1)))
+                .toList();
+        var partial = new Intent(first, terms, true, "MEMBERS", null, false);
+        var goal = new QueryGoal("运费", null, null, null, null, new Ranking("NONE", null), 5);
+        var original = new Intent(question, List.of(), true, "MEMBERS", null, null, goal);
+        var frozen = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                0L,
+                null,
+                null,
+                null,
+                List.of(
+                        new Clarification(command, "列出线路", first, partial, null),
+                        new Clarification("second", "还差一个", last, null, null)),
+                null);
+        when(row.runInput()).thenReturn(json.write(frozen));
+        when(row.question()).thenReturn(question);
+        when(row.supplement()).thenReturn(first + "；" + last);
+        when(row.clarification()).thenReturn("还差一个");
+        when(row.clarificationCommand()).thenReturn("second");
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(original);
+        when(models.understandSupplement(
+                        argThat(run -> run.round() == 2),
+                        eq(31L),
+                        anyInt(),
+                        eq(last),
+                        any(),
+                        eq("还差一个"),
+                        eq(question),
+                        isNull(),
+                        argThat(input -> input.snapshot().equals(partial)
+                                && input.answers().equals(List.of(first)))))
+                .thenReturn(new Intent(
+                        last,
+                        java.util.stream.Stream.concat(
+                                        terms.stream().map(term -> term.from("SUPPLEMENT")),
+                                        java.util.stream.Stream.of(new RequestedTerm(
+                                                last,
+                                                last,
+                                                null,
+                                                "INCLUDE",
+                                                "SUPPLEMENT",
+                                                "APPEND",
+                                                first + "；" + last)))
+                                .toList(),
+                        duplicate,
+                        duplicate ? "MEMBERS" : null,
+                        null,
+                        !duplicate,
+                        goal,
+                        duplicate ? "还差 1 个，请补充剩余的名称或编号。" : null));
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifications[1].intent"), anyString()))
+                .thenReturn(1);
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
+                .thenThrow(QueryFailure.knowledge());
+        worker.work();
+        if (duplicate) {
+            // 同一值重复补充时继续追问，不为不完整名单调用索引或 SQL。
+            verify(requests).waitForAnswer(id, 2, "还差 1 个，请补充剩余的名称或编号。");
+            verify(models, never()).retrieve(any(), anyString(), anyList(), anyInt());
+        } else {
+            // 规划得到五项和正确的原话偏移，并使用独立的可回放步骤。
+            var captured = ArgumentCaptor.forClass(Intent.class);
+            verify(models)
+                    .plan(
+                            argThat(run -> "plan-clarified-2".equals(run.key("plan"))),
+                            anyLong(),
+                            anyInt(),
+                            anyString(),
+                            anyList(),
+                            anyList(),
+                            any(),
+                            captured.capture());
+            var result = captured.getValue();
+            assertThat(result.goal()).isEqualTo(goal);
+            assertThat(result.conditions()).extracting(RequestedTerm::value).containsExactly("甲", "乙", "丙", "丁", "戊");
+            assertThat(result.conditions().get(4).through()).isEqualTo(first + "；" + last);
+        }
     }
 
     /**
@@ -1921,15 +1957,15 @@ class QueryServiceTest {
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("妥投线路"));
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(List.of(0, 1)));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.clarifiedRerank"), anyString()))
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifiedRerank"), anyString()))
                 .thenReturn(1);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenThrow(QueryFailure.knowledge());
 
         worker.work();
 
         verify(models).rerank(argThat(QueryModels.Run::clarified), eq(51L), anyInt(), anyString(), anyList());
-        verify(requests).freezeRerank(eq(id), eq(2), eq("$.clarifiedRerank"), argThat(value -> json.read(
+        verify(requests).freezeDecision(eq(id), eq(2), eq("$.clarifiedRerank"), argThat(value -> json.read(
                         value, RerankDecision.class)
                 .equals(new RerankDecision(hits, true))));
     }
@@ -1954,12 +1990,13 @@ class QueryServiceTest {
         when(incomplete.binding()).thenReturn(binding);
         when(incomplete.labels()).thenReturn(Map.of(label, "线路"));
         when(jdbc.compile(eq(incomplete), eq(filtered))).thenThrow(new QueryFailure(state));
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(filtered);
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(List.of(1, 0)));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
         worker.work();
@@ -1974,11 +2011,10 @@ class QueryServiceTest {
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        eq(List.of(snippet)),
-                        anyList(),
-                        eq(filtered),
-                        any());
+                        argThat(input -> input.evidence().equals(List.of(snippet))
+                                && input.plan().equals(filtered)),
+                        isNull(),
+                        isNull());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 
@@ -1996,8 +2032,7 @@ class QueryServiceTest {
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, clarification);
-        verify(models, never())
-                .check(any(), anyString(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(models, never()).check(any(), anyString(), anyLong(), anyInt(), any(), isNull(), isNull());
         verify(requests, never()).permit(any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -2013,15 +2048,11 @@ class QueryServiceTest {
         var previous = historicalDeliveryDates(bases);
         var question = adjacent ? "那前一天呢？" : "其他条件不变，查线路";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay(question)).thenReturn(adjacent ? -1 : null);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(previous);
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
-        worker.work();
-
-        var snippet = bases.get(0).snippet();
         var day = adjacent ? "2026-11-19" : "2026-11-20";
         var expected = new Plan(
                 "READY",
@@ -2033,17 +2064,26 @@ class QueryServiceTest {
                 List.of(label),
                 List.of(previous.filters().get(1)),
                 new TimeSelection(previous.filters().get(0).field(), "DAY", day, day, false));
+        reuse(expected);
+        worker.work();
+
+        if (adjacent) {
+            // 日期偏移已经确定，不能让模型再次解释历史列名或覆盖原筛选。
+            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        }
+        var snippet = bases.get(0).snippet();
+
         verify(models)
                 .check(
                         any(),
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        eq(List.of(snippet)),
-                        anyList(),
-                        eq(expected),
-                        any());
+                        argThat(input -> input.evidence().equals(List.of(snippet))
+                                && input.plan().equals(expected)),
+                        isNull(),
+                        isNull());
         verify(jdbc, never()).compile(eq(bases.get(1)), any());
         verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
     }
@@ -2070,10 +2110,8 @@ class QueryServiceTest {
                 new TimeSelection(field, "RANGE", "2026-10-01", "2026-10-31", false));
         historicalExecution(bases.get(0), old);
         when(row.question()).thenReturn("那11月呢？");
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
-
-        worker.work();
 
         var expected = new Plan(
                 "READY",
@@ -2085,6 +2123,9 @@ class QueryServiceTest {
                 List.of(label),
                 conditions,
                 new TimeSelection(field, "RANGE", "2026-11-01", "2026-11-30", false));
+        reuse(expected);
+        worker.work();
+
         var snippet = bases.get(0).snippet();
         verify(models)
                 .check(
@@ -2092,12 +2133,11 @@ class QueryServiceTest {
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        eq(List.of(snippet)),
-                        anyList(),
-                        eq(expected),
-                        any());
-        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
+                        argThat(input -> input.evidence().equals(List.of(snippet))
+                                && input.plan().equals(expected)),
+                        isNull(),
+                        isNull());
+        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull());
         verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
     }
 
@@ -2113,7 +2153,6 @@ class QueryServiceTest {
         var previous = historicalDeliveryDates(bases);
         var question = "new-date".equals(mode) ? "改查昨天，其他条件不变" : "那前一天呢？";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay("那前一天呢？")).thenReturn(-1);
         when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                 .thenReturn(List.of(new Hit("6", 1, "another-digest")));
         if (clarified) {
@@ -2122,9 +2161,10 @@ class QueryServiceTest {
             when(row.clarification()).thenReturn("上一轮无法确定唯一的日期基准。请说明要调整哪个日期条件，或直接给出查询日期。");
             when(row.supplement()).thenReturn("按 2026-11-19 查");
         }
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(previous);
 
+        reuse(previous);
         worker.work();
 
         verify(requests)
@@ -2195,7 +2235,6 @@ class QueryServiceTest {
             case "clarified" -> {
                 // 用户仅选择日期字段，原追问的偏移仍由服务端计算。
                 question = "那前一天呢？";
-                when(context.adjacentDay(question)).thenReturn(-1);
                 when(row.clarificationCommand()).thenReturn("clarified-command");
                 when(row.clarification()).thenReturn("上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。");
                 when(row.supplement()).thenReturn("按业务日");
@@ -2247,7 +2286,7 @@ class QueryServiceTest {
         }
         when(row.question()).thenReturn(question);
         var proposed = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), filters, time);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(proposed);
         var captured = record("FINALIZING");
         delivered(captured);
@@ -2268,6 +2307,27 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        // 重放已绑定的计划，明确验证 Java 不再从旧提议重建日期或条件。
+        var chosenDay = changesDate ? newDay : "2026-11-20";
+        var bound = !changesDate && !mixed
+                ? previous
+                : new Plan(
+                        "READY",
+                        null,
+                        "6",
+                        "VALUES",
+                        null,
+                        null,
+                        List.of(label),
+                        List.of(
+                                "change-second".equals(mode)
+                                        ? previous.filters().get(0)
+                                        : "change-mixed".equals(mode)
+                                                ? new Condition(arrival, "第二批")
+                                                : previous.filters().get(1)),
+                        new TimeSelection(
+                                "change-second".equals(mode) ? arrival : business, "DAY", chosenDay, chosenDay, false));
+        reuse(bound);
         worker.work();
 
         var execution = ArgumentCaptor.forClass(Compiled.class);
@@ -2291,27 +2351,10 @@ class QueryServiceTest {
         }
         verify(requests).permit(any());
         verify(requests).deliver(id, 2);
-        var semanticQuestion = ArgumentCaptor.forClass(String.class);
+        var semanticQuestion = ArgumentCaptor.forClass(QueryModels.Review.class);
         verify(models)
-                .check(
-                        any(),
-                        eq("semantic"),
-                        anyLong(),
-                        anyInt(),
-                        semanticQuestion.capture(),
-                        anyList(),
-                        anyList(),
-                        any(),
-                        any());
-        if (mode.startsWith("change-wrong") || "change-supplement".equals(mode)) {
-            // 独立审核看到的确认日期必须与实际 SQL 使用的日期一致。
-            assertThat(semanticQuestion.getValue())
-                    .contains("系统确认的查询业务日期：" + newDay)
-                    .doesNotContain("系统确认的查询业务日期：2026-11-18");
-        } else if ("change-partial".equals(mode)) {
-            // 模型提议的年份缺少用户依据时不做系统背书。
-            assertThat(semanticQuestion.getValue()).doesNotContain("系统确认的查询业务日期");
-        }
+                .check(any(), eq("semantic"), anyLong(), anyInt(), semanticQuestion.capture(), isNull(), isNull());
+        assertThat(semanticQuestion.getValue().plan()).isEqualTo(bound);
     }
 
     /**
@@ -2335,11 +2378,14 @@ class QueryServiceTest {
         when(row.question()).thenReturn("改成 2026-11-19，其他条件不变");
         var time = new TimeSelection(business, "DAY", "2026-11-19", "2026-11-19", false);
         var proposed = new Plan("READY", null, "6", "VALUES", null, null, List.of(label), List.of(), time);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(proposed);
         var clarification = "上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。";
         when(requests.waitForAnswer(id, 2, clarification)).thenReturn(1);
 
+        decision(
+                "route",
+                new QueryModels.Resolution(QueryModels.Next.WAIT, null, clarification, null, false, List.of()));
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, clarification);
@@ -2365,25 +2411,25 @@ class QueryServiceTest {
             when(row.question()).thenReturn("查biz_a.deliveries的线路");
         }
         // 让真实工作者走完选片，只核对复核收到的实际证据。
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        targetTable("biz_a", "deliveries");
         worker.work();
 
         var snippet = bases.get(0).snippet();
-        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any());
-        verify(corpus, never()).targetedScope(anyLong(), anyList(), anyList(), anyString(), any());
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any(), isNull());
+        verify(corpus, never()).targetedScope(anyLong(), anyList(), anyList(), any());
         verify(models)
                 .check(
                         any(),
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        eq(List.of(snippet)),
-                        anyList(),
-                        eq(plan),
-                        any());
+                        argThat(input -> input.evidence().equals(List.of(snippet))
+                                && input.plan().equals(plan)),
+                        isNull(),
+                        isNull());
         verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
     }
 
@@ -2394,7 +2440,7 @@ class QueryServiceTest {
     void keepsTheRerankOrderForTheSamePhysicalTable() throws SQLException {
         ready();
         var bases = rerankPhysicalTables("biz_a", 11, true, false);
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
         worker.work();
@@ -2406,11 +2452,10 @@ class QueryServiceTest {
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        eq(List.of(snippet)),
-                        anyList(),
-                        eq(plan),
-                        any());
+                        argThat(input -> input.evidence().equals(List.of(snippet))
+                                && input.plan().equals(plan)),
+                        isNull(),
+                        isNull());
         verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
     }
 
@@ -2433,7 +2478,7 @@ class QueryServiceTest {
                     .thenReturn(deliveryTable("biz_a", 11, new Column(13, 13, day.column(), "date", false, "", 2)));
             time = new QueryProtocol.TimeSelection(day, "DAY", null, null, null);
         }
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan(
                         "READY", null, selectedBinding, "VALUES", null, null, List.of(label), List.of(), time));
 
@@ -2449,31 +2494,23 @@ class QueryServiceTest {
         var region = new Field("region", "id");
         var current = Set.of(Set.of(new Field("deliveries", "region_id"), region));
         var historical = Set.of(Set.of(new Field("deliveries", "historical_region_id"), region));
-        when(jdbc.compile(eq(chosen), any())).thenReturn(crossBindingCompiled(left, current, "元"));
-        when(jdbc.compile(eq(sibling), any()))
-                .thenReturn(crossBindingCompiled(
+        // 物理冲突判定不依赖重排，也不在 Java 替用户挑选第二份发布。
+        var one = new QueryCandidate(plan, chosen, crossBindingCompiled(left, current, "元"), null, null);
+        var two = new QueryCandidate(
+                plan,
+                sibling,
+                crossBindingCompiled(
                         right,
                         "keys".equals(conflict) ? historical : current,
-                        conflict.startsWith("unit") ? "万元" : "元"));
-
+                        conflict.startsWith("unit") ? "万元" : "元"),
+                null,
+                null);
+        assertThat(one.sameOutcome(two, (basis, field, a, b) -> a.equals(b))).isFalse();
+        assertThat(two.sameOutcome(one, (basis, field, a, b) -> a.equals(b))).isFalse();
+        decision("route", new QueryModels.Resolution(QueryModels.Next.GAP, null, null, null, false, List.of()));
         worker.work();
-
-        verify(jdbc)
-                .compile(eq(chosen), argThat(candidate -> "6".equals(candidate.binding()) && candidate.time() == null));
-        verify(jdbc)
-                .compile(
-                        eq(sibling), argThat(candidate -> "7".equals(candidate.binding()) && candidate.time() == null));
-        verify(requests)
-                .stop(
-                        id,
-                        2,
-                        "KNOWLEDGE_INSUFFICIENT",
-                        "NOT_SUBMITTED",
-                        "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()),
-                        null);
+        verify(jdbc, never()).compile(any(), any());
         verify(requests, never()).permit(any());
-        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 
     /**
@@ -2494,9 +2531,21 @@ class QueryServiceTest {
         when(jdbc.compile(eq(other), any()))
                 .thenReturn(
                         crossBindingCompiled(List.of(new QueryUsage.ObjectRef("11", 1, "1", List.of())), Set.of(), ""));
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        if (sameInput) {
+            // Python 选定另一获准发布，平台只能按该引用编译。
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(
+                            QueryModels.Next.READY,
+                            new Plan("READY", null, "7", "VALUES", null, null, List.of(label), List.of()),
+                            null,
+                            null,
+                            false,
+                            List.of()));
+        }
         worker.work();
 
         if (sameInput) {
@@ -2509,11 +2558,10 @@ class QueryServiceTest {
                             eq("semantic"),
                             anyLong(),
                             anyInt(),
-                            anyString(),
-                            eq(evidence),
-                            anyList(),
-                            argThat(candidate -> "7".equals(candidate.binding())),
-                            any());
+                            argThat(input -> input.evidence().equals(evidence)
+                                    && "7".equals(input.plan().binding())),
+                            isNull(),
+                            isNull());
         } else {
             // 物理输入冲突在编译备用发布前就被挡住。
             verify(jdbc, never()).compile(eq(other), any());
@@ -2534,7 +2582,7 @@ class QueryServiceTest {
      * 聚合回执未携带字段时，首次执行使用已确认的公式与日期，并仍须进独立复核。
      */
     @Test
-    void restoresMissingMonthlyAggregationFieldsWithinOriginalRequest() throws SQLException {
+    void compilesBoundMonthlyAggregationFieldsWithinOriginalRequest() throws SQLException {
         ready();
         var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
         var amount = new Field("deliveries", "amount");
@@ -2569,7 +2617,7 @@ class QueryServiceTest {
                         new GovernanceTargetVO("11", "COLUMN", "15")));
         when(basis.facts()).thenReturn(Map.of("METRIC:20", fact));
         when(row.question()).thenReturn("2026 年 10 月和 11 月的配送金额分别是多少？以 10 月为基准。");
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan(
                         "READY",
                         null,
@@ -2577,7 +2625,7 @@ class QueryServiceTest {
                         "SUM",
                         "配送金额",
                         "元",
-                        List.of(),
+                        List.of(amount),
                         List.of(new Condition(posted, "POSTED")),
                         new TimeSelection(businessDate, "MONTH_COMPARE", "2026-10-01", "2026-11-30", false)));
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
@@ -2587,12 +2635,12 @@ class QueryServiceTest {
             assertThat(compiled.parameters()).contains(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 30), "POSTED");
             return compiled;
         });
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
         worker.work();
 
-        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull());
         verify(jdbc).compile(eq(basis), argThat(p -> p.fields().equals(List.of(amount))));
         verify(models)
                 .check(
@@ -2600,11 +2648,9 @@ class QueryServiceTest {
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        anyList(),
-                        anyList(),
-                        argThat(p -> p.fields().equals(List.of(amount))),
-                        any());
+                        argThat(input -> input.plan().fields().equals(List.of(amount))),
+                        isNull(),
+                        isNull());
         verify(requests, never()).permit(any());
     }
 
@@ -2657,7 +2703,7 @@ class QueryServiceTest {
                 List.of(new GovernanceTargetVO("11", "COLUMN", "14")));
         when(first.facts()).thenReturn(Map.of("METRIC:20", incomplete));
         when(other.facts()).thenReturn(Map.of("METRIC:21", daily));
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(amount), List.of()));
         var today = time.toInstant(ZoneOffset.UTC)
                 .atZone(ZoneId.of("Asia/Shanghai"))
@@ -2669,9 +2715,21 @@ class QueryServiceTest {
             assertThat(compiled.parameters()).containsExactly(today);
             return compiled;
         });
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        var selectedPlan = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                List.of(),
+                new TimeSelection(businessDate, "DAY", today.toString(), today.toString(), true));
+        decision(
+                "bind", new QueryModels.Resolution(QueryModels.Next.READY, selectedPlan, null, null, false, List.of()));
         worker.work();
 
         verify(jdbc)
@@ -2686,12 +2744,69 @@ class QueryServiceTest {
                         eq("semantic"),
                         anyLong(),
                         anyInt(),
-                        anyString(),
-                        anyList(),
-                        anyList(),
-                        argThat(candidate -> candidate.time() != null
-                                && today.toString().equals(candidate.time().start())),
-                        any());
+                        argThat(input -> input.plan().time() != null
+                                && today.toString().equals(input.plan().time().start())),
+                        isNull(),
+                        isNull());
+    }
+
+    /**
+     * 相同升序目标不再触发旧正则。目标与提议冲突时须在编译、语义审核与派发前停下。
+     */
+    @ParameterizedTest
+    @CsvSource({"ASC,5,true", "DESC,5,false", "ASC,4,false"})
+    void usesTheOriginalRankBeforeCompiling(String order, int count, boolean valid) throws SQLException {
+        ready();
+        var question = "按实收运费由少到多取前五条线路";
+        var goal = new QueryGoal("实收运费", "线路", null, null, null, new Ranking("ASC", 5), null);
+        var intent = new Intent("线路实收运费", List.of(), false, null, null, null, goal);
+        when(row.question()).thenReturn(question);
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(intent);
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var fee = new Field("deliveries", "fee");
+        when(basis.tables()).thenReturn(deliveryTable("biz_a", 11, new Column(13, 13, "fee", "int", false, "", 2)));
+        when(basis.labels()).thenReturn(Map.of(fee, "实收运费", label, "线路名称"));
+        when(basis.facts()).thenReturn(Map.of("METRIC:20", freightMetric("20", "实收运费", "fee")));
+        var group = new Grouping(label, order, count);
+        var proposal = new Plan("READY", null, "6", "SUM", "实收运费", "元", List.of(fee), List.of(), null, group);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), eq(intent)))
+                .thenReturn(
+                        valid
+                                ? proposal
+                                : new Plan(
+                                        "CLARIFY",
+                                        "请确认按哪个维度排名、排序方向和要取的组数。",
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        List.of(),
+                                        List.of()));
+        when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
+            // 执行真实 SQL 编译，后面的语义复核拒绝后不得访问真实业务库。
+            return new QuerySql().compile(basis, call.getArgument(1), false, "logistics");
+        });
+        when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), eq(intent)))
+                .thenReturn("DENY");
+        worker.work();
+        if (valid) {
+            // 同一份结构化目标和分组进入独立复核，不能按旧正则改成降序。
+            verify(models)
+                    .check(
+                            any(),
+                            eq("semantic"),
+                            anyLong(),
+                            anyInt(),
+                            argThat(input -> group.equals(input.plan().grouping())),
+                            any(),
+                            eq(intent));
+        } else {
+            // 错误方向和组数同样走原轮次追问。
+            verify(requests).waitForAnswer(id, 2, "请确认按哪个维度排名、排序方向和要取的组数。");
+            verify(jdbc, never()).compile(any(), any());
+        }
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 
     /**
@@ -2754,7 +2869,7 @@ class QueryServiceTest {
             when(basis.facts()).thenReturn(facts);
         }
         var field = Map.of("城市", city, "线路", label, "运输方式", mode).get(group);
-        var dimension = field == null ? null : new Grouping(field, "DESC", 3);
+        var dimension = new Grouping(field == null ? label : field, "DESC", 3);
         var proposal = new Plan(
                 "READY",
                 null,
@@ -2766,31 +2881,34 @@ class QueryServiceTest {
                 List.of(),
                 null,
                 dimension);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
-                .thenReturn(proposal);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(
+                        valid
+                                ? proposal
+                                : new Plan("CLARIFY", "请确认指标和分组。", null, null, null, null, List.of(), List.of()));
         when(jdbc.compile(any(), any())).thenAnswer(call -> {
             // 对照真实编译器生成的指标列与分组。
             return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
         });
         when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
         worker.work();
         if (valid) {
-            // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
-            var expected = dimension == null ? new Grouping(label, "DESC", 3) : dimension;
-            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> expected.equals(p.grouping())));
+            // 仅编译回包指定的发布，主计划进入独立复核后仍尊重复核拒绝。
+            var expected = dimension;
+            verify(jdbc).compile(eq(candidates.get(0)), argThat(p -> expected.equals(p.grouping())));
+            verify(jdbc, never()).compile(eq(candidates.get(1)), any());
             verify(models)
                     .check(
                             any(),
                             eq("semantic"),
                             anyLong(),
                             anyInt(),
-                            anyString(),
-                            anyList(),
-                            anyList(),
-                            argThat(p -> p.fields().equals(proposal.fields()) && expected.equals(p.grouping())),
-                            any());
+                            argThat(input -> input.plan().fields().equals(proposal.fields())
+                                    && expected.equals(input.plan().grouping())),
+                            isNull(),
+                            isNull());
         } else {
             // 口径冲突在派发前要求用户确认。
             verify(requests).waitForAnswer(eq(id), eq(2), anyString());
@@ -2880,7 +2998,7 @@ class QueryServiceTest {
             when(basis.facts()).thenReturn(Map.of("METRIC:20", fact, "COLUMN:14", column));
             when(basis.fact("COLUMN", 14)).thenReturn(column);
         }
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan(
                         "READY",
                         null,
@@ -2894,27 +3012,26 @@ class QueryServiceTest {
             // 候选按实际 SQL 编译后再走冲突与商品校验。
             return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
         });
-        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
-        worker.work();
-
+        // 使用真实参数类型绑定比较等价性。Java 不可擅自执行第二个发布。
         if (compareSibling) {
-            // 普通问法的其他发布可独立应用自己的固定条件。
-            verify(jdbc).compile(eq(candidates.get(1)), argThat(plan -> plan.filters()
-                    .equals(List.of(new Condition(scope, alternativeValue)))));
-        } else {
-            // 用户明确要求已支付，按已确认值对照保留范围。
-            verify(jdbc, never()).compile(eq(candidates.get(1)), any());
+            var one = QuerySql.bindFilter(candidates.get(0), new Condition(scope, primaryValue));
+            var two = QuerySql.bindFilter(candidates.get(1), new Condition(scope, alternativeValue));
+            assertThat(one.equals(two)).isEqualTo(accepts);
         }
+        if (!accepts) {
+            decision("route", new QueryModels.Resolution(QueryModels.Next.GAP, null, null, null, false, List.of()));
+        }
+        worker.work();
+        verify(jdbc, never()).compile(eq(candidates.get(1)), any());
         if (accepts) {
             // 通过候选与商品核验后，仍使用常规独立语义复核。
-            verify(models)
-                    .check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+            verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull());
         } else {
             // 不可用首选发布的复述值遮挡影响结果的后备口径冲突。
-            verify(models, never())
-                    .check(any(), eq("semantic"), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+            verify(models, never()).check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull());
         }
     }
 
@@ -2935,7 +3052,7 @@ class QueryServiceTest {
                 "same-release",
                 "same-release-reversed"
             })
-    void selectsUsingGroundedUserConditionsAndIncludesExclusionInReview(String scenario) throws SQLException {
+    void reviewsOnlyBoundUserConditionsAndRealProjection(String scenario) throws SQLException {
         ready();
         var candidates = crossBindingCandidates();
         var amount = new Field("deliveries", "amount");
@@ -3030,13 +3147,15 @@ class QueryServiceTest {
         if (amended) {
             // 同一轮保留原问题回执，最新范围只从补充节点取得。
             when(row.supplement()).thenReturn(correction);
-            when(models.understandSupplement(any(), eq(31L), anyInt(), eq(correction), any()))
-                    .thenReturn(new Intent(correction, List.of(revised), false));
+            when(models.understandSupplement(
+                            any(), eq(31L), anyInt(), eq(correction), any(), isNull(), eq(question), isNull(), any()))
+                    .thenReturn(new Intent(correction, plannedTerms, false));
         }
         if (collated) {
             // 源端实际比较规则视两个不同大小写的参数为同值。
-            when(jdbc.sameTextValue(eq(candidates.get(0)), eq(field), eq("paid"), eq("PAID"), anyInt()))
-                    .thenReturn(true);
+            var equivalent = new TextPair("paid", "PAID");
+            when(jdbc.compareText(eq(candidates.get(0)), eq(field), eq(List.of(equivalent)), anyInt()))
+                    .thenReturn(Map.of(equivalent, true));
         }
         when(models.plan(
                         any(),
@@ -3052,11 +3171,22 @@ class QueryServiceTest {
             // 检查真实编译器生成的实际绑定，而非只看模型返回形状。
             return new QuerySql().compile(call.getArgument(0), call.getArgument(1), false, "logistics");
         });
-        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), any()))
                 .thenReturn("DENY");
         when(requests.waitForAnswer(id, 2, "有多个已发布的统计口径，你想查哪个范围？")).thenReturn(1);
         when(requests.waitForAnswer(id, 2, "你想包含或排除哪些业务范围？")).thenReturn(1);
 
+        if (clipped || unlimited || sameRelease) {
+            var prompt = clipped ? "你想包含或排除哪些业务范围？" : "有多个已发布的统计口径，你想查哪个范围？";
+            decision("route", new QueryModels.Resolution(QueryModels.Next.WAIT, null, prompt, null, false, List.of()));
+        } else {
+            var selectedId = negated || sku || amended ? "7" : "6";
+            var actualFilters = negated ? List.of(requested, new Condition(field, otherValue)) : List.of(requested);
+            var bound = new Plan("READY", null, selectedId, "SUM", "订单金额", null, List.of(amount), actualFilters);
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(QueryModels.Next.READY, bound, null, null, false, List.of(requested)));
+        }
         worker.work();
 
         if (clipped) {
@@ -3066,40 +3196,23 @@ class QueryServiceTest {
         } else if (unlimited || sameRelease) {
             // 模型复述任何发布的条件都不构成用户限定，必须停在选择口径前。
             verify(requests).waitForAnswer(id, 2, "有多个已发布的统计口径，你想查哪个范围？");
-            verify(models, never())
-                    .checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any());
+            verify(models, never()).check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), any());
         } else {
             // 成功选路的复核输入必须带方向、确切绑定值和不采用另一候选的原因。
             var review = ArgumentCaptor.forClass(SelectionReview.class);
-            var actual = ArgumentCaptor.forClass(Plan.class);
-            verify(models)
-                    .checkSelection(
-                            any(),
-                            anyLong(),
-                            anyInt(),
-                            eq(amended ? question + "\n补充：" + correction : question),
-                            anyList(),
-                            anyList(),
-                            actual.capture(),
-                            any(),
-                            review.capture());
+            var actual = ArgumentCaptor.forClass(QueryModels.Review.class);
+            verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), actual.capture(), review.capture(), any());
             var selected = negated || sku || amended ? "7" : "6";
-            assertThat(actual.getValue().binding()).isEqualTo(selected);
-            assertThat(actual.getValue().filters()).contains(requested);
+            assertThat(actual.getValue().plan().binding()).isEqualTo(selected);
+            assertThat(actual.getValue().plan().filters()).contains(requested);
+            assertThat(actual.getValue().question()).isEqualTo(amended ? question + "\n补充：" + correction : question);
             assertThat(review.getValue().terms()).isEqualTo(plannedTerms);
             assertThat(review.getValue().conditions()).containsExactly(requested);
-            assertThat(review.getValue().excluded()).singleElement().satisfies(reason -> {
-                // 复核模型可独立核对另一候选的物理字段和已确认固定口径。
-                assertThat(reason.binding()).isEqualTo("6".equals(selected) ? "7" : "6");
-                assertThat(reason.reason()).isEqualTo("USER_CONDITION_CONFLICT");
-                assertThat(reason.fixedFilters())
-                        .containsExactly(new Condition(field, "6".equals(selected) ? otherValue : firstValue));
-                assertThat(reason.evidence().snippet().getBinding()).isEqualTo(reason.binding());
-                assertThat(reason.evidence().columns())
-                        .anyMatch(identity -> identity.field().equals(field));
-                assertThat(reason.comparison().requested()).isEqualTo(requested);
-                assertThat(reason.comparison().equal()).isEqualTo(negated);
-            });
+            // 绑定后的语义复核只能引用实际编译的片段、参数及物理身份。
+            var proof = review.getValue().selected();
+            assertThat(proof.snippet().getBinding()).isEqualTo(selected);
+            assertThat(proof.columns()).anyMatch(identity -> identity.field().equals(field));
+            assertThat(proof.observedPlan()).isEqualTo(actual.getValue().plan());
         }
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -3152,9 +3265,10 @@ class QueryServiceTest {
         var bases = rerankPhysicalTables("biz_b", 21, true, false);
         when(row.question()).thenReturn(question);
         when(jdbc.compile(bases.get(0), plan)).thenThrow(QueryFailure.knowledge());
-        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), eq(question), eq(null)))
+        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), any()))
                 .thenThrow(QueryFailure.knowledge());
 
+        targetTable("not_authorized", "deliveries");
         worker.work();
 
         verify(requests)
@@ -3211,10 +3325,11 @@ class QueryServiceTest {
         boolean missing = "missing".equals(scenario);
         if (missing) {
             // 只有定向补查仍缺少指定表时才结算知识不足。
-            when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), anyString(), eq(null)))
+            when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), any()))
                     .thenThrow(QueryFailure.knowledge());
         }
 
+        targetTable("biz_a", "receipts");
         worker.work();
 
         verify(requests)
@@ -3228,14 +3343,15 @@ class QueryServiceTest {
                         null);
         if (missing) {
             // 没有依据时不调用规划模型猜测表名。
-            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any());
+            verify(models, never())
+                    .plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull());
         } else {
             // 验证模型只收到已限定过的依据，而且错误没有导致重复规划。
             var snippet = bases.get(0).snippet();
-            verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any());
+            verify(models)
+                    .plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any(), isNull());
         }
-        verify(models, never())
-                .check(any(), anyString(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(models, never()).check(any(), anyString(), anyLong(), anyInt(), any(), isNull(), isNull());
         verify(requests, never()).permit(any());
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -3255,7 +3371,7 @@ class QueryServiceTest {
         var question = "查biz_a.deliveries的线路";
         when(row.question()).thenReturn(question);
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
-        when(corpus.targetedScope(SOURCE, List.of(BINDING), recalled, question, null))
+        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), eq(recalled), any()))
                 .thenReturn(new Scope(List.of(first), Set.of("11")));
         var captured = record("FINALIZING");
         delivered(captured);
@@ -3276,13 +3392,15 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        targetTable("biz_a", "deliveries");
         worker.work();
 
         var snippet = first.snippet();
         var order = inOrder(models, corpus, requests, jdbc);
         order.verify(models).retrieve(any(), anyString(), anyList(), anyInt());
-        order.verify(corpus).targetedScope(SOURCE, List.of(BINDING), recalled, question, null);
-        order.verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any());
+        order.verify(corpus).targetedScope(eq(SOURCE), eq(List.of(BINDING)), eq(recalled), any());
+        order.verify(models)
+                .plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any(), isNull());
         var execution = ArgumentCaptor.forClass(Compiled.class);
         order.verify(jdbc).execute(eq(source), anyString(), execution.capture(), any(), any());
         assertThat(execution.getValue().sql()).contains("FROM \"biz_a\".\"deliveries\"");
@@ -3312,7 +3430,7 @@ class QueryServiceTest {
                 .thenAnswer(call -> compiler.compile(second, call.getArgument(1), false, "logistics"));
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList()))
                 .thenReturn(new RerankOrder(reverse ? List.of(1, 0) : List.of(0, 1)));
-        when(requests.freezeRerank(eq(id), eq(2), eq(clarified ? "$.clarifiedRerank" : "$.rerank"), anyString()))
+        when(requests.freezeDecision(eq(id), eq(2), eq(clarified ? "$.clarifiedRerank" : "$.rerank"), anyString()))
                 .thenReturn(1);
         return List.of(first, second);
     }
@@ -3408,6 +3526,8 @@ class QueryServiceTest {
         var answer = product ? "原味燕麦奶" : "装配区";
         // 正式治理记录可以只有业务名称，物理列、说明和查询别名均不同。
         boolean businessName = scenario.startsWith("business-name-");
+        // 只返回测试已授权的原候选，使用资格独立按原回执核验。
+        when(corpus.retainHistory(anyLong(), anyList(), anyList(), any())).thenAnswer(call -> call.getArgument(2));
         var alias = businessName || "product-unaliased-answer".equals(scenario) ? "" : dimension;
         var clarification = "请补充要查询的" + dimension + "。";
         var amount = new Field("deliveries", "amount");
@@ -3494,15 +3614,16 @@ class QueryServiceTest {
                 // 理解阶段仍可读取，派发时历史已失效。
                 var usage =
                         compiler.compile(basis, previous, false, "logistics").usage();
-                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, (QueryUsage) null);
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, usage, (QueryUsage) null);
             }
         }
         if ("business-name-supplement-history".equals(scenario)) {
             // 反馈复验已带入原补充，没有重新向复验人发出澄清。
             when(row.supplement()).thenReturn(answer);
             var term = new RequestedTerm(answer, answer, null, "INCLUDE", null, "REPLACE", answer);
-            when(models.understandSupplement(any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question)))
-                    .thenReturn(new Intent(answer, List.of(term), false, null, null, null));
+            when(models.understandSupplement(
+                            any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question), isNull(), any()))
+                    .thenReturn(new Intent(answer, List.of(term.from("SUPPLEMENT")), false, null, dimension, null));
         }
         if (scenario.endsWith("answer")) {
             // 只给取值的答复由实际澄清问题帮助识别。
@@ -3515,8 +3636,22 @@ class QueryServiceTest {
             when(row.clarification()).thenReturn(livePrompt);
             when(row.supplement()).thenReturn(supplied);
             when(models.understandSupplement(
-                            any(), eq(31L), anyInt(), eq(supplied), any(), eq(livePrompt), eq(question)))
-                    .thenReturn(new Intent(supplied, List.of(term), false, null, null, resolvedAmbiguity));
+                            any(),
+                            eq(31L),
+                            anyInt(),
+                            eq(supplied),
+                            any(),
+                            eq(livePrompt),
+                            eq(question),
+                            isNull(),
+                            any()))
+                    .thenReturn(new Intent(
+                            supplied,
+                            List.of(term.from("SUPPLEMENT")),
+                            unresolvedAmbiguity,
+                            unresolvedAmbiguity ? "SCOPE" : null,
+                            dimension,
+                            resolvedAmbiguity));
         }
         boolean mustAsk =
                 "missing".equals(scenario) || "no-lineage".equals(scenario) || otherAmbiguity && !resolvedAmbiguity;
@@ -3528,11 +3663,11 @@ class QueryServiceTest {
                 "full-iso".equals(scenario)
                         ? trend
                         : new TimeSelection(day, "DAY", start.toString(), start.toString(), false));
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(proposed);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
                 .thenReturn(proposed);
-        when(models.checkSelection(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
+        when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), any()))
                 .thenReturn("ALLOW");
         when(jdbc.compile(eq(basis), any())).thenAnswer(call -> {
             // 使用真实编译器核对边界和 SQL，模型给错的区域及单日都不得进入派发。
@@ -3563,6 +3698,23 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        if (mustAsk || "unknown-answer".equals(scenario) || "product-unaliased-answer".equals(scenario)) {
+            decision(
+                    "route",
+                    new QueryModels.Resolution(QueryModels.Next.WAIT, null, waitingPrompt, null, false, List.of()));
+        } else {
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(
+                            QueryModels.Next.READY,
+                            expected,
+                            null,
+                            scenario.endsWith("history") || expiredBeforeDispatch || resolvedAmbiguity
+                                    ? "old-with-typed-date"
+                                    : null,
+                            false,
+                            expected.filters()));
+        }
         worker.work();
 
         if (expiredBeforeDispatch) {
@@ -3597,10 +3749,7 @@ class QueryServiceTest {
                             any(),
                             anyLong(),
                             anyInt(),
-                            argThat(input -> input.contains("本轮筛选维度和取值：" + dimension + "为")
-                                    && input.contains("2026-11-17 至 2026-11-20")
-                                    && input.contains("净能耗")
-                                    && input.contains("折线图")),
+                            argThat(input -> input.contains("净能耗") && input.contains("折线图")),
                             anyList(),
                             anyList(),
                             any(),
@@ -3644,12 +3793,15 @@ class QueryServiceTest {
         var question = "那前一天呢？";
         var clarification = "上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay(question)).thenReturn(-1);
         var order = partialFirst ? List.of(1, 0) : List.of(0, 1);
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList())).thenReturn(new RerankOrder(order));
-        when(requests.freezeRerank(eq(id), eq(2), eq("$.rerank"), anyString())).thenReturn(1);
+        when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
+                .thenReturn(1);
         when(requests.waitForAnswer(id, 2, clarification)).thenReturn(1);
 
+        decision(
+                "route",
+                new QueryModels.Resolution(QueryModels.Next.WAIT, null, clarification, null, false, List.of()));
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, clarification);
@@ -3708,8 +3860,11 @@ class QueryServiceTest {
     void neverReturnsOnlyOneOperand(String question, String kind, String detail) throws SQLException {
         ready();
         when(row.question()).thenReturn(question);
-        worker.work();
+        // 运算缺口由 Python 判定，Java 只校验终态、只读派发和公开文案。
         String code = "UNSUPPORTED_" + kind;
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan(code, null, null, null, null, null, List.of(), List.of()));
+        worker.work();
         verify(requests)
                 .stop(
                         id,
@@ -3728,39 +3883,6 @@ class QueryServiceTest {
     }
 
     /**
-     * 并列对照、分组统计与多列明细可以继续核验。权限或通用知识错误不披露内部诊断。
-     */
-    @Test
-    void permitsComparableOutputsWithoutInventingDivision() {
-        var question = "甲和乙分别是多少？";
-        var other = new Field("deliveries", "distance");
-        var values = new Plan("READY", null, "6", "VALUES", null, null, List.of(label, other), List.of());
-        var grouped = new Plan(
-                "READY",
-                null,
-                "6",
-                "SUM",
-                "里程",
-                "公里",
-                List.of(other),
-                List.of(),
-                null,
-                new Grouping(label, null, null));
-        QueryCalculation.check(question, values, false);
-        QueryCalculation.check(question, grouped, false);
-        QueryCalculation.check("上个月和这个月分别是多少？", plan, true);
-        QueryCalculation.check("列出每个设备的能耗", plan, false);
-        QueryCalculation.check("除以下线路外，哪些已到达？", plan, false);
-        QueryCalculation.check("排除以前的记录", plan, false);
-        QueryCalculation.check("用户乘车次数", plan, false);
-        assertThatThrownBy(() -> QueryCalculation.check("当月用电除以上月用电", plan, false))
-                .isInstanceOf(QueryFailure.class);
-        assertThat(QueryCalculation.detail("INSUFFICIENT_KNOWLEDGE")).isNull();
-        var count = new Plan("READY", null, "6", "COUNT_DISTINCT", "线路数", null, List.of(label), List.of());
-        assertThatThrownBy(() -> QueryCalculation.check(question, count, false)).isInstanceOf(QueryFailure.class);
-    }
-
-    /**
      * 各规划判定必须转成封闭的任务状态，并且不能触发 JDBC。
      */
     @ParameterizedTest
@@ -3772,12 +3894,45 @@ class QueryServiceTest {
     })
     void rejectsNonExecutablePlan(String decision, String state) throws SQLException {
         ready();
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan(decision, null, null, null, null, null, List.of(), List.of()));
         worker.work();
         verify(requests)
-                .stop(id, 2, state, "NOT_SUBMITTED", diagnostic(state), new QueryOutput().signature(List.of()), null);
+                .stop(
+                        id,
+                        2,
+                        state,
+                        "NOT_SUBMITTED",
+                        "NO_KNOWLEDGE".equals(decision) ? "QUERY_DOCUMENT_GAP" : diagnostic(state),
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
+    /**
+     * 请求明确但没有合适口径时，按真实边界结案，禁止重复追问或提交 SQL。
+     */
+    @Test
+    void preservesScopeGapWithoutRepeatingQuestion() throws SQLException {
+        ready();
+        var reason = "MISSING_SHARE_UNION";
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new Plan(reason, null, null, null, null, null, List.of(), List.of()));
+        worker.work();
+        verify(requests)
+                .stop(
+                        id,
+                        2,
+                        "KNOWLEDGE_INSUFFICIENT",
+                        "NOT_SUBMITTED",
+                        reason,
+                        new QueryOutput().signature(List.of()),
+                        null);
+        verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
+        verify(requests, never()).permit(any());
+        when(row.state()).thenReturn("KNOWLEDGE_INSUFFICIENT");
+        when(row.failureCode()).thenReturn(reason);
+        assertThat(service.read(id).getFailureDetail()).contains("多个取值").doesNotContain(reason);
     }
 
     /**
@@ -3804,7 +3959,7 @@ class QueryServiceTest {
         var fact = new GovernanceFactVO(
                 new GovernanceTargetVO("11", "METRIC", "20"), "30", 1, "11", "订单金额", definition, List.of(dependency));
         when(basis.facts()).thenReturn(Map.of("METRIC:20", fact));
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(new Plan("READY", null, "6", "SUM", "订单金额", null, List.of(amount), List.of()));
         var signature = new QueryOutput().signature(List.of());
         var gap = new QueryFailure.Gap(kind, "30", missingColumn ? List.of("14") : List.of());
@@ -3831,7 +3986,7 @@ class QueryServiceTest {
     @Test
     void pausesOnlyWhenClarificationIsPresent() throws SQLException {
         ready();
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(
                         new Plan("CLARIFY", "请输入线路名称", null, null, null, null, List.of(), List.of()),
                         new Plan("CLARIFY", " ", null, null, null, null, List.of(), List.of()));
@@ -3866,9 +4021,11 @@ class QueryServiceTest {
                     })
                     .when(jdbc)
                     .execute(any(), anyString(), any(), any(), any());
-            case "runtime" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+            case "runtime" -> when(models.plan(
+                            any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                     .thenThrow(new IllegalStateException("internal"));
-            case "credential" -> when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+            case "credential" -> when(models.plan(
+                            any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                     .thenAnswer(call -> {
                         // 使用真实凭据保护组件复现原模型密钥版本缺失。
                         return new SourceSecretCodec(new SourceConnectionProperties())
@@ -4026,7 +4183,7 @@ class QueryServiceTest {
     @ExtendWith(OutputCaptureExtension.class)
     void logsOriginalFailureWhenLedgerReadAlsoFails(CapturedOutput output) throws SQLException {
         ready();
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenAnswer(call -> {
                     // 模型步骤先失败，故障处理回读台账时再遇到平台库故障。
                     when(requests.get(id)).thenThrow(new TransientDataAccessResourceException("fixture-ledger-detail"));
@@ -4058,97 +4215,155 @@ class QueryServiceTest {
     }
 
     /**
-     * 已领取请求的同版来源、构造计划、合法审核和 JDBC 结果复用同一夹具。
+     * 同一问题先回答范围再明确指标时，已答的范围留在同一意图里，不重问或换成历史值。
      */
-    private void ready() throws SQLException {
-        when(context.adjacentDay(anyString())).thenReturn(null);
-        when(requests.candidates()).thenReturn(List.of(id));
-        when(requests.next(id)).thenReturn(row);
-        when(requests.claim(id, 2)).thenReturn(1);
-        when(requests.freeze(eq(id), eq(2), anyString())).thenReturn(1);
-        when(requests.stage(eq(id), eq(2), anyString())).thenReturn(1);
-        when(context.capture(eq(row), anyString()))
-                .thenReturn(new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()));
-        when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
-        when(corpus.indexes(eq(SOURCE), anyList()))
-                .thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
-        when(models.revision("intent")).thenReturn(31L);
-        when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
-        when(models.understandSupplement(any(), eq(31L), anyInt(), anyString(), any()))
-                .thenReturn(new Intent("按已确认线路统计物流状态"));
-        var hit = new Hit("6", 0, "digest");
-        when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(List.of(hit));
-        var basis = mock(QueryCorpus.Basis.class);
-        var binding = mock(Binding.class);
-        when(binding.id()).thenReturn(BINDING);
-        when(binding.title()).thenReturn("物流口径");
-        when(basis.binding()).thenReturn(binding);
-        when(basis.source()).thenReturn(source);
-        when(basis.labels()).thenReturn(Map.of(label, "线路"));
-        when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", "", Map.of(), List.of()));
-        when(basis.evidence()).thenReturn(new QueryEvidenceVO("物流口径", 1, "4", 0));
-        when(corpus.basis(SOURCE, hit)).thenReturn(basis);
-        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any()))
-                .thenReturn(plan);
-        when(models.check(any(), anyString(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any()))
-                .thenReturn("ALLOW");
-        var usage = new QueryUsage(1, List.of(), List.of(), List.of(), List.of());
-        var compiled = new Compiled(
-                "SELECT route", List.of(), data.getColumns(), List.of(label), "", "", false, null, usage, Set.of());
-        when(jdbc.compile(eq(basis), any())).thenReturn(compiled);
-        doAnswer(call -> {
-                    call.<Consumer<Session>>getArgument(3).accept(new Session("fixture", 9, null, "do-query-fixture"));
-                    call.<Predicate<QueryDataVO>>getArgument(4).test(data);
-                    return null;
-                })
-                .when(jdbc)
-                .execute(eq(source), anyString(), eq(compiled), any(), any());
+    @Test
+    void keepsEarlierResolvedDimensionWhenNextAnswerOnlyNamesMetric() throws SQLException {
+        ready();
+        var question = "指定线路的运费";
+        var first = "东线";
+        var last = "净运费";
+        var goal = new QueryGoal("运费", null, null, null, null, new Ranking("NONE", null), null);
+        var original = new Intent(
+                question, List.of(new RequestedTerm(question, null, "线路", "INCLUDE")), true, "SCOPE", null, null, goal);
+        var prior = new Intent(
+                first,
+                List.of(new RequestedTerm(first, first, null, "INCLUDE", null, "APPEND", first)),
+                false,
+                null,
+                null,
+                true,
+                goal);
+        var revised = new QueryGoal(last, null, null, null, null, new Ranking("NONE", null), null);
+        // 最后一次回执已包含此前答复，接管时不得重复追加。
+        var current = new Intent(
+                last,
+                List.of(new RequestedTerm(first, first, null, "INCLUDE", "SUPPLEMENT", "APPEND", first, "线路")),
+                false,
+                null,
+                "线路",
+                true,
+                revised);
+        var answers = List.of(
+                new Clarification(command, "请补充要查询的线路。", first, prior, null),
+                new Clarification("second", "哪种运费？", last, current, null));
+        var frozen = new RunInput(
+                new QueryOutput().signature(List.of()),
+                new Memory(time.toInstant(ZoneOffset.UTC).toString(), List.of(), List.of()),
+                List.of(BINDING),
+                1L,
+                2L,
+                null,
+                null,
+                31L,
+                0L,
+                null,
+                0L,
+                null,
+                null,
+                null,
+                answers,
+                2);
+        when(row.runInput()).thenReturn(json.write(frozen));
+        when(row.question()).thenReturn(question);
+        when(row.supplement()).thenReturn(first + "；" + last);
+        when(row.clarification()).thenReturn("哪种运费？");
+        when(row.clarificationCommand()).thenReturn("second");
+        when(models.understand(any(), eq(31L), anyInt(), eq(question), any())).thenReturn(original);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(Intent.class)))
+                .thenThrow(QueryFailure.knowledge());
+        worker.work();
+        var captured = ArgumentCaptor.forClass(Intent.class);
+        verify(models).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), captured.capture());
+        assertThat(captured.getValue().conditions()).singleElement().satisfies(term -> {
+            assertThat(term.value()).isEqualTo(first);
+            assertThat(term.replyDimension()).isEqualTo("线路");
+        });
+        assertThat(captured.getValue().goal().measure()).isEqualTo(last);
+        verify(requests, never()).waitForAnswer(anyString(), anyInt(), anyString());
     }
 
     /**
-     * 权威请求保留当前代次，并设置有效租约和剩余预算。
+     * 版本三按真实工具边界推进，不能接受跳过复核的跨阶段动作。
      */
-    private Request record(String state) {
-        var request = mock(Request.class);
-        when(request.id()).thenReturn(id);
-        when(request.userId()).thenReturn(USER);
-        when(request.sourceId()).thenReturn(SOURCE);
-        when(request.authenticationVersion()).thenReturn(1L);
-        when(request.conversationId()).thenReturn(UUID.randomUUID().toString());
-        when(request.question()).thenReturn("物流状态");
-        when(request.state()).thenReturn(state);
-        when(request.executionState()).thenReturn("NOT_SUBMITTED");
-        when(request.runVersion()).thenReturn(2);
-        when(request.remainingMillis()).thenReturn(120000);
-        when(request.createdAt()).thenReturn(time);
-        when(request.updatedAt()).thenReturn(time);
-        when(request.processingStartedAt()).thenReturn(time);
-        when(request.leaseUntil()).thenReturn(time.plusMinutes(2));
-        return request;
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void checksAuthorizedTransitions(boolean crossed) throws SQLException {
+        ready();
+        when(models.workflowVersion()).thenReturn(3);
+        var actions = new ArrayList<QueryDispatch.Stage>();
+        when(models.dispatch(any(), any())).thenAnswer(call -> {
+            var observation = call.<QueryDispatch.Observation>getArgument(1);
+            actions.add(observation.stage());
+            var action =
+                    switch (observation.stage()) {
+                        case OPEN -> QueryDispatch.Action.UNDERSTAND;
+                        case INTENT -> QueryDispatch.Action.RECALL;
+                        case HITS -> QueryDispatch.Action.USE_HITS;
+                        case EVIDENCE -> crossed ? QueryDispatch.Action.REVIEW : QueryDispatch.Action.PLAN;
+                        case COMPILED -> QueryDispatch.Action.REVIEW;
+                        default -> throw new AssertionError();
+                    };
+            return new QueryDispatch.Decision(observation.stage(), action);
+        });
+        worker.work();
+        if (crossed) {
+            verify(requests, never()).permit(any());
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+            return;
+        }
+        assertThat(actions)
+                .containsExactly(
+                        QueryDispatch.Stage.OPEN,
+                        QueryDispatch.Stage.INTENT,
+                        QueryDispatch.Stage.HITS,
+                        QueryDispatch.Stage.EVIDENCE,
+                        QueryDispatch.Stage.COMPILED);
+        verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), any(), any(), any());
     }
 
     /**
-     * 回读或捕获恢复使用经过真实 JSON 序列化的结果和执行依据。
+     * 纯知识答复只交付确切审核章节，错误章节不能进入 JDBC 或正式交付。
      */
-    private void delivered(Request request) {
-        when(request.state()).thenReturn("RESULT_DELIVERED");
-        when(request.executionState()).thenReturn("SUCCEEDED");
-        when(request.executedAt()).thenReturn(time);
-        when(request.bindingId()).thenReturn(BINDING);
-        when(request.ruleSignature()).thenReturn(new QueryOutput().signature(List.<OutputRuleVO>of()));
-        when(request.result()).thenReturn(json.write(data));
-        when(request.reasoning())
-                .thenReturn(json.write(new Reasoning(
-                        new QueryEvidenceVO("物流口径", 1, "4", 0), "SELECT route", List.of(label), List.of(), plan, 4L)));
-    }
-
-    /**
-     * 普通投影中混入实际受限数值，用与当前授权一致的签名进行复验。
-     */
-    private String restrictedResult(String cell) {
-        var rules = List.of(new OutputRuleVO("1", "采购限制", "不得返回商品采购成本或采购单价", 1, null));
-        grant.setRules(rules);
-        data.setRows(List.of(List.of(cell)));
-        return new QueryOutput().signature(rules);
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void knowledgeAnswerUsesPublishedTextWithoutJdbc(int section) throws SQLException {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var excerpt = "按实际完成时间归属业务日";
+        when(basis.text()).thenReturn(excerpt);
+        when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", excerpt, Map.of(), List.of()));
+        when(models.revision("sql-generate")).thenReturn(32L);
+        when(models.revision("sql-semantic-check")).thenReturn(33L);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(
+                        new Plan("KNOWLEDGE", null, "6", null, null, null, List.of(), List.of(), null, null, section));
+        when(requests.deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), anyString()))
+                .thenReturn(1);
+        worker.work();
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        if (section != 0) {
+            verify(requests, never()).deliverKnowledge(anyString(), anyInt(), anyLong(), anyString(), anyString());
+            return;
+        }
+        var captured = ArgumentCaptor.forClass(String.class);
+        verify(requests).deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), captured.capture());
+        assertThat(captured.getValue()).doesNotContain(basis.text());
+        var binding = basis.binding();
+        when(binding.documentRevisionId()).thenReturn(4L);
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenReturn(binding);
+        when(publishedIndex.verifiedChunks(binding))
+                .thenReturn(List.of(new KnowledgeQueryIndex.Chunk(0, excerpt, "[]", "digest")));
+        when(row.state()).thenReturn("KNOWLEDGE_DELIVERED");
+        when(row.reasoning()).thenReturn(captured.getValue());
+        when(row.bindingId()).thenReturn(BINDING);
+        when(row.ruleSignature()).thenReturn(new QueryOutput().signature(List.of()));
+        var answer = service.read(id);
+        assertThat(answer.getKnowledge()).isEqualTo(basis.text());
+        assertThat(answer.getSql()).isNull();
+        assertThat(answer.getResult()).isNull();
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> service.read(id)).isInstanceOf(BizIllegalException.class);
     }
 }

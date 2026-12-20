@@ -103,6 +103,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
             "MODEL_AUTH",
             "MODEL_FORMAT",
             "MODEL_RATE_LIMIT",
+            "MODEL_QUOTA",
             "MODEL_RESULT_UNKNOWN",
             "INDEX_UNAVAILABLE",
             "INDEX_READBACK_MISMATCH",

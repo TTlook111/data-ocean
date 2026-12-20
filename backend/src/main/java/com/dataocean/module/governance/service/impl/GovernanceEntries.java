@@ -17,10 +17,14 @@ import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.service.GovernanceTarget;
 
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.LongToIntFunction;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
@@ -52,13 +56,44 @@ public class GovernanceEntries {
      * 打开当前条目或已明确保留的历史来源。
      */
     public Context get(Source source, GovernanceTarget target) {
-        return get(source, target, id -> catalog.current(source, id), id -> catalog.pending(source.id(), id));
+        return get(
+                source,
+                target,
+                id -> catalog.current(source, id),
+                id -> catalog.pending(source.id(), id),
+                Map.of(),
+                Set.of());
     }
 
     /**
      * 同一批治理核对共用确切对象及当前阻断事实，离开本次调用后重新读库。
      */
     Function<GovernanceTarget, Context> reader(Source source) {
+        return reader(source, List.of());
+    }
+
+    /**
+     * 预取本次固定引用的稳定条目和移除记录。未列出的间接依赖仍按原路径逐一查验。
+     */
+    Function<GovernanceTarget, Context> reader(Source source, List<GovernanceTarget> targets) {
+        Map<GovernanceTarget, GovernanceItemPO> loaded = targets.isEmpty()
+                ? Map.of()
+                : items.forKnowledge(source.id(), targets).stream()
+                        .collect(Collectors.toMap(this::target, Function.identity()));
+        Set<Long> removed = loaded.isEmpty()
+                ? Set.of()
+                : impacts
+                        .selectList(Wrappers.<GovernanceImpactPO>lambdaQuery()
+                                .select(GovernanceImpactPO::getItemId)
+                                .in(
+                                        GovernanceImpactPO::getItemId,
+                                        loaded.values().stream()
+                                                .map(GovernanceItemPO::getId)
+                                                .toList())
+                                .eq(GovernanceImpactPO::getImpactKind, "REMOVAL"))
+                        .stream()
+                        .map(GovernanceImpactPO::getItemId)
+                        .collect(Collectors.toSet());
         var contexts = new HashMap<GovernanceTarget, Context>();
         var objects = new HashMap<Long, Entry>();
         var pending = new HashMap<Long, Integer>();
@@ -68,7 +103,9 @@ public class GovernanceEntries {
                     source,
                     key,
                     id -> objects.computeIfAbsent(id, object -> catalog.current(source, object)),
-                    id -> pending.computeIfAbsent(id, object -> catalog.pending(source.id(), object)));
+                    id -> pending.computeIfAbsent(id, object -> catalog.pending(source.id(), object)),
+                    loaded,
+                    removed);
         });
     }
 
@@ -76,15 +113,22 @@ public class GovernanceEntries {
      * 解析稳定条目并保留来源和历史回读的原有判定。
      */
     private Context get(
-            Source source, GovernanceTarget target, LongFunction<Entry> current, LongToIntFunction countPending) {
-        var item = find(target);
+            Source source,
+            GovernanceTarget target,
+            LongFunction<Entry> current,
+            LongToIntFunction countPending,
+            Map<GovernanceTarget, GovernanceItemPO> loaded,
+            Set<Long> removals) {
+        var item = loaded.containsKey(target) ? loaded.get(target) : find(target);
         var entry = current.apply(target.object());
         var field = entry == null || !target.isColumn() ? null : entry.column(target.target());
         boolean hasCurrent = entry != null && (!target.isColumn() || field != null);
-        boolean removed = item != null
-                && impacts.exists(Wrappers.<GovernanceImpactPO>lambdaQuery()
-                        .eq(GovernanceImpactPO::getItemId, item.getId())
-                        .eq(GovernanceImpactPO::getImpactKind, "REMOVAL"));
+        boolean removed = loaded.containsKey(target)
+                ? removals.contains(item.getId())
+                : item != null
+                        && impacts.exists(Wrappers.<GovernanceImpactPO>lambdaQuery()
+                                .eq(GovernanceImpactPO::getItemId, item.getId())
+                                .eq(GovernanceImpactPO::getImpactKind, "REMOVAL"));
 
         if (!hasCurrent) {
             // 历史来源仍按原身份定位，无法读取的结构不办理业务修改。

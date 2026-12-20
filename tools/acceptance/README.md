@@ -120,3 +120,9 @@ node tools/acceptance/iam-dependency-faults.mjs
 会话标识、核对凭据和密码只保留在当前进程中；数据库探针只输出计数、状态和错误分类。报告分别保存在 `output/acceptance/iam-first-stage`。浏览器通过 ego-lite 单独操作，证据放 `output/playwright`；API 和数据库通过不代表界面、原生缩放或后续 AI/SSE 已验收。
 
 各类原始证据齐备后运行 `node tools/acceptance/report.mjs` 汇总，缺少必要证据或存在失败会中止生成，不把未执行场景写成通过。
+
+## 问数回执对照
+
+在仓库根目录运行 `python-service/.venv/Scripts/python.exe tools/acceptance/query-replay.py 基线/audit.json 候选/audit.json`。两份文件均使用按题号保存的问数台账，包含实际计划、执行许可、权限比对、结果和会话引用。工具报告差异，排序、单位和物理绑定变化需逐项核对。相同回执的自检只能证明结构与许可一致，不能替代独立只读 SQL 或真实问数验收。
+
+纯知识答复台账使用 `KNOWLEDGE_DELIVERED`，保留 `binding`、`plan.section`、`evidence.fragment`、`evidence.revisionId` 和实时核权结果。回放同时核对无业务执行许可、无 SQL、无结果行，以及与基线一致的发布和章节。

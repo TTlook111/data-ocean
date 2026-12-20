@@ -1,6 +1,7 @@
 package com.dataocean.module.query.entity.vo;
 
 import java.time.Instant;
+import java.util.List;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -60,6 +61,29 @@ public class QuerySnapshotVO {
     private String clarification;
 
     /**
+     * 按原有顺序展示已答复的追问，不包含内部回执和防重键。
+     */
+    private List<ClarificationVO> clarifications;
+
+    /**
+     * 当前权限下可见的一次澄清往返。
+     */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ClarificationVO {
+        /**
+         * 已按现行输出规则过滤的追问。
+         */
+        private String prompt;
+
+        /**
+         * 提问者当次提交的补充原文。
+         */
+        private String answer;
+    }
+
+    /**
      * 经当前授权复核的有限结果。
      */
     private QueryDataVO result;
@@ -113,4 +137,9 @@ public class QuerySnapshotVO {
      * 已通过核权的快照版本，工作台用它与下一次批量校验对照。
      */
     private String readVersion;
+
+    /**
+     * 纯知识答复从当前仍可读的正式章节回取，不能作为业务查询结果导出。
+     */
+    private String knowledge;
 }

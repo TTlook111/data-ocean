@@ -39,6 +39,7 @@ public final class KnowledgeBuildWire {
             String fingerprint,
             String collection,
             String question,
+            List<String> additionalQuestions,
             List<Fragment> fragments,
             ModelInvocation model,
             int remainingSeconds) {

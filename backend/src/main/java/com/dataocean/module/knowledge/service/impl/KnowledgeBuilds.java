@@ -94,6 +94,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
             "MODEL_FORMAT",
             "MODEL_AUTH",
             "MODEL_RATE_LIMIT",
+            "MODEL_QUOTA",
             "MODEL_RESULT_UNKNOWN",
             "INDEX_UNAVAILABLE",
             "INDEX_READBACK_MISMATCH",
@@ -471,15 +472,16 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                         List.of(json.read(chunk.evidence(), Evidence[].class)),
                         chunk.digest()))
                 .toList();
-        var question = content(task.documentId(), candidate.getDocumentRevisionId())
-                .getQuestions()
-                .get(0);
+        // 所有已核对的代表问都须探测同一批章节，不能只用首问代替整篇覆盖。
+        var questions =
+                content(task.documentId(), candidate.getDocumentRevisionId()).getQuestions();
         return new Input(
                 Ids.text(candidate.getId()),
                 Ids.text(candidate.getDocumentRevisionId()),
                 candidate.getFingerprint(),
                 task.collectionName(),
-                question,
+                questions.get(0),
+                questions.subList(1, questions.size()),
                 fragments,
                 model,
                 remaining(task));

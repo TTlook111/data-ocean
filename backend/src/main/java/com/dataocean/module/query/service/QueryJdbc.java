@@ -3,7 +3,9 @@ package com.dataocean.module.query.service;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.QuerySourceConnections;
 import com.dataocean.module.datasource.source.SourceJdbc;
+import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
@@ -16,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -54,6 +57,9 @@ class QueryJdbc {
      */
     private final SourceJdbc jdbc;
 
+    /** 编译前取得已发布关联的确定性回执。 */
+    private final DefinitionReview review;
+
     /**
      * 按真实源执行编号保留本机 JDBC 句柄，供核实及取消。
      */
@@ -70,13 +76,13 @@ class QueryJdbc {
     Compiled compile(QueryCorpus.Basis basis, Plan plan) {
         var source = basis.source();
         var database = connections.database(source.id(), source.configurationId());
-        return new QuerySql().compile(basis, plan, "MYSQL".equals(database.type()), database.name());
+        return new QuerySql(review).compile(basis, plan, "MYSQL".equals(database.type()), database.name());
     }
 
     /**
      * 根据真实源列比较输入参数，使用同一只读连接和单次超时。
      */
-    boolean sameTextValue(QueryCorpus.Basis basis, Field field, String first, String second, int remaining) {
+    Map<TextPair, Boolean> compareText(QueryCorpus.Basis basis, Field field, List<TextPair> pairs, int remaining) {
         var source = basis.source();
         var object = basis.tables()
                 .get(field.table())
@@ -93,7 +99,7 @@ class QueryJdbc {
                     throw QueryFailure.denied();
                 }
                 return jdbc.compareText(
-                        connection, target.type(), object, field.column(), first, second, target.queryTimeoutSeconds());
+                        connection, target.type(), object, field.column(), pairs, target.queryTimeoutSeconds());
             }
         } catch (SQLException unavailable) {
             // 无法校验当前源的实际规则时，不能武断排除或采用候选。

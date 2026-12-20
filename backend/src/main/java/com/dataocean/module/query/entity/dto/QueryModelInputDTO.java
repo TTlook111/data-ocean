@@ -66,8 +66,14 @@ public class QueryModelInputDTO<M> {
     private SelectionReview selection;
 
     /**
-     * 仅规划节点使用的原话目标，省略时兼容已有检查点的输入指纹。
+     * 规划、参数修正和语义复核共用的原话目标，省略时兼容已有检查点的输入指纹。
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private QueryGoal goal;
+
+    /**
+     * 补充理解已经核实本轮问题的明确缺项，不应按同一条件继续询问。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean resolvedClarification;
 }

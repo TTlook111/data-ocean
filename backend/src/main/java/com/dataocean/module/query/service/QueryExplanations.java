@@ -16,14 +16,9 @@ import com.dataocean.module.query.mapper.QueryRequestMapper.ReadHead;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 
-import java.math.BigDecimal;
-import java.time.DateTimeException;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -117,18 +112,17 @@ public class QueryExplanations {
     /**
      * 用交付后结算的预算和实际快照决定首次说明是否入队。
      */
-    void initial(Request delivered) {
+    void initial(Request delivered, String summary) {
         String state = "UNAVAILABLE";
         try {
             var data = json.read(delivered.result(), QueryDataVO.class);
             if (data != null && data.getRows() != null) {
                 // 已交付的完整日序列与其范围说明一起写入，界面首次读取即可显示。
-                var summary = computedSummary(delivered, data);
                 if (summary != null) {
                     revisions.addCompleted(delivered.id(), summary);
                     return;
                 }
-                if (generationBlock(delivered, data, 1) == null) {
+                if (series(delivered, data) != null || generationBlock(delivered, data, 1) == null) {
                     // 其他结果沿用说明模型的调度条件。
                     state = "QUEUED";
                 }
@@ -316,19 +310,30 @@ public class QueryExplanations {
         try {
             var row = task.query();
             requireResult(queries.get(row.id()));
-            var facts = deliverableFacts(task.data());
-            var selected = models.explain(
-                    row.id(),
-                    task.revision(),
-                    task.model(),
-                    task.seconds(),
-                    task.data().getScope(),
-                    facts);
-            String text = renderSelectedFacts(facts, selected);
+            String text;
+            if (task.model() == null) {
+                // 恢复已有队列时仍在事务外计算，不为序列说明预留模型额度。
+                text = compute(row.id(), series(row, task.data()));
+                if (text == null) {
+                    revisions.finish(row.id(), task.revision(), "UNAVAILABLE", null, "NOT_AVAILABLE");
+                    return;
+                }
+            } else {
+                var facts = deliverableFacts(task.data());
+                var selected = models.explain(
+                        row.id(),
+                        task.revision(),
+                        task.model(),
+                        task.seconds(),
+                        task.data().getScope(),
+                        facts);
+                text = renderSelectedFacts(facts, selected);
+            }
             tx.executeWithoutResult(status -> {
                 // 正文只引用已核验投影的快照，交付前再次核对同版规则和权限。
                 guard.lockShared();
-                requireResult(queries.get(row.id()));
+                // 模型仅选择既有事实序号；只有内部计算新产生的文字需要单独核对。
+                requireResult(queries.get(row.id()), task.model() == null ? text : null);
                 revisions.finish(row.id(), task.revision(), "COMPLETED", text, null);
             });
         } catch (RuntimeException unavailable) {
@@ -355,13 +360,11 @@ public class QueryExplanations {
             }
             try {
                 var data = requireResult(query);
-                var summary = computedSummary(query, data);
-                if (summary != null) {
-                    // 切换版本前已排队的日序列也按同一已授权结果生成。
-                    if (revisions.claim(job.requestId(), job.revision(), null) == 1) {
-                        revisions.finish(job.requestId(), job.revision(), "COMPLETED", summary, null);
-                    }
-                    return null;
+                if (series(query, data) != null) {
+                    // 仅在锁内领取任务，调用内部接口在提交后执行。
+                    return revisions.claim(job.requestId(), job.revision(), null) == 1
+                            ? new Work(query, job.revision(), null, 0, data)
+                            : null;
                 }
                 if (generationBlock(query, data, job.revision()) != null) {
                     // 领取时补验旧队列以及提交后变化的资格。
@@ -403,6 +406,13 @@ public class QueryExplanations {
      * 在当前权限和原规则签名仍有效时复用查数阶段已核验的投影。
      */
     private QueryDataVO requireResult(Request row) {
+        return requireResult(row, null);
+    }
+
+    /**
+     * 按真实快照重新核权，纯计算新增的文字与快照同时接受披露检查。
+     */
+    private QueryDataVO requireResult(Request row, String summary) {
         if (row == null
                 || !"RESULT_DELIVERED".equals(row.state())
                 || row.result() == null
@@ -422,6 +432,9 @@ public class QueryExplanations {
                     knowledge.requirePinnedForQuery(row.sourceId(), row.bindingId());
                     var data = json.read(row.result(), QueryDataVO.class);
                     output.checkResult(rules, data, json);
+                    if (summary != null) {
+                        output.checkDisclosure(rules, summary);
+                    }
                     return data;
                 },
                 "query.view",
@@ -429,109 +442,75 @@ public class QueryExplanations {
     }
 
     /**
-     * 比较说明使用已核验计划和同轮结果，其他日序列仍由范围说明处理。
+     * 只映射已经捕获的时间投影。其它类型不离开平台，计算决策由 Python 完成。
      */
-    private String computedSummary(Request query, QueryDataVO data) {
-        var columns = data.getColumns();
-        if (columns != null
-                && !columns.isEmpty()
-                && columns.get(0) != null
-                && QueryMonthComparison.COLUMN.equals(columns.get(0).getName())
-                && query.reasoning() != null) {
+    QueryModels.SeriesInput series(Request row) {
+        if (row.result() == null) {
+            return null;
+        }
+        var data = json.read(row.result(), QueryDataVO.class);
+        return series(row, data);
+    }
+
+    /**
+     * 验证物理结果结构，防止任意明细冒充时间聚合。
+     */
+    private QueryModels.SeriesInput series(Request query, QueryDataVO data) {
+        if (data == null
+                || data.isTruncated()
+                || data.getRows() == null
+                || data.getColumns() == null
+                || data.getColumns().size() != 2
+                || data.getRows().size() > QueryJdbc.MAX_RESULT_ROWS) {
+            return null;
+        }
+        var first = data.getColumns().get(0);
+        var second = data.getColumns().get(1);
+        if (first == null || second == null || !"value".equals(second.getName())) {
+            return null;
+        }
+        var window = data.getSeries();
+        if ("date".equals(first.getName())
+                && window != null
+                && window.getStart() != null
+                && window.getEnd() != null
+                && !window.getStart().equals(window.getEnd())) {
+            return new QueryModels.SeriesInput(
+                    first.getName(),
+                    window.getStart(),
+                    window.getEnd(),
+                    second.getLabel(),
+                    data.getUnit(),
+                    data.getRows());
+        }
+        if (QueryMonthComparison.COLUMN.equals(first.getName()) && query.reasoning() != null) {
             var reasoning = json.read(query.reasoning(), Reasoning.class);
-            var periods = reasoning == null || reasoning.plan() == null
+            var pair = reasoning == null || reasoning.plan() == null
                     ? null
                     : QueryMonthComparison.from(reasoning.plan().time());
-            if (periods != null) {
-                // 交付已绑定的基数、差额与涨跌，不让通用模型挑一行代替对比。
-                return periods.summarize(data);
+            if (pair != null) {
+                return new QueryModels.SeriesInput(
+                        first.getName(),
+                        pair.base().toString(),
+                        pair.target().toString(),
+                        second.getLabel(),
+                        data.getUnit(),
+                        data.getRows());
             }
         }
-        return rangeSummary(data);
+        return null;
     }
 
     /**
-     * 只对完整的已核验日序列计算极值；缺测不补零，数值比较保留数据库精度。
+     * 解释服务故障不能影响已成功执行的结果或重新派发源查询。
      */
-    private String rangeSummary(QueryDataVO data) {
-        var columns = data.getColumns();
-        var series = data.getSeries();
-        if (series == null
-                || series.getStart() == null
-                || series.getEnd() == null
-                || data.isTruncated()
-                || columns == null
-                || columns.size() != 2
-                || columns.get(0) == null
-                || columns.get(1) == null
-                || !"date".equals(columns.get(0).getName())
-                || !"value".equals(columns.get(1).getName())) {
-            // 聚合单值、通用明细及截断快照没有可靠的逐日极值口径。
-            return null;
-        }
+    String compute(String id, QueryModels.SeriesInput input) {
         try {
-            var start = LocalDate.parse(series.getStart());
-            var end = LocalDate.parse(series.getEnd());
-            if (!start.isBefore(end)) {
-                // 单日仍沿用原有单日说明。
-                return null;
-            }
-            var dated = new ArrayList<DatedValue>();
-            var seen = new HashSet<LocalDate>();
-            for (var row : data.getRows()) {
-                // 必须是窗口内唯一的业务日期；空值只影响缺测提示。
-                if (row == null || row.size() != 2 || row.get(0) == null) {
-                    return null;
-                }
-                var day = LocalDate.parse(row.get(0));
-                if (day.isBefore(start) || day.isAfter(end) || !seen.add(day)) {
-                    return null;
-                }
-                var value = row.get(1);
-                if (value != null) {
-                    // 数值比较精确，文本继续使用快照的原始值和小数位数。
-                    dated.add(new DatedValue(day, value, new BigDecimal(value)));
-                }
-            }
-            if (dated.isEmpty()) {
-                // 无记录时仍使用现行的空结果说明。
-                return null;
-            }
-            var byAmount = Comparator.comparing(DatedValue::amount);
-            var low = dated.stream().min(byAmount).orElseThrow();
-            var high = dated.stream().max(byAmount).orElseThrow();
-            var coverage = dated.size() < ChronoUnit.DAYS.between(start, end) + 1 ? "有数据的日期中，" : "";
-            var prefix = coverage + "单日" + columns.get(1).getLabel();
-            var lowest = formatExtreme(low, dated, data.getUnit());
-            var summary = low.amount().compareTo(high.amount()) == 0
-                    ? prefix + "最低和最高均为 " + lowest + "。"
-                    : prefix + "最低为 " + lowest + "，最高为 " + formatExtreme(high, dated, data.getUnit()) + "。";
-            return summary.length() <= MAX_TEXT_LENGTH ? summary : null;
-        } catch (DateTimeException | NumberFormatException invalid) {
-            // 老快照的非标准日期或数值不产生精确区间结论。
+            return models.summarizeSeries(id, input);
+        } catch (QueryFailure unavailable) {
             return null;
         }
     }
-
-    /**
-     * 并列极值按日期展示，日期较多时保留最早三日及并列总数。
-     */
-    private String formatExtreme(DatedValue extreme, List<DatedValue> dated, String unit) {
-        var days = dated.stream()
-                .filter(value -> value.amount().compareTo(extreme.amount()) == 0)
-                .map(DatedValue::day)
-                .sorted()
-                .map(LocalDate::toString)
-                .toList();
-        var compact = String.join("、", days.subList(0, Math.min(days.size(), 3)));
-        var dates = days.size() > 3 ? compact + " 等 " + days.size() + " 天" : compact;
-        return displayValue(extreme.display(), unit) + "（" + dates + "）";
-    }
-
-    /**
-     * 已核验快照中的日期、原显示值及其精确比较值。
-     */
-    private record DatedValue(LocalDate day, String display, BigDecimal amount) {}
 
     /**
      * 向模型提供自身能完整放入正文的候选，原行号继续指向查数快照。
@@ -624,5 +603,5 @@ public class QueryExplanations {
     /**
      * 本次领取到的独立修订与额度。
      */
-    private record Work(Request query, int revision, long model, int seconds, QueryDataVO data) {}
+    private record Work(Request query, int revision, Long model, int seconds, QueryDataVO data) {}
 }

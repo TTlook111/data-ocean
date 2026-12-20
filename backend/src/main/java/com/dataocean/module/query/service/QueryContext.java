@@ -14,9 +14,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
@@ -28,18 +29,6 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 class QueryContext {
-
-    /**
-     * 明确换题的起始语用于截断此前主题，包含这轮之后的回看。
-     */
-    private static final Pattern NEW_TOPIC =
-            Pattern.compile("^\\s*(?:换(?:个|一个|一道)问题|(?:另|再)问(?:个|一个)问题|新问题|换(?:个|一个)话题)[，,。.？?!！：:\\s]");
-
-    /**
-     * 仅识别只修改前后一天的短追问，保留带有其他条件的自然语言处理。
-     */
-    private static final Pattern ADJACENT_DAY =
-            Pattern.compile("^\\s*(?:那(?:么)?|再)?\\s*([前后上下])(?:一|1)天\\s*(?:呢|的呢)?[？?。.!！\\s]*$");
 
     /**
      * 原始轮次只从权威库回读。
@@ -58,7 +47,7 @@ class QueryContext {
      * 请求锚点使用真实接受时间，重启和补充不重新计算日期。
      */
     Memory capture(Request row, String ruleSignature) {
-        return captureFrom(row, inherits(row) ? row.previousId() : null, ruleSignature);
+        return captureFrom(row, row.inheritContext() ? row.previousId() : null, ruleSignature);
     }
 
     /**
@@ -67,20 +56,26 @@ class QueryContext {
     private Memory captureFrom(Request row, String previous, String ruleSignature) {
         var recent = new ArrayList<MemoryTurn>();
         var earlier = new ArrayList<MemoryTurn>();
+        // 一次回溯内同源的多个历史轮次可共享当前发布检查，不带到下一次外发。
+        var checked = new HashSet<Long>();
         for (int i = 0; previous != null && i < 24; i++) {
-            // 会话边界和换题语句都截断回溯。
+            // 这里只按已授权的会话边界回溯，Python 再裁剪话题。
             var turn = requests.get(previous);
             if (!belongs(row, turn)) {
                 // 无法确认归属时不能越过该轮继续读取。
                 break;
             }
-            previous = inherits(turn) ? turn.previousId() : null;
-            if (!usable(turn, ruleSignature)) {
+            previous = turn.inheritContext() ? turn.previousId() : null;
+            if (!usable(turn, ruleSignature, checked)) {
                 // 过期或失权结果不进入记忆。
                 continue;
             }
             var actual = json.read(turn.reasoning(), Reasoning.class);
             var plan = actual.plan();
+            if (!verifiedScope(turn, plan)) {
+                // 旧结果缺少必要的范围核验，不能复用，也不能跳过它回退到更早的错误范围。
+                break;
+            }
             if (recent.size() < 5) {
                 // 原话与补充只来自仍可用的已交付轮次，业务结果本体不进入下一次外发。
                 recent.add(new MemoryTurn(turn.id(), turn.question(), turn.supplement(), plan));
@@ -102,9 +97,9 @@ class QueryContext {
         if (original == null
                 || original.runInput() == null
                 || previous == null
-                || !inherits(original)
+                || !original.inheritContext()
                 || previous.sourceId() != original.sourceId()
-                || !usable(previous, rules)) {
+                || !usable(previous, rules, new HashSet<>())) {
             // 不允许将前轮缺失、已过期或失效的追问当成单轮问题运行。
             return null;
         }
@@ -146,6 +141,7 @@ class QueryContext {
                     || !Objects.equals(before.operation(), now.operation())
                     || !Objects.equals(before.metric(), now.metric())
                     || !Objects.equals(before.unit(), now.unit())
+                    || !Objects.equals(before.factor(), now.factor())
                     || !Objects.equals(before.fields(), now.fields())
                     || !Objects.equals(before.filters(), now.filters())
                     || !Objects.equals(before.time(), now.time())
@@ -158,32 +154,15 @@ class QueryContext {
     }
 
     /**
-     * 只对当前已确认的主题沿用上下文，保留同一对话的历史导航。
-     */
-    private boolean inherits(Request row) {
-        return row.inheritContext() && !NEW_TOPIC.matcher(row.question()).find();
-    }
-
-    /**
-     * 判定纯相邻日追问的偏移方向，前天和昨天等绝对相对日继续用提问时钟。
-     */
-    Integer adjacentDay(String question) {
-        var match = ADJACENT_DAY.matcher(question);
-        if (!match.matches()) {
-            // 更具体的问句仍交给普通计划节点处理。
-            return null;
-        }
-        return "前".equals(match.group(1)) || "上".equals(match.group(1)) ? -1 : 1;
-    }
-
-    /**
      * 已冻结历史在后续调用前重新核对，失效时宁可停止也不继续外发。
      */
     void verify(Request row, String rules, Memory memory) {
+        // 每次外发重新读取权威发布；同一批内仍逐轮核对归属、授权签名和时效。
+        var checked = new HashSet<Long>();
         for (var item : java.util.stream.Stream.concat(memory.recent().stream(), memory.earlier().stream())
                 .toList()) {
             var turn = requests.get(item.requestId());
-            if (!belongs(row, turn) || !usable(turn, rules)) {
+            if (!belongs(row, turn) || !usable(turn, rules, checked) || !verifiedScope(turn, item.plan())) {
                 throw QueryFailure.knowledge();
             }
         }
@@ -195,7 +174,8 @@ class QueryContext {
     QueryUsage executionUsage(Request row, String rules, MemoryTurn previous) {
         var turn = requests.get(previous.requestId());
         if (!belongs(row, turn)
-                || !usable(turn, rules)
+                || !usable(turn, rules, new HashSet<>())
+                || !verifiedScope(turn, previous.plan())
                 || !Objects.equals(
                         previous.plan(),
                         json.read(turn.reasoning(), Reasoning.class).plan())) {
@@ -221,9 +201,34 @@ class QueryContext {
     }
 
     /**
+     * 占比须记录独立分子依据，跨表组合计数须有范围核验血缘。旧结果仍可按原权限回看。
+     */
+    private boolean verifiedScope(Request turn, QueryProtocol.Plan plan) {
+        if (plan != null && QuerySql.crossTableCount(plan)) {
+            // 第一版组合曾可能在清理模型筛选时丢失用户条件。没有组合的单片段血缘继续有效。
+            var usage = turn.usageRefs() == null ? null : json.read(turn.usageRefs(), QueryUsage.class);
+            return usage != null
+                    && usage.knowledge() != null
+                    && (usage.schemaVersion() == 2
+                            || usage.knowledge().stream()
+                                    .noneMatch(ref -> ref.usages().contains("DIMENSION_BASIS")));
+        }
+        if (plan == null || !"COUNT_SHARE".equals(plan.operation())) {
+            // 其他计划保持原有历史兼容性。
+            return true;
+        }
+        var usage = turn.usageRefs() == null ? null : json.read(turn.usageRefs(), QueryUsage.class);
+        return usage != null
+                && usage.objects() != null
+                && usage.objects().stream()
+                        .flatMap(object -> object.columns().stream())
+                        .anyMatch(column -> column.usages().contains("SHARE_SUBSET"));
+    }
+
+    /**
      * 历史权限、输出限制或正式知识变化会使对应上下文不可用。
      */
-    private boolean usable(Request turn, String rules) {
+    private boolean usable(Request turn, String rules, Set<Long> checked) {
         if (!"RESULT_DELIVERED".equals(turn.state())
                 || turn.result() == null
                 || turn.bindingId() == null
@@ -234,7 +239,11 @@ class QueryContext {
             return false;
         }
         try {
-            versions.requireCurrentEvidenceForQuery(turn.sourceId(), turn.bindingId());
+            if (!checked.contains(turn.bindingId())) {
+                // 只有核验成功才可复用，拒绝结果不会被误记为已通过。
+                versions.requireCurrentEvidenceForQuery(turn.sourceId(), turn.bindingId());
+                checked.add(turn.bindingId());
+            }
             return true;
         } catch (BizIllegalException changed) {
             // 历史旧绑定或禁止范围不向后继请求传递。

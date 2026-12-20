@@ -126,15 +126,29 @@ class GovernanceGenerationResults {
         var definition = content.normalize(entry.target().isColumn(), result.content());
         var allowed =
                 Set.copyOf(json.strings(records.target(task.getRequestId()).contentPaths()));
-        if (definition.isEmpty() || !allowed.containsAll(definition.propertyNames()) || result.evidence() == null) {
+        var issues = result.issues() == null ? Map.<String, String>of() : result.issues();
+        if (definition.isEmpty() && issues.isEmpty()
+                || !allowed.containsAll(definition.propertyNames())
+                || result.evidence() == null
+                || !allowed.containsAll(issues.keySet())
+                || issues.keySet().stream().anyMatch(definition::has)
+                || issues.values().stream()
+                        .anyMatch(reason -> !"CONFLICT".equals(reason) && !"MISSING_EVIDENCE".equals(reason))) {
             // 回执不能增补未获准的业务字段。
             throw BizIllegalException.invalid("模型未给出可核对的建议");
         }
 
+        for (var path : List.of("queryAliases", "unitRequirement", "valueMappings")) {
+            // 高影响词义必须有真实资料出处，单独的抽样不能确认业务映射。
+            if (definition.has(path) && result.evidence().stream().noneMatch(ref -> path.equals(ref.contentPath()))) {
+                throw BizIllegalException.invalid("业务映射或单位要求缺少资料出处");
+            }
+        }
         var refs = new ArrayList<GovernanceEvidencePO>();
         for (var citation : result.evidence()) {
             // 校验引用对应实际发送的资料和建议中的内容项。
-            if (!definition.has(citation.contentPath()) || !result.usedNoteIds().contains(citation.noteId())) {
+            if (!definition.has(citation.contentPath()) && !issues.containsKey(citation.contentPath())
+                    || !result.usedNoteIds().contains(citation.noteId())) {
                 throw BizIllegalException.invalid("模型建议的来源超出固定输入");
             }
             refs.add(evidence.model(task.getSourceId(), inputs.get(citation.noteId()), citation));
@@ -146,6 +160,7 @@ class GovernanceGenerationResults {
         suggestion.setItemId(entry.item().getId());
         suggestion.setModelCallId(call.getId());
         suggestion.setContent(json.write(definition));
+        suggestion.setIssues(issues.isEmpty() ? null : json.write(issues));
         suggestions.insert(suggestion);
         for (var ref : refs) {
             // 关联原始建议和已验证的业务出处。
@@ -224,7 +239,8 @@ class GovernanceGenerationResults {
                 suggestionEvidence(suggestion.getId()).stream()
                         .map(evidence::view)
                         .toList(),
-                showDiagnostics ? Long.toString(suggestion.getModelCallId()) : null);
+                showDiagnostics ? Long.toString(suggestion.getModelCallId()) : null,
+                suggestion.getIssues() == null ? null : json.mapper().readTree(suggestion.getIssues()));
     }
 
     /**

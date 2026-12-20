@@ -6,6 +6,10 @@ import type { DependencyField } from './GovernanceDependencyDialog';
  * 已提取或待治理确认的指标执行口径。
  */
 export type MetricRules = {
+  /** 每个指标的统计粒度。 */
+  grain?: string | null;
+  /** 缺省规则与明确禁止分组必须分开。 */
+  dimensionFieldIds?: string[] | null;
   /**
    * 是否必须绑定已确认的业务日期列。
    */
@@ -63,12 +67,40 @@ export function MetricRulesFields({
   const dateMode = Form.useWatch(['metricRules', 'dateMode']);
   const unitMode = Form.useWatch(['metricRules', 'unitMode']);
   const filterMode = Form.useWatch('fixedFilterMode');
+  const dimensionMode = Form.useWatch('dimensionMode');
   const options = dependencies.map((field) => ({
     value: field.target.targetId,
     label: field.label,
   }));
   return (
     <section aria-label="指标执行口径">
+      {/* 维度范围只可从已选择的治理依赖中指定。 */}
+      <Form.Item label="统计粒度" name={['metricRules', 'grain']}>
+        <Input maxLength={240} />
+      </Form.Item>
+      <Form.Item label="分组范围" name="dimensionMode">
+        <Select
+          options={[
+            { value: 'DEFAULT', label: '按已确认的关联与粒度校验' },
+            { value: 'NONE', label: '仅整体汇总' },
+            { value: 'FIELDS', label: '仅指定维度' },
+          ]}
+        />
+      </Form.Item>
+      {dimensionMode === 'FIELDS' && (
+        <Form.Item
+          label="可分组字段"
+          name={['metricRules', 'dimensionFieldIds']}
+          rules={[{ required: true, type: 'array', min: 1, message: '请选择至少一个维度' }]}
+        >
+          <Select
+            mode="multiple"
+            maxCount={30}
+            showSearch={{ searchIcon: selectSearchIcon }}
+            options={options}
+          />
+        </Form.Item>
+      )}
       {/* 仅当指标需要按日查询时，才选择对应的稳定依赖列。 */}
       <Form.Item label="业务日期" name={['metricRules', 'dateMode']}>
         <Select

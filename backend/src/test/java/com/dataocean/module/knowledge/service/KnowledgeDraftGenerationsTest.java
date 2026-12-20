@@ -36,6 +36,16 @@ class KnowledgeDraftGenerationsTest {
     @Test
     void newDraftRequiresGroundedSections() {
         var fresh = new Snapshot(7L, brief, null);
+        // 只引用一项的章节不能宣称覆盖两项主动确认。
+        var two = new Brief(
+                "库存",
+                "核对库存",
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new Basis(1, true, null), new Basis(2, true, null)));
+        assertThat(KnowledgeDraftGenerations.valid(result(null, 1), new Snapshot(7L, two, null)))
+                .isFalse();
         assertThat(KnowledgeDraftGenerations.valid(result(null, 1), fresh)).isTrue();
         assertThat(KnowledgeDraftGenerations.valid(result(null, 2), fresh)).isFalse();
         assertThat(KnowledgeDraftGenerations.valid(result(null, 9), fresh)).isFalse();

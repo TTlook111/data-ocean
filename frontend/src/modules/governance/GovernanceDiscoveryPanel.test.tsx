@@ -41,6 +41,8 @@ it.each([
         kind === 'METRIC'
           ? {
               dateMode: 'NONE',
+              grain: '每件产品',
+              dimensionFieldIds: ['2'],
               fixedFilters: [{ fieldId: '2', value: '23' }],
               unitMode: 'FIXED',
               unit: '件',
@@ -73,6 +75,8 @@ it.each([
           expect(options.body).toMatchObject({
             metricRules: {
               dateMode: 'NONE',
+              grain: '每件产品',
+              dimensionFieldIds: ['2'],
               fixedFilters: [{ fieldId: '2', value: '24' }],
               unitMode: 'FIXED',
               unit: '件',
@@ -169,6 +173,8 @@ it.each([
         expect(screen.getByRole('textbox', { name })).toBe(screen.getByLabelText(name));
       }
       for (const name of [
+        '分组范围',
+        '可分组字段',
         '业务日期',
         '固定筛选',
         '筛选字段 1',

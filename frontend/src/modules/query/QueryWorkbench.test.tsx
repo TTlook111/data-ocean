@@ -1020,6 +1020,57 @@ it.each(['已结束', '执行中', '未接收', '主动新建'])('回执丢失�
   expect(posted[1] === posted[0]).toBe(scenario === '未接收');
 });
 
+/** 同一轮分两次补名单，历史往返按顺序展示且不重复累计文本。 */
+it('继续补足名单时使用独立命令并只播报最新的追问', async () => {
+  const answers: string[] = [];
+  const commands: unknown[] = [];
+  const prompts = ['请列出对象名称', '还差 1 个'];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === '/query/sources') return [{ id: '1', name: '能耗' }];
+    if (path.startsWith('/query/conversations')) return [];
+    if (options?.method === 'POST') {
+      // 只允许原请求的澄清入口。
+      expect(path).toBe('/query/requests/answer/clarifications');
+      answers.push((options.body as { answer: string }).answer);
+      commands.push(options.command);
+      return { id: 'answer' };
+    }
+    return {
+      ...ended('answer'),
+      state: answers.length === 2 ? 'RESULT_DELIVERED' : 'WAITING',
+      clarification: prompts[Math.min(answers.length, 1)],
+      supplement: answers.join('；') || null,
+      clarifications: answers.map((answer, i) => ({ prompt: prompts[i], answer })),
+      result:
+        answers.length < 2
+          ? null
+          : {
+              ...series,
+              series: null,
+              columns: [{ name: 'value', label: '用电量' }],
+              rows: [['367']],
+            },
+    };
+  });
+  mount();
+  const turn = within(await screen.findByRole('region', { name: '当前轮次' }));
+  for (const [i, text] of ['甲、乙、丙、丁', '戊'].entries()) {
+    // 新一轮追问出现后再提交对应答复。
+    await waitFor(() => expect(turn.getByRole('status')).toHaveTextContent(prompts[i]));
+    const input = screen.getByRole('textbox', { name: '补充条件' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  }
+  expect(await screen.findByRole('article', { name: '查询结果' })).toBeVisible();
+  expect(new Set(commands).size).toBe(2);
+  expect(answers).toEqual(['甲、乙、丙、丁', '戊']);
+  for (const value of [...prompts, ...answers]) {
+    expect(turn.getAllByText(value)).toHaveLength(1);
+  }
+  expect(turn.queryByText(answers.join('；'))).not.toBeInTheDocument();
+});
+
 /** 澄清和正常重查命令分别绑定当前轮次，不重发已确认的旧执行。 */
 it('断线后的澄清重试复用命令，重新查询清除原上下文继承', async () => {
   let waiting = true;
@@ -2345,4 +2396,43 @@ it('先显示区间极值，切回趋势图时保留完整绘制', () => {
   expect(result.getByRole('cell', { name: '-1.25' })).toBeVisible();
   fireEvent.click(result.getByText('趋势图'));
   expect(result.getByRole('img').querySelector('canvas[data-trend-entry]')).not.toBeInTheDocument();
+});
+
+it('知识答复只展示正式章节，不提供 SQL 和结果操作', () => {
+  // 原文按纯文本显示，章节从一开始编号。
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('quote'),
+        state: 'KNOWLEDGE_DELIVERED',
+        knowledge: '<b>完成日</b>',
+        evidence: { title: '时效定义', revision: 3, revisionId: '4', fragment: 0 },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const answer = screen.getByRole('article', { name: '知识答复' });
+  expect(within(answer).getByText('<b>完成日</b>')).toBeVisible();
+  expect(within(answer).getByText(/时效定义 · 第 3 版 · 第 1 节/)).toBeVisible();
+  expect(within(answer).queryByRole('button')).not.toBeInTheDocument();
+});
+
+it('混合问题同时展示实查数据和已核权的章节', () => {
+  // 合计与文档来自同一快照，不使用结果解释代替原文。
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('both'),
+        state: 'RESULT_DELIVERED',
+        result: { ...series, series: null },
+        executionState: 'SUCCEEDED',
+        knowledge: '完成日采用业务时区',
+        evidence: { title: '时效定义', revision: 3, revisionId: '4', fragment: 1 },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const answer = screen.getByRole('article', { name: '查询结果' });
+  expect(within(answer).getByText('完成日采用业务时区')).toBeVisible();
+  expect(within(answer).getByText(/时效定义 · 第 3 版 · 第 2 节/)).toBeVisible();
 });

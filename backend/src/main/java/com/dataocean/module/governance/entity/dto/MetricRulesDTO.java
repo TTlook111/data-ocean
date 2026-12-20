@@ -1,5 +1,7 @@
 package com.dataocean.module.governance.entity.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 
 import jakarta.validation.Valid;
@@ -59,6 +61,34 @@ public class MetricRulesDTO {
      */
     @Size(max = 8)
     private List<String> requiredFilterFieldIds;
+
+    /**
+     * 允许分组的已确认字段编号。空集合仅允许整体聚合，缺省沿用旧版关联与粒度校验。
+     */
+    @Size(max = 30)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<String> dimensionFieldIds;
+
+    /**
+     * 明确的统计粒度说明，随指标确认修订保存。
+     */
+    @Size(max = 240)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String grain;
+
+    /**
+     * 旧修订未单列粒度和维度，不从名称推断授权。
+     */
+    public MetricRulesDTO(
+            String dateMode,
+            String dateFieldId,
+            List<MetricFilterDTO> fixedFilters,
+            String unitMode,
+            String unit,
+            String unitFieldId,
+            List<String> requiredFilterFieldIds) {
+        this(dateMode, dateFieldId, fixedFilters, unitMode, unit, unitFieldId, requiredFilterFieldIds, null, null);
+    }
 
     /**
      * 为未限定查询维度的规则建立既有口径。

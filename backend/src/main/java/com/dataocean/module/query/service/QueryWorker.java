@@ -15,24 +15,23 @@ import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
-import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryDispatch.Action;
+import com.dataocean.module.query.service.QueryDispatch.Stage;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryProtocol.SummaryDecision;
-import com.dataocean.module.query.service.QuerySql.ValueComparison;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,34 +60,9 @@ class QueryWorker {
     private static final int SEMANTIC_RETRY_SECONDS = 12;
 
     /**
-     * 源端文本比较沿用独立的来源查询超时。
-     */
-    private static final int COMPARISON_TIMEOUT_SECONDS = 30;
-
-    /**
      * 只补充物理表时，恢复同一轮的日期计算。
      */
     private static final String TABLE_CLARIFICATION = "有多个符合条件的同名表。请用模式名.表名指定要查询的表。";
-
-    /**
-     * 相邻日需要确认原表上要移动的日期条件。
-     */
-    private static final String ADJACENT_DATE_CLARIFICATION = "上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。";
-
-    /**
-     * 识别已经进入补充状态的旧请求。
-     */
-    private static final String LEGACY_DATE_CLARIFICATION = "上一轮无法确定唯一的日期基准。请说明要调整哪个日期条件，或直接给出查询日期。";
-
-    /**
-     * 自然周需要确认原表上的逐日指标。
-     */
-    private static final String PREVIOUS_WEEK_CLARIFICATION = "请确认上周需要逐日查询的指标。";
-
-    /**
-     * 通用业务范围提示也用于识别等待中的旧轮次答复。
-     */
-    private static final String SCOPE_CLARIFICATION = "你想包含或排除哪些业务范围？";
 
     /**
      * 与权限及配置变更协调执行许可。
@@ -235,7 +209,7 @@ class QueryWorker {
             var rules = runAccess.checked(row).getRules();
             String signature = output.signature(rules);
             String question = row.supplement() == null ? row.question() : row.question() + "\n补充：" + row.supplement();
-            output.checkDirectRequest(rules, question);
+            models.checkRequest(row.id(), question, output.requestPolicies(rules));
             evidenceSignature = signature;
             var prepared = preparePlan(row, signature, question, rules);
             if (prepared == null) {
@@ -341,236 +315,154 @@ class QueryWorker {
         boolean onlyFieldRules =
                 rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
         var frozen = prepare(row, signature, onlyFieldRules);
-        var run = new QueryModels.Run(row.id(), row.runVersion(), row.clarificationCommand() != null);
-        var history = history(row, signature, frozen, run);
-        var memory = history.memory();
-        var recent = memory.recent();
-        var previous = recent.isEmpty() ? null : recent.get(recent.size() - 1).plan();
-        boolean asksAnotherMonth = row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
-        var followupMonth =
-                asksAnotherMonth && previous != null ? QueryDates.followupMonth(row.question(), previous.time()) : null;
-        if (asksAnotherMonth && followupMonth == null) {
-            // 不从其他会话或系统日期猜测未核验的月份和业务口径。
-            updateStage(row, "GENERATING");
-            waitForAnswer(row, previous == null ? "这个月你想查看哪个指标？" : "请确认要查询的完整年月。");
+        var round = frozen.clarifications().size();
+        var run = new QueryModels.Run(
+                row.id(),
+                row.runVersion(),
+                round == 0 && row.clarificationCommand() != null ? 1 : round,
+                frozen.workflowVersion());
+        var flow = new QueryDispatch(models, run);
+        // 授权记忆只能裁剪。话题、日期和目标表由同一次 Python 回执确定。
+        var input = new QueryModels.FrameInput(row.question(), row.supplement(), row.clarification(), frozen.memory());
+        var frame = models.frame(run, input);
+        frame.calendar().verify(businessDay(frozen.memory()));
+        if (frame.calendar().restated()
+                && row.previousId() != null
+                && frozen.standaloneRound() == null
+                && requests.freezeDecision(row.id(), row.runVersion(), "$.standaloneRound", json.write(round)) != 1) {
+            // 仅将本次确切的独立答复凭据交给反馈复验，后续追加会改变序号。
+            throw QueryFailure.technical();
+        }
+        if (frame.action() == Action.WAIT) {
+            waitForAnswer(row, output.readableClarification(rules, frame.clarification()));
             return null;
         }
-        if (row.supplement() == null && previous == null && QueryDates.needsMonth(question)) {
-            // 用户只给了日号，月份无法从当前对话唯一确定。
-            updateStage(row, "GENERATING");
-            waitForAnswer(row, "你说的是哪个月的这一天？");
-            return null;
+        var sourceMemory = frozen.memory();
+        var first = frame.first();
+        if (first != null) {
+            if (first < 0 || first > sourceMemory.recent().size()) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+            }
+            sourceMemory = new QueryProtocol.Memory(
+                    sourceMemory.timeAnchor(),
+                    sourceMemory.recent().subList(first, sourceMemory.recent().size()),
+                    List.of());
         }
-        boolean scopedFollowups = Boolean.TRUE.equals(frozen.scopedFollowups());
-        var requestedDay =
-                QueryDates.requestedDay(row.question(), row.supplement(), businessDay(memory), scopedFollowups);
-        var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
-        boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
-        boolean clarifiedAdjacentDate = row.supplement() != null
-                && (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
-                        || LEGACY_DATE_CLARIFICATION.equals(row.clarification()));
-        boolean clarifiedHistoryDate = clarifiedAdjacentDate
-                || row.supplement() != null && PREVIOUS_WEEK_CLARIFICATION.equals(row.clarification());
-        Integer adjacentDay = keepsDateFollowup ? context.adjacentDay(row.question()) : null;
-        boolean asksPreviousWeek = frozen.historySummaryRevision() != null
-                && keepsDateFollowup
-                && QueryDates.previousWeekFollowup(row.question());
-        if ((adjacentDay != null || asksPreviousWeek) && previous == null) {
-            // 纯追问没有上文时先向本人求证，不从别的对话或文档示例猜测。
-            updateStage(row, "GENERATING");
-            waitForAnswer(row, asksPreviousWeek ? "上周你想查什么指标？请说明要统计的范围。" : "你想查什么数据？请说明统计对象和时间范围。");
-            return null;
+        var recent = sourceMemory.recent();
+        var latest = recent.isEmpty() ? null : recent.get(recent.size() - 1);
+        frame.history().verify(latest == null ? null : latest.requestId(), frame.calendar());
+        if (frame.action() != Action.UNDERSTAND && frame.action() != Action.RECALL) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
+        boolean fixedDate = frame.action() == Action.RECALL;
         Long outputRevision = frozen.outputRevision();
-        var retrieval =
-                evidenceRetrieval.retrieveBasis(row, signature, question, frozen, run, memory, followupMonth != null);
-        var shortValue = row.supplement() == null
-                        && previous != null
-                        && previous.filters() != null
-                        && !previous.filters().isEmpty()
-                        && !asksAnotherMonth
-                        && !asksPreviousWeek
-                        && adjacentDay == null
-                ? QueryRequestedScope.shortFollowupValue(row.question())
-                : null;
-        var replacement = shortValue != null
-                        && retrieval.bases().stream()
-                                .anyMatch(basis ->
-                                        QueryRequestedScope.mentionsPreviousDimension(basis, previous, shortValue))
-                ? shortValue
-                : null;
-        if (replacement == null
-                && retrieval.intent() != null
-                && Boolean.TRUE.equals(retrieval.intent().ambiguous())) {
-            // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
-            updateStage(row, "GENERATING");
-            var clarification = "METRIC".equals(retrieval.intent().ambiguity())
-                    ? evidenceRetrieval.metricClarification(retrieval.bases())
-                    : SCOPE_CLARIFICATION;
-            waitForAnswer(row, output.readableClarification(rules, clarification));
+        var opening = flow.active()
+                ? flow.next(
+                        Stage.OPEN,
+                        Set.of(Action.SUMMARY, Action.UNDERSTAND, Action.RECALL),
+                        sourceMemory.earlier().isEmpty() ? null : "EARLIER",
+                        fixedDate ? "FIXED" : null)
+                : Action.SUMMARY;
+        var history = opening == Action.SUMMARY && first == null
+                ? history(row, signature, frozen, run, frame.earlier())
+                : new PreparedHistory(sourceMemory, null);
+        var memory = history.memory();
+        if (flow.active() && opening == Action.SUMMARY) {
+            opening = flow.next(Stage.HISTORY, Set.of(Action.UNDERSTAND, Action.RECALL), fixedDate ? "FIXED" : null);
+        }
+        if (flow.active() && opening != frame.action()) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        var retrieval = evidenceRetrieval.retrieveBasis(
+                row, signature, question, frozen, run, memory, fixedDate, frame.calendar(), frame.history());
+        var intent = retrieval.intent();
+        // 引用只能指向本次获准的同会话轮次，编译和派发锁内仍按原执行血缘复验。
+        var link =
+                intent == null || intent.goal() == null ? null : intent.goal().link();
+        var prior = link == null ? latest : memory.requireRecent(link.requestId());
+        var evidenceOrder = retrieval;
+        if (prior != null
+                && (link != null
+                        || frame.history().continuation()
+                        || intent != null && intent.scopeReference() != null)) {
+            // 血缘来自本人的原始执行，模型不能添加其他轮次。
+            var retained = runAccess.asActor(row, () -> {
+                runAccess.requireRules(row, signature);
+                var usage = context.executionUsage(row, signature, prior);
+                if (usage == null) {
+                    // 无依据时不得提供旧章节；若明确引用历史，执行前仍会拒绝。
+                    return retrieval.bases();
+                }
+                return corpus.retainHistory(row.sourceId(), frozen.bindings(), retrieval.bases(), usage);
+            });
+            evidenceOrder = new QueryEvidenceRetrieval.RetrievedBasis(retained, retrieval.modelRevision(), intent);
+        }
+        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, evidenceOrder, frame.targets());
+        var bases = scope.bases();
+        if (bases.isEmpty() && intent != null && Boolean.TRUE.equals(intent.ambiguous())) {
+            waitForAnswer(row, output.readableClarification(rules, intent.prompt()));
             return null;
         }
-        var terms = replacement != null || retrieval.intent() == null
-                ? null
-                : retrieval.intent().conditions();
-        var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval);
-        var bases = scope.bases();
         if (bases.isEmpty()) {
-            // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
-            throw QueryFailure.knowledge();
+            throw QueryFailure.evidence(false);
         }
-        var dimension = retrieval.intent() == null ? null : retrieval.intent().scopeReference();
-        var referencePrompt =
-                dimension == null ? null : output.readableClarification(rules, "请补充要查询的" + dimension + "。");
-        boolean isReferenceReply = referencePrompt != null && referencePrompt.equals(row.clarification());
-        var answered = dimension == null || terms == null
-                ? null
-                : terms.stream()
-                        .filter(term -> QueryRequestedScope.answersReference(
-                                term, row.supplement(), dimension, isReferenceReply))
-                        .findFirst()
-                        .orElse(null);
-        QueryRequestedScope.ReferencedFilter referenced = null;
-        if (dimension != null && answered == null) {
-            // 只有经过本轮权限核验的实际执行记录，才可提供沿用的筛选值。
-            var prior = previous == null ? null : recent.get(recent.size() - 1);
-            var usage =
-                    prior == null ? null : runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
-            referenced = QueryRequestedScope.resolveReference(bases, prior, usage, dimension);
-            if (referenced == null) {
-                updateStage(row, "GENERATING");
-                waitForAnswer(row, referencePrompt);
-                return null;
+        updateStage(row, "GENERATING");
+        var evidence = bases.stream()
+                .map(basis -> Basis.evidenceSnippet(basis, frozen.workflowVersion()))
+                .toList();
+        var payload = new QueryModels.FrameInput(row.question(), row.supplement(), row.clarification(), memory);
+        var initial = models.resolve(run, "route", frame, payload, bases, evidence, intent, null);
+        boolean generated = initial.action() == QueryModels.Next.PLAN;
+        if (flow.active()) {
+            var next = flow.next(
+                    Stage.EVIDENCE,
+                    Set.of(Action.PLAN, Action.REUSE, Action.WAIT),
+                    initial.action() == QueryModels.Next.WAIT ? "AMBIGUOUS" : null,
+                    initial.action() == QueryModels.Next.READY ? "INHERIT" : null);
+            if (generated != (next == Action.PLAN) && initial.action() != QueryModels.Next.GAP) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
             }
         }
-        var evidence = bases.stream().map(QueryCorpus.Basis::snippet).toList();
-        updateStage(row, "GENERATING");
+        var scopeIntent = intent == null || intent.conditions() == null ? null : intent;
         long generation = frozen.generationRevision();
         Long usedRepair = null;
-        String planningQuestion = requestedDay == null ? question : withBusinessDate(question, requestedDay.toString());
-        if (explicitRange != null) {
-            // 规划和核对使用同一组已经从原文确定的日期边界。
-            planningQuestion = withBusinessDate(planningQuestion, explicitRange.start() + " 至 " + explicitRange.end());
-        }
-        if (dimension != null) {
-            // 补足实际回指的维度和值，仍保留原问的指标、日期和展示要求。
-            planningQuestion = withScopeValue(
-                    planningQuestion, dimension, answered == null ? referenced.value() : answered.value());
-        }
-        var requestedComparison = QueryDates.monthComparison(question, businessDay(memory));
-        if (requestedComparison != null) {
-            // 模型确定同一指标；实际两个月份、差额和涨跌由服务端绑定。
-            planningQuestion = withBusinessDate(
-                    planningQuestion,
-                    "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
-        }
-        var goal = retrieval.intent() == null ? null : retrieval.intent().goal();
-        var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
-        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
-        if (month != null) {
-            // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
-            planningQuestion += "\n已核对的统计月份：" + month + "。";
-        }
-        QueryProtocol.Plan proposed;
-        boolean followsWeek = asksPreviousWeek;
-        boolean generated = adjacentDay == null && !followsWeek && followupMonth == null && replacement == null;
+        var resolved = initial;
         if (generated) {
-            // 当前问题仍由正常规划节点识别意图和业务参数。
             verifyEarlier(row, signature, memory);
-            proposed = terms == null
-                    ? models.plan(
-                            run,
-                            generation,
-                            QueryModels.MODEL_TIMEOUT_SECONDS,
-                            planningQuestion,
-                            evidence,
-                            rules,
-                            memory)
-                    : models.plan(
-                            run,
-                            generation,
-                            QueryModels.MODEL_TIMEOUT_SECONDS,
-                            planningQuestion,
-                            evidence,
-                            rules,
-                            memory,
-                            retrieval.intent());
-        } else {
-            // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
-            proposed = previous;
-        }
-        switch (proposed.decision()) {
-            case "READY" -> {
-                // 即使模型误选了可执行的单个数量，也不能代替用户请求的复合运算。
-                proposed = QueryCalculation.check(question, proposed, requestedComparison != null);
+            var proposed = models.plan(
+                    run, generation, QueryModels.MODEL_TIMEOUT_SECONDS, question, evidence, rules, memory, scopeIntent);
+            if (proposed == null || proposed.decision() == null) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
             }
-            case "CLARIFY" -> {
-                // 缺少改变业务结果的条件时，暂停在原轮次。
-                waitForAnswer(row, output.readableClarification(rules, proposed.clarification()));
+            if ("KNOWLEDGE".equals(proposed.decision())) {
+                deliverKnowledge(row, run, frozen, question, bases, proposed, memory, scopeIntent);
                 return null;
             }
-            case "DENIED" -> throw QueryFailure.denied();
-            case "NO_KNOWLEDGE" -> {
-                // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
-                QueryCalculation.check(question, proposed, requestedComparison != null);
-                throw QueryFailure.knowledge();
+            if (!ready(row, rules, proposed)) {
+                return null;
             }
-            case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
-            default -> throw QueryFailure.technical();
-        }
-        runAccess.requireRules(row, signature);
-        HistoricalFollowup historicalFollowup = null;
-        var timeCompiler = new QuerySql();
-        boolean keepsPastDates = timeCompiler.keepsBusinessDay(question);
-        boolean changesConfirmedDate = followupMonth != null
-                || clarifiedHistoryDate
-                || !keepsPastDates && timeCompiler.keepsOtherConditions(question);
-        if (previous != null
-                && (adjacentDay != null
-                        || followsWeek
-                        || changesConfirmedDate
-                        || keepsPastDates
-                        || replacement != null)) {
-            // 在当前发起者权限下读取冻结历史轮次的实际血缘。
-            var prior = recent.get(recent.size() - 1);
-            var usage = runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
-            if (usage == null) {
-                // 旧轮次缺少血缘，无法仅凭逻辑字段确定原查询对象。
-                throw QueryFailure.knowledge();
-            }
-            var offset = adjacentDay;
-            if (clarifiedAdjacentDate && !timeCompiler.requestsDate(row.supplement())) {
-                // 用户只选了日期列，保留原追问的相邻日偏移。
-                offset = context.adjacentDay(row.question());
-            }
-            historicalFollowup = new HistoricalFollowup(
-                    previous, offset, followsWeek, changesConfirmedDate, followupMonth, replacement, usage);
+            runAccess.requireRules(row, signature);
+            resolved = models.resolve(run, "bind", frame, payload, bases, evidence, intent, proposed);
         }
         QueryCandidate checked;
         try {
-            // 先尝试按当前观测结构核验生成参数。
-            checked = compile(
-                    scope,
-                    proposed,
-                    historicalFollowup,
-                    memory,
-                    question,
-                    row,
-                    terms == null ? null : retrieval.intent(),
-                    dates,
-                    referenced,
-                    answered == null ? null : dimension,
-                    signature);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules);
         } catch (QueryFailure invalid) {
-            // 仅明确的参数类型不合适才允许在原轮次修订。
             if (!generated || !invalid.parameterMismatch()) {
-                // 已验证历史上的日期追问无需再次生成业务条件。
                 throw invalid;
             }
-            // 新任务使用已冻结的修正节点，旧快照依原生成修订恢复同一个检查点。
+            // 只有明确的物理类型错误可以在原权限和预算内申请一次参数修正。
             long repair = frozen.repairRevision() == null ? generation : frozen.repairRevision();
+            if (flow.active()
+                    && flow.next(
+                                    Stage.INVALID,
+                                    Set.of(Action.REPAIR, Action.STOP),
+                                    "PARAMETER_MISMATCH",
+                                    repair == 0 ? null : "REPAIR_AVAILABLE")
+                            == Action.STOP) {
+                throw repair == 0 ? QueryFailure.modelUnavailable() : invalid;
+            }
             if (repair == 0) {
-                // 缺少独立修正配置时不替用户改用其他节点的模型。
                 throw QueryFailure.modelUnavailable();
             }
             evidenceRetrieval.verifyHistory(row, signature, memory);
@@ -578,104 +470,46 @@ class QueryWorker {
                     run,
                     repair,
                     QueryModels.MODEL_TIMEOUT_SECONDS,
-                    planningQuestion,
+                    question,
                     evidence,
                     rules,
-                    proposed,
-                    memory);
+                    resolved.plan(),
+                    memory,
+                    scopeIntent);
+            if (!ready(row, rules, revised)) {
+                return null;
+            }
             usedRepair = repair;
             runAccess.requireRules(row, signature);
-            checked = compile(
-                    scope,
-                    QueryCalculation.check(question, revised, requestedComparison != null),
-                    historicalFollowup,
-                    memory,
-                    question,
-                    row,
-                    terms == null ? null : retrieval.intent(),
-                    dates,
-                    referenced,
-                    answered == null ? null : dimension,
-                    signature);
+            resolved = models.resolve(run, "rebind", frame, payload, bases, evidence, intent, revised);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules);
         }
         if (checked == null) {
-            // 日期或物理表有歧义时已暂停本轮。
             return null;
         }
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();
-        if (!"VALUES".equals(plan.operation())
-                && !QueryMetricOutput.agreesWithQuestion(question, checked, bases, goal)) {
-            // 只询问需要确认的含义，不展示候选名称、具体业务值或未经授权的表列。
-            waitForAnswer(row, "请确认要统计的指标，以及需要合计还是按哪个维度分组。");
-            return null;
-        }
-        if (!compiled.verifiesUnit() && !"VALUES".equals(plan.operation())) {
-            // 固定单位在进入独立复核及派发前必须与用户明确要求的输出单位相容。
-            QueryMetricOutput.checkFixedUnit(question, checked, goal);
-        }
-        var confirmedMonthFilter = timeCompiler.confirmedMonthFilter(basis, plan, month);
-        if (requestedComparison != null) {
-            // 复核应覆盖实际两期的归属，而非只接受一个跨度合计。
-            if (!requestedComparison.equals(QueryMonthComparison.from(plan.time()))) {
-                throw QueryFailure.knowledge();
-            }
-            question = withBusinessDate(
-                    question,
-                    "基准月 " + requestedComparison.base()
-                            + "，对比月 " + requestedComparison.target()
-                            + "；分别汇总同一指标，差额为对比月减基准月，涨跌幅以基准月的值为分母");
-        } else if (replacement != null) {
-            // 告知复核本轮只替换了经发布映射核实的条件，仍检查原指标、时段和基数。
-            String confirmed = question + "\n本轮只将上一轮同源筛选替换为「" + replacement + "」，月份、比较基准、指标公式及其余条件继续采用前一轮已核验口径。";
-            question = confirmed.length() <= 1210 ? confirmed : question;
-        } else if (followupMonth != null) {
-            // 短追问不要求重说指标或筛选，复核读取原口径和已换成的新自然月。
-            question = withBusinessDate(question, followupMonth + "，沿用同源前一轮的指标和筛选，仅切换月份");
-        } else if (followsWeek) {
-            // 核验用户原话之后，再把实际编译出的自然周范围提供给独立复核。
-            question = withBusinessDate(
-                    question, plan.time().start() + " 至 " + plan.time().end() + "，按日查询");
-        } else if (historicalFollowup != null
-                && plan.time() != null
-                && (!historicalFollowup.changesConfirmedDate() || historicalFollowup.adjacentDay() != null)) {
-            // 只有由历史执行或服务端计算的时间才能标为已确认。
-            var time = plan.time();
-            String range = time.start().equals(time.end()) ? time.start() : time.start() + " 至 " + time.end();
-            question = withBusinessDate(question, range);
-        } else if (requestedDay != null) {
-            // 复核使用独立解析的用户日期，错填的草案值不会成为确认提示。
-            question = withBusinessDate(question, requestedDay.toString());
-        } else if (explicitRange != null
-                && plan.time() != null
-                && explicitRange.start().toString().equals(plan.time().start())
-                && explicitRange.end().toString().equals(plan.time().end())) {
-            // 仅当实际计划采用完整区间时，才给独立审核标记为已确认。
-            question = withBusinessDate(question, explicitRange.start() + " 至 " + explicitRange.end());
-        } else if (month != null
-                && (plan.time() != null
-                                && month.atDay(1).toString().equals(plan.time().start())
-                                && month.atEndOfMonth()
-                                        .toString()
-                                        .equals(plan.time().end())
-                        || confirmedMonthFilter != null && plan.filters().contains(confirmedMonthFilter))) {
-            // 复核沿用服务端已绑定的自然月，不从示例日期重新解释相对月份。
-            question = withBusinessDate(question, month.atDay(1) + " 至 " + month.atEndOfMonth());
-        }
-        if (dimension != null) {
-            // 同一范围依据也进入独立语义核对。
-            question = withScopeValue(question, dimension, answered == null ? referenced.value() : answered.value());
-        }
+        var answer =
+                intent == null || intent.goal() == null ? null : intent.goal().answer();
+        boolean mixed = answer != null && answer.mode() == QueryProtocol.AnswerMode.MIXED;
         output.checkProjection(rules, basis, compiled.projection());
         output.checkDisclosure(rules, basis.binding().title(), compiled.scope());
+        if (mixed) {
+            // 正文和数字必须来自同一实际章节，不能拿另一个章节拼凑解释。
+            if (basis.composed() || basis.text() == null || basis.text().isBlank()) {
+                throw QueryFailure.evidence(true);
+            }
+            output.checkProjection(rules, basis, List.copyOf(basis.fields().values()));
+            output.checkDisclosure(rules, basis.text());
+        }
         updateStage(row, "CHECKING");
         long semantic = frozen.semanticRevision();
-        var selected = List.of(basis.snippet());
         verifyEarlier(row, signature, memory);
-        var reviewQuestion = question;
+        var chosenEvidence = Basis.evidenceSnippet(basis, frozen.workflowVersion());
+        var review = new QueryModels.Review(question, List.of(chosenEvidence), rules, plan, memory);
         var selection = checked.selection();
-        Runnable outputReview = outputRevision == null
+        Runnable outputReview = !flow.dualReview(outputRevision)
                 ? null
                 : () -> {
                     // 独立线程在外发前使用原发起者核实当前授权、输出规则和历史依据。
@@ -686,11 +520,9 @@ class QueryWorker {
                                     "output",
                                     outputRevision,
                                     QueryModels.MODEL_TIMEOUT_SECONDS,
-                                    reviewQuestion,
-                                    selected,
-                                    rules,
-                                    plan,
-                                    memory))) {
+                                    review,
+                                    null,
+                                    mixed ? scopeIntent : null))) {
                         // 没有明确披露许可就不进入源端。
                         throw QueryFailure.denied();
                     }
@@ -700,29 +532,22 @@ class QueryWorker {
                     // 两个节点读取同一份已编译计划，语义复核继续使用原候选证据。
                     String decision;
                     try {
-                        decision = selection == null
-                                ? models.check(
-                                        run,
-                                        "semantic",
-                                        semantic,
-                                        QueryModels.MODEL_TIMEOUT_SECONDS,
-                                        reviewQuestion,
-                                        selected,
-                                        rules,
-                                        plan,
-                                        memory)
-                                : models.checkSelection(
-                                        run,
-                                        semantic,
-                                        QueryModels.MODEL_TIMEOUT_SECONDS,
-                                        reviewQuestion,
-                                        selected,
-                                        rules,
-                                        plan,
-                                        memory,
-                                        selection);
+                        decision = models.check(
+                                run,
+                                "semantic",
+                                semantic,
+                                QueryModels.MODEL_TIMEOUT_SECONDS,
+                                review,
+                                selection,
+                                scopeIntent);
                     } catch (QueryFailure failure) {
-                        if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())) {
+                        if (!"MODEL_SEMANTIC_RESPONSE_INVALID".equals(failure.diagnostic())
+                                || flow.active()
+                                        && flow.next(
+                                                        Stage.REVIEW_ERROR,
+                                                        Set.of(Action.STOP, Action.RETRY_REVIEW),
+                                                        "FORMAT_CONFIRMED")
+                                                != Action.RETRY_REVIEW) {
                             // 结果未知或其他故障保留原轮次的核实路径。
                             throw failure;
                         }
@@ -733,20 +558,18 @@ class QueryWorker {
                                 signature,
                                 basis.source().configurationId());
                         verifyEarlier(row, signature, memory);
-                        decision = models.retrySemantic(
+                        decision = models.check(
                                 run,
+                                "semantic-retry",
                                 semantic,
                                 SEMANTIC_RETRY_SECONDS,
-                                reviewQuestion,
-                                selected,
-                                rules,
-                                plan,
-                                memory,
-                                selection);
+                                review,
+                                selection,
+                                scopeIntent);
                     }
                     if (!"ALLOW".equals(decision)) {
-                        // 语义复核无法证明适用时仍按知识不足处理。
-                        throw QueryFailure.knowledge();
+                        // 明确的语义冲突进入技术反馈，缺少证据保持知识不足。
+                        throw QueryFailure.review(decision);
                     }
                 },
                 outputReview);
@@ -783,23 +606,147 @@ class QueryWorker {
                 compiled.projection(),
                 revisions,
                 plan,
-                basis.source().configurationId());
+                basis.source().configurationId(),
+                mixed ? Boolean.TRUE : null);
         var contextIds = new ArrayList<>(checked.parameterUse().contextRequestIds());
-        if (checked.usesHistoricalScope()) {
-            // 实际沿用上轮计划或日期时登记确切轮次。
-            contextIds.add(recent.get(recent.size() - 1).requestId());
-        }
-        if (referenced != null && !contextIds.contains(referenced.previous().requestId())) {
-            // 授权和审计仍能定位实际提供筛选参数的历史轮次。
-            contextIds.add(referenced.previous().requestId());
-        }
         var parameterBases = new ArrayList<QueryCorpus.Basis>();
         if (checked.parameterUse().published()) {
             // 编译时以正式片段核验了实际使用的参数。
             parameterBases.add(basis);
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
-        return new PreparedPlan(basis, compiled, reasoning, usage, referenced == null ? null : referenced.previous());
+        return new PreparedPlan(basis, compiled, reasoning, usage, resolved.previousId() == null ? null : prior);
+    }
+
+    /**
+     * 只处理状态及受控诊断，未获可执行结果时禁止创建源端许可。
+     */
+    private boolean ready(Request row, List<OutputRuleVO> rules, QueryProtocol.Plan proposed) {
+        switch (proposed.decision()) {
+            case "READY" -> {
+                return true;
+            }
+            case "CLARIFY" -> {
+                // 缺少改变业务结果的条件时，暂停在原轮次。
+                waitForAnswer(row, output.readableClarification(rules, proposed.clarification()));
+                return false;
+            }
+            case "DENIED" -> throw QueryFailure.denied();
+            case "UNSUPPORTED_PRODUCT",
+                    "UNSUPPORTED_AVERAGE",
+                    "UNSUPPORTED_TENTHS",
+                    "UNSUPPORTED_PERCENT",
+                    "UNSUPPORTED_DIVISION",
+                    "UNSUPPORTED_PARALLEL",
+                    "MISSING_SHARE_EXCLUSION",
+                    "MISSING_SHARE_UNION",
+                    "MISSING_SHARE_BASE",
+                    "MISSING_ROW_GRAIN",
+                    "MISSING_WEIGHT_BASIS",
+                    "MISSING_UNIT_SCALE",
+                    "MISSING_SUM_GRAIN" -> {
+                // 需求本身已明确，当前发布无法表达。不能再让用户重复回答，也不能进入 JDBC。
+                throw QueryFailure.unsupportedDefinition(proposed.decision());
+            }
+            case "NO_KNOWLEDGE" -> {
+                throw QueryFailure.evidence(true);
+            }
+            case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
+            default -> throw QueryFailure.technical();
+        }
+    }
+
+    /**
+     * 只允许模型定位唯一正式章节。语义和输出审核读取相同原文，持久化仅保存版本和章节定位。
+     */
+    private void deliverKnowledge(
+            Request row,
+            QueryModels.Run run,
+            RunInput frozen,
+            String question,
+            List<Basis> bases,
+            QueryProtocol.Plan plan,
+            QueryProtocol.Memory memory,
+            QueryProtocol.Intent intent) {
+        if (plan.section() == null
+                || plan.section() < 0
+                || plan.operation() != null
+                || plan.factor() != null
+                || plan.time() != null
+                || plan.grouping() != null
+                || plan.metric() != null
+                || plan.unit() != null
+                || plan.clarification() != null
+                || plan.fields() == null
+                || !plan.fields().isEmpty()
+                || plan.filters() == null
+                || !plan.filters().isEmpty()) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        var matches = bases.stream()
+                .filter(item -> !item.composed()
+                        && item.ordinal() == plan.section()
+                        && Ids.text(item.binding().id()).equals(plan.binding()))
+                .toList();
+        if (matches.size() != 1
+                || !frozen.bindings().contains(matches.get(0).binding().id())) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        var basis = matches.get(0);
+        if (basis.text() == null || basis.text().isBlank()) {
+            throw QueryFailure.knowledge();
+        }
+        updateStage(row, "CHECKING");
+        long binding = basis.binding().id();
+        var configuration = basis.source().configurationId();
+        var rules = runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+        // 整节披露涉及全部引用字段，不能沿用只检查一列的投影。
+        output.checkProjection(rules, basis, List.copyOf(basis.fields().values()));
+        output.checkDisclosure(rules, basis.binding().title(), basis.text());
+        var snippet = Basis.evidenceSnippet(basis, frozen.workflowVersion());
+        var review = new QueryModels.Review(question, List.of(snippet), rules, plan, memory);
+        var revisions = new ArrayList<String>();
+        revisions.add(Ids.text(frozen.generationRevision()));
+        revisions.add(Ids.text(frozen.semanticRevision()));
+        verifyEarlier(row, frozen.signature(), memory);
+        if (!"ALLOW"
+                .equals(models.check(
+                        run,
+                        "semantic",
+                        frozen.semanticRevision(),
+                        QueryModels.MODEL_TIMEOUT_SECONDS,
+                        review,
+                        null,
+                        intent))) {
+            throw QueryFailure.knowledge();
+        }
+        if (new QueryDispatch(models, run).dualReview(frozen.outputRevision())) {
+            // 自由文本规则必须针对拟披露正文重新审核。
+            runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+            if (!"ALLOW"
+                    .equals(models.check(
+                            run,
+                            "output",
+                            frozen.outputRevision(),
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            review,
+                            null,
+                            null))) {
+                throw QueryFailure.denied();
+            }
+            revisions.add(Ids.text(frozen.outputRevision()));
+        }
+        tx.executeWithoutResult(status -> {
+            guard.lockShared();
+            runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+            var reasoning = new Reasoning(basis.evidence(), null, List.of(), revisions, plan, configuration);
+            if (requests.deliverKnowledge(
+                            row.id(), row.runVersion(), binding, frozen.signature(), json.write(reasoning))
+                    != 1) {
+                // 取消、租约过期或状态变化均不能交付。
+                throw QueryFailure.technical();
+            }
+        });
     }
 
     /**
@@ -878,14 +825,20 @@ class QueryWorker {
                             }
                             if (compiled.verifiesUnit()) {
                                 // 动态单位取源端核验值，明确不相容时不捕获结果。
-                                QueryMetricOutput.checkMeasured(
-                                        prepared.reasoning().plan().unit(),
-                                        row.question(),
-                                        row.supplement(),
-                                        data.getUnit());
+                                var expected = prepared.reasoning().plan().unit();
+                                if (expected != null
+                                        && data.getUnit() != null
+                                        && !data.getUnit().isBlank()
+                                        && !expected.equals(data.getUnit())) {
+                                    throw QueryFailure.knowledge();
+                                }
                             }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
+                        } catch (QueryFailure rejected) {
+                            // 已完整收到 JDBC 结果。交付核验拒绝不能把已知执行误记为回执不明。
+                            stop(row, rejected.state(), "SUCCEEDED", rejected.diagnostic(), signature, null);
+                            return true;
                         } catch (BizIllegalException denied) {
                             // 源端已成功返回，轮次因输出限制结束。
                             stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);
@@ -959,7 +912,7 @@ class QueryWorker {
         if ("FINALIZING".equals(latest.state())) {
             // 会话关闭前的迟到结果仍可交付。
             finish(latest);
-        } else {
+        } else if ("EXECUTING".equals(latest.state())) {
             // 结算与可能在途的捕获相互排斥，保持原执行编号。
             requests.finishMissing(latest.id(), latest.runVersion(), latest.executionId());
         }
@@ -1006,26 +959,10 @@ class QueryWorker {
     }
 
     /**
-     * 将服务端由本人上文解出的日期送审，实际问题显示仍用用户原话。
-     */
-    private String withBusinessDate(String question, String day) {
-        String clarified = question + "\n系统确认的查询业务日期：" + day + "。";
-        return clarified.length() <= 1210 ? clarified : question;
-    }
-
-    /**
-     * 为模型补充实际回指的业务维度和取值，保留原话及接口长度限制。
-     */
-    private String withScopeValue(String question, String dimension, String value) {
-        var clarified = question + "\n本轮筛选维度和取值：" + dimension + "为" + value + "。";
-        return clarified.length() <= 1210 ? clarified : question;
-    }
-
-    /**
      * 只在同一发布中查找候选。计划指定的指标存在时，只匹配其确切依据。
      */
     private List<QueryCorpus.Basis> matchingBases(Scope scope, QueryProtocol.Plan plan) {
-        if (plan == null || !"READY".equals(plan.decision()) || plan.fields() == null) {
+        if (plan.fields() == null) {
             // 缺失候选不能携带到业务数据库。
             throw QueryFailure.knowledge();
         }
@@ -1037,19 +974,19 @@ class QueryWorker {
             var tables = sameBinding.stream()
                     .flatMap(basis -> basis.tables().keySet().stream())
                     .collect(Collectors.toSet());
+            // 所有 SQL 引用都必须来自本轮获准的表，缺失的字段身份不能绕过这一步。
+            var referenced = new ArrayList<>(plan.fields());
+            for (var condition : plan.filters()) {
+                referenced.add(condition == null ? null : condition.field());
+            }
+            if (plan.time() != null) {
+                referenced.add(plan.time().field());
+            }
+            if (plan.grouping() != null) {
+                referenced.add(plan.grouping().field());
+            }
             if (sameBinding.isEmpty()
-                    || plan.fields().stream().anyMatch(field -> field != null && !tables.contains(field.table()))
-                    || plan.filters() != null
-                            && plan.filters().stream()
-                                    .anyMatch(filter -> filter != null
-                                            && filter.field() != null
-                                            && !tables.contains(filter.field().table()))
-                    || plan.time() != null
-                            && plan.time().field() != null
-                            && !tables.contains(plan.time().field().table())
-                    || plan.grouping() != null
-                            && plan.grouping().field() != null
-                            && !tables.contains(plan.grouping().field().table())) {
+                    || referenced.stream().anyMatch(field -> field == null || !tables.contains(field.table()))) {
                 // 不能把错表提议作为发布知识缺口上报。
                 throw QueryFailure.planTargetMismatch();
             }
@@ -1072,6 +1009,10 @@ class QueryWorker {
                                         && value.labels()
                                                 .containsKey(plan.grouping().field()))
                         .toList();
+        if (matching.isEmpty() && !named.isEmpty()) {
+            // 原片段能独立支持时不扩大依据范围。只在已授权、已重排的同版候选中补分组。
+            matching = QueryCorpus.groupedBases(named, sameBinding, plan);
+        }
         if (matching.isEmpty()) {
             // 找不到本发布支持指定投影的候选时，不能换用另一发布。
             throw QueryFailure.knowledge();
@@ -1080,643 +1021,114 @@ class QueryWorker {
     }
 
     /**
-     * 分别解析并完整编译同版候选，日期或物理身份有歧义时在原轮次澄清。
+     * 执行资格与原始 SQL 血缘由平台持有，任何回包都不能扩大目录、历史或参数范围。
      */
     private QueryCandidate compile(
             Scope scope,
-            QueryProtocol.Plan plan,
-            HistoricalFollowup followup,
-            QueryProtocol.Memory memory,
-            String question,
+            QueryModels.Resolution result,
+            QueryProtocol.MemoryTurn prior,
             Request row,
+            String signature,
             QueryProtocol.Intent intent,
-            QueryDates.DateSelection dates,
-            QueryRequestedScope.ReferencedFilter referenced,
-            String answeredDimension,
-            String signature) {
-        var compiler = new QuerySql();
-        var terms = intent == null ? null : intent.conditions();
-        // 直接复用上一轮的既定计划时，保留原来由用户确认的排除条件，不把它当成模型新提议。
-        if (followup == null || plan != followup.previous()) {
-            // 初次规划和参数修正都先核对排行，再区分计算列、误填的分组列和差额求和。
-            plan = QueryRanking.align(plan, question, scope.bases());
-            if (plan == null) {
-                waitForAnswer(row, "请确认按哪个维度排名、排序方向和要取的组数。");
-                return null;
+            List<OutputRuleVO> rules) {
+        if (result.action() == QueryModels.Next.WAIT) {
+            waitForAnswer(row, output.readableClarification(rules, result.prompt()));
+            return null;
+        }
+        if (result.action() == QueryModels.Next.GAP) {
+            throw QueryFailure.evidence(true);
+        }
+        var plan = result.plan();
+        if (result.action() != QueryModels.Next.READY
+                || plan == null
+                || !"READY".equals(plan.decision())
+                || plan.filters() == null
+                || result.conditions() == null
+                || plan.section() != null
+                || result.retain() && result.previousId() == null) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        QueryUsage usage = null;
+        if (result.previousId() != null) {
+            if (prior == null || !prior.requestId().equals(result.previousId())) {
+                throw QueryFailure.knowledge();
             }
-            plan = QuerySql.normalize(plan, terms != null);
-        }
-        var comparison = terms == null && referenced == null ? null : textComparison(row, signature);
-        if (followup != null
-                && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
-            // 在匹配片段前固定原指标，模型给出的新计算字段不能影响候选范围。
-            plan = compiler.withHistoricalMetric(plan, followup.previous());
-        }
-        if (followup == null) {
-            // 在查找物理列之前对齐用户明确指定的完整名称，不切换追问沿用的原指标。
-            plan = QueryMetricOutput.restoreFullName(question, plan, scope.bases());
-        }
-        plan = compiler.completeMetricFields(plan, scope.bases());
-        var candidates = matchingBases(scope, plan);
-        var day = businessDay(memory);
-        var requestedDay = dates.day();
-        QueryRequestedScope requested = null;
-        var requiredDates = new ArrayList<LocalDate>();
-        if (requestedDay != null) {
-            // 日期移出普通条件前固定实际 SQL 必须包含的参数。
-            requiredDates.add(requestedDay);
-        }
-        var exclusions = new ArrayList<QueryProtocol.CandidateExclusion>();
-        if (terms != null) {
-            // 按原计划的真实投影核对有哪些候选提供同一物理来源的字段映射。
-            var projection = compiler.withTime(plan, List.of(), null);
-            var relevant = scope.bases().stream()
-                    .filter(basis -> candidates.stream()
-                            .anyMatch(anchor -> QueryCandidate.sameInputs(anchor, basis, projection)))
-                    .toList();
-            var month = "VALUES".equals(plan.operation()) ? null : dates.month();
-            var businessTerms = new ArrayList<QueryProtocol.RequestedTerm>();
-            for (var term : terms) {
-                // 明细的业务月份可能是文本列，只有聚合的明确年月交给自然月绑定。
-                if (QueryDates.repeatsMonth(term, month)) {
-                    requiredDates.add(month.atDay(1));
-                    requiredDates.add(month.atEndOfMonth());
-                } else if (!QueryRequestedScope.repeatsVerifiedDate(term, dates)) {
-                    businessTerms.add(term);
-                }
-            }
-            requested = QueryRequestedScope.resolve(
-                    relevant, plan, businessTerms, row.question(), row.supplement(), comparison, answeredDimension);
-            if (requested == null) {
-                waitForAnswer(row, SCOPE_CLARIFICATION);
-                return null;
+            usage = runAccess.asActor(row, () -> context.executionUsage(row, signature, prior));
+            if (usage == null) {
+                throw QueryFailure.knowledge();
             }
         }
-        if (referenced != null) {
-            // 历史参数也参加发布筛选冲突和物理字段核对。
-            requested = referenced.merge(requested);
-            if (requested == null) {
-                waitForAnswer(row, SCOPE_CLARIFICATION);
-                return null;
-            }
-        }
-        if (requested != null) {
-            // 用户原话所绑定的列由服务端负责。未覆盖的模型排除仍须拒绝。
-            plan = QuerySql.normalize(requested.comparisonPlan(compiler, plan));
-        }
-        boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
-        boolean needsHistoricalInput = false;
-        QueryFailure parameterFailure = null;
-        QueryFailure unsupported = null;
-        var gaps = new ArrayList<QueryFailure.Gap>();
-        var complete = new ArrayList<QueryCandidate>();
-        var anchors = new ArrayList<PlanAnchor>();
-        for (var candidate : candidates) {
-            // 完整核对时间、筛选、指标、关联和参数来源，每次只用一份片段的依据。
+        var available = new ArrayList<QueryCandidate>();
+        QueryFailure last = QueryFailure.knowledge();
+        for (var basis : matchingBases(scope, plan)) {
             try {
-                var basis = candidate;
-                if (followup != null) {
-                    // 使用上一轮的关联修订编译，候选缺失原关联时继续寻找可沿用的片段。
-                    basis = followup.usage().historicalBasis(candidate, followup.previous());
+                if (result.retain()) {
+                    // 原物理对象和关系修订全部固定，获取失败不得改用其他同名对象。
+                    basis = usage.historicalBasis(basis, prior.plan());
                     if (basis == null) {
-                        addExclusion(requested, candidate, exclusions, "HISTORICAL_SCOPE_MISMATCH");
                         continue;
                     }
                 }
-                var basisPlan = plan;
-                if (requested != null && !hasHistory) {
-                    // 先分离公式内部子集，再核验普通筛选。显式用户条件由 requested 单独重新施加。
-                    var scoped = compiler.separateSubset(basis, plan, question, intent.goal());
-                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day);
-                }
-                if (followup == null) {
-                    // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
-                    var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, requestedDay);
-                    var inputs = requested == null ? compiler.independentBindingFilters(basis, dated, question) : dated;
-                    if (QueryCandidate.sameInputs(basis, basis, inputs)) {
-                        // 后备发布从同一输入独立解析自己确认的默认日期和固定规则。
-                        anchors.add(new PlanAnchor(basis, inputs));
-                    }
-                }
-                if (excluded(compiler, requested, basis, basisPlan, exclusions, comparison)) {
+                var compiler = new QuerySql();
+                var bound = compiler.applyMetricFilters(basis, plan);
+                // 计划、声明的参数和强制约束必须能逐项对账，不能在 Java 悄悄修补。
+                if (!bound.equals(plan) || !plan.filters().containsAll(result.conditions())) {
                     continue;
                 }
-                var resolved = followup == null
-                        ? compiler.resolveTimeWithDates(basis, basisPlan, day, question, hasHistory, dates)
-                        : resolveHistoricalFollowup(compiler, basis, basisPlan, followup, day, question, dates);
-                if (resolved == null) {
-                    // 只有原对象和关联已经核实，才把历史计划缺失归到日期澄清。
-                    needsHistoricalInput |= followup != null;
-                    addExclusion(
-                            requested,
-                            basis,
-                            exclusions,
-                            followup != null && followup.replacement() != null
-                                    ? "FILTER_UNVERIFIABLE"
-                                    : "DATE_UNVERIFIABLE");
+                var allowed = new ArrayList<>(result.conditions());
+                allowed.addAll(compiler.provenFixedFilters(basis, plan));
+                if (!allowed.containsAll(plan.filters())) {
                     continue;
                 }
-                // 语义复核、历史血缘与实际 SQL 使用同一份已合并指标条件的计划。
-                resolved = compiler.applyMetricFilters(
-                        basis, requested == null ? resolved : requested.apply(compiler, basis, resolved));
-                var compiled = jdbc.compile(basis, resolved);
-                if (!compiled.parameters().containsAll(requiredDates)) {
-                    // 被移交的年月必须实际绑定月初和月末，不能把模型复述的日期静默丢弃。
-                    addExclusion(requested, basis, exclusions, "USER_DATE_NOT_BOUND", resolved, compiled);
+                var compiled = jdbc.compile(basis, plan);
+                if (result.retain() && !usage.sameHistoricalScope(compiled.usage())) {
                     continue;
                 }
-                if (followup != null && !followup.usage().sameHistoricalScope(compiled.usage())) {
-                    // 再次核对 SQL 实际使用的表和关联修订，保证日期追问仍在原执行范围内。
-                    addExclusion(requested, basis, exclusions, "HISTORICAL_SCOPE_MISMATCH", resolved, compiled);
-                    continue;
-                }
-                var parameterUse = compiler.checkFilterEvidence(
-                        basis,
-                        resolved,
-                        question,
-                        memory,
-                        requested == null ? List.of() : requested.conditions(),
-                        dates.month());
-                complete.add(new QueryCandidate(resolved, basis, compiled, followup != null, parameterUse, null));
+                var parameters = new QueryUsage.ParameterUse(
+                        result.previousId() == null ? List.of() : List.of(result.previousId()),
+                        !plan.filters().isEmpty());
+                var review = intent == null || intent.conditions() == null
+                        ? null
+                        : new QueryProtocol.SelectionReview(
+                                intent.conditions(),
+                                result.conditions(),
+                                List.of(),
+                                QueryCandidate.candidateEvidence(basis, plan, compiled));
+                available.add(new QueryCandidate(plan, basis, compiled, parameters, review));
             } catch (QueryFailure failure) {
-                if ("OUT_OF_SCOPE".equals(failure.state())) {
-                    // 视图等不支持的对象不能作为完整依据，也不会遮挡可编译的普通表。
-                    unsupported = failure;
-                    addExclusion(requested, candidate, exclusions, failure.state());
-                    continue;
-                }
-                if (!"KNOWLEDGE_INSUFFICIENT".equals(failure.state()) || failure.diagnostic() != null) {
-                    // 权限、预算和技术错误保持原处理。
-                    if (failure.gap() != null && candidates.size() > 1) {
-                        // 提前终止的候选判断不能代表其余片段已核对。
-                        throw QueryFailure.join(failure.joinAssessment());
-                    }
+                // 只排除无法绑定的物理候选，权限、模型和运行故障必须立即返回。
+                if (!"KNOWLEDGE_INSUFFICIENT".equals(failure.state()) && !"OUT_OF_SCOPE".equals(failure.state())) {
                     throw failure;
                 }
-                if (failure.parameterMismatch() && parameterFailure == null) {
-                    // 没有其他候选可以执行时，保留原有的一次参数修正入口。
-                    parameterFailure = failure;
-                }
-                if (failure.gap() != null) {
-                    // 只累计经过 Java 核对且具备确切标识的治理缺口。
-                    gaps.add(failure.gap());
-                }
-                addExclusion(requested, candidate, exclusions, failure);
+                last = failure;
             }
         }
-        if (complete.isEmpty()) {
-            if (followup == null && parameterFailure == null && !anchors.isEmpty()) {
-                // 模型选中的发布不适用时，只有原物理输入一致才允许使用其他召回口径。
-                var anchor = anchors.get(0);
-                if (anchors.stream()
-                        .allMatch(item -> anchor.plan().equals(item.plan())
-                                && QueryCandidate.sameInputs(anchor.basis(), item.basis(), anchor.plan()))) {
-                    var alternatives = compileOtherBindings(
-                            scope, anchor, dates, question, memory, requested, exclusions, comparison);
-                    if (!alternatives.isEmpty()) {
-                        // 多份等价证据可以复用，实际路径或结果口径不同则停止派发。
-                        var fallback = alternatives.get(0);
-                        if (alternatives.stream().anyMatch(other -> !fallback.sameOutcome(other, comparison))) {
-                            if (requested != null) {
-                                waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
-                                return null;
-                            }
-                            throw QueryFailure.knowledge();
-                        }
-                        return withSelection(fallback, requested, exclusions, scope, alternatives);
-                    }
-                }
-            }
-            // 无完整依据时保留不支持对象及原参数修正入口。
-            if (unsupported != null) {
-                throw unsupported;
-            }
-            if (followup != null && followup.replacement() != null && needsHistoricalInput) {
-                // 映射缺失或重名时请用户明确要替换哪个范围。
-                waitForAnswer(row, "你想替换前一轮的哪个筛选条件？请说明维度和取值。");
-                return null;
-            }
-            if (followup != null
-                    && parameterFailure == null
-                    && needsHistoricalInput
-                    && (followup.previousWeek() || followup.adjacentDay() != null || followup.changesConfirmedDate())) {
-                // 原表仍可核实时，单独澄清尚不能确定的日期口径。
-                waitForAnswer(row, followup.previousWeek() ? PREVIOUS_WEEK_CLARIFICATION : ADJACENT_DATE_CLARIFICATION);
-                return null;
-            }
-            if (parameterFailure != null) {
-                // 参数修正仍可继续处理这次原问。
-                throw parameterFailure;
-            }
-            if (gaps.size() == candidates.size() && gaps.stream().allMatch(gaps.get(0)::equals)) {
-                // 全部同版候选都证明缺少同一依据时，才把它作为反馈的定位依据。
-                throw QueryFailure.knowledge(gaps.get(0));
-            }
-            throw QueryFailure.knowledge();
+        if (available.isEmpty()) {
+            throw last;
         }
         var selected = QueryTableSelection.select(
-                complete.stream().map(QueryCandidate::compiled).toList(), scope.requiredObjects());
+                available.stream().map(QueryCandidate::compiled).toList(), scope.requiredObjects());
         if (selected.isEmpty()) {
-            // 所有完整候选都参与比较，排序不能消解物理表歧义。
             waitForAnswer(row, TABLE_CLARIFICATION);
             return null;
         }
-        var chosen = complete.get(selected.getAsInt());
-        var viable = new ArrayList<QueryCandidate>();
-        for (var candidate : complete) {
-            // 同一发布的不同片段也可能是不同筛选或计量口径。
-            if (candidate.compiled().usage().objects().stream()
-                    .map(QueryUsage.ObjectRef::objectId)
-                    .collect(Collectors.toSet())
-                    .containsAll(scope.requiredObjects())) {
-                viable.add(candidate);
-            } else {
-                addExclusion(
-                        requested,
-                        candidate.basis(),
-                        exclusions,
-                        "USER_TABLE_NOT_READ",
-                        candidate.plan(),
-                        candidate.compiled());
+        var chosen = available.get(selected.getAsInt());
+        for (var candidate : available) {
+            if (candidate != chosen
+                    && !chosen.sameOutcome(
+                            candidate,
+                            new QueryTextComparison(
+                                    jdbc,
+                                    () -> runAccess.requireRules(row, signature),
+                                    plan.filters().stream()
+                                            .filter(term -> Boolean.TRUE.equals(term.member()))
+                                            .map(QueryProtocol.Condition::value)
+                                            .toList()))) {
+                throw QueryFailure.knowledge();
             }
         }
-        if (viable.stream().anyMatch(other -> other != chosen && !chosen.sameOutcome(other, comparison))) {
-            // 排名不能在同一发布内掩盖已编译口径的差异。
-            waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
-            return null;
-        }
-        if (followup == null) {
-            // 只要实际投影、筛选和日期引用同一批源字段，换一个中间表也属于潜在冲突。
-            var anchor = anchors.stream()
-                    .filter(item -> item.basis() == chosen.basis())
-                    .findFirst()
-                    .orElse(null);
-            if (anchor != null) {
-                // 同一模型输入不带入首选发布的固定值，防止漏判支付条件等冲突。
-                var alternatives =
-                        compileOtherBindings(scope, anchor, dates, question, memory, requested, exclusions, comparison);
-                if (alternatives.stream().anyMatch(other -> !chosen.sameOutcome(other, comparison))) {
-                    if (requested != null) {
-                        waitForAnswer(row, "有多个已发布的统计口径，你想查哪个范围？");
-                        return null;
-                    }
-                    throw QueryFailure.knowledge();
-                }
-                viable.addAll(alternatives);
-            }
-        }
-        return withSelection(chosen, requested, exclusions, scope, viable);
+        return chosen;
     }
-
-    /**
-     * 独立编译本轮其他获准发布，保留原物理输入、指标名称、筛选和日期，不拼接证据。
-     */
-    private List<QueryCandidate> compileOtherBindings(
-            Scope scope,
-            PlanAnchor anchor,
-            QueryDates.DateSelection dates,
-            String question,
-            QueryProtocol.Memory memory,
-            QueryRequestedScope requested,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            ValueComparison comparison) {
-        var plan = anchor.plan();
-        var compiler = new QuerySql();
-        var alternatives = new ArrayList<QueryCandidate>();
-        var day = businessDay(memory);
-        var requestedDay = dates.day();
-        boolean hasHistory = !memory.recent().isEmpty() || !memory.earlier().isEmpty();
-        var label = "VALUES".equals(plan.operation()) ? null : comparisonMetric(compiler, anchor);
-        for (var basis : scope.bases()) {
-            // 先以已确认的源字段身份排除同名异表，查询连接补入的表不参与输入身份比较。
-            var binding = Ids.text(basis.binding().id());
-            if (binding.equals(plan.binding())) {
-                continue;
-            }
-            if (!QueryCandidate.sameInputs(anchor.basis(), basis, plan)) {
-                // 不同物理输入未用于此轮查询。
-                addExclusion(requested, basis, exclusions, "PHYSICAL_INPUT_MISMATCH");
-                continue;
-            }
-            // 仅切换绑定。聚合维度、排序与行数上限必须与原计划一起重新编译。
-            var sibling = new QueryProtocol.Plan(
-                    plan.decision(),
-                    plan.clarification(),
-                    binding,
-                    plan.operation(),
-                    plan.metric(),
-                    plan.unit(),
-                    plan.fields(),
-                    plan.filters(),
-                    plan.time(),
-                    plan.grouping());
-            try {
-                // 计算公式和源字段保持一致，后备指标需在原问题时间锚点上独立解析自己的业务日期。
-                if (!"VALUES".equals(plan.operation())
-                        && (label == null
-                                || !label.equals(compiler.metric(basis, sibling).getLabel()))) {
-                    addExclusion(requested, basis, exclusions, "METRIC_MISMATCH");
-                    continue;
-                }
-                if (excluded(compiler, requested, basis, sibling, exclusions, comparison)) {
-                    continue;
-                }
-                var timed = compiler.resolveTimeWithDates(basis, sibling, day, question, hasHistory, dates);
-                var resolved = compiler.applyMetricFilters(
-                        basis, requested == null ? timed : requested.apply(compiler, basis, timed));
-                var other = jdbc.compile(basis, resolved);
-                var objects = other.usage().objects().stream()
-                        .map(QueryUsage.ObjectRef::objectId)
-                        .collect(Collectors.toSet());
-                if (!objects.containsAll(scope.requiredObjects())
-                        || requestedDay != null && !other.parameters().contains(requestedDay)) {
-                    // 明确指定的源表和业务日期必须真正进入 SQL。
-                    var missing = !objects.containsAll(scope.requiredObjects())
-                            ? "USER_TABLE_NOT_READ"
-                            : "USER_DATE_NOT_BOUND";
-                    addExclusion(requested, basis, exclusions, missing, resolved, other);
-                    continue;
-                }
-                var parameterUse = compiler.checkFilterEvidence(
-                        basis,
-                        resolved,
-                        question,
-                        memory,
-                        requested == null ? List.of() : requested.conditions(),
-                        dates.month());
-                alternatives.add(new QueryCandidate(resolved, basis, other, false, parameterUse, null));
-            } catch (QueryFailure failure) {
-                if ("OUT_OF_SCOPE".equals(failure.state())
-                        || "KNOWLEDGE_INSUFFICIENT".equals(failure.state()) && failure.diagnostic() == null) {
-                    // 证据不全或条件不适用的片段，不能制造实际关联冲突。
-                    addExclusion(requested, basis, exclusions, failure);
-                    continue;
-                }
-                // 后备发布提前失败时没有完成整轮取证，保留诊断但不自动关联。
-                throw failure.gap() == null ? failure : QueryFailure.join(failure.joinAssessment());
-            }
-        }
-        return alternatives;
-    }
-
-    /**
-     * 回退固定已有确认的指标名称，公式由每个候选以自己的发布证据核对。
-     */
-    private String comparisonMetric(QuerySql compiler, PlanAnchor anchor) {
-        var plan = anchor.plan();
-        try {
-            return compiler.metric(anchor.basis(), plan).getLabel();
-        } catch (QueryFailure incomplete) {
-            // 首选公式不可用时，仍能从其正式证据核对计划指定的指标名字。
-            var named = plan.metric();
-            boolean known = named != null
-                    && !named.isBlank()
-                    && anchor.basis().facts().values().stream()
-                            .anyMatch(fact ->
-                                    "METRIC".equals(fact.getTarget().getKind()) && named.equals(fact.getLabel()));
-            return known ? named : null;
-        }
-    }
-
-    /**
-     * 在编译各发布前使用本轮相同的条件核对固定范围。
-     */
-    private boolean excluded(
-            QuerySql compiler,
-            QueryRequestedScope requested,
-            Basis basis,
-            QueryProtocol.Plan plan,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            ValueComparison comparison) {
-        var reason = requested == null ? null : requested.exclusion(compiler, basis, plan, comparison);
-        if (reason == null) {
-            return false;
-        }
-        exclusions.add(reason);
-        return true;
-    }
-
-    /**
-     * 保留候选实际无法采用的有限原因，不向模型发异常或 SQL。
-     */
-    private void addExclusion(
-            QueryRequestedScope requested,
-            Basis basis,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            String reason) {
-        addExclusion(requested, basis, exclusions, reason, null, null);
-    }
-
-    /**
-     * 两条选路共用实际编译失败证据，公开状态继续使用统一错误协议。
-     */
-    private void addExclusion(
-            QueryRequestedScope requested,
-            Basis basis,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            QueryFailure failure) {
-        var assessment = failure.joinAssessment();
-        if (requested != null && assessment != null) {
-            // 关联未编译成功，记录已核验的键和判断日期供独立复查。
-            exclusions.add(new QueryProtocol.CandidateExclusion(
-                    Ids.text(basis.binding().id()),
-                    basis.ordinal(),
-                    assessment.reason(),
-                    List.of(),
-                    QueryRequestedScope.candidateEvidence(basis, null, null, assessment),
-                    null));
-        } else {
-            // 没有可核对的关联轨迹时保留原本的排除理由。
-            addExclusion(requested, basis, exclusions, failure.state());
-        }
-    }
-
-    /**
-     * 对已编译候选附上可实际核对的日期、筛选和读取范围。
-     */
-    private void addExclusion(
-            QueryRequestedScope requested,
-            Basis basis,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            String reason,
-            QueryProtocol.Plan plan,
-            QuerySql.Compiled compiled) {
-        if (requested != null) {
-            // 旧回执继续使用已有独立复核输入形状。
-            exclusions.add(QueryRequestedScope.excluded(basis, reason, List.of(), plan, compiled));
-        }
-    }
-
-    /**
-     * 交付给独立语义节点的实际范围和排除理由保持和选路一致。
-     */
-    private QueryCandidate withSelection(
-            QueryCandidate chosen,
-            QueryRequestedScope requested,
-            List<QueryProtocol.CandidateExclusion> exclusions,
-            Scope scope,
-            List<QueryCandidate> viable) {
-        if (requested == null) {
-            return chosen;
-        }
-        for (var candidate : scope.bases()) {
-            // 同一已核验范围内的每段未选片段都有身份、理由及证据。
-            if (sameFragment(chosen.basis(), candidate)
-                    || exclusions.stream()
-                            .anyMatch(reason -> reason.binding()
-                                            .equals(Ids.text(candidate.binding().id()))
-                                    && reason.ordinal() == candidate.ordinal())) {
-                continue;
-            }
-            var equivalent = viable.stream()
-                    .filter(item -> sameFragment(item.basis(), candidate))
-                    .findFirst();
-            if (equivalent.isPresent()) {
-                var item = equivalent.orElseThrow();
-                addExclusion(requested, candidate, exclusions, "EQUIVALENT_PLAN", item.plan(), item.compiled());
-            } else {
-                // 匹配阶段或已沿用的历史范围可能已限制此候选的实际输入。
-                addExclusion(
-                        requested,
-                        candidate,
-                        exclusions,
-                        chosen.usesHistoricalScope() ? "HISTORICAL_SCOPE_MISMATCH" : "PLAN_INPUT_NOT_COMPARABLE");
-            }
-        }
-        var review = new QueryProtocol.SelectionReview(
-                requested.terms(),
-                requested.conditions(),
-                List.copyOf(exclusions),
-                QueryRequestedScope.candidateEvidence(chosen.basis(), chosen.plan(), chosen.compiled()));
-        return new QueryCandidate(
-                chosen.plan(),
-                chosen.basis(),
-                chosen.compiled(),
-                chosen.usesHistoricalScope(),
-                chosen.parameterUse(),
-                review);
-    }
-
-    /**
-     * 发布与片段序号共同识别同一候选。
-     */
-    private boolean sameFragment(Basis first, Basis second) {
-        return first.binding().id() == second.binding().id() && first.ordinal() == second.ordinal();
-    }
-
-    /**
-     * 同轮复用同一物理列的比较结果，外发前后核对原发起人当前资格。
-     */
-    private ValueComparison textComparison(Request row, String signature) {
-        var values = new HashMap<TextComparison, Boolean>();
-        return (basis, field, first, second) -> {
-            if (Objects.equals(first, second)) {
-                // 同一参数无需重复联系源库。
-                return true;
-            }
-            if (!(first instanceof String left) || !(second instanceof String right)) {
-                // 数值和日期已经由编译器按 JDBC 类型规范化。
-                return false;
-            }
-            var entry = basis.tables().get(field.table()).entry();
-            var key = new TextComparison(
-                    entry.id(), entry.generation(), basis.source().configurationId(), field, left, right);
-            return values.computeIfAbsent(key, ignored -> {
-                runAccess.verifyBinding(
-                        row, basis.binding().id(), signature, basis.source().configurationId());
-                try {
-                    return jdbc.sameTextValue(basis, field, left, right, COMPARISON_TIMEOUT_SECONDS);
-                } finally {
-                    // 等待源库期间发生撤权时不能继续选路。
-                    runAccess.requireRules(row, signature);
-                }
-            });
-        };
-    }
-
-    /**
-     * 缓存按实际源连接、对象和参数区分，只在当前运行中使用。
-     */
-    private record TextComparison(
-            long object, long generation, long configuration, Field field, String left, String right) {}
-
-    /**
-     * 只把用户改变的时间或维度合并到上一轮实际执行的计划。
-     */
-    private QueryProtocol.Plan resolveHistoricalFollowup(
-            QuerySql compiler,
-            QueryCorpus.Basis basis,
-            QueryProtocol.Plan plan,
-            HistoricalFollowup followup,
-            LocalDate day,
-            String question,
-            QueryDates.DateSelection dates) {
-        var previous = followup.previous();
-        var requestedDay = dates.day();
-        if (followup.replacement() != null) {
-            // 只应用唯一确认的值映射，直接保留上轮完整时间计划。
-            return QueryRequestedScope.replacePreviousValue(compiler, basis, previous, followup.replacement());
-        }
-        if (followup.month() != null) {
-            // 已核验时间列继续承接自然月，保留同一发布及其他业务约束。
-            var prior = previous.time();
-            if (prior == null || !QueryCorpus.isDateField(basis, prior.field())) {
-                return null;
-            }
-            var month = followup.month();
-            var window = new QueryProtocol.TimeSelection(
-                    prior.field(),
-                    "RANGE",
-                    month.atDay(1).toString(),
-                    month.atEndOfMonth().toString(),
-                    false);
-            return compiler.historicalConditions(basis, previous, previous, question, window);
-        }
-        if (followup.previousWeek()) {
-            // 上周使用本轮接受日所在的自然周，其他条件仍来自原轮次。
-            var shifted = compiler.followPreviousWeek(basis, previous, day);
-            return shifted == null
-                    ? null
-                    : compiler.historicalConditions(basis, shifted, previous, question, shifted.time());
-        }
-        if (followup.changesConfirmedDate()) {
-            // 模型只提供新条件候选，Java 复核要替换的日期列。
-            var proposed = followup.adjacentDay() == null && requestedDay == null
-                    ? compiler.resolveTimeWithDates(basis, plan, day, question, true, dates)
-                    : plan;
-            var changed = compiler.changedHistoricalDate(
-                    basis, previous, proposed, question, followup.adjacentDay(), requestedDay);
-            return changed == null ? null : compiler.historicalConditions(basis, proposed, previous, question, changed);
-        }
-        if (followup.adjacentDay() != null) {
-            // 沿用原业务日偏移，不让当前草案改变其他筛选。
-            var shifted = compiler.followBusinessDay(basis, plan, previous, followup.adjacentDay());
-            return shifted == null
-                    ? null
-                    : compiler.historicalConditions(basis, shifted, previous, question, shifted.time());
-        }
-        return compiler.historicalConditions(basis, plan, previous, question, null);
-    }
-
-    /**
-     * 本轮可沿用的历史计划及用户要求的日期或筛选变更。
-     *
-     * @param previous 上一轮已验证的实际计划
-     * @param adjacentDay 用户要求的相邻日偏移
-     * @param previousWeek 是否按上一个自然周逐日查询
-     * @param changesConfirmedDate 是否明确修改日期并仍需沿用原执行范围
-     * @param month 本轮明确替换的自然月
-     * @param replacement 本轮明确替换的维度取值
-     * @param usage 上一轮实际使用的物理对象及筛选列
-     */
-    private record HistoricalFollowup(
-            QueryProtocol.Plan previous,
-            Integer adjacentDay,
-            boolean previousWeek,
-            boolean changesConfirmedDate,
-            YearMonth month,
-            String replacement,
-            QueryUsage usage) {}
 
     /**
      * 澄清和任务恢复都沿用请求接收时的北京时间日期。
@@ -1726,11 +1138,6 @@ class QueryWorker {
                 .atZone(ZoneId.of("Asia/Shanghai"))
                 .toLocalDate();
     }
-
-    /**
-     * 模型所选发布中已解析日期和筛选的计划，作为其他发布的物理输入边界。
-     */
-    private record PlanAnchor(Basis basis, QueryProtocol.Plan plan) {}
 
     /**
      * 定期检查实际在途执行的当前资格并尝试取消，独立于查询工作线程。
@@ -1796,7 +1203,9 @@ class QueryWorker {
                     models.rerankRevision(),
                     null,
                     null,
-                    true);
+                    null,
+                    List.of(),
+                    models.workflowVersion());
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();
@@ -1808,7 +1217,8 @@ class QueryWorker {
     /**
      * 摘要先落盘再进入理解和规划，恢复及补充沿用同一份上下文。
      */
-    private PreparedHistory history(Request row, String signature, RunInput frozen, QueryModels.Run run) {
+    private PreparedHistory history(
+            Request row, String signature, RunInput frozen, QueryModels.Run run, List<String> earlier) {
         var memory = frozen.memory();
         var revision = frozen.historySummaryRevision();
         if (revision == null || memory.earlier().isEmpty()) {
@@ -1818,7 +1228,7 @@ class QueryWorker {
         SummaryDecision decision = frozen.historySummary();
         if (decision == null) {
             // 同一原输入确定性消除已纠正的旧条件，缺少模型时仍有可用摘要。
-            var input = QueryHistorySummary.input(memory);
+            var input = QueryHistorySummary.input(memory, earlier);
             decision = QueryHistorySummary.decide(input, null);
             if (revision != 0L && !input.earlier().isEmpty()) {
                 decision = selectHistory(row, signature, run, revision, input, decision);
@@ -1909,6 +1319,15 @@ class QueryWorker {
      * 已捕获结果可被新调度进程交付，交付前核对当前权限和原快照内容。
      */
     private void finish(Request row) {
+        // 只在快照已持久化且授权复验通过后调用内部纯计算，禁止在持锁事务中等待网络。
+        var series = explanations.series(row);
+        String summary = null;
+        if (series != null) {
+            var rules = runAccess.requireRules(row, row.ruleSignature());
+            output.checkResult(rules, json.read(row.result(), QueryDataVO.class), json);
+            summary = explanations.compute(row.id(), series);
+        }
+        var preparedSummary = summary;
         tx.executeWithoutResult(status -> {
             // 交付和解释登记都基于同一受保护的已捕获结果。
             guard.lockShared();
@@ -1933,7 +1352,12 @@ class QueryWorker {
                 throw QueryFailure.technical();
             }
             // 首次说明读取同一事务内的交付记录及独立额度。
-            explanations.initial(requests.get(row.id()));
+            // 展示前再次校验计算说明，快照发生变化时不得使用旧说明。
+            var text = Objects.equals(row.result(), captured.result()) ? preparedSummary : null;
+            if (text != null) {
+                output.checkDisclosure(rules, text);
+            }
+            explanations.initial(requests.get(row.id()), text);
         });
     }
 
@@ -1960,6 +1384,10 @@ class QueryWorker {
     private void stop(
             Request row, String state, String execution, String reason, String signature, String gapKey, String phase) {
         var latest = requests.get(row.id());
+        if (latest == null || latest.runVersion() != row.runVersion()) {
+            // 原轮次已移除或被接管，旧工作者无权结算新台账。
+            return;
+        }
         String actual = latest.executionId() == null
                 ? "NOT_SUBMITTED"
                 : "SUCCEEDED".equals(latest.executionState()) || "SUCCEEDED".equals(execution)

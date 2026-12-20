@@ -1,5 +1,6 @@
 package com.dataocean.module.query.entity.dto;
 
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -38,6 +39,32 @@ public class QueryEvidenceSnippetDTO {
      * 已发布口径中实际可采用的指标。
      */
     private List<Metric> metrics;
+
+    /**
+     * 此片段中通过本轮分组维度原词和已确认名称核实的物理列。没有精确匹配时省略。
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Field> groupFields;
+
+    /**
+     * 仅新工作流附带当前已授权片段的确认语义。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private SemanticCatalog semantic;
+
+    /**
+     * 正式发布内部的原始章节序号，拼接依据不可整段披露。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer section;
+
+    /**
+     * 未定位到具体分组时保持原有证据形状。
+     */
+    public QueryEvidenceSnippetDTO(
+            String binding, String text, Map<String, Map<String, String>> tables, List<Metric> metrics) {
+        this(binding, text, tables, metrics, null, null, null);
+    }
 
     /**
      * 已发布材料中的受控指标定义。

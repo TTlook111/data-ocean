@@ -1,13 +1,21 @@
 package com.dataocean.module.governance.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
+
+import java.util.List;
 
 import org.apache.ibatis.annotations.Param;
 
 /**
- * 只定位可能可引用的治理目标，业务资格由治理服务继续复核。
+ * 定位治理目标与当前可用修订，目录及固定版本由治理服务继续复核。
  */
 public interface GovernanceKnowledgeMapper {
+
+    /**
+     * 在同一读视图里重新核对实际使用限制、影响和缺口，返回仍可引用的当前修订。
+     */
+    List<GovernanceRevisionPO> availableRevisions(@Param("source") long source, @Param("items") List<Long> items);
 
     /**
      * 当前确认记录的稳定目标。

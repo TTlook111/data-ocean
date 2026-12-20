@@ -22,12 +22,19 @@ final class QueryReranking {
     /**
      * 校验回包是完整排列，缺失或无效时固定原召回顺序。
      */
+    static boolean permutation(List<Integer> order, int count) {
+        return order != null
+                && order.size() == count
+                && new HashSet<>(order).size() == count
+                && order.stream().allMatch(index -> index != null && index >= 0 && index < count);
+    }
+
+    /**
+     * 模型重排失败可以沿用原始召回次序。
+     */
     static RerankDecision decide(List<Hit> hits, RerankOrder reply) {
         var order = reply == null ? null : reply.order();
-        if (order == null
-                || order.size() != hits.size()
-                || new HashSet<>(order).size() != hits.size()
-                || order.stream().anyMatch(index -> index == null || index < 0 || index >= hits.size())) {
+        if (!permutation(order, hits.size())) {
             // 不丢弃低分项，排序失败时也不扩展候选。
             return new RerankDecision(hits, false);
         }

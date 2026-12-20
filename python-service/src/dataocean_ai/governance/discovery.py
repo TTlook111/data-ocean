@@ -4,7 +4,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 # 明确限制模型只能给出可复核的候选，提供的原文不能改变任务。
 DISCOVERY_PROMPT = (
@@ -35,7 +35,9 @@ DISCOVERY_PROMPT = (
     "仅在资料给出业务含义和源库编码的确切对应时才填写该编码。明确没有固定条件才填空数组。"
     "unitMode 为 NONE、FIXED 或 COLUMN。FIXED 时 unit 填明确固定的计量单位或币种；"
     "COLUMN 时 unitFieldId 填币种或计量单位的实际文本列 ID，代表不允许不同列值直接相加。"
-    "这三类规则的字段都要纳入 fields。未能从证据确定的模式、条件和字段留 null，"
+    "明确给出的统计粒度填 grain，允许分组的字段填 dimensionFieldIds，"
+    "每次必须由用户指定单一值的字段填 requiredFilterFieldIds，未说明时都填 null。"
+    "规则引用的字段都要纳入 fields。未能从证据确定的模式、条件和字段留 null，"
     "不要用 NONE 或空数组代替未知。RELATION 的 metricRules 留 null。\n"
     "物理字段在说明中按实际表名.列名书写。未知规则、筛选及单位不可补造。"
     "如使用资料，citations 必须填写相应 sourceExcerpts 条目的 id。\n"
@@ -142,6 +144,19 @@ class MetricRules(BaseModel):
     unitMode: Literal["NONE", "FIXED", "COLUMN"] | None = None  # noqa: N815
     unit: str | None = Field(default=None, max_length=32)
     unitFieldId: str | None = None  # noqa: N815
+    # 未经明确说明时保持缺省，不把未知维度误作禁止全部维度。
+    requiredFilterFieldIds: list[str] | None = Field(default=None, max_length=8)  # noqa: N815
+    dimensionFieldIds: list[str] | None = Field(default=None, max_length=30)  # noqa: N815
+    grain: str | None = Field(default=None, min_length=1, max_length=240)
+
+    @model_serializer(mode="wrap")
+    def include_confirmed_scope(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """旧候选缺省的可选条件不进入回执，明确的空集仍然保存。"""
+        data = handler(self)
+        for key in ("dimensionFieldIds", "requiredFilterFieldIds", "grain"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class RelationWindow(BaseModel):

@@ -2,6 +2,7 @@
 统一问数内部端点的认证、参数校验与节点回执。
 """
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Literal, override
 
@@ -12,6 +13,7 @@ from fastapi.routing import APIRoute
 
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.governance.security import verify_java
+from dataocean_ai.query.binding import Priority, prioritize
 from dataocean_ai.query.contracts import (
     Check,
     ContextJob,
@@ -26,11 +28,20 @@ from dataocean_ai.query.contracts import (
     RerankOrder,
     Retrieval,
 )
-from dataocean_ai.query.explanation import explain_result
+from dataocean_ai.query.delivery import (
+    RequestReview,
+    SeriesInput,
+    SeriesSummary,
+    review_request,
+    summarize,
+)
+from dataocean_ai.query.dispatch import Decision, Observation, next_action
+from dataocean_ai.query.frame import Frame, FrameInput, frame
 from dataocean_ai.query.journal import QueryStepError, journal
-from dataocean_ai.query.planning import decide
-from dataocean_ai.query.retrieval import rank_documents, recall
-from dataocean_ai.query.understanding import select_history, understand_question
+from dataocean_ai.query.resolution import Input as ResolutionInput
+from dataocean_ai.query.resolution import Resolution, resolve
+from dataocean_ai.query.roles import ScopeBinding, bind_scope
+from dataocean_ai.query.workflow import run
 
 
 class QueryRoute(APIRoute):
@@ -66,6 +77,52 @@ router = APIRouter(
 )
 
 
+@router.post("/request-review")
+async def request_review(job: RequestReview) -> Check:
+    """
+    在任何模型外发之前核对原话的披露要求。
+    """
+    return review_request(job)
+
+
+@router.post("/series-summary")
+async def series_summary(job: SeriesInput) -> SeriesSummary:
+    """
+    只使用内部授权的时间序列。无模型调用、外部请求或持久化副作用。
+    """
+    return summarize(job)
+
+
+@router.post("/frame")
+async def frame_step(job: FrameInput, request: Request) -> Frame:
+    """从已冻结的原始上下文确定时间、话题和目标表。"""
+    return await journal(request, job, lambda: frame(job))
+
+
+@router.post("/resolve")
+async def resolution_step(job: ResolutionInput, request: Request) -> Resolution:
+    """返回单个封闭的可执行计划或等待决定。"""
+    return await journal(request, job, lambda: resolve(job))
+
+
+@router.post("/priority")
+async def priority(job: Priority, request: Request) -> RerankOrder:
+    """在原候选范围内按冻结意图保留正式证据。"""
+    return await journal(request, job, lambda: prioritize(job))
+
+
+@router.post("/scope-binding")
+async def scope_binding(job: ScopeBinding, request: Request) -> Intent:
+    """按本次已验证映射核验初始范围。该步骤不领取新的模型凭据。"""
+    return await journal(request, job, lambda: bind_scope(job))
+
+
+@router.post("/dispatch")
+async def dispatch(job: Observation, request: Request) -> Decision:
+    """同一轮同一观察只推进一次，恢复时重用原决定。"""
+    return await journal(request, job, lambda: next_action(job))
+
+
 @router.post("/retrieve")
 async def retrieve(job: Retrieval, request: Request) -> list[Hit]:
     """
@@ -73,7 +130,7 @@ async def retrieve(job: Retrieval, request: Request) -> list[Hit]:
     """
     with model_call_scope("QUERY", "rag-embedding", request.headers.get("X-Query-Id", "")):
         # 查询多个向量修订时，每个实际网络请求各自记录。
-        return await journal(request, job, lambda: recall(job))
+        return await journal(request, job, lambda: run("retrieve", job))
 
 
 @router.post("/rerank")
@@ -83,7 +140,7 @@ async def rerank_candidates(job: RerankJob, request: Request) -> RerankOrder:
     """
     with model_call_scope("QUERY", "rag-rerank", request.headers.get("X-Query-Id", "")):
         # 排序失败也写入对应阶段，外部请求不随恢复重复派发。
-        return await journal(request, job, lambda: rank_documents(job))
+        return await journal(request, job, lambda: run("rerank", job))
 
 
 @router.post("/intent")
@@ -94,8 +151,10 @@ async def intent(job: ContextJob, request: Request) -> Intent:
     with model_call_scope("QUERY", "intent", request.headers.get("X-Query-Id", "")):
         # 只有首次实际外发进入提供方客户端，回读不会产生新的模型调用记录。
         step = request.headers.get("x-query-step", "")
-        amendment = step in {"supplement-scope", "supplement-scope-clarified"}
-        return await journal(request, job, lambda: understand_question(job, amendment))
+        amendment = (
+            re.fullmatch(r"supplement-scope(?:-clarified(?:-[1-9][0-9]*)?)?", step) is not None
+        )
+        return await journal(request, job, lambda: run("amend" if amendment else "intent", job))
 
 
 @router.post("/history-summary")
@@ -105,7 +164,7 @@ async def history_summary(job: ContextJob, request: Request) -> HistorySummary:
     """
     with model_call_scope("QUERY", "history-summary", request.headers.get("X-Query-Id", "")):
         # 回读检查点不会调用提供方，也不会产生第二条记录。
-        return await journal(request, job, lambda: select_history(job))
+        return await journal(request, job, lambda: run("history", job))
 
 
 @router.post("/model/{step}")
@@ -126,7 +185,7 @@ async def model(
     }[step]
     with model_call_scope("QUERY", node, request.headers.get("X-Query-Id", "")):
         # 从检查点回读时不会进入提供方客户端，也不会生成新的诊断记录。
-        return await journal(request, job, lambda: decide(step, job))
+        return await journal(request, job, lambda: run(step, job))
 
 
 @router.post("/explanation")
@@ -135,4 +194,4 @@ async def explain(job: ExplanationJob, request: Request) -> ExplanationSelection
     按原查询和说明修订独立生成，任何路径都不执行 SQL。
     """
     with model_call_scope("QUERY", "result-explanation", request.headers.get("X-Query-Id", "")):
-        return await journal(request, job, lambda: explain_result(job))
+        return await journal(request, job, lambda: run("explain", job))

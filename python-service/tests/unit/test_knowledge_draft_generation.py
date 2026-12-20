@@ -91,3 +91,14 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
     assert invalid.status_code == 422
     assert "单测密钥" not in invalid.text
     generate.assert_awaited_once()
+
+
+def test_only_selected_roots_can_be_restored():
+    """中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。"""
+    result = draft_generation.DraftResult(
+        changes=[{"sectionIndex": None, "title": "时效", "body": "正式定义", "basis": [1, 3, 3]}]
+    )
+    restored = draft_generation.restore_numbers(result, [1, 2, 8])
+    assert restored.changes[0].basis == [1, 8]
+    with pytest.raises(draft_generation.ModelFailure):
+        draft_generation.restore_numbers(result, [1, 2])

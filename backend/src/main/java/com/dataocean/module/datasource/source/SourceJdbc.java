@@ -20,8 +20,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Pattern;
 
@@ -48,11 +51,39 @@ public class SourceJdbc {
             Pattern.compile("(?i)^GRANT (?:SELECT|SHOW VIEW|USAGE)(?:, (?:SELECT|SHOW VIEW))* ON .+ TO .+$");
 
     /**
-     * 用真实列的字符集或排序规则比较两个参数，只访问目录与标量，不读取业务行。
+     * 同列的等值比较没有方向。按固定顺序保存参数，反向比较可直接复用结论。
+     *
+     * @param first 第一个绑定值
+     * @param second 第二个绑定值
      */
-    public boolean compareText(
-            Connection connection, Type type, ObjectRef object, String field, String first, String second, int seconds)
+    public record TextPair(String first, String second) {
+        /**
+         * 排序只用于将参数对去重，不用于判定源库等值。
+         */
+        public TextPair {
+            if (first.compareTo(second) > 0) {
+                // 保留原始大小写和空格。
+                var swap = first;
+                first = second;
+                second = swap;
+            }
+        }
+    }
+
+    /**
+     * 一批最多覆盖八个成员与八个值的组合，限制单条语句的投影和参数数量。
+     */
+    public static final int MAX_TEXT_PAIRS = 64;
+
+    /**
+     * 每批只核对一次真实列排序规则，然后用一个参数化标量查询返回全部结果。
+     */
+    public Map<TextPair, Boolean> compareText(
+            Connection connection, Type type, ObjectRef object, String field, List<TextPair> pairs, int seconds)
             throws SQLException {
+        if (pairs.isEmpty() || pairs.size() > MAX_TEXT_PAIRS) {
+            throw new SQLException("源端比较数量超出限制");
+        }
         boolean mysql = type == Type.MYSQL;
         String metadata = mysql
                 ? "SELECT CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLUMNS"
@@ -75,20 +106,32 @@ public class SourceJdbc {
                 }
             }
         }
-        try (var statement = connection.prepareStatement("SELECT " + expression + " = " + expression)) {
-            // 只对两个已绑定的参数调用数据库自己的等值语义。
+        String comparisons = String.join(", ", Collections.nCopies(pairs.size(), expression + " = " + expression));
+        try (var statement = connection.prepareStatement("SELECT " + comparisons)) {
+            // SQL 只重复已校验的类型表达式，值始终通过 JDBC 参数绑定。
             statement.setQueryTimeout(seconds);
-            statement.setString(1, first);
-            statement.setString(2, second);
+            int index = 1;
+            for (var pair : pairs) {
+                // 参数位置与返回列次序一致。
+                statement.setString(index++, pair.first());
+                statement.setString(index++, pair.second());
+            }
             try (var row = statement.executeQuery()) {
                 if (!row.next()) {
                     throw new SQLException("源库未返回比较结果");
                 }
-                var equal = row.getBoolean(1);
-                if (row.wasNull() || statement.getWarnings() != null) {
+                var results = new LinkedHashMap<TextPair, Boolean>();
+                for (int i = 0; i < pairs.size(); i++) {
+                    // 任一值无法确认时整批失败，不能将未知视为不等。
+                    results.put(pairs.get(i), row.getBoolean(i + 1));
+                    if (row.wasNull()) {
+                        throw new SQLException("源库返回空比较结果");
+                    }
+                }
+                if (statement.getWarnings() != null) {
                     throw new SQLException("源库无法确定比较结果");
                 }
-                return equal;
+                return results;
             }
         }
     }
