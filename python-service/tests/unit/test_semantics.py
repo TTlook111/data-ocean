@@ -30,3 +30,35 @@ def test_semantic_catalog_rejects_unbound_inputs():
             SemanticCatalog(version=1, concepts=[column, metric | replacement])
     with pytest.raises(ValidationError):
         SemanticCatalog(version=1, concepts=[column, column])
+
+
+def test_index_checks_every_representative_question(monkeypatch):
+    """模型批次和文档代表问须逐一对应，少返回向量不能进入写入。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    from dataocean_ai.knowledge import index
+
+    seen = []
+
+    async def authorize(*args):
+        """本测试只验证已通过前置校验后的向量批次。"""
+        return None
+
+    async def embed(model, texts):
+        """记录每次分批发送的实际顺序。"""
+        seen.extend(texts)
+        return [[1.0] for _ in texts]
+
+    monkeypatch.setattr(index, "authority", authorize)
+    monkeypatch.setattr(index, "embed", embed)
+    monkeypatch.setattr(index, "BATCH_SIZE", 2)
+    job = SimpleNamespace(
+        model=None,
+        fragments=[SimpleNamespace(body="正文")],
+        question="定义",
+        additionalQuestions=["边界", "计算"],
+    )
+    runtime = SimpleNamespace(context={"source": job, "client": None, "endpoint": "", "run": 1})
+    assert len(asyncio.run(index._vectors({}, runtime))["vectors"]) == 4
+    assert seen == ["正文", "定义", "边界", "计算"]

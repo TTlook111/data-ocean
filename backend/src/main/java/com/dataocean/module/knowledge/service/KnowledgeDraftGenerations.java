@@ -711,6 +711,7 @@ public class KnowledgeDraftGenerations {
             return false;
         }
         var replaced = new HashSet<Integer>();
+        var covered = new HashSet<Integer>();
         var basis = snapshot.brief().facts();
         int originalCount =
                 snapshot.original() == null ? 0 : snapshot.original().sections().size();
@@ -734,13 +735,16 @@ public class KnowledgeDraftGenerations {
                                     || !basis.get(n - 1).selected())) {
                 return false;
             }
+            covered.addAll(change.basis());
             Integer index = change.sectionIndex();
             if (index != null && (index < 0 || index >= originalCount || !replaced.add(index))) {
                 // 每个现有章节最多有一次待采纳替换。
                 return false;
             }
         }
-        return true;
+        // 新建不能静默漏掉已选依据。更新只返回差异，未改章节仍以原文为准。
+        return snapshot.original() != null
+                || basis.stream().filter(Basis::selected).allMatch(item -> covered.contains(item.number()));
     }
 
     /**

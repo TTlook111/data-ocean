@@ -390,6 +390,9 @@ public class KnowledgePlans {
                 .allMatch(document -> document != null
                         && document.basis() != null
                         && !document.basis().isEmpty()
+                        && document.basis().size() <= 24
+                        && new HashSet<>(document.basis()).size()
+                                == document.basis().size()
                         && document.basis().stream()
                                 .allMatch(number -> number != null
                                         && number >= 1

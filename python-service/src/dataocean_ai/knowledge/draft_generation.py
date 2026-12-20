@@ -12,6 +12,7 @@ from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.planning import Definition, Identity
+from dataocean_ai.semantics import SemanticCatalog
 
 router = APIRouter(prefix="/internal/v1/knowledge", dependencies=[Depends(verify_java)])
 
@@ -68,6 +69,8 @@ class DraftRequest(BaseModel):
     model: ChatConfiguration = Field(repr=False)
     # 正文实际采用的范围和既有人工版本。
     brief: Brief = Field(repr=False)
+    # 当前文档的授权依据，不从历史版本拼接。
+    semantic: SemanticCatalog | None = Field(default=None, repr=False)
     original: list[OriginalSection] = Field(max_length=12, repr=False)
     # 反馈只提交已授权的单个章节，由 Java 将局部序号对应到正式文档。
     feedbackChapter: bool = False  # noqa: N815
@@ -135,7 +138,16 @@ async def document_drafts(request: Request) -> DraftResult:
         {"sectionIndex": index, **section.model_dump()}
         for index, section in enumerate(job.original)
     ]
-    data = json.dumps({"brief": job.brief.model_dump(), "original": original}, ensure_ascii=False)
+    payload = {"brief": job.brief.model_dump(), "original": original}
+    if job.semantic is not None:
+        # 对应实际目录中已确认的计算分支，明确分母与分子条件。
+        payload["semantic"] = job.semantic.model_dump(exclude_defaults=True)
+        system += (
+            "按相同目标身份读取 semantic。新建必须逐一覆盖全部 selected 依据，按关联职责组织，"
+            "每节只引用真正解释的定义。区分分子条件、总体、去重键、统计粒度、时间口径和可用维度。"
+            "字段编码与同义词只能使用确认映射，每节应能单独回答对应的业务问题。"
+        )
+    data = json.dumps(payload, ensure_ascii=False)
     try:
         with model_call_scope(module, node, job.taskId):
             # 适配器复用固定修订、预算及真实用量记账。
