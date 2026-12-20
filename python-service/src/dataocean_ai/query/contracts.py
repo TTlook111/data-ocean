@@ -402,7 +402,16 @@ class Requirement(BaseModel):
     """核验过原话位置的运算边界，不能由规划补造。"""
 
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["MEASURE", "COUNT_KEYS", "COUNT_ROWS", "SUM_ONCE", "WEIGHTED", "SHARE", "UNKNOWN"]
+    kind: Literal[
+        "MEASURE",
+        "COUNT_KEYS",
+        "COUNT_ROWS",
+        "SUM_ONCE",
+        "WEIGHTED",
+        "SHARE",
+        "SEQUENCE",
+        "UNKNOWN",
+    ]
     expression: str = Field(max_length=120)
     numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"]
     denominator: str = Field(max_length=120)
@@ -447,7 +456,7 @@ class TurnLink(BaseModel):
     # 仅更换日期时复用整体计划，其余情形独立规划。
     repeat: bool
     # 日期由日历、原执行窗口或相邻日确定。
-    period: Literal["QUESTION", "SAME", "NEXT", "PREVIOUS"]
+    period: Literal["QUESTION", "SAME", "NEXT", "PREVIOUS", "NEXT_MONTH", "PREVIOUS_MONTH"]
     # 省略年份的月份只从被引用的单一年份补齐。
     month: int | None = Field(default=None, ge=1, le=12)
     # 只继承展示维度，不携带旧度量。

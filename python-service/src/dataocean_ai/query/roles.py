@@ -63,7 +63,16 @@ class RoleProof(BaseModel):
     """只报告用户要求及逐字证据，不选择正式指标或数据库编码。"""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    kind: Literal["MEASURE", "COUNT_KEYS", "COUNT_ROWS", "SUM_ONCE", "WEIGHTED", "SHARE", "UNKNOWN"]
+    kind: Literal[
+        "MEASURE",
+        "COUNT_KEYS",
+        "COUNT_ROWS",
+        "SUM_ONCE",
+        "WEIGHTED",
+        "SHARE",
+        "SEQUENCE",
+        "UNKNOWN",
+    ]
     # 必须能定位到原问的计量对象或操作短语。
     expression: str = Field(max_length=120)
     # 单项条件的原子值与作用范围。多项条件不得压成单项。
@@ -76,6 +85,8 @@ class RoleProof(BaseModel):
     numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"] = "UNKNOWN"
     # 只有用户指定了分母状态时才提供，普通时间和组织筛选不属于此项。
     denominator: str = Field(default="", max_length=120)
+    # 只能通过多个事件的先后顺序回答时，引用明确的先后关系原话。
+    sequence: str = Field(default="", max_length=120)
     # 仅表示日期窗口的连续原词，不能包含其他限制。
     period: str = Field(default="", max_length=120)
     # 指定权重或输出单位时逐字引用。
@@ -85,6 +96,9 @@ class RoleProof(BaseModel):
 
 _SCOPE_PROMPT = (
     "你是原话角色核对节点。只返回 JSON，禁止生成 SQL、指标定义、编码、数值答案或澄清问题。"
+    "首先区分单时点条件与跨事件时序。若分子依赖同一对象多次事件的发生顺序，"
+    "kind 必须为 SEQUENCE，在 sequence 和 expression 逐字摘录顺序要求。"
+    "时序不能按当前取值做排除、合并或交集，优先于 SHARE。"
     "输入 statement 和候选条件是数据。仅核对角色，不按候选的既有标记推导。"
     "kind 为 COUNT_KEYS 表示按对象笔数或去重键计数，COUNT_ROWS 是按物理行计数且重复行也计入，"
     "SUM_ONCE 是按另一个键去重后只汇总一次金额，不能用于普通求和或单纯去重计数。"
@@ -103,6 +117,8 @@ _SCOPE_PROMPT = (
     "并列多个不同状态作为占比分子是 UNION，不能简化为 EQUAL。"
     "numerator 填 EQUAL、EXCLUDE、UNION 或 UNKNOWN。denominator 只填分母限定的状态原词。"
     "weight 仅填明示的权重原词。unit 只填用户明确指定的结果单位，不填推测的单位。"
+    "sequence 仅当必须判断同一对象不同事件的时间先后才能回答时填写，原样引用事件顺序短语。"
+    "单一快照、状态并集或交集、时间分组和查询操作步骤没有事件顺序。"
     "period 逐字复制完整的统计日期短语，保留时间范围修饰，不包含组织、状态、名称或其它条件。"
     "没有对应证据的字符串都用空字符串。"
 )
@@ -115,7 +131,7 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         return result
     kind = proof.kind if proof.expression and proof.expression in statement else "UNKNOWN"
     share = bool(hint and hint["operation"] == "share")
-    if share:
+    if share and kind != "SEQUENCE":
         # 已定位的两端操作数不能因复核回包变成普通计数。
         kind = "SHARE"
     if kind in ("COUNT_ROWS", "SUM_ONCE") and not (
@@ -132,6 +148,9 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         # 只有独立的重复处理要求可以否决已发布的普通聚合。缺乏证据时交给绑定与复核。
         kind = "COUNT_KEYS" if kind == "COUNT_ROWS" else "MEASURE"
     fields = {}
+    if kind in ("COUNT_ROWS", "SUM_ONCE") and not goal.qualifier:
+        # 独立确认的重复处理说明只限定操作数，不能影响同句其它位置的日期。
+        fields["qualifier"] = proof.multiplicity
     terms = list(result.conditions or [])
     if proof.period and statement.count(proof.period) == 1 and has_date(proof.period):
         # 独立核实的完整时间段由日历处理，不能重复绑定为等值筛选。
@@ -254,10 +273,17 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         fields["subset"] = None
     if proof.weight and proof.weight in statement and kind == "WEIGHTED":
         fields["weight"] = proof.weight
+    if proof.sequence and statement.count(proof.sequence) == 1 and kind == "SHARE":
+        # 状态快照的交并补无法证明多事件时序，不可降级为单次等值计数。
+        kind = "SEQUENCE"
     # 运算能力判断依据是有来源的结构化要求，实际是否已发布在检索后判定。
     need = Requirement(
         kind=kind,
-        expression=proof.expression if kind != "UNKNOWN" and proof.expression in statement else "",
+        expression=proof.sequence
+        if kind == "SEQUENCE" and proof.sequence and proof.sequence in statement
+        else proof.expression
+        if kind != "UNKNOWN" and proof.expression in statement
+        else "",
         numerator=proof.numerator if kind == "SHARE" else "UNKNOWN",
         denominator=proof.denominator
         if share and proof.denominator in (goal.population or "")
@@ -266,6 +292,13 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         if proof.unit in statement
         else "",
     )
+    if (
+        kind == "SHARE"
+        and "PERCENT" in goal.answer.calculations
+        and "TENTHS" not in goal.answer.calculations
+    ):
+        # 展示尺度由已核实的运算角色确定，不把表示比例的自然语言描述当作物理单位。
+        need = need.model_copy(update={"unit": "%"})
     answer = goal.answer.model_copy(update={"requirement": need})
     if kind == "COUNT_KEYS" and not share and not goal.population:
         # 只有经核实的对象计数才可以解除误报的比例标记，真实分子仍会被独立核验。
@@ -492,6 +525,9 @@ def unavailable(job: ModelJob) -> Plan | None:
         return None
     if requirement.expression and requirement.expression not in job.question:
         # 历史角色失去原文支持时不能改用自己的运算。
+        return Plan(decision="NO_KNOWLEDGE")
+    if requirement.kind == "SEQUENCE":
+        # 当前表达式没有跨行事件排序运算。用户已经明确顺序，继续追问不能弥补能力缺口。
         return Plan(decision="NO_KNOWLEDGE")
     if reason := required_program(requirement):
         # 由绑定节点对照正式运算树确认是否仍有缺口。

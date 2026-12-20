@@ -320,6 +320,9 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     if any(True for _ in programs(job)) and (reason := unavailable(job)):
         return reason
     for kind in goal.answer.calculations:
+        if kind == "PARALLEL" and goal.link and goal.link.grouping:
+            # 目标分组将在正式解析中按前一轮实际投影绑定，缺列仍须拒绝。
+            continue
         if not compatible(kind, plan):
             return Plan(decision=f"UNSUPPORTED_{kind}")
     if plan.operation == "VALUES":

@@ -506,3 +506,43 @@ def test_partial_scope_does_not_inherit_old_metric_filters_from_draft():
         Condition(field=SITE, value="A"),
         Condition(field=STATE, value="V"),
     ]
+
+
+@pytest.mark.parametrize(
+    "direction,point", [("NEXT_MONTH", "2027-01-01"), ("PREVIOUS_MONTH", "2026-11-01")]
+)
+def test_month_offset_uses_proven_full_window(direction, point):
+    """
+    缺省年份必须以实际完整月为准，不能把日观察或不完整区间扩大成整月。
+    """
+    prior = decide("2026年12月运费合计").plan
+    link = dict(requestId="old", repeat=True, period=direction, grouping=False)
+    reply = decide("以原统计月份移动", plan=None, intent=intent(link=link), previous=prior)
+    assert reply.plan.time.start == point
+    day = decide("昨天运费").plan
+    assert decide("移动统计月份", plan=None, intent=intent(link=link), previous=day).action == "GAP"
+
+
+def test_explicit_calendar_always_wins_over_a_relative_proposal():
+    """
+    明确指定的新年月不能被相邻月提议覆盖。
+    """
+    prior = decide("2025年12月运费合计").plan
+    link = dict(requestId="old", repeat=True, period="NEXT_MONTH", month=4, grouping=False)
+    answer = decide("调整到2026年4月", plan=None, intent=intent(link=link), previous=prior)
+    assert answer.plan.time.start == "2026-04-01" and answer.plan.time.end == "2026-04-30"
+
+
+def test_partial_name_is_unique_in_the_previously_bound_dimension():
+    """
+    原词必须完整拼出正式值和同一已用列的名称前缀，不得根据全库的相似度猜测列。
+    """
+    from dataocean_ai.query.resolution import locate
+
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["businessName"] = "服务站点"
+    prior = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    request = term("西站服务", action="REPLACE")
+    assert locate(request, [proof], prior).value == "B"
+    assert locate(request, [proof], BASE) is None
+    assert locate(term("西站其它", action="REPLACE"), [proof], prior) is None

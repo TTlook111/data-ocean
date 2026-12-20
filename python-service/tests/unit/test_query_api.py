@@ -2978,3 +2978,108 @@ def test_series_explanation_is_exact_and_has_no_external_actions(http):
     )
     data["rows"] = [["2026-11-10", "1"], ["2026-11-10", "2"]]
     assert http.post("/internal/v1/query/series-summary", json=data).json() == {"text": None}
+
+
+@pytest.mark.parametrize("quote,repeat", [("这三处", True), (None, False)])
+def test_member_count_alone_does_not_authorize_historical_set(monkeypatch, quote, repeat):
+    """
+    数量相同的新名单不能直接沿用，集合指代必须回到本轮原话。
+    """
+    from dataocean_ai.query import turns
+
+    recent = [
+        {
+            "requestId": "p",
+            "plan": {
+                "metric": "运费",
+                "filters": [{"member": True, "value": value} for value in ("东区", "北区", "南区")],
+            },
+        }
+    ]
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="把这三处的合计切换到十二月",
+        memory={"recent": recent},
+    )
+    proposal = contracts.QuestionIntent(
+        retrievalQuery=job.question, goal={"measure": "合计"}, conditions=[], objectScope="QUERY"
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (turns.CollectionReference(reference=quote), None),
+            (turns.TurnChoice(mode="独立查询"), None),
+        ]
+    )
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.choose_turn(job, {"三": 3, "十二": 12}, proposal))
+    if repeat:
+        assert result.repeat and result.month == 12 and result.requestId == "p"
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("scope", ["厂", "不在原句中的字段", None])
+def test_unresolved_reference_needs_real_original_noun(monkeypatch, scope):
+    """
+    跨度量引用必须使用当轮可见维度，不允许历史编码成为本轮声明。
+    """
+    from dataocean_ai.query import turns
+
+    jobs = {
+        "recent": [
+            {
+                "requestId": "x",
+                "question": "西厂一月产量",
+                "plan": {"metric": "产量", "filters": [{"value": "internal"}]},
+            }
+        ]
+    }
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="上面那家厂二月的耗电量",
+        memory=jobs,
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        objectScope="UNRESOLVED",
+        memberReference="上面那家厂",
+        conditions=[],
+        goal={"measure": "耗电量"},
+    )
+    provider = AsyncMock(return_value=(turns.PositionChoice(scope=scope), None))
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.reference_or_missing(job, current, {"二": 2}))
+    if scope == "厂":
+        assert result.scope == scope and result.month == 2
+    else:
+        assert result is None
+    assert "internal" not in provider.await_args.args[2]
+
+
+def test_reference_recovers_only_a_shared_spoken_field(monkeypatch):
+    """
+    用户使用业务名末尾的简称时，必须同时被本轮原话和上次实际筛选值证实。
+    """
+    from dataocean_ai.query import turns
+
+    previous = {
+        "question": "北城分厂耗电量",
+        "requestId": "old",
+        "plan": {"filters": [{"value": "北城分厂"}]},
+    }
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="那家厂的产量呢",
+        memory={"recent": [previous]},
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        conditions=[],
+        objectScope="UNRESOLVED",
+        memberReference="那家厂",
+    )
+    provider = AsyncMock(return_value=(turns.PositionChoice(scope="分厂"), None))
+    monkeypatch.setattr(turns, "generate", provider)
+    assert asyncio.run(turns.reference_or_missing(job, current, {})).scope == "厂"
+    previous["plan"]["filters"][0]["value"] = "internal"
+    assert asyncio.run(turns.reference_or_missing(job, current, {})) is None

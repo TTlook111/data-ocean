@@ -69,3 +69,17 @@ def test_month_completes_exact_day_only():
     assert str(resolve("29号的读数", "2024年2月").start) == "2024-02-29"
     assert resolve("29号的读数", "2025年2月").kind == "INVALID"
     assert resolve("2026年10月20日的读数", "2026年11月").kind == "MONTH"
+
+
+def test_full_day_stays_atomic_when_followed_by_a_dimension():
+    """
+    完整的业务日期不能丢失日号，单独的设备编号仍不解释为日期。
+    """
+    assert resolve("2024年2月29号机房用电").start == date(2024, 2, 29)
+    assert resolve("2023年2月29号机房用电").kind == "INVALID"
+    assert resolve("设备 29 号机房").kind == "NONE"
+    assert (
+        resolve("2024年2月，记录按设备分组，同一设备不要合并", qualifier="同一设备不要合并").kind
+        == "MONTH"
+    )
+    assert resolve("不要查2024年2月，按设备分组", qualifier="按设备分组").kind == "MODEL"
