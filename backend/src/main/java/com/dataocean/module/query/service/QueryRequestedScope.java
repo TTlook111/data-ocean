@@ -1,6 +1,7 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
+import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
 import com.dataocean.module.query.service.QueryProtocol.CandidateExclusion;
@@ -792,6 +793,29 @@ record QueryRequestedScope(
      */
     static boolean matchesDimension(Basis basis, Field field, String name) {
         return identifiesDimension(basis, field, name) || identifiesDimension(basis, field, name + "名称");
+    }
+
+    /**
+     * 仅从允许的发布中按已确认维度名查找真实候选。
+     */
+    static List<QueryProtocol.Field> dimensions(List<Basis> bases, String dimension) {
+        return bases.stream()
+                .flatMap(basis -> basis.labels().keySet().stream()
+                        .filter(field -> QueryRequestedScope.matchesDimension(basis, field, dimension)))
+                .distinct()
+                .toList();
+    }
+
+    /**
+     * 规划及复核共用已核实的维度，保留所有同名列，不按重排顺序任选一个。
+     */
+    static QueryEvidenceSnippetDTO snippet(Basis basis, QueryProtocol.QueryGoal goal) {
+        var snippet = basis.snippet();
+        if (goal != null && goal.dimension() != null) {
+            // 仅使用本片段已经核验的目录与别名。
+            snippet.setGroupFields(dimensions(List.of(basis), goal.dimension()));
+        }
+        return snippet;
     }
 
     /**

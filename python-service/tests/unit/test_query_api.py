@@ -1526,6 +1526,61 @@ def test_filter_only_history_never_exposes_physical_codes(monkeypatch, remove):
     assert understanding.filter_change(intent, ["另一个维度"]).ambiguous
 
 
+def test_inherited_measure_is_not_a_second_change():
+    """
+    保留已确认的相同指标只需变更新值，不接受不同指标被当作回指。
+    """
+    clause = "改为北区"
+    intent = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=clause,
+        ambiguous=False,
+        goal={"measure": "能耗", "filterOnly": True},
+        conditions=[{"phrase": clause, "value": "北区", "mode": "INCLUDE", "field": "区域"}],
+    )
+    edited = understanding.filter_change(intent, [clause], {"metric": "能耗"})
+    assert not edited.ambiguous and edited.conditions[0].field is None
+    assert understanding.filter_change(intent, [clause], {"metric": "销量"}).ambiguous
+
+
+@pytest.mark.parametrize("relation", ["EQUAL", "EXCLUDE", "COMPOUND", "UNKNOWN"])
+def test_operand_recovery_requires_exact_positive_status(monkeypatch, relation):
+    """
+    原文和单状态关系缺一不可，不能用一个状态替代多个或否定。
+    """
+    question = "全部事件里，完成的比例是多少"
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    intent = contracts.Intent(
+        retrievalQuery=question, conditions=[], goal={"measure": "完成的比例", "whole": "全部事件"}
+    )
+    role = contracts.ShareOperand(before="", state="完成", after="的比例", relation=relation)
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(role, None)))
+    result = asyncio.run(understanding.confirm_operands(job, intent))
+    assert result.goal.subset == ("完成" if relation == "EQUAL" else None)
+
+
+def test_unique_group_binding_is_passed_to_planning(monkeypatch):
+    """
+    规划若提出其他层级须纠正一次，不能静默换成任意属性。
+    """
+    field = contracts.Column(table="devices", column="name")
+    job = contracts.ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="按设备统计",
+        evidence=[{"binding": "1", "groupFields": [field.model_dump()]}],
+        goal={"dimension": "设备"},
+    )
+    valid = contracts.Plan(
+        decision="READY", operation="SUM", grouping=contracts.Grouping(field=field)
+    )
+    wrong = valid.model_copy(update={"grouping": None})
+    generate = AsyncMock(side_effect=[(wrong, None), (valid, None)])
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == valid
+    assert json.loads(generate.await_args.args[2])["confirmedGroup"] == field.model_dump()
+    assert generate.await_count == 2
+
+
 def test_role_bound_population_is_not_a_global_filter():
     """
     非固定句式也只能在分子使用状态，保留其他独立筛选。

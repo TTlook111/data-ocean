@@ -402,6 +402,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         and job.requestedTerms == []
         and not (job.memory or {}).get("recent")
     )
+    groups = [field for item in job.evidence for field in item.get("groupFields") or []]
+    unique_group = groups[0] if groups and all(field == groups[0] for field in groups) else None
+    if unique_group and planning:
+        # 直接传递唯一核实的列身份，不根据模型相似度更改分组层级。
+        shape["$defs"]["Grouping"]["properties"]["field"] = {"const": unique_group}
+        system += "\n本轮分组已有唯一字段 confirmedGroup，按该字段分组，不能改按上级维度汇总。"
     if whole_group:
         # 全量逐组统计没有用户指定的枚举成员，固定筛选由执行端绑定，日期使用独立时间窗口。
         shape["properties"]["filters"]["maxItems"] = 0
@@ -425,6 +431,14 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    if unique_group and kind != "output":
+        data["confirmedGroup"] = unique_group
+    if kind == "semantic" and job.goal and job.goal.whole:
+        # 为审核区分全量说明与具体成员，仍核对指标固定条件和原话。
+        system += (
+            "\ngoal.whole 是用户对全体范围的说明，其中举出的成员也要包括在总体内，"
+            "不能把举例当作只查这个成员。结合原问独立核实，若计划错误缩窄范围则拒绝。"
+        )
     if (
         kind != "output"
         and not (job.goal and job.goal.subset)
@@ -467,6 +481,16 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         text = json.dumps(data, ensure_ascii=False)
                     try:
                         result, _receipt = await generate(job.model, system, text, schema)
+                        if (
+                            result.decision == "READY"
+                            and unique_group
+                            and (
+                                not result.grouping
+                                or result.grouping.field.model_dump() != unique_group
+                            )
+                        ):
+                            # 提议与唯一绑定冲突时退回一次，不能在 Java 静默改写模型的计划。
+                            raise StructuredOutputError("MODEL_FORMAT", ("grouping.field",))
                         if (
                             result.decision == "READY"
                             and job.goal

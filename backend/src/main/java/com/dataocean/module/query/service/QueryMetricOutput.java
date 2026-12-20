@@ -161,8 +161,7 @@ final class QueryMetricOutput {
      * 只使用同源可见片段里已确认的列名和别名。
      */
     private static boolean knownDimension(List<Basis> candidates, String name) {
-        return candidates.stream().anyMatch(basis -> basis.labels().keySet().stream()
-                .anyMatch(field -> QueryRequestedScope.matchesDimension(basis, field, name)));
+        return !QueryRequestedScope.dimensions(candidates, name).isEmpty();
     }
 
     /**

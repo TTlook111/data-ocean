@@ -40,6 +40,20 @@ public class QueryEvidenceSnippetDTO {
     private List<Metric> metrics;
 
     /**
+     * 此片段中通过本轮分组维度原词和已确认名称核实的物理列。没有精确匹配时省略。
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Field> groupFields;
+
+    /**
+     * 未定位到具体分组时保持原有证据形状。
+     */
+    public QueryEvidenceSnippetDTO(
+            String binding, String text, Map<String, Map<String, String>> tables, List<Metric> metrics) {
+        this(binding, text, tables, metrics, null);
+    }
+
+    /**
      * 已发布材料中的受控指标定义。
      */
     @Data

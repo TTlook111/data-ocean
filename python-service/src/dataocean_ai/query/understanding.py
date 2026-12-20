@@ -27,6 +27,7 @@ from dataocean_ai.query.contracts import (
     ReferenceScopeReview,
     RequestedTerm,
     ScopeEdit,
+    ShareOperand,
     SupplementIntent,
 )
 
@@ -460,7 +461,7 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
 
 
 def schema_prompt(
-    schema: type[Intent] | type[SupplementIntent] | type[MemberList],
+    schema: type[Intent] | type[SupplementIntent] | type[MemberList] | type[ShareOperand],
     numbers: dict[str, int] | None = None,
     share: bool = False,
     history: bool = False,
@@ -843,7 +844,66 @@ async def verify_group_role(job: ContextJob, result: Intent, clauses: list[str])
     )
 
 
-def filter_change(result: QuestionIntent, clauses: list[str]) -> Intent:
+async def confirm_operands(job: ContextJob, result: Intent) -> Intent:
+    """
+    当总体和度量已定位、但没有分子角色时，只核对该度量能否分解为单状态占比。
+    """
+    goal = result.goal
+    if (
+        not goal
+        or goal.subset
+        or goal.dimension
+        or goal.axis
+        or goal.memberCount
+        or result.ambiguous
+        or not goal.measure
+        or not (goal.population or goal.whole)
+        or result.conditions
+    ):
+        return result
+    prompt = (
+        "只核对指定 measure 是否请求某一状态的记录在 population 中的占比。"
+        "若是单个肯定状态，关系填 EQUAL，按原文把 measure 切成 before、state、after，"
+        "state 是该状态完整连续原词。单纯总量、均值或无法确定时返回 UNKNOWN。"
+        "否定为 EXCLUDE，并列为 COMPOUND，不得擅自简化。只返回 JSON，不能改写任何词。"
+    )
+    payload = json.dumps(
+        {
+            "question": job.question,
+            "measure": goal.measure,
+            "population": goal.population or goal.whole,
+        },
+        ensure_ascii=False,
+    )
+    try:
+        # 只接受真实原词，复核不能添加另一份指标或改写任一条件。
+        role, _ = await generate(
+            job.model, prompt + schema_prompt(ShareOperand), payload, ShareOperand
+        )
+    except ModelFailure:
+        # 保留原始依据，缺分子时 Java 按已确认公式门禁拒绝。
+        return result
+    if (
+        role.relation != "EQUAL"
+        or role.before + role.state + role.after != goal.measure
+        or not complete_subset(job.question, role.state)
+    ):
+        return result
+    return result.model_copy(
+        update={
+            "goal": goal.model_copy(
+                update={
+                    "subset": role.state,
+                    "population": goal.population or goal.whole,
+                }
+            )
+        }
+    )
+
+
+def filter_change(
+    result: QuestionIntent, clauses: list[str], previous: dict | None = None
+) -> Intent:
     """
     只编辑历史范围时固定每个新值或撤销动作的原文位置，禁止模型复制上轮参数。
     """
@@ -858,7 +918,9 @@ def filter_change(result: QuestionIntent, clauses: list[str]) -> Intent:
         or result.scopeReference
         or result.objectScope != "QUERY"
         or not goal
-        or set(goal.model_dump()) - {"ranking", "filterOnly"}
+        or set(goal.model_dump()) - {"ranking", "filterOnly", "measure"}
+        or goal.measure
+        and goal.measure != (previous or {}).get("metric")
         or goal.ranking
         and (goal.ranking.order != "NONE" or goal.ranking.limit is not None)
     ):
@@ -872,13 +934,20 @@ def filter_change(result: QuestionIntent, clauses: list[str]) -> Intent:
             len(matches) != 1
             or term.source
             or term.through
-            or (term.field and term.field not in matches[0])
+            or (clear and term.field and term.field not in matches[0])
             or (clear and (not term.field or term.mode or term.value))
             or (not clear and (not term.value or term.value not in matches[0] or not term.mode))
         ):
             return unclear
         terms.append(
-            term.model_copy(update={"phrase": matches[0], "action": "REMOVE" if clear else None})
+            # 继承来的字段名不属于当前原词，非撤销时只提交原词值供同版映射核实。
+            term.model_copy(
+                update={
+                    "phrase": matches[0],
+                    "action": "REMOVE" if clear else None,
+                    "field": term.field if term.field and term.field in matches[0] else None,
+                }
+            )
         )
     return result.model_copy(
         update={
@@ -1190,7 +1259,22 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
             if history and result.goal and result.goal.filterOnly:
                 # 变更只能引用本轮原文，不与完整重述、日期和排名计划混用。
-                return filter_change(result, clauses)
+                previous = job.memory["recent"][-1]["plan"]
+                if not result.conditions and not result.ambiguous and not result.scopeReference:
+                    # 只声明筛选变化但未提供动作时，复用补答的分段协议，只读本轮原文。
+                    edit = await understand_supplement(
+                        job.model_copy(update={"memory": None}), job.model
+                    )
+                    if not edit.ambiguous and edit.conditions:
+                        result = result.model_copy(
+                            update={
+                                "conditions": [
+                                    term.model_copy(update={"through": None})
+                                    for term in edit.conditions
+                                ]
+                            }
+                        )
+                return filter_change(result, clauses, previous)
             # 首问没有可追加的旧条件。只归一等价的无位置追加，不抹掉撤销或覆盖的证据。
             terms = [
                 term.model_copy(update={"action": None})
@@ -1211,6 +1295,9 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 # 只处理获准历史的追问。首问及补充回执保持原契约。
                 restored = reconcile_reference(restored, job.question)
             # 先还原原句并移走复述的纯日期，避免短引文漏掉范围说明或把时间误判成追加成员。
+            if not hint:
+                # 仅在缺少已确定的计算关系时补充核对，明确的分子不能被覆盖。
+                restored = await confirm_operands(job, restored)
             restored = await verify_coverage(job, restored, clauses)
             verified = await verify_reference_ambiguity(job, restored, clauses, removed_condition)
             if result.objectScope == "UNRESOLVED" or (

@@ -57,20 +57,9 @@ final class QueryRanking {
             // 其他发布中的列不能替当前提议提供依据。
             return false;
         }
-        var fields = dimensions(selected, goal.dimension());
+        var fields = QueryRequestedScope.dimensions(selected, goal.dimension());
         // 有确切名称或别名时必须命中。其他口语映射仍要经同版列校验与独立语义复核。
         return fields.isEmpty() || fields.contains(group.field());
-    }
-
-    /**
-     * 仅从允许的发布中按已确认维度名查找真实候选。
-     */
-    private static List<QueryProtocol.Field> dimensions(List<Basis> bases, String dimension) {
-        return bases.stream()
-                .flatMap(basis -> basis.labels().keySet().stream()
-                        .filter(field -> QueryRequestedScope.matchesDimension(basis, field, dimension)))
-                .distinct()
-                .toList();
     }
 
     /**
@@ -120,7 +109,7 @@ final class QueryRanking {
         var selected = bases.stream()
                 .filter(basis -> Ids.text(basis.binding().id()).equals(plan.binding()))
                 .toList();
-        var fields = dimensions(selected, dimension);
+        var fields = QueryRequestedScope.dimensions(selected, dimension);
         var proposed = plan.grouping();
         if (proposed != null
                 && (proposed.limit() != null && proposed.limit() != limit

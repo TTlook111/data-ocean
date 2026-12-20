@@ -463,7 +463,11 @@ class QueryWorker {
                 return null;
             }
         }
-        var evidence = bases.stream().map(QueryCorpus.Basis::snippet).toList();
+        var intent = terms == null ? null : retrieval.intent();
+        var goal = intent == null ? null : intent.goal();
+        var evidence = bases.stream()
+                .map(basis -> QueryRequestedScope.snippet(basis, goal))
+                .toList();
         updateStage(row, "GENERATING");
         long generation = frozen.generationRevision();
         Long usedRepair = null;
@@ -484,8 +488,6 @@ class QueryWorker {
                     planningQuestion,
                     "基准月 " + requestedComparison.base() + "，对比月 " + requestedComparison.target() + "，两个月分别汇总");
         }
-        var intent = terms == null ? null : retrieval.intent();
-        var goal = intent == null ? null : intent.goal();
         // 只在恢复旧版任务时保留当时的复核入参。新任务不按问题类型丢弃目标。
         var scopeIntent = Boolean.TRUE.equals(frozen.sharedGoal())
                         || goal != null && (goal.ranked() || goal.memberCount() != null)
@@ -719,7 +721,8 @@ class QueryWorker {
         updateStage(row, "CHECKING");
         long semantic = frozen.semanticRevision();
         verifyEarlier(row, signature, memory);
-        var review = new QueryModels.Review(question, List.of(basis.snippet()), rules, plan, memory);
+        var chosenEvidence = QueryRequestedScope.snippet(basis, goal);
+        var review = new QueryModels.Review(question, List.of(chosenEvidence), rules, plan, memory);
         var selection = checked.selection();
         Runnable outputReview = outputRevision == null
                 ? null
