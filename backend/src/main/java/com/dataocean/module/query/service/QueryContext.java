@@ -141,6 +141,7 @@ class QueryContext {
                     || !Objects.equals(before.operation(), now.operation())
                     || !Objects.equals(before.metric(), now.metric())
                     || !Objects.equals(before.unit(), now.unit())
+                    || !Objects.equals(before.factor(), now.factor())
                     || !Objects.equals(before.fields(), now.fields())
                     || !Objects.equals(before.filters(), now.filters())
                     || !Objects.equals(before.time(), now.time())

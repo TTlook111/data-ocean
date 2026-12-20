@@ -250,6 +250,8 @@ class QueryModels {
     Frame frame(Run run, FrameInput input) {
         var result = observe(run, "frame", "/frame", input, Frame.class);
         if (result.calendar() == null
+                || result.calendar().restated()
+                        && (input.supplement() == null || input.supplement().isBlank())
                 || result.history() == null
                 || result.targets() == null
                 || result.earlier() == null

@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 
 /**
@@ -57,9 +58,9 @@ record QueryHistory(
                                 || !YearMonth.from(start).atEndOfMonth().equals(end))
                 || kind == Kind.WEEK
                         && (start.getDayOfWeek().getValue() != 1
-                                || !start.plusDays(6).equals(end)
+                                || ChronoUnit.DAYS.between(start, end) != 6
                                 || !end.isBefore(calendar.anchor())
-                                || end.plusDays(7).isBefore(calendar.anchor()))
+                                || ChronoUnit.DAYS.between(end, calendar.anchor()) > 7)
                 || offset != null && (offset != 1 && offset != -1 || kind != Kind.ADJACENT && kind != Kind.CHANGE_DATE)
                 || kind == Kind.ADJACENT && offset == null
                 || shortValue != null

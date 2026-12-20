@@ -6,7 +6,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +28,7 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO.Point;
 import com.dataocean.module.knowledge.service.KnowledgeReferences;
 import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
+import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
@@ -33,6 +36,8 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -270,5 +275,98 @@ class CandidateMetricExecutorTest {
      */
     private QueryDataVO data(List<List<String>> rows, boolean truncated) {
         return new QueryDataVO(List.of(), rows, truncated, "kWh", "", null, null);
+    }
+
+    /**
+     * 单日只能有一行，趋势只可返回窗口内的日期。非法快照必须报告受控错误。
+     */
+    @Test
+    void refusesIncompleteObservations() {
+        var single = rule(DAY, DAY);
+        var period = rule(DAY, DAY.plusDays(1));
+        for (var invalid : Arrays.asList(
+                null, data(null, false), data(List.of(), false), data(List.of(List.of("1"), List.of("2")), false))) {
+            assertThatThrownBy(() -> CandidateMetricExecutor.observed(single, invalid))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessage("INVALID_METRIC_ROWS");
+        }
+        for (var invalid :
+                List.of(data(Collections.singletonList(null), false), data(List.of(Arrays.asList(null, "2")), false))) {
+            assertThatThrownBy(() -> CandidateMetricExecutor.observed(period, invalid))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessage("INVALID_METRIC_SHAPE");
+        }
+        assertThatThrownBy(() -> CandidateMetricExecutor.observed(
+                        period, data(List.of(List.of(DAY.minusDays(1).toString(), "4")), false)))
+                .hasMessage("INVALID_METRIC_DAY");
+    }
+
+    /**
+     * 候选验证不得跳过来源字段、公式或日期绑定，存在未获准的条件时不能编译。
+     */
+    @Test
+    void rejectsIncompleteCandidateMetadata() {
+        var rule = rule(DAY, DAY);
+        rule.setFilters(null);
+        executor.verify(source, selected, rule, List.of());
+        rule.setFilters(List.of(new MetricFilterDTO("7", "2.5")));
+        executor.verify(source, selected, rule, List.of());
+        rule.setFilters(List.of(new MetricFilterDTO("404", "3")));
+        assertThatThrownBy(() -> executor.verify(source, selected, rule, List.of()))
+                .isInstanceOf(BizIllegalException.class);
+        rule.setFilters(List.of());
+        var content = (ObjectNode) references
+                .readVerified(source, selected)
+                .get(reference(0, "METRIC", 8))
+                .getContent();
+        for (var invalid : List.of("unknown", "SUM(readings.missing)")) {
+            content.put("rule", invalid);
+            assertThatThrownBy(() -> executor.verify(source, selected, rule, List.of()))
+                    .isInstanceOf(BizIllegalException.class);
+        }
+        content.put("rule", "SUM(readings.amount)");
+        var rules = (ObjectNode) content.path("metricRules");
+        rules.put("dateMode", "NONE").remove("dateFieldId");
+        assertThatThrownBy(() -> executor.verify(source, selected, rule, List.of()))
+                .isInstanceOf(BizIllegalException.class);
+        content.remove("metricRules");
+        assertThatThrownBy(() -> executor.verify(source, selected, rule, List.of()))
+                .isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 相同指标散布于多个章节时，先核实最终 SQL、参数和单位完全一致，顺序不影响结论。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "statement", "unit", "parameter"})
+    void rejectsDisagreeingCompiledSections(String variant) {
+        var facts = new HashMap<>(references.readVerified(source, selected));
+        references
+                .readVerified(source, selected)
+                .forEach((ref, item) -> facts.put(reference(1, ref.kind(), ref.targetId()), item));
+        var all = List.copyOf(facts.keySet());
+        when(references.readVerified(source, all)).thenReturn(facts);
+        var first = mock(QuerySql.Compiled.class);
+        var second = mock(QuerySql.Compiled.class);
+        for (var compiled : List.of(first, second)) {
+            when(compiled.columns()).thenReturn(List.of(new QueryColumnVO("value", "读数")));
+            when(compiled.sql()).thenReturn("SELECT amount FROM readings WHERE business_day=?");
+            when(compiled.unit()).thenReturn("kWh");
+            when(compiled.parameters()).thenReturn(List.of(DAY));
+        }
+        switch (variant) {
+            case "statement" -> when(second.sql()).thenReturn("SELECT amount FROM backup WHERE business_day=?");
+            case "unit" -> when(second.unit()).thenReturn("Wh");
+            case "parameter" -> when(second.parameters()).thenReturn(List.of(DAY.plusDays(1)));
+        }
+        doReturn(first, second).when(jdbc).compile(any(), any());
+        if ("same".equals(variant)) {
+            executor.verify(source, all, rule(DAY, DAY), List.of());
+        } else {
+            assertThatThrownBy(() -> executor.verify(source, all, rule(DAY, DAY), List.of()))
+                    .isInstanceOf(BizIllegalException.class)
+                    .hasMessageContaining("不一致");
+        }
+        verify(jdbc, times(2)).compile(any(), any());
     }
 }

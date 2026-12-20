@@ -63,7 +63,8 @@ class QueryRunAccess {
      */
     AccessScopeVO checked(Request row) {
         var latest = requests.get(row.id());
-        if (latest.runVersion() != row.runVersion()
+        if (latest == null
+                || latest.runVersion() != row.runVersion()
                 || latest.leaseUntil() == null
                 || !latest.leaseUntil().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
             // 旧代次或已到期的租约不能继续执行。
@@ -131,6 +132,10 @@ class QueryRunAccess {
      */
     void verifyRunning(Request row, long binding, String signature) {
         var latest = requests.get(row.id());
+        if (latest == null) {
+            // 无法确认执行记录时停止本次核验，不捏造用户取消。
+            throw QueryFailure.technical();
+        }
         if (latest.cancelRequested() || TERMINAL.contains(latest.state())) {
             // 仅终态或明确取消要求停止实际执行。
             throw new QueryFailure("USER_CANCELLED");

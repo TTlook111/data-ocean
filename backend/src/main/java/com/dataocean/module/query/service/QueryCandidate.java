@@ -5,7 +5,6 @@ import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
 import com.dataocean.module.query.service.QueryProtocol.ColumnIdentity;
 import com.dataocean.module.query.service.QueryProtocol.Field;
-import com.dataocean.module.query.service.QueryProtocol.JoinAssessment;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.SelectionReview;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
@@ -57,9 +56,11 @@ record QueryCandidate(
     private boolean sameFilters(QueryCandidate second, ValueComparison comparison) {
         var leftFilters = QuerySql.boundFilters(basis, plan);
         var rightFilters = QuerySql.boundFilters(second.basis(), second.plan());
-        if (comparison == null || "COUNT_SHARE".equals(plan.operation())) {
-            // 旧回执和带分子参数的占比核对全部绑定值，不能只比较 WHERE 条件。
-            return compiled.parameters().equals(second.compiled().parameters()) && leftFilters.equals(rightFilters);
+        if ("COUNT_SHARE".equals(plan.operation()) || "EXPRESSION".equals(plan.operation())) {
+            // 聚合内部也可绑定参数，必须同时核对实际模板及全部参数。
+            return compiled.sql().equals(second.compiled().sql())
+                    && compiled.parameters().equals(second.compiled().parameters())
+                    && leftFilters.equals(rightFilters);
         }
         return Objects.equals(
                         comparisonTime(plan.time()),
@@ -85,59 +86,44 @@ record QueryCandidate(
     }
 
     /**
-     * 使用同一取证形状提供已选和未选的实际物理身份与绑定证据。
+     * 为已编译候选保留真实物理列、日期参数和连接键。
      */
     static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled) {
-        return candidateEvidence(basis, plan, compiled, null);
-    }
-
-    /**
-     * 编译失败时提供实际检查的关系和日期，成功时记录实际 SQL 范围。
-     */
-    static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled, JoinAssessment assessment) {
         var columns = basis.labels().keySet().stream()
                 .map(field -> physical(basis, field))
                 .filter(Objects::nonNull)
-                .map(field -> new ColumnIdentity(
-                        field.field(),
-                        Ids.text(field.object()),
-                        field.generation(),
-                        Ids.text(field.column()),
-                        Ids.text(field.revision())))
                 .toList();
-        var objects = compiled == null
-                ? List.<String>of()
-                : compiled.usage().objects().stream()
-                        .map(QueryUsage.ObjectRef::objectId)
-                        .toList();
-        var dates = compiled == null
-                ? List.<String>of()
-                : compiled.parameters().stream()
-                        .filter(LocalDate.class::isInstance)
-                        .map(Object::toString)
-                        .distinct()
-                        .toList();
+        var objects = compiled.usage().objects().stream()
+                .map(QueryUsage.ObjectRef::objectId)
+                .toList();
+        var dates = compiled.parameters().stream()
+                .filter(LocalDate.class::isInstance)
+                .map(Object::toString)
+                .distinct()
+                .toList();
         var fieldOrder = Comparator.comparing(Field::table).thenComparing(Field::column);
-        var keys = compiled == null
-                ? List.<List<Field>>of()
-                : compiled.joinKeys().stream()
-                        .map(pair -> pair.stream().sorted(fieldOrder).toList())
-                        .sorted(Comparator.comparing((List<Field> pair) -> pair.get(0), fieldOrder)
-                                .thenComparing(pair -> pair.get(pair.size() - 1), fieldOrder))
-                        .toList();
-        return new CandidateEvidence(basis.snippet(), columns, plan, objects, dates, keys, assessment);
+        var keys = compiled.joinKeys().stream()
+                .map(pair -> pair.stream().sorted(fieldOrder).toList())
+                .sorted(Comparator.comparing((List<Field> pair) -> pair.get(0), fieldOrder)
+                        .thenComparing(pair -> pair.get(pair.size() - 1), fieldOrder))
+                .toList();
+        return new CandidateEvidence(basis.snippet(), columns, plan, objects, dates, keys, null);
     }
 
-    /** 物理列的身份来自实际发布快照。 */
-    private record PhysicalField(Field field, long object, long generation, long column, long revision) {}
-
-    /** 只记录实际可核验的目录列。 */
-    private static PhysicalField physical(Basis basis, Field field) {
+    /**
+     * 只记录实际可核验的目录列，直接构建复核协议所需的列身份。
+     */
+    private static ColumnIdentity physical(Basis basis, Field field) {
         var column = QueryCorpus.confirmedColumn(basis, field);
         if (column == null) {
             return null;
         }
         var entry = basis.tables().get(field.table()).entry();
-        return new PhysicalField(field, entry.id(), entry.generation(), column.columnId(), column.revisionId());
+        return new ColumnIdentity(
+                field,
+                Ids.text(entry.id()),
+                entry.generation(),
+                Ids.text(column.columnId()),
+                Ids.text(column.revisionId()));
     }
 }

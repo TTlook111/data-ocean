@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceMetadata.Key;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
@@ -16,6 +17,7 @@ import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.service.DefinitionReview;
+import com.dataocean.module.governance.service.SemanticCatalog.Expression;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
@@ -26,9 +28,11 @@ import com.dataocean.module.query.service.QueryProtocol.Grouping;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +42,7 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -912,6 +917,19 @@ class QuerySqlTest {
                 true,
                 "sales");
 
+        // 反向声明的关联也应生成同一份复核证据，同时保留复合键的全部成分。
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var data = orderBasis(orderOutlet, relation("82", "{\"pairs\":[{\"left\":\"23\",\"right\":\"31\"}]}"));
+        var basis = new Basis(null, binding, 0, "同版关系", data.tables(), data.fields(), data.facts(), data.labels());
+        var evidence = QueryCandidate.candidateEvidence(basis, plan, current);
+        assertThat(evidence.joinKeys())
+                .containsExactly(
+                        List.of(data.fields().get("11"), data.fields().get("21")),
+                        List.of(data.fields().get("12"), data.fields().get("22")),
+                        List.of(data.fields().get("23"), data.fields().get("31")));
+        assertThat(QueryCandidate.candidateEvidence(basis, plan, equivalent).joinKeys())
+                .isEqualTo(evidence.joinKeys());
         assertThat(QueryTableSelection.select(List.of(equivalent, current), Set.of()))
                 .hasValue(0);
         for (var candidates : List.of(List.of(current, historical), List.of(historical, current))) {
@@ -1391,5 +1409,500 @@ class QuerySqlTest {
                 Map.of("6", date),
                 metric == null ? Map.of() : Map.of("8", metric),
                 labels);
+    }
+
+    /**
+     * 窗口闭区间和类型必须有效，比较窗口不能吞掉同列的独立限制。
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "DAY,2024-01-01,2024-01-02",
+        "RANGE,2024-01-02,2024-01-01",
+        "TREND,2024-01-01,2025-01-01",
+        "DAY,,2024-01-01",
+        "DAY,2024-01-01,",
+        ",2024-01-01,2024-01-01",
+        "FREE,2024-01-01,2024-01-01",
+        "MONTH_COMPARE,2024-01-01,2024-02-29"
+    })
+    void refusesAmbiguousTimeBindings(String mode, String start, String end) {
+        var basis = orderBasis();
+        var date = basis.fields().get("16");
+        var extra = "MONTH_COMPARE".equals(mode) ? List.of(new Condition(date, "2024-02-02")) : List.<Condition>of();
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(basis.fields().get("13")),
+                extra,
+                new TimeSelection(date, mode, start, end, false));
+        assertThatThrownBy(() -> new QuerySql().compile(basis, plan, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 拒绝不完整的投影与范围，不允许自动变成无条件明细。
+     */
+    @Test
+    void refusesBrokenSelectAndScope() {
+        var basis = orderBasis();
+        var amount = basis.fields().get("13");
+        var fields = List.of(amount);
+        var date = basis.fields().get("16");
+        var compiler = new QuerySql();
+        for (var plan : List.of(
+                new Plan("READY", null, "1", null, null, null, fields, List.of()),
+                new Plan("READY", null, "1", "VALUES", null, null, null, List.of()),
+                new Plan("READY", null, "1", "VALUES", null, null, fields, null),
+                new Plan("READY", null, "1", "VALUES", null, null, List.of(), List.of()),
+                new Plan("READY", null, "1", "VALUES", null, null, Collections.nCopies(5, amount), List.of()),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "VALUES",
+                        null,
+                        null,
+                        fields,
+                        Collections.nCopies(9, new Condition(amount, "1"))),
+                new Plan("READY", null, "1", "EXECUTE", null, null, fields, List.of()),
+                new Plan("READY", null, "1", "SUM", null, null, List.of(new Field("external", "amount")), List.of()),
+                new Plan("READY", null, "1", "SUM", null, null, Collections.singletonList(null), List.of()),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "VALUES",
+                        null,
+                        null,
+                        fields,
+                        List.of(),
+                        null,
+                        new Grouping(amount, null, null)),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "VALUES",
+                        null,
+                        null,
+                        fields,
+                        List.of(),
+                        new TimeSelection(date, "MONTH_COMPARE", "2024-01-01", "2024-02-29", false)),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "VALUES",
+                        null,
+                        null,
+                        fields,
+                        List.of(),
+                        new TimeSelection(amount, "DAY", "2024-01-01", "2024-01-01", false)),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "VALUES",
+                        null,
+                        null,
+                        fields,
+                        List.of(),
+                        new TimeSelection(null, "DAY", "2024-01-01", "2024-01-01", false)))) {
+            // 统一边界必须拒绝，不能以空指针代替。
+            assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var condition : Arrays.asList(
+                null,
+                new Condition(null, "1"),
+                new Condition(amount, null),
+                new Condition(amount, " "),
+                new Condition(amount, "1".repeat(121)),
+                new Condition(amount, "9".repeat(66)))) {
+            var plan = new Plan("READY", null, "1", "VALUES", null, null, fields, Collections.singletonList(condition));
+            assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 倍率只允许协议规定的类型、倍率及非空单位。
+     */
+    @ParameterizedTest
+    @CsvSource({"VALUES,10,元", "COUNT_SHARE,0,%", "COUNT_SHARE,10,", "COUNT_SHARE,100,' '"})
+    void rejectsInvalidScale(String operation, int factor, String unit) {
+        var basis = orderBasis();
+        var share = calculation(
+                basis,
+                "COUNT(DISTINCT CASE WHEN orders.payment_state='VOID' THEN orders.order_id END)"
+                        + "/COUNT(DISTINCT orders.order_id)",
+                "COUNT_SHARE",
+                "%",
+                "103",
+                "18");
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                operation,
+                share.metric(),
+                unit,
+                share.fields(),
+                List.of(),
+                null,
+                null,
+                null,
+                factor);
+        assertThatThrownBy(() -> new QuerySql().compile(basis, plan, true, "sales"))
+                .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.parameterMismatch())
+                        .isTrue());
+    }
+
+    /**
+     * 必填条件必须唯一、正向且真实绑定。分组只能使用同版目录明列的列。
+     */
+    @Test
+    void enforcesRequiredAndPermittedFields() {
+        var basis = orderBasis();
+        var fact = basis.facts().get("80");
+        var site = basis.fields().get("15");
+        var state = basis.fields().get("18");
+        fact.setDependencies(Stream.of("13", "15", "18")
+                .map(id -> new GovernanceTargetVO("1", "COLUMN", id))
+                .toList());
+        var rules = (ObjectNode) fact.getContent().path("metricRules");
+        rules.putArray("requiredFilterFieldIds").add("18");
+        rules.putArray("dimensionFieldIds").add("15");
+        var compiler = new QuerySql();
+        var required = new Condition(state, "X");
+        var fields = List.of(basis.fields().get("13"));
+        var accepted = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                fields,
+                List.of(required),
+                null,
+                new Grouping(site, null, null));
+        assertThat(compiler.compile(basis, accepted, true, "sales").parameters())
+                .containsExactly("X");
+        for (var filters : List.of(
+                List.<Condition>of(),
+                List.of(new Condition(state, "X", true)),
+                List.of(required, required),
+                List.of(new Condition(site, "X")),
+                Collections.<Condition>singletonList(null))) {
+            var rejected = compiler.withTime(accepted, filters, null);
+            assertThatThrownBy(() -> compiler.compile(basis, rejected, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var field : Arrays.asList(null, state)) {
+            var rejected = new Plan(
+                    "READY",
+                    null,
+                    "1",
+                    "SUM",
+                    "订单金额",
+                    null,
+                    fields,
+                    List.of(required),
+                    null,
+                    new Grouping(field, null, null));
+            assertThatThrownBy(() -> compiler.compile(basis, rejected, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 按列核验单位时，排名不能依靠所取的前几行推断总体单位。
+     */
+    @Test
+    void requiresBoundUnitBeforeRanking() {
+        var basis = orderBasis();
+        var fact = basis.facts().get("80");
+        fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "19")));
+        var rules = (ObjectNode) fact.getContent().path("metricRules");
+        rules.put("unitMode", "COLUMN").put("unitFieldId", "19");
+        var currency = basis.fields().get("19");
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(basis.fields().get("13")),
+                List.of(new Condition(currency, "EUR")),
+                null,
+                new Grouping(basis.fields().get("15"), "DESC", 2));
+        var compiler = new QuerySql();
+        var result = compiler.compile(basis, plan, false, "sales");
+        assertThat(result.sql()).contains("COLLATE \"C\"", "ORDER BY");
+        assertThat(result.parameters()).containsExactly("EUR", 2);
+        for (var filters : List.of(
+                List.<Condition>of(),
+                List.of(new Condition(currency, "EUR", true)),
+                List.of(new Condition(basis.fields().get("18"), "X")))) {
+            assertThatThrownBy(() -> compiler.compile(basis, compiler.withTime(plan, filters, null), true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 数值树只产生固定运算与参数占位符，行内运算与聚合后的运算保持顺序。
+     */
+    @Test
+    void preservesNestedArithmeticAndConditionalParameterOrder() {
+        var basis = orderBasis();
+        var params = new ArrayList<>();
+        var fields = List.of(basis.fields().get("13"), basis.fields().get("18"));
+        var renderer =
+                new QueryExpression(basis, fields, List.of("amount", "state"), params, new QueryUsage.Capture(basis));
+        var value = new Expression("COLUMN", "0", null);
+        var state = new Expression("COLUMN", "1", null);
+        var scale = new Expression("NUMBER", "2", null);
+        var test = op("WHEN_EQUAL", state, new Expression("LITERAL", "X", null), value);
+        var fallback = op("COALESCE", test, scale);
+        var rows = op("DIVIDE", op("SUBTRACT", fallback, scale), op("MULTIPLY", value, scale));
+        var sum = op("SUM", rows);
+        var result = renderer.compile(
+                op("ROUND", op("DIVIDE", op("MULTIPLY", sum, scale), op("SUBTRACT", op("COUNT", state), scale))));
+        assertThat(result)
+                .startsWith("ROUND(")
+                .contains("SUM(", "COUNT(state)", "COALESCE(CASE WHEN state = ? THEN amount END, ?)", "NULLIF(")
+                .doesNotContain("X");
+        var two = BigDecimal.valueOf(2);
+        assertThat(params).containsExactly("X", two, two, two, two, two);
+        for (var invalid : List.of(
+                value,
+                op("SUM", state),
+                op("SUM", op("COUNT", value)),
+                op("SUM", new Expression("COLUMN", "-1", null)),
+                op("SUM", new Expression("COLUMN", "2", null)),
+                op("COUNT", op("WHEN_EQUAL", scale, state, value)),
+                op("COUNT", op("WHEN_EQUAL", state, scale, value)))) {
+            assertThatThrownBy(() -> renderer.compile(invalid)).isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 构建完成绑定的运算节点。
+     */
+    private Expression op(String operator, Expression... operands) {
+        return new Expression(operator, null, List.of(operands));
+    }
+
+    /**
+     * 单列主键允许按键去重，维度只在去重后分组。排序与时间展开会改变范围。
+     */
+    @Test
+    void distinctAggregationPreservesRealKeyAndGroup() {
+        var data = orderBasis();
+        var tables = new LinkedHashMap<>(data.tables());
+        tables.put(
+                "orders",
+                orderTable(
+                        1,
+                        "orders",
+                        "TABLE",
+                        List.of("order_id"),
+                        orderColumn(13, "amount", "decimal"),
+                        orderColumn(103, "order_id", "bigint"),
+                        orderColumn(15, "outlet_label", "varchar"),
+                        orderColumn(16, "business_day", "date")));
+        var basis = new Basis(null, null, 0, "", tables, data.fields(), data.facts(), data.labels());
+        var rule =
+                """
+ {"operator":"DISTINCT_BY","arguments":[{"operator":"COLUMN","value":"orders.amount"},
+ {"operator":"COLUMN","value":"orders.order_id"}]}
+ """;
+        var plan = calculation(basis, rule, "EXPRESSION", "元", "13", "103");
+        var compiler = new QuerySql();
+        var date = basis.fields().get("16");
+        assertThat(compiler.compile(basis, plan, true, "sales").sql())
+                .startsWith("SELECT SUM(source_value) FROM (SELECT DISTINCT");
+        var grouped = new Plan(
+                "READY",
+                null,
+                "1",
+                "EXPRESSION",
+                plan.metric(),
+                plan.unit(),
+                plan.fields(),
+                List.of(),
+                null,
+                new Grouping(basis.fields().get("15"), null, null));
+        assertThat(compiler.compile(basis, grouped, false, "sales").sql())
+                .contains("SELECT group_value, SUM(source_value)", "GROUP BY group_value");
+        for (var time : List.of(
+                new TimeSelection(date, "TREND", "2024-01-01", "2024-02-29", false),
+                new TimeSelection(date, "MONTH_COMPARE", "2024-01-01", "2024-02-29", false))) {
+            assertThatThrownBy(() -> compiler.compile(basis, compiler.withTime(plan, List.of(), time), true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
+
+    /**
+     * 相同物理列只有在时间、投影、方向、范围都相同时才可作为同一候选交付。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"same", "later", "extra", "column", "direction", "value", "group", "operation", "projection"})
+    void comparesActualBoundScopeInBothDirections(String change) {
+        var basis = orderBasis();
+        var state = basis.fields().get("18");
+        var day = basis.fields().get("16");
+        var amount = basis.fields().get("13");
+        var date = new TimeSelection(day, "DAY", "2026-01-01", "2026-01-01", true);
+        var condition = new Condition(state, "A");
+        var first = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of(condition), date);
+        var secondTime = "later".equals(change) ? "2026-01-02" : "2026-01-01";
+        var filters =
+                switch (change) {
+                    case "extra" -> List.of(
+                            condition, new Condition(basis.fields().get("15"), "outlet"));
+                    case "column" -> List.of(new Condition(basis.fields().get("15"), "A"));
+                    case "direction" -> List.of(new Condition(state, "A", true));
+                    case "value" -> List.of(new Condition(state, "B"));
+                    default -> List.of(condition, new Condition(day, secondTime));
+                };
+        boolean detail = "operation".equals(change);
+        var other = new Plan(
+                "READY",
+                null,
+                "1",
+                detail ? "VALUES" : "SUM",
+                detail ? null : "订单金额",
+                null,
+                List.of(amount),
+                filters,
+                new TimeSelection(day, "DAY", secondTime, secondTime, false),
+                "group".equals(change) ? new Grouping(state, null, null) : null);
+        var compiler = new QuerySql();
+        var left = new QueryCandidate(first, basis, compiler.compile(basis, first, true, "sales"), null, null);
+        var compiled = compiler.compile(basis, other, true, "sales");
+        if ("projection".equals(change)) {
+            // 同名指标也可能因为单位核实而读取额外的授权列。
+            compiled = new QuerySql.Compiled(
+                    compiled.sql(),
+                    compiled.parameters(),
+                    compiled.columns(),
+                    List.of(amount, state),
+                    compiled.unit(),
+                    compiled.scope(),
+                    compiled.verifiesUnit(),
+                    compiled.series(),
+                    compiled.usage(),
+                    compiled.joinKeys());
+        }
+        var right = new QueryCandidate(other, basis, compiled, null, null);
+        QuerySql.ValueComparison comparison = (source, field, a, b) -> a.equals(b);
+        assertThat(left.sameOutcome(right, comparison)).isEqualTo("same".equals(change));
+        assertThat(right.sameOutcome(left, comparison)).isEqualTo("same".equals(change));
+    }
+
+    /**
+     * 聚合内的参数和比较运算必须参与冲突核对，不能只比较返回列和外层筛选。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "literal", "operator"})
+    void comparesExpressionParametersAndTemplates(String change) {
+        var rule =
+                """
+ {"operator":"COUNT_DISTINCT","arguments":[{"operator":"WHEN_EQUAL","arguments":[
+ {"operator":"COLUMN","value":"orders.payment_state"},{"operator":"LITERAL","value":"PENDING"},
+ {"operator":"COLUMN","value":"orders.order_id"}]}]}
+ """;
+        var a = orderBasis();
+        var b = orderBasis();
+        var one = calculation(a, rule, "EXPRESSION", "笔", "18", "103");
+        var modified =
+                switch (change) {
+                    case "literal" -> rule.replace("PENDING", "APPROVED");
+                    case "operator" -> rule.replace("WHEN_EQUAL", "WHEN_NOT_EQUAL");
+                    default -> rule;
+                };
+        var two = calculation(b, modified, "EXPRESSION", "笔", "18", "103");
+        var compiler = new QuerySql();
+        var left = new QueryCandidate(one, a, compiler.compile(a, one, true, "sales"), null, null);
+        var right = new QueryCandidate(two, b, compiler.compile(b, two, true, "sales"), null, null);
+        assertThat(left.sameOutcome(right, (basis, field, x, y) -> x.equals(y))).isEqualTo("same".equals(change));
+    }
+
+    /**
+     * 候选拼接只能补同版可定位的维度，缺失原度量依赖或维度未获授权时不能借用其他片段。
+     */
+    @Test
+    void rejectsUnprovenCrossSectionComposition() {
+        var data = orderBasis();
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var amount = data.fields().get("13");
+        var site = data.fields().get("15");
+        var group = new Grouping(site, null, null);
+        var plan = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of(), null, group);
+        var metric = new Basis(
+                null, binding, 0, "指标", data.tables(), Map.of("13", amount), data.facts(), Map.of(amount, "金额"));
+        var column = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "15"),
+                "15",
+                1,
+                "1",
+                "网点",
+                JsonMapper.builder().build().readTree("{}"),
+                List.of());
+        var dimension = new Basis(
+                null,
+                binding,
+                1,
+                "维度",
+                data.tables(),
+                data.fields(),
+                Map.of("COLUMN:15", column, "other", data.facts().get("80")),
+                data.labels());
+        var composed = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan)
+                .get(0);
+        assertThat(composed.facts()).containsKey("COLUMN:15").doesNotContainKey("other");
+        assertThat(Basis.evidenceSnippet(composed, 3).getSection()).isNull();
+        var foreign =
+                new Basis(mock(Source.class), binding, 1, "外源", data.tables(), data.fields(), Map.of(), data.labels());
+        var missing = new Basis(null, binding, 2, "无字段", data.tables(), Map.of(), Map.of(), Map.of());
+        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(metric, composed, foreign, missing), plan))
+                .isEmpty();
+        var withoutFields = new Basis(null, binding, 2, "无度量", data.tables(), Map.of(), Map.of(), Map.of());
+        assertThat(QueryCorpus.groupedBases(
+                        List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
+                .isEmpty();
+        var fact = data.facts().get("80");
+        fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));
+        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan))
+                .isEmpty();
+        fact.setDependencies(null);
+        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan))
+                .isEmpty();
+        for (var incomplete : List.of(
+                new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of()),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "SUM",
+                        "订单金额",
+                        null,
+                        List.of(amount),
+                        List.of(),
+                        null,
+                        new Grouping(null, null, null)),
+                new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(), List.of(), null, group))) {
+            assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), incomplete))
+                    .isEmpty();
+        }
     }
 }
