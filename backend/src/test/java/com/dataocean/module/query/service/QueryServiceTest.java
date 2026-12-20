@@ -1965,13 +1965,6 @@ class QueryServiceTest {
                         first, value, null, "INCLUDE", null, "APPEND", first.substring(0, first.indexOf(value) + 1)))
                 .toList();
         var partial = new Intent(first, terms, true, "MEMBERS", null, false);
-        var current = new Intent(
-                last,
-                List.of(new RequestedTerm(last, last, null, "INCLUDE", null, "APPEND", last)),
-                false,
-                null,
-                null,
-                true);
         var goal = new QueryGoal("运费", null, null, null, null, new Ranking("NONE", null), 5);
         var original = new Intent(question, List.of(), true, "MEMBERS", null, null, goal);
         var frozen = new RunInput(
@@ -2008,9 +2001,28 @@ class QueryServiceTest {
                         any(),
                         eq("还差一个"),
                         eq(question),
-                        eq(1),
-                        any()))
-                .thenReturn(current);
+                        isNull(),
+                        argThat(input -> input.snapshot().equals(partial)
+                                && input.answers().equals(List.of(first)))))
+                .thenReturn(new Intent(
+                        last,
+                        java.util.stream.Stream.concat(
+                                        terms.stream().map(term -> term.from("SUPPLEMENT")),
+                                        java.util.stream.Stream.of(new RequestedTerm(
+                                                last,
+                                                last,
+                                                null,
+                                                "INCLUDE",
+                                                "SUPPLEMENT",
+                                                "APPEND",
+                                                first + "；" + last)))
+                                .toList(),
+                        duplicate,
+                        duplicate ? "MEMBERS" : null,
+                        null,
+                        !duplicate,
+                        goal,
+                        duplicate ? "还差 1 个，请补充剩余的名称或编号。" : null));
         when(requests.freezeDecision(eq(id), eq(2), eq("$.clarifications[1].intent"), anyString()))
                 .thenReturn(1);
         when(requests.waitForAnswer(eq(id), eq(2), anyString())).thenReturn(1);
@@ -3224,8 +3236,8 @@ class QueryServiceTest {
             // 同一轮保留原问题回执，最新范围只从补充节点取得。
             when(row.supplement()).thenReturn(correction);
             when(models.understandSupplement(
-                            any(), eq(31L), anyInt(), eq(correction), any(), isNull(), isNull(), isNull(), any()))
-                    .thenReturn(new Intent(correction, List.of(revised), false));
+                            any(), eq(31L), anyInt(), eq(correction), any(), isNull(), eq(question), isNull(), any()))
+                    .thenReturn(new Intent(correction, plannedTerms, false));
         }
         if (collated) {
             // 源端实际比较规则视两个不同大小写的参数为同值。
@@ -3690,7 +3702,7 @@ class QueryServiceTest {
             var term = new RequestedTerm(answer, answer, null, "INCLUDE", null, "REPLACE", answer);
             when(models.understandSupplement(
                             any(), eq(31L), anyInt(), eq(answer), any(), isNull(), eq(question), isNull(), any()))
-                    .thenReturn(new Intent(answer, List.of(term), false, null, null, null));
+                    .thenReturn(new Intent(answer, List.of(term.from("SUPPLEMENT")), false, null, dimension, null));
         }
         if (scenario.endsWith("answer")) {
             // 只给取值的答复由实际澄清问题帮助识别。
@@ -3712,7 +3724,13 @@ class QueryServiceTest {
                             eq(question),
                             isNull(),
                             any()))
-                    .thenReturn(new Intent(supplied, List.of(term), false, null, null, resolvedAmbiguity));
+                    .thenReturn(new Intent(
+                            supplied,
+                            List.of(term.from("SUPPLEMENT")),
+                            unresolvedAmbiguity,
+                            unresolvedAmbiguity ? "SCOPE" : null,
+                            dimension,
+                            resolvedAmbiguity));
         }
         boolean mustAsk =
                 "missing".equals(scenario) || "no-lineage".equals(scenario) || otherAmbiguity && !resolvedAmbiguity;
@@ -4280,7 +4298,15 @@ class QueryServiceTest {
                 true,
                 goal);
         var revised = new QueryGoal(last, null, null, null, null, new Ranking("NONE", null), null);
-        var current = new Intent(last, List.of(), false, null, null, true, revised);
+        // 最后一次回执已包含此前答复，接管时不得重复追加。
+        var current = new Intent(
+                last,
+                List.of(new RequestedTerm(first, first, null, "INCLUDE", "SUPPLEMENT", "APPEND", first, "线路")),
+                false,
+                null,
+                "线路",
+                true,
+                revised);
         var answers = List.of(
                 new Clarification(command, QueryEvidenceRetrieval.dimensionPrompt("线路"), first, prior, null),
                 new Clarification("second", "哪种运费？", last, current, null));
@@ -4442,7 +4468,7 @@ class QueryServiceTest {
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(
-                        any(), eq(31L), anyInt(), anyString(), any(), isNull(), isNull(), isNull(), any()))
+                        any(), eq(31L), anyInt(), anyString(), any(), isNull(), anyString(), isNull(), any()))
                 .thenReturn(new Intent("按已确认线路统计物流状态"));
         // 新任务的日期澄清也要携带实际追问、原问和固定上下文。
         when(models.understandSupplement(

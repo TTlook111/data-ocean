@@ -3,7 +3,6 @@ package com.dataocean.module.query.service;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
@@ -69,9 +68,10 @@ public final class QueryProtocol {
      * 补充理解只接收已核实的目标和此前答复，不接收未经批准的模型猜测。
      *
      * @param goal 上一次已核验的完整目标
+     * @param snapshot Python 最近一次返回的完整意图
      * @param answers 本轮已接收的更早答复，最新答复由 question 单独传入
      */
-    public record ClarificationContext(QueryGoal goal, List<String> answers) {}
+    public record ClarificationContext(QueryGoal goal, List<String> answers, Intent snapshot) {}
 
     /**
      * 首次派发前固化许可及模型修订，任何凭据都不保存。
@@ -359,6 +359,7 @@ public final class QueryProtocol {
      * @param ambiguity 区分指标、排行和业务范围歧义，允许旧回执省略
      * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
      * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
+     * @param prompt Python 返回的缺项提示，交付前按输出规则裁剪
      * @param goal 用户明确提出的统计目标，历史回执可缺省
      */
     public record Intent(
@@ -368,33 +369,20 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity,
             @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification,
-            @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String prompt) {
         /**
-         * 只统计来自已回复名单的不同原文，排除项和原问题中的其他筛选不占名额。
+         * 没有待补项的意图及既有回执不带提示。
          */
-        static int suppliedMembers(List<RequestedTerm> terms) {
-            return terms == null
-                    ? 0
-                    : (int) terms.stream()
-                            .filter(term -> "SUPPLEMENT".equals(term.source())
-                                    && "INCLUDE".equals(term.mode())
-                                    && term.value() != null
-                                    && !"REMOVE".equals(term.action()))
-                            .map(RequestedTerm::value)
-                            .distinct()
-                            .count();
-        }
-
-        /**
-         * 只提示仍需回答的数量，不展示历史值或未授权名称。
-         */
-        String memberPrompt() {
-            var count = goal == null ? null : goal.memberCount();
-            int supplied = suppliedMembers(conditions);
-            if (count != null && supplied > 0 && supplied < count) {
-                return "还差 " + (count - supplied) + " 个，请补充剩余的名称或编号。";
-            }
-            return "请列出要统计的对象名称或编号。";
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference,
+                Boolean resolvesClarification,
+                QueryGoal goal) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, resolvesClarification, goal, null);
         }
 
         /**
@@ -461,7 +449,7 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) String source,
             @JsonInclude(JsonInclude.Include.NON_NULL) String action,
             @JsonInclude(JsonInclude.Include.NON_NULL) String through,
-            @JsonIgnore String replyDimension) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String replyDimension) {
         /**
          * 模型只能提交原话，不能自行将短答指定给某一维度。
          */
@@ -489,14 +477,6 @@ public final class QueryProtocol {
          */
         RequestedTerm from(String origin) {
             return new RequestedTerm(phrase, value, field, mode, origin, action, through);
-        }
-
-        /**
-         * 恢复补充原文的累计位置。未提供位置的旧回执仍由完整句子定位。
-         */
-        RequestedTerm after(String prefix) {
-            return new RequestedTerm(
-                    phrase, value, field, mode, "SUPPLEMENT", action, through == null ? null : prefix + through);
         }
     }
 

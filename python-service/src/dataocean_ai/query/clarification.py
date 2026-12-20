@@ -1,0 +1,137 @@
+"""澄清只处理本次增量，原问及已回答的目标和条件均来自冻结回执。"""
+
+from dataocean_ai.query.contracts import ContextJob, Intent
+
+
+def missing_dimension(question: str, intent: Intent) -> str | None:
+    """只有一个原话中缺值的正向筛选可以接收无字段短答。"""
+    if intent.ambiguity != "SCOPE" or intent.scopeReference:
+        return None
+    missing = [term for term in intent.conditions or [] if not term.value]
+    if len(missing) != 1:
+        return None
+    term = missing[0]
+    if (
+        term.field
+        and term.mode == "INCLUDE"
+        and not term.action
+        and term.field in term.phrase
+        and term.phrase in question
+        and not (intent.goal and intent.goal.dimension == term.field)
+    ):
+        return term.field
+    return None
+
+
+def remaining(intent: Intent) -> int | None:
+    """同一对象的重复回答只算一次，撤回与排除不计入已给名单。"""
+    expected = intent.goal.memberCount if intent.goal and intent.ambiguity == "MEMBERS" else None
+    if not expected:
+        return None
+    supplied = {
+        term.value
+        for term in intent.conditions or []
+        if term.source == "SUPPLEMENT"
+        and term.mode == "INCLUDE"
+        and term.action != "REMOVE"
+        and term.value
+    }
+    return expected - len(supplied)
+
+
+def prepare_answer(job: ContextJob) -> ContextJob:
+    """仅将此前确认的目标和答复送往模型，计算剩余名额不需要模型再次阅读名单。"""
+    if not job.prior or not job.prior.snapshot:
+        return job
+    count = remaining(job.prior.snapshot)
+    prior = job.prior.model_copy(update={"snapshot": None})
+    return job.model_copy(
+        update={"prior": prior, "memberCount": count if count and count > 0 else None}
+    )
+
+
+def annotate(intent: Intent, question: str) -> Intent:
+    """按尚缺的维度或名单数量生成展示所需的数据，不能使用模型自报的历史位置。"""
+    field = missing_dimension(question, intent)
+    count = remaining(intent)
+    prompt = None
+    if field:
+        prompt = f"请补充要查询的{field}。"
+    elif count and count > 0 and count < intent.goal.memberCount:
+        prompt = f"还差 {count} 个，请补充剩余的名称或编号。"
+    return intent.model_copy(update={"prompt": prompt})
+
+
+def accumulate(job: ContextJob, delta: Intent) -> Intent:
+    """只追加最新回执。短答必须对应实际提问，后续改指标不能复活已回答的空占位。"""
+    if not job.prior or not job.prior.snapshot:
+        return delta
+    previous = job.prior.snapshot
+    original = job.originalQuestion or ""
+    pending = previous.scopeReference or missing_dimension(original, previous)
+    prefix = "".join(answer + "；" for answer in job.prior.answers)
+    terms = [
+        item.model_copy(update={"source": item.source or "QUESTION"})
+        for item in previous.conditions or []
+    ]
+    resolved = delta.resolvesClarification is True and delta.ambiguous is False
+    reference = previous.scopeReference
+    for raw in delta.conditions or []:
+        # 位置必须相对于实际用户答复。未经提示的值不能补到另一维度。
+        short = (
+            pending
+            and resolved
+            and len(delta.conditions) == 1
+            and raw.mode == "INCLUDE"
+            and raw.action in ("APPEND", "REPLACE")
+            and raw.value
+            and (
+                raw.field == pending
+                or (
+                    not raw.field
+                    and raw.value == raw.phrase == job.question.strip()
+                    and job.clarification == f"请补充要查询的{pending}。"
+                )
+            )
+        )
+        if short:
+            terms = [
+                item
+                for item in terms
+                if not (item.source == "QUESTION" and item.field == pending and not item.value)
+            ]
+            reference = pending
+        terms.append(
+            raw.model_copy(
+                update={
+                    "source": "SUPPLEMENT",
+                    "through": prefix + raw.through if raw.through else None,
+                    "replyDimension": pending if short else None,
+                }
+            )
+        )
+    members = previous.ambiguity == "MEMBERS"
+    goal = previous.goal if members else delta.goal or previous.goal
+    result = delta.model_copy(
+        update={
+            "goal": goal,
+            "conditions": terms,
+            "scopeReference": reference,
+            "ambiguity": previous.ambiguity if members else delta.ambiguity,
+        }
+    )
+    if members:
+        count = remaining(result)
+        resolved = resolved and count in (None, 0)
+    if pending and any(
+        t.source == "QUESTION" and t.field == pending and not t.value for t in terms
+    ):
+        # 答复命中另一项时，原问的空占位仍在，不能只信任模型的已完成标志。
+        resolved = False
+    if previous.ambiguous and not resolved:
+        # 不得把只回答另一条件的答复当成当前缺项已经消失。
+        result = result.model_copy(update={"ambiguous": True, "ambiguity": previous.ambiguity})
+    elif resolved:
+        result = result.model_copy(update={"ambiguous": False, "ambiguity": None})
+    result = result.model_copy(update={"resolvesClarification": True if resolved else None})
+    return annotate(result, original)

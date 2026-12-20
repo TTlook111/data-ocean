@@ -507,20 +507,16 @@ class QueryWorker {
         if (flow.active() ? bindingAction == Action.WAIT : replacement == null && followupMonth == null && ambiguous) {
             // 向用户询问真正缺失的条件，同一轮次保留其已经提供的信息。
             updateStage(row, "GENERATING");
-            var clarification =
-                    switch (Objects.toString(retrieval.intent().ambiguity(), "")) {
-                            // 只追问尚未确定的对象或要求。
-                        case "METRIC" -> evidenceRetrieval.metricClarification(retrieval.bases());
-                        case "RANKING" -> RANKING_CLARIFICATION;
-                        case "MEMBERS" -> retrieval.intent().memberPrompt();
-                        default -> {
-                            // 明确缺少哪个字段时只询问该值，答复可以沿用已确认的原话位置。
-                            var missing = QueryEvidenceRetrieval.missingDimension(row.question(), retrieval.intent());
-                            yield missing == null
-                                    ? SCOPE_CLARIFICATION
-                                    : QueryEvidenceRetrieval.dimensionPrompt(missing);
-                        }
-                    };
+            var clarification = retrieval.intent().prompt();
+            if (clarification == null) {
+                // 旧回执及没有局部缺项的提示只展示授权范围内的名称。
+                clarification = switch (Objects.toString(retrieval.intent().ambiguity(), "")) {
+                    case "METRIC" -> evidenceRetrieval.metricClarification(retrieval.bases());
+                    case "RANKING" -> RANKING_CLARIFICATION;
+                    case "MEMBERS" -> "请列出要统计的对象名称或编号。";
+                    default -> SCOPE_CLARIFICATION;
+                };
+            }
             waitForAnswer(row, output.readableClarification(rules, clarification));
             return null;
         }

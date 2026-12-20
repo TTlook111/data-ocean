@@ -285,7 +285,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
     def bounds(text: str) -> tuple[date, date] | None:
         """
-        对照 Java 的同月区间规则。只允许完整起始日后的结束日省略年月。
+        对照统一日历的同月区间规则。只允许完整起始日后的结束日省略年月。
         """
         ends = re.split("[至到]", text)
         if len(ends) != 2:
@@ -785,7 +785,7 @@ async def verify_coverage(job: ContextJob, result: Intent, clauses: list[str]) -
         return result
     term = candidates[0]
     if covers_all(term.value):
-        # 仅提升原文的独立全量短语，保留同名业务值，交给 Java 核实。
+        # 仅提升原文的独立全量短语，保留同名业务值，交给绑定节点核实。
         fragment = re.split(r"[,，]", term.phrase)[-1].strip()
         if fragment not in (term.value, "含" + term.value, "包含" + term.value):
             return result
@@ -917,7 +917,7 @@ async def confirm_operands(job: ContextJob, result: Intent) -> Intent:
             job.model, prompt + schema_prompt(ShareOperand), payload, ShareOperand
         )
     except ModelFailure:
-        # 保留原始依据，缺分子时 Java 按已确认公式门禁拒绝。
+        # 保留原始依据，缺分子时由指标绑定节点拒绝。
         return result
     if role.relation != "EQUAL":
         # 无法由单个肯定状态表达的计算仍缺少可执行依据。

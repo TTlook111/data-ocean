@@ -224,8 +224,8 @@ class QueryModelsTest {
                         """
                 {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
                 """));
-        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null, null);
-        assertThat(missing.resolvesClarification()).isNull();
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null, null))
+                .isInstanceOf(QueryFailure.class);
         var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null, null);
         assertThat(complete.resolvesClarification()).isTrue();
         assertThat(complete.goal().measure()).isEqualTo("净能耗");

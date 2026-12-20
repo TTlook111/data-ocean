@@ -17,6 +17,7 @@ from dataocean_ai.adapters.chat import (
 from dataocean_ai.query.binding import bind_metric
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope, completes_month
+from dataocean_ai.query.clarification import accumulate, annotate, prepare_answer
 from dataocean_ai.query.contracts import (
     ChapterChoice,
     ContextJob,
@@ -77,7 +78,12 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
             )
         }
     try:
-        result = await understand_question(job, state["phase"] == "amend")
+        result = await understand_question(prepare_answer(job), state["phase"] == "amend")
+        if result.prompt is not None or any(
+            item.replyDimension for item in result.conditions or []
+        ):
+            # 追问位置由程序核对，拒绝外部模型伪造的回执字段。
+            raise ModelFailure("MODEL_INVALID_RESPONSE")
         comparison = False
         if (
             job.workflowVersion == 3
@@ -129,8 +135,9 @@ def merge_goal(job: ContextJob, amendment: Intent) -> Intent:
 
 
 def reconcile(state: State, runtime: Runtime[Context]) -> State:
-    """跨轮目标与最新补充只合并一次，筛选的出处留待 Java 核实。"""
-    return {"result": merge_goal(runtime.context["job"], state["result"])}
+    """补充只处理新增目标，合并后的完整意图原样交给执行端保存。"""
+    job = runtime.context["job"]
+    return {"result": accumulate(job, merge_goal(prepare_answer(job), state["result"]))}
 
 
 def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
@@ -165,7 +172,10 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
         elif kind in ("average", "division", "parallel") and kind.upper() not in required:
             required.append(kind.upper())
     goal = goal.model_copy(update={"answer": answer.model_copy(update={"calculations": required})})
-    return {"result": result.model_copy(update={"goal": goal})}
+    result = result.model_copy(update={"goal": goal})
+    if state.get("phase") == "intent":
+        result = annotate(result, job.question)
+    return {"result": result}
 
 
 async def recall_evidence(state: State, runtime: Runtime[Context]) -> State:

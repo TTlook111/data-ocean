@@ -13,6 +13,7 @@ from pydantic import (
     field_validator,
     model_serializer,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from dataocean_ai.adapters.chat import (
     ChatConfiguration,
@@ -287,6 +288,8 @@ class RequestedTerm(BaseModel):
     action: Literal["APPEND", "REPLACE", "REMOVE"] | None = None
     # 从补充原文开头到当次值或字段末尾的前缀，用于验证实际位置。
     through: str | None = Field(default=None, min_length=1, max_length=1210)
+    # 仅由本地流程按实际追问绑定，外部模型无权指定。
+    replyDimension: SkipJsonSchema[str | None] = Field(default=None, max_length=80)  # noqa: N815
 
     @model_serializer(mode="wrap")
     def keep_legacy_location_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -294,6 +297,8 @@ class RequestedTerm(BaseModel):
         原问和旧回执未提供定位时，保留原响应与模型输入形状。
         """
         data = handler(self)
+        if self.replyDimension is None:
+            data.pop("replyDimension", None)
         if self.through is None:
             # 仅新补充有有效定位时才写入该字段。
             data.pop("through", None)
@@ -398,12 +403,79 @@ class QueryGoal(BaseModel):
         return {k: v for k, v in handler(self).items() if v is not None}
 
 
+class MetricChoice(BaseModel):
+    """
+    有口径限定时，规划先从本轮已授权指标中选出有完整依据的一项。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
+    index: StrictInt | None = Field(default=None, ge=0)
+    # 同时存在多种有效解释且用户无法区分时，先向用户确认。
+    ambiguous: bool = False
+
+
+class Intent(BaseModel):
+    """
+    检索表述和独立于任何发布定义的明确用户筛选。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 去掉无关口语后的业务检索表述。
+    retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
+    # 与检索改写分离，供规划核对用户想要的输出。
+    goal: QueryGoal | None = None
+    # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
+    conditions: list[RequestedTerm] | None = Field(default=None, max_length=16)
+    # 只由本地流程生成缺项提示，不能接受模型自行构造的提示。
+    prompt: SkipJsonSchema[str | None] = Field(default=None, max_length=180)
+    # 无法确定包含、排除、组合或补充覆盖范围时置为真。
+    ambiguous: bool | None = None
+    # 区分没有选定指标与明确维度内的范围歧义。
+    ambiguity: Literal["METRIC", "SCOPE", "RANKING", "MEMBERS"] | None = None
+    # 原问题明确要求沿用的单个业务维度，逐字引用用户原话。
+    scopeReference: str | None = Field(default=None, min_length=1, max_length=80)  # noqa: N815
+    # 只有补充节点确认当前缺项已明确时给出判断。
+    resolvesClarification: bool | None = None  # noqa: N815
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_intent_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        普通回执及历史回读保留原字段形状。
+        """
+        data = handler(self)
+        if self.prompt is None:
+            data.pop("prompt", None)
+        if self.goal is None:
+            # 历史回执不增加空目标。
+            data.pop("goal", None)
+        if self.ambiguity is None:
+            data.pop("ambiguity", None)
+        if self.scopeReference is None:
+            # 只在实际存在单维度回指时增加字段。
+            data.pop("scopeReference", None)
+        if self.resolvesClarification is None:
+            # 旧回执保持原形状。
+            data.pop("resolvesClarification", None)
+        return data
+
+
 class ClarificationContext(BaseModel):
     """同一次问数此前的明确目标与已核验答复。"""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     goal: QueryGoal | None = None
     answers: list[str] = Field(repr=False)
+    # 只供内部增量合并，模型不可改写前序确认结果。
+    snapshot: Intent | None = Field(default=None, repr=False)
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """不改变历史回执指纹。"""
+        data = handler(self)
+        if self.snapshot is None:
+            data.pop("snapshot", None)
+        return data
 
 
 class ContextJob(BaseModel):
@@ -442,59 +514,6 @@ class ContextJob(BaseModel):
         return data
 
 
-class MetricChoice(BaseModel):
-    """
-    有口径限定时，规划先从本轮已授权指标中选出有完整依据的一项。
-    """
-
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
-    index: StrictInt | None = Field(default=None, ge=0)
-    # 同时存在多种有效解释且用户无法区分时，先向用户确认。
-    ambiguous: bool = False
-
-
-class Intent(BaseModel):
-    """
-    检索表述和独立于任何发布定义的明确用户筛选。
-    """
-
-    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-    # 去掉无关口语后的业务检索表述。
-    retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
-    # 与检索改写分离，供规划核对用户想要的输出。
-    goal: QueryGoal | None = None
-    # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
-    conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
-    # 无法确定包含、排除、组合或补充覆盖范围时置为真。
-    ambiguous: bool | None = None
-    # 区分没有选定指标与明确维度内的范围歧义。
-    ambiguity: Literal["METRIC", "SCOPE", "RANKING", "MEMBERS"] | None = None
-    # 原问题明确要求沿用的单个业务维度，逐字引用用户原话。
-    scopeReference: str | None = Field(default=None, min_length=1, max_length=80)  # noqa: N815
-    # 只有补充节点确认当前缺项已明确时给出判断。
-    resolvesClarification: bool | None = None  # noqa: N815
-
-    @model_serializer(mode="wrap")
-    def keep_legacy_intent_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """
-        普通回执及历史回读保留原字段形状。
-        """
-        data = handler(self)
-        if self.goal is None:
-            # 历史回执不增加空目标。
-            data.pop("goal", None)
-        if self.ambiguity is None:
-            data.pop("ambiguity", None)
-        if self.scopeReference is None:
-            # 只在实际存在单维度回指时增加字段。
-            data.pop("scopeReference", None)
-        if self.resolvesClarification is None:
-            # 旧回执保持原形状。
-            data.pop("resolvesClarification", None)
-        return data
-
-
 class ShareOperand(BaseModel):
     """
     按原文顺序区分发生背景、状态谓语和计量对象，只有单一肯定状态可以绑定等值公式。
@@ -516,6 +535,7 @@ class QuestionIntent(Intent):
     首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
     """
 
+    conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
     # 多句任务分别记录是否要求交付数值或定义，仅在理解阶段汇总。
     outputs: list[Literal["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]] | None = Field(
         default=None, exclude=True

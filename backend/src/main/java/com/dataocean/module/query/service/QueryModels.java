@@ -484,19 +484,17 @@ class QueryModels {
             // 旧版或异常响应不能作为下一步检索输入。
             throw QueryFailure.technical();
         }
-        var dimension = intent.scopeReference();
-        if (dimension != null && (dimension.isBlank() || dimension.length() > 80 || !text.contains(dimension))) {
-            // 模型只能回指用户实际提到的维度。
-            throw QueryFailure.technical();
+        // 补答的维度可来自此前获准的原问。此处仅检查契约上限，保留完整回执。
+        if (intent.prompt() != null
+                        && (intent.prompt().isBlank() || intent.prompt().length() > 180)
+                || intent.conditions() != null && intent.conditions().size() > 16) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
-        return new Intent(
-                query.strip(),
-                intent.conditions(),
-                intent.ambiguous(),
-                intent.ambiguity(),
-                dimension,
-                clarification == null || originalQuestion == null ? null : intent.resolvesClarification(),
-                intent.goal());
+        if (intent.resolvesClarification() != null && (clarification == null || originalQuestion == null)) {
+            // 只有确实送出追问和原问的请求才允许确认答复。
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return intent;
     }
 
     /**
