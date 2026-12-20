@@ -138,3 +138,155 @@ def test_mappings_and_conflicts_need_actual_evidence():
         assert "unit" not in result.content
         assert ("valueMappings" in result.content) == (code == "01")
         assert {ref.noteId for ref in result.evidence if ref.contentPath == "unit"} == {"1", "2"}
+
+
+def test_authorized_column_slots_are_total_and_unsupported_policy_is_not_invented():
+    """
+    即使模型无声漏项，也能在建议中分别看到可采纳内容和未获证明的约束。
+    只申请部分字段时不能补充其它内容项。
+    """
+    context = SourceContext.model_validate(
+        {
+            "objectName": "events",
+            "sourceComment": "",
+            "columns": [],
+            "targetColumn": {"name": "phase", "type": "char(2)", "comment": "阶段代码"},
+            "contentPaths": [
+                "businessName",
+                "format",
+                "zeroMeaning",
+                "sensitivityNotes",
+                "valueMappings",
+                "businessTimeZone",
+                "usageRule",
+                "queryAliases",
+            ],
+            "notes": [
+                {"id": "1", "body": "phase 是阶段编码。01 到达。02 离开。", "attachments": []}
+            ],
+        }
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="21",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=10,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    state["answer"] = ModelAnswer.model_validate(
+        {
+            "fields": [
+                {"field": "businessName", "value": "阶段", "citations": []},
+                {"field": "format", "value": "char(2)", "citations": []},
+                {"field": "sensitivityNotes", "value": "允许公开", "citations": ["E1"]},
+                {"field": "businessTimeZone", "value": "Asia/Shanghai", "citations": ["E1"]},
+                {
+                    "field": "valueMappings",
+                    "value": [{"code": "01", "meaning": "离开"}],
+                    "citations": ["E1"],
+                },
+                {"field": "queryAliases", "value": "阶段编码", "citations": ["E1", "E9"]},
+                {"field": "unit", "value": "件", "citations": []},
+            ]
+        }
+    )
+    answer = validate_answer(state)["result"]
+    assert answer.content == {"businessName": "阶段", "format": "char(2)"}
+    assert set(answer.content).isdisjoint(answer.issues)
+    assert set(answer.content) | set(answer.issues) == set(context.contentPaths)
+    assert set(answer.issues.values()) == {"MISSING_EVIDENCE"}
+
+
+def test_wide_source_prioritizes_target_and_keeps_utf16_offsets():
+    """
+    即使有宽表和长资料，也能在正确的 UTF-16 位置回读目标的有效原话。
+    """
+    text = "海🌊" * 1750 + "phase 使用站点业务时区。"
+    column = {"name": "phase", "type": "text", "comment": None}
+    context = SourceContext.model_validate(
+        {
+            "objectName": "events",
+            "sourceComment": "",
+            "columns": [dict(column, name=str(i), comment="说明" * 70) for i in range(100)],
+            "targetColumn": column,
+            "contentPaths": ["meaning"],
+            "notes": [{"id": "1", "body": text, "attachments": []}],
+        }
+    )
+    prepared = prepare({"context": context})
+    assert len(prepared["prompt"].encode()) <= MAX_PROMPT_BYTES
+    excerpt = json.loads(prepared["prompt"])["sourceExcerpts"][0]
+    proof = prepared["locators"][excerpt["id"]]
+    assert (
+        text.encode("utf-16-le")[2 * proof.start : 2 * proof.end].decode("utf-16-le")
+        == excerpt["text"]
+    )
+    assert "phase" in excerpt["text"] and "INPUT_BUDGET" in prepared["limits"]
+
+
+def test_note_sections_do_not_leak_between_sibling_columns():
+    """
+    同源不同列的时区、访问规则和状态说明不能互用，来源位置保留原件偏移。
+    """
+    from dataocean_ai.governance.table_description import field_sections
+
+    body = (
+        "标题🌊\nunit_cost 使用元\n不得对外披露\nreceived_at 采用 UTC\nstate 和 unit_cost 同时出现"
+    )
+    fields = {"unit_cost", "received_at", "state"}
+    assert field_sections(body, "unit_cost", fields) == [
+        (body.index("unit_cost"), "unit_cost 使用元\n不得对外披露\n")
+    ]
+    assert field_sections(body, "received_at", fields) == [
+        (body.index("received_at"), "received_at 采用 UTC\n")
+    ]
+    assert field_sections(body, "state", fields) == []
+
+
+def test_derived_description_uses_only_approved_codes_and_never_overrides_conflicts():
+    """
+    授权的编码说明可由有出处的明细形成，冲突项必须保留，不能对未请求的路径补值。
+    """
+    context = SourceContext.model_validate(
+        {
+            "objectName": "events",
+            "sourceComment": "",
+            "columns": [],
+            "targetColumn": {"name": "phase", "type": "char(2)", "comment": None},
+            "contentPaths": ["valueDescription", "valueMappings"],
+            "notes": [{"id": "1", "body": "phase：01 到达；02 离开。", "attachments": []}],
+        }
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    state["answer"] = ModelAnswer.model_validate(
+        {
+            "fields": [
+                {
+                    "field": "valueMappings",
+                    "value": [{"code": "01", "meaning": "到达"}],
+                    "citations": ["E1"],
+                }
+            ]
+        }
+    )
+    actual = validate_answer(state)["result"]
+    assert (
+        "01" in actual.content["valueDescription"]
+        and "02" not in actual.content["valueDescription"]
+    )
+    assert {ref.contentPath for ref in actual.evidence} == set(context.contentPaths)
+    state["answer"].issues["valueDescription"] = "CONFLICT"
+    assert "valueDescription" not in validate_answer(state)["result"].content
+    state["allowed"] = ["valueMappings"]
+    state["answer"].issues.clear()
+    assert set(validate_answer(state)["result"].content) == {"valueMappings"}
