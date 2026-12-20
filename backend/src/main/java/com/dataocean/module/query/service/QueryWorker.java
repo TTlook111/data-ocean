@@ -834,6 +834,10 @@ class QueryWorker {
                             }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
+                        } catch (QueryFailure rejected) {
+                            // 已完整收到 JDBC 结果。交付核验拒绝不能把已知执行误记为回执不明。
+                            stop(row, rejected.state(), "SUCCEEDED", rejected.diagnostic(), signature, null);
+                            return true;
                         } catch (BizIllegalException denied) {
                             // 源端已成功返回，轮次因输出限制结束。
                             stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);

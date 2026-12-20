@@ -546,3 +546,32 @@ def test_partial_name_is_unique_in_the_previously_bound_dimension():
     assert locate(request, [proof], prior).value == "B"
     assert locate(request, [proof], BASE) is None
     assert locate(term("西站其它", action="REPLACE"), [proof], prior) is None
+
+
+def test_missing_governed_member_is_a_knowledge_gap_not_a_request_for_repetition():
+    """
+    明确指定了封闭枚举字段与新编码时，不把用户原句再次当作待补条件。
+    """
+    actual = decide("站点为南站", intent=intent(term("南站", "站点为南站", field="站点")))
+    assert actual.action == "GAP" and actual.prompt is None
+
+
+def test_calendar_transition_does_not_turn_aggregate_into_daily_series():
+    """
+    单日切换到整月仍为整期合计，明确要求逐日时保留时间轴。
+    """
+    previous = decide("昨天运费").plan
+    link = dict(requestId="old", repeat=True, period="QUESTION", month=10, grouping=False)
+    for query, mode in (("改为2026年10月", "RANGE"), ("按天查看2026年10月", "TREND")):
+        result = decide(query, plan=None, previous=previous, intent=intent(link=link))
+        assert result.plan.time.mode == mode
+
+
+def test_filter_reference_and_adjacent_day_share_the_same_source():
+    """
+    局部引用和日期位移可以同时存在，不得丢失任何一项。
+    """
+    previous = decide("昨天东站运费", intent=intent(term("东站"))).plan
+    link = dict(requestId="old", repeat=False, period="NEXT", scope="站点", grouping=False)
+    result = decide("这个站点的下一个业务日", previous=previous, intent=intent(link=link))
+    assert result.plan.time.start == "2026-11-22" and result.plan.filters == previous.filters

@@ -531,7 +531,19 @@ def bind_period(
         mode = "MONTH_COMPARE"
     elif calendar.start:
         start, end = calendar.start, calendar.end
-        total = calendar.total or plan.grouping or time and time.mode == "RANGE"
+        # 单日合计扩展到整月时，旧 DAY 仅说明旧窗口，不能据此擅自逐日展开。
+        total = (
+            calendar.total
+            or plan.grouping
+            or time
+            and time.mode == "RANGE"
+            or (
+                history.kind == "CHANGE_DATE"
+                and old
+                and old.mode == "DAY"
+                and calendar.kind == "MONTH"
+            )
+        )
         mode = "DAY" if start == end else "TREND" if calendar.daily or not total else "RANGE"
     elif calendar.kind == "MODEL":
         if not time or not time.start or not time.end:
@@ -596,7 +608,7 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
         except (ValueError, OverflowError):
             return None
     elif link.period in ("NEXT", "PREVIOUS"):
-        if not link.repeat or not old or not old.start or old.start != old.end or calendar.start:
+        if not old or not old.start or old.start != old.end or calendar.start:
             return None
         change.update(kind="ADJACENT", offset=1 if link.period == "NEXT" else -1)
     elif link.month and not calendar.start:
@@ -823,6 +835,27 @@ async def resolve(job: Input) -> Resolution:
         if chosen not in base:
             base.append(chosen)
         referenced = True
+    if intent:
+        # 已唯一指明字段和值，但正式枚举没有该编码时应交由治理补齐，重复提问不会增加证据。
+        for term in intent.conditions or []:
+            source = job.context.supplement if term.source == "SUPPLEMENT" else job.context.question
+            if (
+                not source
+                or not term.field
+                or not term.value
+                or term.field not in term.phrase
+                or term.value not in term.phrase
+                or term.phrase not in source
+            ):
+                continue
+            candidates = identities(evidence, term.field)
+            keys = {(f.table, f.column) for f in candidates}
+            if (
+                len(keys) == 1
+                and any(f in candidates and fact.get("mappings") for f, fact in fields(evidence))
+                and not locate(term, evidence, plan)
+            ):
+                return gap
     conditions = apply_terms(job, plan, evidence, fixed, base)
     if conditions is None:
         if plan.operation == "EXPRESSION" and internal_roles(job, plan, evidence) is None:

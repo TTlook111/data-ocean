@@ -189,9 +189,11 @@ class PeriodReference(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     # 不涉及前文时留空。只允许引用本轮时间短语。
     quote: str | None = Field(max_length=80)
+    # 与同一对象的筛选回指相互独立，仅允许前后一日。
+    offset: Literal[-1, 0, 1] = 0
 
 
-async def inherits_period(job: ContextJob) -> bool:
+async def referenced_period(job: ContextJob) -> str | None:
     """
     仅在没有新日期且规划会退回默认时间时，独立检查是否要求复用历史窗口。
     """
@@ -205,7 +207,8 @@ async def inherits_period(job: ContextJob) -> bool:
     prompt = (
         "这是连续对话，previousWindow 是上轮已经执行的时间范围。逐句检查 clauses，"
         "即使本轮更换指标、总体或统计方法，期间仍可沿用。"
-        "若有原句指代上轮的统计时段，将该原句中的时间指代原样抄入 quote。"
+        "若原句指代上轮的统计时段，将时间指代原样抄入 quote。"
+        "offset 为相对原业务日的位移天数，紧邻的后一天为 1，前一天为 -1，沿用原窗口为 0。"
         "未说明时间、指定了独立的新日期，或者只有对象回指时返回 null。只返回 JSON。"
     )
     evidence, _ = await generate(
@@ -214,7 +217,9 @@ async def inherits_period(job: ContextJob) -> bool:
         json.dumps(payload, ensure_ascii=False),
         PeriodReference,
     )
-    return bool(evidence.quote and job.question.count(evidence.quote) == 1)
+    if not evidence.quote or job.question.count(evidence.quote) != 1:
+        return None
+    return {-1: "PREVIOUS", 0: "SAME", 1: "NEXT"}[evidence.offset]
 
 
 def bind_choice(
@@ -303,6 +308,16 @@ def bind_choice(
 
 
 async def choose_turn(
+    job: ContextJob, numbers: dict[str, int], current: QuestionIntent | None = None
+) -> TurnLink | Intent | None:
+    """
+    选择获准轮次并合并独立定位的时间引用。
+    """
+    link = await select_turn(job, numbers, current)
+    return await complete_period(job, current, link, numbers) if current else link
+
+
+async def select_turn(
     job: ContextJob, numbers: dict[str, int], current: QuestionIntent | None = None
 ) -> TurnLink | Intent | None:
     """
@@ -481,20 +496,38 @@ async def choose_turn(
         and current.scopeReference in job.question
     ):
         choice = choice.model_copy(update={"scope": current.scopeReference})
-    if (
-        current
-        and choice.mode in ("独立查询", "沿用分组")
-        and measure
-        and plan.get("time")
-        and not month
-        and not has_date(job.question)
-        and await inherits_period(job)
-    ):
-        # 独立度量仍可沿用原日期；没有时间指代则保持默认机制。
-        choice = choice.model_copy(
-            update={"mode": "沿用时间" if choice.mode == "独立查询" else "沿用分组和时间"}
-        )
     return bind_choice(job, choice, numbers)
+
+
+async def complete_period(
+    job: ContextJob,
+    current: QuestionIntent,
+    link: TurnLink | Intent | None,
+    numbers: dict[str, int],
+) -> TurnLink | Intent | None:
+    """
+    已经取得筛选来源时仍需独立确认时间。用户声明的绝对时间不从历史中替换。
+    """
+    if (
+        isinstance(link, Intent)
+        or link
+        and (link.repeat or link.period != "QUESTION")
+        or has_date(job.question)
+        or stated_month(job.question, numbers)
+    ):
+        return link
+    recent = job.memory["recent"]
+    if not recent[-1]["plan"].get("time") or not current.goal.measure:
+        return link
+    if link and link.requestId != recent[-1]["requestId"]:
+        # 不混合未经逐项核验的多轮来源。
+        return link
+    period = await referenced_period(job)
+    if not period:
+        return link
+    if link:
+        return link.model_copy(update={"period": period})
+    return TurnLink(requestId=recent[-1]["requestId"], repeat=False, period=period, grouping=False)
 
 
 async def attach_link(

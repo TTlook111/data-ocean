@@ -352,6 +352,15 @@ def _output_review_input(data: dict) -> dict:
                 tables.setdefault(table, {})[column] = label
         evidence.append({"tables": tables, "metrics": metrics})
 
+    # 日期或条件的延续仍使用本轮的真实输出，不携带用户值和未投影列。
+    recent = (data.get("memory") or {}).get("recent") or []
+    if (
+        recent
+        and plan.get("metric")
+        and (recent[-1].get("plan") or {}).get("metric") == plan["metric"]
+    ):
+        # 只提供是否同一输出量的事实，不能向审核补发未选中的历史内容。
+        review["sameMetric"] = True
     return {**review, "plan": projected, "evidence": evidence}
 
 
@@ -750,6 +759,10 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     if kind == "output":
         # 采用同一计划的披露字段，查询绑定值和知识示例不参与核权。
         data = _output_review_input(data)
+        if data.get("sameMetric"):
+            system += "本轮查询与上轮使用同一个输出量，仍按本轮输出判断。"
+            system += "严格核查当前计划真实投影、口径和全部限制。"
+
     if not planning and job.goal and job.goal.answer and job.goal.answer.mode == "MIXED":
         # 混合问题的独立核验必须包含实际交付的同一章节。
         if len(job.evidence) != 1 or not job.evidence[0].get("text"):

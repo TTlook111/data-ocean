@@ -370,6 +370,14 @@ def restore_question_clauses(
         quoted = [part.strip() for part in QUESTION_BOUNDARY.split(term.phrase) if part.strip()]
         fragment = quoted[0] if len(quoted) == 1 else ""
         matches = [clause for clause in clauses if fragment and fragment in clause]
+        if not matches and fragment and term.value and term.value in fragment:
+            # 只允许标点、排版空白差异，不接受删去否定或替换原始值。
+            compact = "".join(fragment.split())
+            matches = [
+                part
+                for part in clauses
+                if compact in "".join(part.split()) and part.count(term.value) == 1
+            ]
         unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
         if len(matches) == 1 and (
             repeats_natural_month(term, matches[0]) or repeats_date_range(term, matches[0])
