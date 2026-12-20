@@ -68,7 +68,14 @@ public final class MetricRules {
                 };
         var filters = rules.getFixedFilters();
         var required = rules.getRequiredFilterFieldIds();
+        var dimensions = rules.getDimensionFieldIds();
         return date
+                && (rules.getGrain() == null
+                        || !rules.getGrain().isBlank() && rules.getGrain().length() <= 240)
+                && (dimensions == null
+                        || dimensions.size() <= 30
+                                && dimensions.stream().distinct().count() == dimensions.size()
+                                && dimensions.stream().allMatch(id -> !absent(id) && type.apply(id) != null))
                 && unit
                 && filters.stream().allMatch(filter -> validFilter(filter, type))
                 && filters.stream().map(MetricFilterDTO::getFieldId).distinct().count() == filters.size()
@@ -117,6 +124,10 @@ public final class MetricRules {
             // 允许草稿暂未填写日期、币种或固定条件。
             fields.add(rules.getDateFieldId());
             fields.add(rules.getUnitFieldId());
+            if (rules.getDimensionFieldIds() != null) {
+                // 显式维度和公式输入一样需要经过同版核实。
+                fields.addAll(rules.getDimensionFieldIds());
+            }
             if (rules.getRequiredFilterFieldIds() != null) {
                 // 需要本轮明确取值的维度也须固定治理修订。
                 fields.addAll(rules.getRequiredFilterFieldIds());

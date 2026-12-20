@@ -65,6 +65,7 @@ public final class QueryProtocol {
      * @param clarifiedRerank 同轮补充后生成的独立顺序
      * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
      * @param sharedGoal 新任务在规划、参数修正和复核中使用相同的目标，旧任务保留原检查点输入
+     * @param workflowVersion 冻结派发协议，升级前的在途请求沿用旧指纹
      * @param clarifications 原请求内按答复顺序追加的澄清记录
      */
     public record RunInput(
@@ -83,7 +84,8 @@ public final class QueryProtocol {
             RerankDecision clarifiedRerank,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean sharedGoal,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications) {
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer workflowVersion) {
         /**
          * 用空列表读取旧快照，不改变旧回执形状。
          */
@@ -122,6 +124,7 @@ public final class QueryProtocol {
                     rerankRevision,
                     rerank,
                     clarifiedRerank,
+                    null,
                     null,
                     null,
                     null);

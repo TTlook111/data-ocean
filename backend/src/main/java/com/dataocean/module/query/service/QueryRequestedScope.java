@@ -1,6 +1,7 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
@@ -895,8 +896,12 @@ record QueryRequestedScope(
     /**
      * 规划及复核共用已核实的维度，保留所有同名列，不按重排顺序任选一个。
      */
-    static QueryEvidenceSnippetDTO snippet(Basis basis, QueryProtocol.QueryGoal goal) {
+    static QueryEvidenceSnippetDTO snippet(Basis basis, QueryProtocol.QueryGoal goal, Integer version) {
         var snippet = basis.snippet();
+        if (Integer.valueOf(2).equals(version)) {
+            // 在同一授权片段上派生，不能外查缺项。
+            snippet.setSemantic(SemanticCatalog.from(basis.facts().values()));
+        }
         if (goal != null && goal.dimension() != null) {
             // 仅使用本片段已经核验的目录与别名。
             snippet.setGroupFields(dimensions(List.of(basis), goal.dimension()));

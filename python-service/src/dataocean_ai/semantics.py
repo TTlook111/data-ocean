@@ -1,0 +1,96 @@
+"""治理、知识规划和问数共用的已确认语义。"""
+
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Expression(BaseModel):
+    """仅支持已定义元数的公式，不接收自由表达式。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 叶子保留原始字符串，尤其不能丢失编码前导零。
+    operator: Literal[
+        "COLUMN", "LITERAL", "SUM", "COUNT_DISTINCT", "SUBTRACT", "MULTIPLY", "DIVIDE", "WHEN_EQUAL"
+    ]
+    value: str | None = Field(default=None, min_length=1)
+    arguments: list["Expression"] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def check_arguments(self) -> Self:
+        """元数及叶值必须同时成立。"""
+        arity = {"COLUMN": 0, "LITERAL": 0, "SUM": 1, "COUNT_DISTINCT": 1, "WHEN_EQUAL": 3}.get(
+            self.operator, 2
+        )
+        if len(self.arguments) != arity or (self.value is None) != (arity != 0):
+            raise ValueError("公式参数不完整")
+        return self
+
+
+class Mapping(BaseModel):
+    """依附于具体字段的编码，不能移用到同名列。"""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str
+    meaning: str
+    queryAliases: str = ""  # noqa: N815
+
+
+class Concept(BaseModel):
+    """单个固定治理修订的同源投影。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 目标身份不依赖显示名称。
+    kind: Literal["TABLE", "COLUMN", "RELATION", "METRIC"]
+    objectId: str  # noqa: N815
+    id: str
+    revision: str
+    label: str
+    businessName: str = ""  # noqa: N815
+    aliases: str = ""
+    grain: str = ""
+    cardinality: str = ""
+    preferred: bool = False
+    # 缺失依赖不会在本次目录外自动补充。
+    dependencies: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    mappings: list[Mapping] = Field(default_factory=list, max_length=200)
+    dimensions: list[str] | None = Field(default=None, max_length=30)
+    expression: Expression | None = None
+
+    @property
+    def key(self) -> str:
+        """与治理快照使用相同的复合身份。"""
+        return f"{self.kind}:{self.objectId}:{self.id}"
+
+
+class SemanticCatalog(BaseModel):
+    """只读取同一片段或同一次规划快照，拒绝混入其它版本。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    version: Literal[1]
+    concepts: list[Concept]
+
+    @model_validator(mode="after")
+    def validate_dependencies(self) -> Self:
+        """检查依赖缺口与计算树引用，不允许隐式按名称找列。"""
+        index = {entry.key: entry for entry in self.concepts}
+        if len(index) != len(self.concepts):
+            raise ValueError("重复治理目标")
+        for entry in self.concepts:
+            # 即使是无法执行的条目，也要准确描述缺失的依据。
+            if set(entry.dependencies) - index.keys() != set(entry.missing):
+                raise ValueError("缺少依赖说明")
+            if entry.expression is None:
+                continue
+            if entry.kind != "METRIC" or entry.missing:
+                raise ValueError("公式缺少依据")
+            columns = {index[key].id for key in entry.dependencies if index[key].kind == "COLUMN"}
+            stack = [entry.expression]
+            while stack:
+                # 遍历时不根据名称跨源检索。
+                node = stack.pop()
+                if node.operator == "COLUMN" and node.value not in columns:
+                    raise ValueError("公式包含未引用列")
+                stack.extend(node.arguments)
+        return self

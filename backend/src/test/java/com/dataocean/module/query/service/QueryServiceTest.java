@@ -1029,7 +1029,8 @@ class QueryServiceTest {
                 null,
                 true,
                 true,
-                history);
+                history,
+                null);
         when(row.runInput()).thenReturn(json.write(base));
         when(row.supplement()).thenReturn("甲、乙");
         when(row.clarification()).thenReturn("还差一个");
@@ -1973,7 +1974,8 @@ class QueryServiceTest {
                 true,
                 List.of(
                         new Clarification(command, "列出线路", first, partial, null),
-                        new Clarification("second", "还差一个", last, null, null)));
+                        new Clarification("second", "还差一个", last, null, null)),
+                null);
         when(row.runInput()).thenReturn(json.write(frozen));
         when(row.question()).thenReturn(question);
         when(row.supplement()).thenReturn(first + "；" + last);

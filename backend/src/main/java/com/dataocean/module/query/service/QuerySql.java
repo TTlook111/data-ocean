@@ -1438,6 +1438,16 @@ final class QuerySql {
                 }
             }
             var rules = metricRules(basis, metric, plan.metric());
+            if (plan.grouping() != null
+                    && rules.getDimensionFieldIds() != null
+                    && rules.getDimensionFieldIds().stream()
+                            .noneMatch(id -> plan.grouping().field() != null
+                                    && plan.grouping()
+                                            .field()
+                                            .equals(basis.fields().get(id)))) {
+                // 分组清单只能收窄原有可用范围。即使命中，仍核对真实列、关联基数和输出权限。
+                throw QueryFailure.knowledge();
+            }
             if ("COUNT_SHARE".equals(plan.operation())) {
                 // 分子条件必须留在条件计数中，不能由模型通过外层筛选或分组缩小分母。
                 var field = plan.fields().get(1);

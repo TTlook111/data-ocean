@@ -10,6 +10,7 @@ from pydantic import (
     Field,
     SerializerFunctionWrapHandler,
     StrictInt,
+    field_validator,
     model_serializer,
 )
 
@@ -19,6 +20,7 @@ from dataocean_ai.adapters.chat import (
     RerankProtocol,
 )
 from dataocean_ai.knowledge.index import Verified
+from dataocean_ai.semantics import SemanticCatalog
 
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
@@ -634,6 +636,16 @@ class ModelJob(BaseModel):
     goal: QueryGoal | None = Field(default=None, repr=False)
     # 仅语义复核读取服务端核对过的选路。
     selection: SelectionReview | None = Field(default=None, repr=False)
+
+    @field_validator("evidence")
+    @classmethod
+    def validate_semantics(cls, evidence: list[dict]) -> list[dict]:
+        """在写入节点指纹前核验新目录，旧回执仍使用原始键集合。"""
+        for snippet in evidence:
+            if "semantic" in snippet:
+                # 保留原始形状，不为旧调用追加缺省字段。
+                SemanticCatalog.model_validate(snippet["semantic"])
+        return evidence
 
     @model_serializer(mode="wrap")
     def keep_legacy_receipt_shape(self, handler: SerializerFunctionWrapHandler) -> dict:

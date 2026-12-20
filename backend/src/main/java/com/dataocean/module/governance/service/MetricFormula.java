@@ -1,6 +1,8 @@
 package com.dataocean.module.governance.service;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -96,6 +98,24 @@ public record MetricFormula(String operation, List<String> fields, String subset
             case "SUM_PRODUCT", "SUM_RATIO", "SUM_PER_DISTINCT", "COUNT_SHARE" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * 在同一授权修订集合内把限定列名绑定到稳定身份，保持公式顺序。缺项和重名都不能猜测。
+     */
+    public <T> List<String> bind(List<T> columns, Function<T, String> label, Function<T, String> identity) {
+        var keys = new ArrayList<String>();
+        for (var field : fields) {
+            // 不能通过候选顺序消解模式或表列身份冲突。
+            var matches = columns.stream()
+                    .filter(column -> references(field, label.apply(column)))
+                    .toList();
+            if (matches.size() != 1) {
+                return List.of();
+            }
+            keys.add(identity.apply(matches.get(0)));
+        }
+        return List.copyOf(keys);
     }
 
     /**

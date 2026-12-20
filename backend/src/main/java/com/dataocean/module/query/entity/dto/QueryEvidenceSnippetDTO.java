@@ -1,5 +1,6 @@
 package com.dataocean.module.query.entity.dto;
 
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -46,11 +47,17 @@ public class QueryEvidenceSnippetDTO {
     private List<Field> groupFields;
 
     /**
+     * 仅新工作流附带当前已授权片段的确认语义。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private SemanticCatalog semantic;
+
+    /**
      * 未定位到具体分组时保持原有证据形状。
      */
     public QueryEvidenceSnippetDTO(
             String binding, String text, Map<String, Map<String, String>> tables, List<Metric> metrics) {
-        this(binding, text, tables, metrics, null);
+        this(binding, text, tables, metrics, null, null);
     }
 
     /**

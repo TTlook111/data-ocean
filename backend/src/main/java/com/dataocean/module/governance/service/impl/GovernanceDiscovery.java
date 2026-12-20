@@ -538,7 +538,7 @@ public class GovernanceDiscovery {
                 throw BizIllegalException.invalid("请确认指标的业务日期、固定筛选和计量单位，并选入对应依赖字段");
             }
             // 公式列与规则列都必须来自同一批已选依赖。
-            var ids = formulaFields(formula, basis.structures());
+            var ids = formula.bind(basis.structures(), StructureRef::label, StructureRef::fieldId);
             if (!MetricRules.validOperands(formula, definition.getMetricRules(), ids, types::get)) {
                 throw BizIllegalException.invalid("请核对公式字段和类型。复合量须指定固定单位，条件占比用 %，分子条件不可再作全局筛选");
             }
@@ -552,24 +552,6 @@ public class GovernanceDiscovery {
             throw BizIllegalException.invalid("请核实关联适用条件。日期限制须填写有效适用期，其他筛选条件暂不能确认");
         }
         return dependencies(origin, basis);
-    }
-
-    /**
-     * 按运算顺序解析依赖，缺失或存在同名歧义时拒绝确认。
-     */
-    private List<String> formulaFields(MetricFormula formula, List<StructureRef> structures) {
-        var ids = new ArrayList<String>();
-        for (var field : formula.fields()) {
-            // 无模式限定的同名字段也必须能唯一落到一个目录列。
-            var matching = structures.stream()
-                    .filter(ref -> MetricFormula.references(field, ref.label()))
-                    .toList();
-            if (matching.size() != 1) {
-                return List.of();
-            }
-            ids.add(matching.get(0).fieldId());
-        }
-        return ids;
     }
 
     /**

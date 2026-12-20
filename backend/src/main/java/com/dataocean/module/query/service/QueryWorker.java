@@ -469,7 +469,7 @@ class QueryWorker {
         var intent = terms == null ? null : retrieval.intent();
         var goal = intent == null ? null : intent.goal();
         var evidence = bases.stream()
-                .map(basis -> QueryRequestedScope.snippet(basis, goal))
+                .map(basis -> QueryRequestedScope.snippet(basis, goal, frozen.workflowVersion()))
                 .toList();
         updateStage(row, "GENERATING");
         long generation = frozen.generationRevision();
@@ -724,7 +724,7 @@ class QueryWorker {
         updateStage(row, "CHECKING");
         long semantic = frozen.semanticRevision();
         verifyEarlier(row, signature, memory);
-        var chosenEvidence = QueryRequestedScope.snippet(basis, goal);
+        var chosenEvidence = QueryRequestedScope.snippet(basis, goal, frozen.workflowVersion());
         var review = new QueryModels.Review(question, List.of(chosenEvidence), rules, plan, memory);
         var selection = checked.selection();
         Runnable outputReview = outputRevision == null
@@ -1855,7 +1855,8 @@ class QueryWorker {
                     null,
                     true,
                     true,
-                    List.of());
+                    List.of(),
+                    2);
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();
