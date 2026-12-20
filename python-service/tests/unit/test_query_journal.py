@@ -700,3 +700,62 @@ def test_lookup_resumes_after_redis_is_reachable_again(monkeypatch: pytest.Monke
 
     asyncio.run(run())
     assert calls == 1
+
+
+def test_completed_receipts_bound_history_and_keep_older_steps(monkeypatch):
+    """
+    读取本机真实 Redis。压缩只减少重复快照，重建连接后仍可回读最早的结果和失败回执。
+    """
+    url = os.getenv("DO_QUERY_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("需要本机独立 Redis 检查点实例")
+    prefix = "dataocean:query-review-test:bounded"
+    monkeypatch.setenv("AI_CHECKPOINT_URL", url)
+    monkeypatch.setenv("AI_QUERY_CHECKPOINT_PREFIX", prefix)
+    rid = str(uuid4())
+
+    async def verify():
+        """先用旧的同步图写入，再按现行入口追加、压缩及重开回读。"""
+        async with (
+            journal.Redis.from_url(url) as client,
+            journal.query_saver(client, prefix) as saver,
+        ):
+            # 旧回执由一次完整节点落盘，后续回读不能覆盖已有结果。
+            old = journal.Saved(digest="old", value="legacy", error=None)
+            cfg = {"configurable": {"thread_id": rid}}
+            await journal.build(saver).ainvoke(
+                {"step": "start", "digest": "old"}, cfg, context={"saved": old}, durability="sync"
+            )
+        actions = [AsyncMock(return_value={"value": i}) for i in range(6)]
+        for i, action in enumerate(actions):
+            # 一次首发，六份独立证据。
+            await journal.journal(envelope(rid, f"step-{i}"), {"key": i}, action)
+        async with (
+            journal.Redis.from_url(url) as client,
+            journal.query_saver(client, prefix) as saver,
+        ):
+            # 两个快照必须包括完整的累计状态。不得删除独立的派发凭据。
+            keys = [k async for k in client.scan_iter(match=f"{prefix}:checkpoint:{rid}:*")]
+            assert len(keys) == 2
+            latest = await journal.build(saver).aget_state(cfg)
+            assert latest.values["receipts"]["start"] == old
+            assert await client.exists(f"{prefix}:issued:{rid}:step-0")
+        for i, action in enumerate(actions):
+            # 新连接按原编号读取；不能重新执行。
+            assert await journal.journal(envelope(rid, f"step-{i}", True), {"key": i}, action) == {
+                "value": i
+            }
+            action.assert_awaited_once()
+
+    asyncio.run(verify())
+
+
+def test_storage_pruning_failure_does_not_turn_a_committed_reply_into_a_retry():
+    """
+    冗余清理与首发完成分开判定。仅操作指定请求，不能重新提交供应商调用。
+    """
+    saver = Mock(spec=journal.QueryRedisSaver)
+    saver.aprune = AsyncMock(side_effect=journal.RedisVLError("test"))
+    rid = str(uuid4())
+    asyncio.run(journal.prune_receipts(SimpleNamespace(checkpointer=saver), rid))
+    saver.aprune.assert_awaited_once_with([rid], keep_last=2)
