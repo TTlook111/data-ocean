@@ -2642,3 +2642,70 @@ def test_frame_and_resolution_round_trip_without_model_access(http):
     assert result.status_code == 200 and result.json()["action"] == "READY"
     body["draft"]["sql"] = "select unsafe"
     assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
+
+
+def test_only_approved_expression_fields_enter_a_repaired_selection(monkeypatch):
+    """
+    让模型选择真实候选序号，计算列和单位只能来自获准定义。
+    首次序号越界只允许纠正一次，结果必须回到选择的版本。
+    """
+    from unittest.mock import AsyncMock
+
+    from dataocean_ai.query import planning, workflow
+    from dataocean_ai.query.contracts import ExpressionSelection, ModelJob
+
+    column = {"table": "events", "column": "seq"}
+    metric = {
+        "name": "明细量",
+        "rule": '{"operator":"COUNT","arguments":[{"operator":"COLUMN","value":"events.seq"}]}',
+        "metricRules": {
+            "operation": "EXPRESSION",
+            "unit": "条",
+            "fields": [column],
+            "dateField": {"table": "events", "column": "issued_on"},
+        },
+    }
+    job = ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="有多少行",
+        goal={
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_ROWS",
+                    "expression": "多少行",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                    "unit": "",
+                },
+            }
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "metrics": [{"name": "普通总量", "metricRules": {"operation": "SUM"}}],
+            },
+            {"binding": "2", "tables": {"events": {"seq": "序号"}}, "metrics": [metric]},
+        ],
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (ExpressionSelection(decision="READY", index=1), None),
+            (ExpressionSelection(decision="READY", index=0), None),
+        ]
+    )
+    monkeypatch.setattr(planning, "generate", provider)
+    actual = asyncio.run(workflow.run("plan", job))
+    assert provider.await_count == 2
+    assert (
+        actual.operation == "EXPRESSION"
+        and actual.metric == metric["name"]
+        and actual.binding == "2"
+    )
+    assert actual.unit == "条" and [field.model_dump() for field in actual.fields] == [column]
+    assert actual.time.mode == "RANGE" and actual.time.field.column == "issued_on"
+    assert not actual.time.start and not actual.time.end and not actual.filters
+    assert "普通总量" not in provider.await_args.args[2]
+    assert "issued_on" not in provider.await_args.args[2]
+    assert provider.await_args.args[3] is ExpressionSelection

@@ -415,6 +415,21 @@ def independent_unit(unit: str, measure: str | None, text: str) -> str:
     return unit
 
 
+def required_program(requirement: Requirement) -> str | None:
+    """
+    从已经核实的运算角色得到所需能力。
+    候选限额和规划共用这份要求，不能只在截断之后检查。
+    """
+    if requirement.kind == "SHARE":
+        # 分子的集合关系与直接引用的普通比率分开。
+        return {"EXCLUDE": "MISSING_SHARE_EXCLUSION", "UNION": "MISSING_SHARE_UNION"}.get(
+            requirement.numerator
+        )
+    return {"COUNT_ROWS": "MISSING_ROW_GRAIN", "SUM_ONCE": "MISSING_SUM_GRAIN"}.get(
+        requirement.kind
+    )
+
+
 def unavailable(job: ModelJob) -> Plan | None:
     """对照本轮授权目录的运算能力，不以空白口径假定可执行。"""
     goal = job.goal
@@ -424,16 +439,9 @@ def unavailable(job: ModelJob) -> Plan | None:
     if requirement.expression and requirement.expression not in job.question:
         # 历史角色失去原文支持时不能改用自己的运算。
         return Plan(decision="NO_KNOWLEDGE")
-    # 现行封闭编译器的去重计数不能代表明细行，普通求和也不能充当先去重后求和。
-    if requirement.kind == "COUNT_ROWS":
-        return Plan(decision="MISSING_ROW_GRAIN")
-
-    if requirement.kind == "SHARE":
-        # 已发布的条件去重占比只授权单个等值分子，分母不得另选该状态列的子集。
-        if requirement.numerator == "EXCLUDE":
-            return Plan(decision="MISSING_SHARE_EXCLUSION")
-        if requirement.numerator == "UNION":
-            return Plan(decision="MISSING_SHARE_UNION")
+    if reason := required_program(requirement):
+        # 由绑定节点对照正式运算树确认是否仍有缺口。
+        return Plan(decision=reason)
 
     for snippet in job.evidence:
         concepts = (snippet.get("semantic") or {}).get("concepts", [])
@@ -497,6 +505,4 @@ def unavailable(job: ModelJob) -> Plan | None:
                 and any(requirement.unit.endswith(unit) for unit in units)
             ):
                 return Plan(decision="MISSING_UNIT_SCALE")
-    if requirement.kind == "SUM_ONCE":
-        return Plan(decision="MISSING_SUM_GRAIN")
     return None

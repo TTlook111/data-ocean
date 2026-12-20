@@ -1,5 +1,6 @@
 """结构化表达式的作用域、权限和能力选择不依赖业务名称。"""
 
+import asyncio
 import json
 
 import pytest
@@ -152,3 +153,201 @@ def test_population_member_is_not_applied_twice():
     # 即使排除的值与完整分子完全同字，也不能忽略方向。
     intent.conditions = [term.model_copy(update={"value": "已停运", "mode": "EXCLUDE"})]
     assert apply_terms(job, plan, [proof], [], [])[0].exclude
+
+
+def test_required_grain_survives_a_full_planning_window():
+    """
+    同名的普通合计占满规划容量时，仍需向模型提供按键去重的正式依据。
+    只调整已召回片段的排列，不扩展范围、不改写原证据。
+    """
+    from dataocean_ai.query.binding import Priority, prioritize
+    from dataocean_ai.query.contracts import MAX_PLAN_EVIDENCE, Intent
+
+    intent = Intent(
+        retrievalQuery="任务时长",
+        goal={
+            "measure": "时长",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "SUM_ONCE",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                    "expression": "每项只计一次",
+                    "unit": "",
+                },
+            },
+        },
+    )
+    duration = op("COLUMN", value="task.duration")
+    program = op("DISTINCT_BY", duration, op("COLUMN", value="task.id"))
+    summary = {"name": "时长", "metricRules": {"operation": "SUM"}}
+    unique = {
+        "name": "任务总时长",
+        "rule": program.model_dump_json(),
+        "metricRules": {"operation": "EXPRESSION"},
+    }
+    metrics = [[summary] for _ in range(MAX_PLAN_EVIDENCE)] + [[], [unique], []]
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order
+    assert MAX_PLAN_EVIDENCE + 1 in order[:MAX_PLAN_EVIDENCE]
+    assert sorted(order) == list(range(len(metrics)))
+    # 规划只应接收能执行所需运算的指标，不能同时删除其他片段的物理证据。
+    from dataocean_ai.query.binding import expression_choices
+    from dataocean_ai.query.contracts import ModelJob
+
+    selected = ModelJob.model_construct(
+        goal=intent.goal,
+        question="每项只计一次",
+        evidence=[
+            {"binding": "1", "metrics": [summary], "tables": {"task": {"name": "名称"}}},
+            {"binding": "2", "metrics": [unique]},
+        ],
+    )
+    filtered = expression_choices(selected)
+    assert filtered == [{"binding": "2", **unique}]
+    assert selected.evidence[0]["tables"] == {"task": {"name": "名称"}}
+    assert selected.evidence[0]["metrics"] == [summary]
+    missing = expression_choices(selected.model_copy(update={"evidence": selected.evidence[:1]}))
+    assert missing.decision == "MISSING_SUM_GRAIN"
+    # 普通问题不应因为出现一个复合口径而失去原本的同名候选。
+    intent.goal.answer.requirement = None
+    assert asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order == list(
+        range(len(metrics))
+    )
+
+
+def test_union_operand_cannot_become_a_global_filter():
+    """
+    一条条件可能完整复述并集的全部成员，但不带用户后面的汇总要求。
+    必须同时证明同一列、全部编码、并集运算和唯一出处。
+    """
+    from types import SimpleNamespace
+
+    from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
+    from dataocean_ai.query.resolution import Evidence, apply_terms
+
+    flag = op("COLUMN", value="device.state")
+    key = op("COLUMN", value="device.id")
+
+    def branch(code):
+        """条件只属于计数分子。"""
+        return op("WHEN_EQUAL", flag, op("LITERAL", value=code), key)
+
+    tree = op(
+        "DIVIDE",
+        op("COUNT_DISTINCT", op("COALESCE", branch("A"), branch("B"))),
+        op("COUNT_DISTINCT", key),
+    )
+    field = Column(table="device", column="state")
+    mappings = [{"code": "A", "meaning": "离线"}, {"code": "B", "meaning": "维护"}]
+    column = {"id": "1", "kind": "COLUMN", "label": "device.state", "mappings": mappings}
+    proof = Evidence(
+        snippet={
+            "metrics": [{"name": "比例", "rule": tree.model_dump_json()}],
+            "semantic": {"concepts": [column]},
+        },
+        fields={"1": field},
+        dates=[],
+    )
+    question = "本月全部设备中，离线和维护合计占多少"
+    term = RequestedTerm(phrase=question, value="离线和维护", mode="INCLUDE", source="QUESTION")
+    intent = Intent(
+        retrievalQuery=question,
+        conditions=[term],
+        goal={
+            "subset": "离线和维护合计",
+            "population": "本月全部设备",
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["PERCENT"],
+                "requirement": {
+                    "kind": "SHARE",
+                    "numerator": "UNION",
+                    "denominator": "本月全部设备",
+                    "expression": "离线和维护合计",
+                    "unit": "",
+                },
+            },
+        },
+    )
+    job = SimpleNamespace(context=SimpleNamespace(question=question), intent=intent)
+    plan = Plan(decision="READY", operation="EXPRESSION", metric="比例")
+    assert apply_terms(job, plan, [proof], [], []) == []
+    # 第二处独立限制、相反方向以及局部片段不能替整个并集决定范围。
+    job.context.question = question + "，只看离线和维护"
+    assert apply_terms(job, plan, [proof], [], []) is None
+    job.context.question = question
+    intent.conditions = [term.model_copy(update={"mode": "EXCLUDE"})]
+    assert apply_terms(job, plan, [proof], [], []) is None
+    intent.conditions = [term.model_copy(update={"value": "离线和维"})]
+    assert apply_terms(job, plan, [proof], [], []) is None
+
+
+def test_selection_cannot_overwrite_a_confirmed_operator_or_inject_fields():
+    """
+    模型输入不含自定义操作符和计算字段。越界序号、原始公式或 SQL 不能成为执行计划。
+    """
+    from pydantic import ValidationError
+
+    from dataocean_ai.query.contracts import ExpressionSelection
+
+    for key in ("sql", "operation", "fields", "binding", "unit", "metric", "time", "filters"):
+        # 即使其他字段完整也必须拒绝协议外输入。
+        with pytest.raises(ValidationError):
+            ExpressionSelection.model_validate({"decision": "READY", "index": 0, key: "x"})
+    for key, value in (("filters", []), ("time", None)):
+        # 即使值在旧计划协议中有效，选择节点也不得重述条件和时间。
+        with pytest.raises(ValidationError):
+            ExpressionSelection.model_validate({"decision": "READY", "index": 0, key: value})
+    with pytest.raises(ValidationError):
+        ExpressionSelection(decision="READY", index=-1)
+
+
+def test_approved_display_options_are_not_implicit_join_columns():
+    """
+    连接键与名称同属一个数据对象时，只能采用同一发布可用的输出维度。
+    用户明确要求连接键，仍须服从治理声明的分组范围。
+    """
+    from dataocean_ai.query.binding import group_options
+    from dataocean_ai.query.contracts import ModelJob, QueryGoal
+
+    metric = {"kind": "METRIC", "label": "能耗"}
+    refs = ["COLUMN:1:2", "COLUMN:2:3"]
+    records = [metric, {"kind": "RELATION", "dependencies": refs}]
+    for i, (table, column, title) in enumerate(
+        [
+            ("meter", "amount", "读数"),
+            ("meter", "fk", "机组外键"),
+            ("machine", "id", "机组编号"),
+            ("machine", "label", "机组名称"),
+        ],
+        1,
+    ):
+        # 从键身份得到联接用途，不解析列名中是否含编号。
+        records.append(
+            {
+                "kind": "COLUMN",
+                "id": str(i),
+                "objectId": str(1 if i <= 2 else 2),
+                "label": f"{table}.{column}",
+                "businessName": title,
+            }
+        )
+    tables = {
+        "meter": {"amount": "读数", "fk": "机组外键"},
+        "machine": {"id": "机组编号", "label": "机组名称"},
+    }
+    source = {"binding": "3", "tables": tables, "semantic": {"concepts": records}}
+    job = ModelJob.model_construct(goal=QueryGoal(dimension="机组"), evidence=[source])
+    candidate = {
+        "name": "能耗",
+        "binding": "3",
+        "metricRules": {"fields": [{"table": "meter", "column": "amount"}]},
+    }
+    assert [g["field"]["column"] for g in group_options(job, candidate)] == ["label"]
+    job.goal.dimension = "机组编号"
+    assert [g["field"]["column"] for g in group_options(job, candidate)] == ["id"]
+    metric["dimensions"] = []
+    assert group_options(job, candidate) == []
+    assert group_options(job, dict(candidate, binding="4")) == []

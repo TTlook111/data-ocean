@@ -14,7 +14,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
-from dataocean_ai.query.binding import bind_metric, missing_program
+from dataocean_ai.query.binding import bind_metric, expression_choices
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope, completes_month
 from dataocean_ai.query.clarification import accumulate, annotate, prepare_answer
@@ -30,7 +30,7 @@ from dataocean_ai.query.contracts import (
     Retrieval,
 )
 from dataocean_ai.query.explanation import explain_result
-from dataocean_ai.query.planning import decide
+from dataocean_ai.query.planning import decide, select_expression
 from dataocean_ai.query.retrieval import rank_documents, recall
 from dataocean_ai.query.understanding import (
     confirm_ranking,
@@ -240,10 +240,19 @@ async def locate(state: State, runtime: Runtime[Context]) -> State:
 async def propose(state: State, runtime: Runtime[Context]) -> State:
     """规划、参数修正及独立复核沿用分开的实际模型修订。"""
     job = runtime.context["job"]
-    if state["phase"] == "plan" and (gap := missing_program(job)):
-        # 缺少能力和用户未提供条件分开处理，避免向用户重复索取已有条件。
-        return {"result": gap}
-    result = await decide(state["phase"], job)
+    # 只有计算范围明确且存在已发布运算树时才使用索引契约。复核使用完整原始证据。
+    choices = expression_choices(job) if state["phase"] in ("plan", "repair-parameter") else None
+    if isinstance(choices, Plan):
+        return {"result": choices}
+    if choices:
+        # 保留原模型调用许可和阶段预算，不能把超时当作可以补发的格式错误。
+        try:
+            with tracing_context(enabled=False):
+                result = await select_expression(job, choices)
+        except TimeoutError:
+            raise ModelFailure("MODEL_RESULT_UNKNOWN") from None
+    else:
+        result = await decide(state["phase"], job)
     if isinstance(result, Plan) and (
         result.factor is not None
         or any(c.member for c in result.filters)

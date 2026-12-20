@@ -156,6 +156,22 @@ class Grouping(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=2000)
 
 
+class ExpressionSelection(BaseModel):
+    """
+    模型只选择已有表达式和展示维度，不能提交运算或自造字段列表。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 无匹配口径与用户缺少必要条件必须分开。
+    decision: Literal["READY", "NO_KNOWLEDGE", "DENIED", "OUT_OF_SCOPE", "CLARIFY"]
+    # 仅在当前候选列表内有效的零起始序号。
+    index: StrictInt | None = Field(default=None, ge=0)
+    # 用户真正需要补充的内容，不含内部推理。
+    clarification: str | None = Field(default=None, min_length=1, max_length=180)
+    # 只引用已授权的输出维度序号，方向和组数从原始意图绑定。
+    groupIndex: StrictInt | None = Field(default=None, ge=0)  # noqa: N815
+
+
 class Plan(BaseModel):
     """
     结构化提议不包含原始 SQL 或任何业务库实际结果。

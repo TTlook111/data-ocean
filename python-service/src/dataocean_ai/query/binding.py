@@ -16,6 +16,7 @@ from dataocean_ai.query.roles import (
     independent_unit,
     names,
     object_tail,
+    required_program,
     unavailable,
 )
 from dataocean_ai.semantics import Expression
@@ -131,16 +132,24 @@ def unit_key(text: str) -> str:
     return text.strip().replace("／", "/").replace("每", "/")
 
 
+def program(metric: dict) -> Expression | None:
+    """
+    排序阶段和最终绑定读取同一份正式公式，不执行任意文本。
+    """
+    if (metric.get("metricRules") or {}).get("operation") != "EXPRESSION":
+        return None
+    tree = Expression.model_validate_json(metric["rule"])
+    tree.validate_level()
+    return tree
+
+
 def programs(job: ModelJob):
     """从已审核指标读取可执行结构，不能从用户原文或模型回包反序列化公式。"""
     for snippet in job.evidence:
         for metric in snippet.get("metrics") or []:
-            rules = metric.get("metricRules") or {}
-            if rules.get("operation") != "EXPRESSION":
-                continue
-            tree = Expression.model_validate_json(metric["rule"])
-            tree.validate_level()
-            yield snippet["binding"], metric["name"], tree
+            if tree := program(metric):
+                # 片段身份和指标名称必须同时保留。
+                yield snippet["binding"], metric["name"], tree
 
 
 def satisfies(tree: Expression, reason: str) -> bool:
@@ -169,12 +178,77 @@ def satisfies(tree: Expression, reason: str) -> bool:
     return False
 
 
-def missing_program(job: ModelJob) -> Plan | None:
-    """只在全部授权候选都缺少所需能力时提前结束。"""
+def group_options(job: ModelJob, choice: dict) -> list[dict]:
+    """
+    从同版目录提取展示候选。优先使用正式分组清单和精确引用，
+    没有明示时不把联接键、固定条件列和运算列作为对象名称。
+    """
+    dimension = job.goal.dimension
+    if not dimension:
+        return []
+    contexts = [s for s in job.evidence if s.get("binding") == choice["binding"]]
+    concepts = [c for s in contexts for c in (s.get("semantic") or {}).get("concepts", [])]
+    definitions = [m for m in concepts if m["kind"] == "METRIC" and m["label"] == choice["name"]]
+    dimensions = [set(m["dimensions"]) for m in definitions if m.get("dimensions") is not None]
+    keys = {
+        ref for rel in concepts if rel["kind"] == "RELATION" for ref in rel.get("dependencies", [])
+    }
+    rules = choice["metricRules"]
+    inputs = [*rules.get("fields", []), rules.get("dateField"), rules.get("unitField")]
+    inputs.extend(f["field"] for f in rules.get("fixedFilters") or [])
+    exact = []
+    display = []
+    for item in concepts:
+        if item["kind"] != "COLUMN" or any(item["id"] not in allowed for allowed in dimensions):
+            continue
+        # 只提供在授权片段内有唯一物理定位的列，不能在同名表间猜测。
+        label = item["label"]
+        parts = label.rsplit(".", 2)
+        if len(parts) < 2:
+            continue
+        table, column = parts[-2:]
+        names_in_catalog = [s.get("tables", {}).get(table, {}).get(column) for s in contexts]
+        description = next((value for value in names_in_catalog if value), None)
+        if not description:
+            continue
+        field = {"table": table, "column": column}
+        entry = {"field": field, "description": description}
+        if dimension in (names(item) | {column, label}):
+            if entry not in exact:
+                exact.append(entry)
+        elif dimensions or (
+            field not in inputs and f"COLUMN:{item['objectId']}:{item['id']}" not in keys
+        ):
+            if entry not in display:
+                display.append(entry)
+    return exact or display
+
+
+def expression_choices(job: ModelJob) -> list[dict] | Plan | None:
+    """
+    只有普通聚合无法满足的明确要求才限定候选。
+    缺口、普通规划和已授权的表达式选择使用不同的返回类型。
+    """
     gap = unavailable(job)
-    if gap and any(satisfies(tree, gap.decision) for _, _, tree in programs(job)):
+    if not gap:
         return None
-    return gap
+    choices = []
+    for snippet in job.evidence:
+        for metric in snippet.get("metrics") or []:
+            # 候选身份始终附带原始发布，不允许引用相同名称的其他版本。
+            tree = program(metric)
+            if not tree or not satisfies(tree, gap.decision):
+                continue
+            choice = {**metric, "binding": snippet["binding"]}
+            if job.goal.dimension:
+                # 分组与公式使用同一候选身份，模型只能从审核范围内选择。
+                groups = group_options(job, choice)
+                if not groups:
+                    continue
+                choice["groups"] = groups
+            if choice not in choices:
+                choices.append(choice)
+    return choices or gap
 
 
 def bind_metric(job: ModelJob, plan: Plan) -> Plan:
@@ -303,13 +377,23 @@ async def prioritize(job: Priority) -> RerankOrder:
         for i in ids
         if any(m.get("name") == goal.measure and goal.measure for m in job.metrics[i])
     ]
-    preferred = named or [
+    # 先保留满足明确计算粒度和集合要求的片段。普通同名度量不能挤掉它们。
+    reason = required_program(requested) if requested and goal.answer.mode != "KNOWLEDGE" else None
+    matching = [
+        i
+        for i in ids
+        if reason
+        and any((tree := program(metric)) and satisfies(tree, reason) for metric in job.metrics[i])
+    ]
+    units = [
         i
         for i in ids
         if requested
         and requested.unit
         and any((m.get("metricRules") or {}).get("unit") == requested.unit for m in job.metrics[i])
     ]
+    # 在明确能力没有冲突时，保留完整指标名和明确单位对应的候选。
+    preferred = matching or named or units
     if len(preferred) > MAX_PLAN_EVIDENCE:
         # 同名定义超过容量时不能按召回先后静默挑选。
         from dataocean_ai.adapters.chat import ModelFailure
@@ -317,4 +401,4 @@ async def prioritize(job: Priority) -> RerankOrder:
         raise ModelFailure("QUERY_RESOURCE_LIMIT")
     remaining = [i for i in ids if i not in preferred]
     window = preferred + remaining[: MAX_PLAN_EVIDENCE - len(preferred)]
-    return RerankOrder(order=sorted(ids, key=lambda i: i not in window))
+    return RerankOrder(order=sorted(ids, key=lambda i: (i not in window, i not in matching)))

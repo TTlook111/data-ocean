@@ -206,7 +206,30 @@ def internal_roles(
 
     if not proven(goal.subset, tests[0] - tests[1]) or not proven(goal.population, tests[1]):
         return None
-    roles = {goal.subset: tests[0] - tests[1]}
+    numerator = tests[0] - tests[1]
+    roles = {goal.subset: numerator}
+    requirement = goal.answer.requirement if goal.answer else None
+    if (
+        requirement
+        and requirement.numerator == "UNION"
+        and len(numerator) > 1
+        and len({key for key, _, _ in numerator}) == 1
+        and all(op == "WHEN_EQUAL" for _, _, op in numerator)
+        and any(node.operator == "COALESCE" for node in ratio.arguments[0].walk())
+    ):
+        # 模型可能把同一组成员作为一条条件复述，省去分子末尾的运算说明。
+        # 仅当完整成员集合、列、原文位置和方向均已证实时才可归回该分子。
+        for term in job.intent.conditions or []:
+            value = term.value
+            if (
+                value
+                and term.mode == "INCLUDE"
+                and value in goal.subset
+                and goal.subset in job.context.question
+                and proven(value, numerator)
+                and not any(value in aliases for aliases in names_by_code.values())
+            ):
+                roles[value] = numerator
     if goal.population:
         # 分母中另行指定的限制属于分母，不能重复作用到整个数据集。
         roles[goal.population] = tests[1]
