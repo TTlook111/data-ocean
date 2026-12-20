@@ -45,6 +45,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -84,6 +85,9 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     private static final List<String> COLUMN_PATHS = List.of(
             "businessName",
             "meaning",
+            "queryAliases",
+            "valueMappings",
+            "unitRequirement",
             "valueDescription",
             "unit",
             "format",
@@ -850,7 +854,9 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 精确校验每项当前可办性，留存各自作用范围和模型配置修订。
             scopes.add(scope(source, object, inputs, target));
         }
-        for (var kind : input.getDiscoveryKinds()) {
+        for (var kind : input.getDiscoveryKinds().stream()
+                .sorted(Comparator.comparing("METRIC"::equals))
+                .toList()) {
             // 发现以所选表及成功目录为锚点，各自固定节点配置。
             var context = entries.get(source, GovernanceTarget.table(source.id(), object));
             if (!"AVAILABLE".equals(context.availability())) {

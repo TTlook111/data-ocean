@@ -5,8 +5,19 @@
 <mapper namespace="com.dataocean.module.governance.mapper.GovernanceGenerationRecords">
     <!-- 并发读取一笔有资格办理的原任务，远程调用在事务外执行。 -->
     <select id="next" resultType="com.dataocean.module.governance.entity.po.GovernanceGenerationPO">
-        SELECT * FROM gov_generation_task
-        WHERE state IN ('PENDING_DISPATCH','QUEUED','RUNNING') AND due_at&lt;=UTC_TIMESTAMP(3)
+        SELECT t.* FROM gov_generation_task t
+        WHERE t.state IN ('PENDING_DISPATCH','QUEUED','RUNNING') AND t.due_at&lt;=UTC_TIMESTAMP(3)
+        <!-- 同批定义每五项一组，定义结束后先关联再指标。首项的批号是其自身请求号。
+             只阻止首次派发，旧任务回读、失败结案和其它批次不受阻。 -->
+        AND (t.state!='PENDING_DISPATCH' OR t.batch_request_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM gov_generation_task prior_task
+            WHERE (prior_task.request_id=t.batch_request_id OR prior_task.batch_request_id=t.batch_request_id)
+              AND prior_task.state IN ('PENDING_DISPATCH','QUEUED','RUNNING')
+              AND ((t.discovery_kind IS NULL AND prior_task.discovery_kind IS NULL
+                       AND prior_task.batch_position DIV 5 &lt; t.batch_position DIV 5)
+                OR (t.discovery_kind IS NOT NULL AND prior_task.discovery_kind IS NULL)
+                OR (t.discovery_kind='METRIC' AND prior_task.discovery_kind='RELATION'))
+        ))
         ORDER BY due_at,request_id LIMIT 1 FOR UPDATE SKIP LOCKED
     </select>
 

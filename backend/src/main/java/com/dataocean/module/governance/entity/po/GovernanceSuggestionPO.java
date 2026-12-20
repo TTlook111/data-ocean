@@ -45,4 +45,9 @@ public class GovernanceSuggestionPO {
      * 保存 UTC 时刻。
      */
     private LocalDateTime createdAt;
+
+    /**
+     * 明确缺口和冲突，只供审核人核对，不等同于人工补充任务。
+     */
+    private String issues;
 }
