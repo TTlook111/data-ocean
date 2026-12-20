@@ -19,6 +19,7 @@
         <include refid="current" />
         JOIN gov_discovery_object o ON o.candidate_id=c.id
         WHERE c.source_id=#{source} AND o.object_id=#{object} AND c.kind=#{kind}
+        <if test="state != null">AND r.state=#{state}</if>
         ORDER BY c.id DESC
     </select>
 

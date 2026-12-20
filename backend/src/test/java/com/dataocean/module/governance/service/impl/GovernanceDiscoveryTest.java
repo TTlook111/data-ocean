@@ -152,7 +152,7 @@ class GovernanceDiscoveryTest {
                 new Field("12", "business_day", "date", null, false),
                 new Field("13", "payment_state", "varchar(12)", null, false),
                 new Field("14", "currency_code", "varchar(3)", null, false));
-        var scope = new Scope("METRIC", "1", List.of(new Table("1", "orders", columns, List.of())));
+        var scope = new Scope("METRIC", "1", List.of(new Table("1", "orders", columns, List.of())), List.of());
         var refs = new HashMap<String, StructureRef>();
         for (var column : columns) {
             // 稳定列编号来自固定成功目录，模型规则只能使用这里的字段。
@@ -355,7 +355,7 @@ class GovernanceDiscoveryTest {
                 "[]",
                 true,
                 false);
-        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC")))
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), isNull()))
                 .thenReturn(new Page<Candidate>(1, 10, 1).setRecords(List.of(stored)));
 
         assertNull(discovery
@@ -427,7 +427,7 @@ class GovernanceDiscoveryTest {
                 false,
                 false);
         var page = new Page<Candidate>(1, 10, 1).setRecords(List.of(stored));
-        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"))).thenReturn(page);
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), isNull())).thenReturn(page);
         assertEquals(
                 "CONFIRMED",
                 discovery
@@ -494,7 +494,7 @@ class GovernanceDiscoveryTest {
                 new Table("1", "products", List.of(new Field("11", "product_id", "bigint", null, true)), foreignKeys);
         var right = new Table("2", "display", List.of(new Field("22", "product_id", "bigint", null, true)), List.of());
         return new GovernanceDiscovery.DiscoveryInput(
-                new Scope("RELATION", "1", List.of(left, right)),
+                new Scope("RELATION", "1", List.of(left, right), List.of()),
                 Map.of(
                         "11", new StructureRef("1", "8", "11", "9", "products.product_id", "bigint"),
                         "22", new StructureRef("2", "10", "22", "15", "display.product_id", "bigint")));

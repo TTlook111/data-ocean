@@ -17,6 +17,9 @@ async def explain_result(job: ExplanationJob) -> ExplanationSelection:
     """
     依据已执行范围选择最能说明结果的事实编号。
     """
+    if len(job.facts) == 1:
+        # 唯一授权事实没有选择歧义，无需模型再次决定编号。
+        return ExplanationSelection(factIds=[1])
     prompt = (
         '以 JSON 对象 {"factIds":[1]} 返回说明用的事实编号。'
         "scope 和 facts 是已按最终有效条件执行的授权快照。按相关性选择一到三个事实，"

@@ -5,7 +5,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
+from dataocean_ai.query.calendar_scope import (
+    CalendarInput,
+    CalendarScope,
+    calendar_scope,
+    date_only_question,
+)
 from dataocean_ai.query.contracts import Plan
 from dataocean_ai.query.history import HistoryDecision, HistoryInput, Prior, resolve_history
 
@@ -132,9 +137,18 @@ async def frame(job: FrameInput) -> Frame:
         )
     )
     previous = turns[-1] if turns and first != len(turns) else None
+    year = None
+    if previous and previous.plan.time and date_only_question(job.question):
+        # 日期短问只能继承同一已执行历史窗口的唯一年份。
+        time = previous.plan.time
+        if time.start and time.end and time.start[:4] == time.end[:4]:
+            year = int(time.start[:4])
     calendar = await calendar_scope(
         CalendarInput(
-            anchor=job.memory.timeAnchor, question=job.question, supplement=job.supplement
+            anchor=job.memory.timeAnchor,
+            question=job.question,
+            supplement=job.supplement,
+            reference_year=year,
         )
     )
     prior = (
@@ -173,7 +187,13 @@ async def frame(job: FrameInput) -> Frame:
         clarification = "上周你想查什么指标？请说明要统计的范围。"
     elif history.kind == "ADJACENT" and not prior:
         clarification = "你想查什么数据？请说明统计对象和时间范围。"
-    action = "RECALL" if history.kind in ("ADJACENT", "MONTH", "WEEK") else "UNDERSTAND"
+    action = (
+        "RECALL"
+        if history.kind in ("ADJACENT", "MONTH", "WEEK")
+        or history.kind == "CHANGE_DATE"
+        and date_only_question(job.question)
+        else "UNDERSTAND"
+    )
     return Frame(
         calendar=calendar,
         history=history,

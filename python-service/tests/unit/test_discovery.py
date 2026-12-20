@@ -5,8 +5,125 @@
 import json
 
 from dataocean_ai.adapters.chat import CallReceipt
-from dataocean_ai.governance.discovery import DiscoveryAnswer
+from dataocean_ai.governance.discovery import (
+    Candidate,
+    DiscoveryAnswer,
+    ExistingMetric,
+    metric_signature,
+)
 from dataocean_ai.governance.table_description import SourceContext, prepare, validate_answer
+
+
+def test_confirmed_metric_reuse_preserves_scope_differences():
+    """
+    重新命名的相同计算应复用正式定义，改变业务范围、粒度或编码时仍需人工确认。
+    """
+    rules = {
+        "dateMode": "BUSINESS_DAY",
+        "dateFieldId": "12",
+        "fixedFilters": [{"fieldId": "13", "value": "SETTLED"}],
+        "unitMode": "FIXED",
+        "unit": "元",
+    }
+    confirmed = ExistingMetric(
+        name="实收金额",
+        meaning="已经结算的金额",
+        usage="按业务日统计",
+        rule="SUM(ledger.amount)",
+        fields=["11", "12", "13"],
+        metricRules=rules,
+    )
+    proposal = Candidate(
+        name="已结算金额",
+        meaning="已结算流水金额",
+        usage="按业务日统计",
+        rule="SUM( ledger.amount )",
+        fields=["13", "11", "12"],
+        pairs=[],
+        citations=[],
+        metricRules=rules,
+    )
+    assert metric_signature(confirmed) == metric_signature(proposal)
+    # 补充未参与计算或业务约束的依赖字段不构成新的可执行口径。
+    proposal.fields.append("14")
+    assert metric_signature(confirmed).equivalent(metric_signature(proposal))
+    # 不同目录身份即使公式名称相同，也不能凭文字裁定为同一指标。
+    proposal.fields.remove("11")
+    assert not metric_signature(confirmed).equivalent(metric_signature(proposal))
+    proposal.fields.append("11")
+    proposal.metricRules.requiredFilterFieldIds = ["12"]
+    assert not metric_signature(confirmed).equivalent(metric_signature(proposal))
+    proposal.metricRules.requiredFilterFieldIds = None
+    proposal.metricRules.fixedFilters[0].value = "UNSETTLED"
+    assert not metric_signature(confirmed).equivalent(metric_signature(proposal))
+
+
+def test_discovery_reuses_same_calculation_with_additional_evidence():
+    """模型多列出一个未参与计算的依赖不再产生同口径候选。"""
+    rules = {
+        "dateMode": "BUSINESS_DAY",
+        "dateFieldId": "12",
+        "fixedFilters": [{"fieldId": "13", "value": "SETTLED"}],
+        "unitMode": "FIXED",
+        "unit": "元",
+    }
+    formal = {
+        "name": "实收金额",
+        "meaning": "已结算金额",
+        "usage": "按日",
+        "rule": "SUM(ledger.amount)",
+        "fields": ["11", "12", "13"],
+        "metricRules": rules,
+    }
+    columns = [
+        {"id": number, "name": name, "type": native, "comment": None, "primary": False}
+        for number, name, native in [
+            ("11", "amount", "decimal"),
+            ("12", "day", "date"),
+            ("13", "state", "varchar"),
+            ("14", "entry_type", "varchar"),
+        ]
+    ]
+    context = SourceContext.model_validate(
+        {
+            "objectName": "ledger",
+            "sourceComment": None,
+            "columns": [],
+            "contentPaths": [],
+            "notes": [],
+            "discovery": {
+                "kind": "METRIC",
+                "anchor": "1",
+                "tables": [{"id": "1", "name": "ledger", "fields": columns, "foreignKeys": []}],
+                "existingMetrics": [formal],
+            },
+        }
+    )
+    state = prepare({"context": context})
+    proposal = {
+        **formal,
+        "name": "已结算净额",
+        "fields": ["11", "12", "13", "14"],
+        "pairs": [],
+        "citations": [],
+    }
+    distinct = {
+        **proposal,
+        "name": "未结算金额",
+        "metricRules": {**rules, "fixedFilters": [{"fieldId": "13", "value": "OPEN"}]},
+    }
+    state["discovered"] = DiscoveryAnswer.model_validate({"candidates": [proposal, distinct]})
+    state["call"] = CallReceipt(
+        revision_id="2",
+        model_name=None,
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    assert [candidate.name for candidate in validate_answer(state)["result"].candidates] == [
+        "未结算金额"
+    ]
 
 
 def test_discovery_returns_located_evidence_without_transient_identifiers() -> None:

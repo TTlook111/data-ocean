@@ -11,6 +11,7 @@ import com.dataocean.module.datasource.mapper.GovernanceCatalogMapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 
@@ -134,6 +135,36 @@ public class GovernanceCatalog {
      */
     public Entry historical(long source, long object, Long column) {
         return observed(source, changes.lastObservation(source, object, column));
+    }
+
+    /**
+     * 只接受增加独立字段的结构推进，原对象、字段身份、字段修订及物理键必须保持一致。
+     */
+    public boolean additiveRevision(Source source, Entry current, long priorRevision) {
+        if (current == null || current.retired() || current.observation() == null || source.scopePending()) {
+            return false;
+        }
+        if (Objects.equals(current.observation().revisionId(), priorRevision)) {
+            return true;
+        }
+        // 原始成功观察按稳定对象及固定修订读取，不能由当前客户端提供旧结构。
+        var previous = observed(source.id(), changes.revisionObservation(source.id(), current.id(), priorRevision));
+        if (previous == null
+                || previous.id() != current.id()
+                || previous.generation() != current.generation()
+                || !Objects.equals(previous.observation().revisionId(), priorRevision)) {
+            return false;
+        }
+        var before = previous.observation().structure();
+        var after = current.observation().structure();
+        // 物理键、对象注释及类型等变化继续走既有复核；只有不影响任何原成员的新增列可继续使用。
+        return before.object().equals(after.object())
+                && before.primaryKeys().equals(after.primaryKeys())
+                && before.foreignKeys().equals(after.foreignKeys())
+                && before.indexes().equals(after.indexes())
+                && after.fields().size() > before.fields().size()
+                && after.fields().containsAll(before.fields())
+                && current.columns().containsAll(previous.columns());
     }
 
     /**

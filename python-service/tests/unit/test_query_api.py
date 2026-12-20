@@ -2332,7 +2332,7 @@ def test_model_and_explanation_error_contracts(monkeypatch, http, caplog):
     assert "妥投量多少" not in caplog.text
     generate = AsyncMock(return_value=(contracts.ExplanationSelection(factIds=[1]), None))
     monkeypatch.setattr(explanation, "generate", generate)
-    facts = ["本次查询的妥投量为 7 单。"]
+    facts = ["本次查询的妥投量为 7 单。", "另一个授权结果为 3 单。"]
     response = http.post(
         "/internal/v1/query/explanation",
         json={"model": config, "scope": "末轮确认范围", "facts": facts},
@@ -2352,7 +2352,7 @@ def test_explanation_selection_rejects_model_authored_facts(wrong_text):
         contracts.ExplanationSelection.model_validate({"factIds": [1], "text": wrong_text})
 
 
-@pytest.mark.parametrize("fact_ids", [[0], [2], [1, 1]])
+@pytest.mark.parametrize("fact_ids", [[0], [3], [1, 1]])
 def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids):
     """
     只接受当前快照中的唯一合法引用。
@@ -2365,11 +2365,22 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
     job = contracts.ExplanationJob.model_validate(
         {
             "model": model_config("ANTHROPIC_MESSAGES"),
-            "facts": ["本次查询的订单金额为 40.00 元。"],
+            "facts": ["本次查询的订单金额为 40.00 元。", "本次第二条订单金额为 50.00 元。"],
         }
     )
     with pytest.raises(ModelFailure, match="MODEL_FORMAT"):
         asyncio.run(explanation.explain_result(job))
+
+
+def test_single_authorized_explanation_fact_does_not_call_model(monkeypatch):
+    """唯一事实直接使用原快照，不让提供方故障影响已有结果的说明。"""
+    generate = AsyncMock()
+    monkeypatch.setattr(explanation, "generate", generate)
+    job = contracts.ExplanationJob.model_validate(
+        {"model": model_config("ANTHROPIC_MESSAGES"), "facts": ["本次查询数量为 7。"]}
+    )
+    assert asyncio.run(explanation.explain_result(job)).factIds == [1]
+    generate.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

@@ -493,9 +493,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                 : new GovernanceGenerationWire.Column(field.name(), field.nativeType(), field.sourceComment());
         var discoveryScope = task.getDiscoveryKind() == null
                 ? null
-                : discovery
-                        .input(source, current.entry(), task.getDiscoveryKind())
-                        .scope();
+                : discovery.promptScope(source, current.entry(), task.getDiscoveryKind());
         return new GovernanceGenerationWire.Context(
                 (Objects.toString(origin.schema(), "").isBlank() ? "" : origin.schema() + ".") + origin.name(),
                 origin.comment(),

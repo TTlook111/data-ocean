@@ -727,6 +727,49 @@ def test_unmapped_or_missing_literal_cannot_bind_another_dimension():
         assert decide("线路东站运费", intent=intent(item)).action == "WAIT"
 
 
+@pytest.mark.parametrize("question", ["那3月12日呢？", "那3月12号呢？", "2025年3月12日呢？"])
+def test_date_only_followup_keeps_day_and_filters(question):
+    """同源已执行的单日短问复用业务条件，不能扩大为自然月。"""
+    original = decide("2025年3月11日的运费").plan
+    original.filters = [Condition(field=SITE, value="A")]
+    result = decide(question, previous=original, plan=None)
+    assert result.action == "READY" and result.retain
+    assert result.plan.time.start == result.plan.time.end == "2025-03-12"
+    assert result.plan.filters == original.filters
+
+
+def test_cross_year_history_cannot_guess_partial_date_year():
+    """已执行范围跨年时，没有本轮年份证据必须等待澄清。"""
+    previous = decide("2025-12-28至2026-01-04的运费").plan
+    result = asyncio.run(frame(context("那1月3日呢？", previous)))
+    assert result.action == "WAIT" and result.calendar.needsMonth
+
+
+def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
+    """口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。"""
+    plan = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    spoken = intent(term("东站", phrase="负责网点等于东站", field="负责网点"))
+    assert decide("负责网点等于东站", intent=spoken, plan=plan).plan.filters == plan.filters
+    assert decide("负责网点等于东站", intent=spoken).action == "WAIT"
+    # 同名取值不能证明一个未知的业务维度。
+    mismatched = intent(term("东站", phrase="配送线路等于东站", field="配送线路"))
+    assert decide("配送线路等于东站", intent=mismatched, plan=plan).action == "WAIT"
+    compound = intent(term("东站站点", phrase="东站站点运费"))
+    assert decide("东站站点运费", intent=compound, plan=plan).plan.filters == plan.filters
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["mappings"].append({"code": "D", "meaning": "东站"})
+    assert decide("负责网点等于东站", intent=spoken, plan=plan, proof=proof).action == "WAIT"
+
+
+def test_scope_name_screening_keeps_independent_language_evidence():
+    """短编号与一个中文字不构成等价字段名的依据。"""
+    from dataocean_ai.query.resolution import scope_name_matches
+
+    assert scope_name_matches("distribution region", {"region name"})
+    assert not scope_name_matches("id", {"id"})
+    assert not scope_name_matches("配送区域", {"商品品类"})
+
+
 def test_business_date_literal_is_not_an_additional_filter():
     """日历已经确认的日期不再充当业务条件。"""
     result = decide("昨天运费", intent=intent(term("昨天")))

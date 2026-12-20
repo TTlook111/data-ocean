@@ -16,6 +16,8 @@ class CalendarInput(BaseModel):
     question: str = Field(min_length=1, max_length=600, repr=False)
     supplement: str | None = Field(default=None, max_length=600, repr=False)
     qualifier: str | None = Field(default=None, max_length=120, repr=False)
+    # 仅日期回指时使用已执行窗口唯一确定的年份。
+    reference_year: int | None = Field(default=None, ge=1, le=9999)
 
 
 class CalendarScope(BaseModel):
@@ -36,13 +38,17 @@ class CalendarScope(BaseModel):
 _LEFT = r"(?<![A-Za-z0-9_./-])"
 _END = (
     r"(?=\s*(?:$|[，。！？、,;；:：.!?）)]|的|当天|当日|那天|还有"
-    r"|有多少|是多少|至|到|之前|之后|以前|以后|以来|上午|下午|晚上|早上|凌晨))"
+    r"|呢|吗|呀|吧|有多少|是多少|至|到|之前|之后|以前|以后|以来|上午|下午|晚上|早上|凌晨))"
 )
 _EXACT = re.compile(
     _LEFT
     # 年月已经完整定位时，日和号具有相同的词法边界，不能再只截取前面的年月。
     + r"(?:(\d{4})([-/.])(\d{1,2})\2(\d{1,2})|(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号])"
     + r"(?![A-Za-z0-9_/-]|\.\d)"
+)
+# 省略年份的月日仍是单日，必须完整保留日号，不能退化成整月。
+_PARTIAL_DAY = re.compile(
+    _LEFT + r"(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号" + _END + r")" + r"(?![A-Za-z0-9_/-]|\.\d)"
 )
 _TAIL = re.compile(r"\s*(?:至|到|—|–|~|～)\s*(\d{1,2})\s*(?:日|号" + _END + r")")
 _DAY_TOKEN = (
@@ -98,6 +104,23 @@ _OTHER = re.compile(
     r"[上下这本]周|[上下这]个星期|[前去今本]年|[上下这本]季|[月年][初末]|月底|季度|[零一二两三四五六七八九十百\d]+\s*(?:天|周|年)|\b(?:last|next|this|past)\s+(?:\d+\s+)?(?:days?|weeks?|months?|years?)\b",
     re.I,
 )
+
+
+def date_only_question(text: str) -> bool:
+    """只改变统计日期的短问才允许沿用已执行窗口的年份和业务条件。"""
+    value = re.sub(r"^\s*(?:那(?:么)?|改(?:查|为)|换成)?\s*", "", text)
+    value = re.sub(r"\s*(?:的呢|呢)?[？?。.!！\s]*$", "", value)
+    return bool(_EXACT.fullmatch(value) or _PARTIAL_DAY.fullmatch(value))
+
+
+def partial_days(text: str) -> list[re.Match]:
+    """排除已经包含在完整年月日中的局部匹配。"""
+    exact = list(_EXACT.finditer(text))
+    return [
+        part
+        for part in _PARTIAL_DAY.finditer(text)
+        if not any(full.start() <= part.start() < full.end() for full in exact)
+    ]
 
 
 def month_offset(value: date, offset: int) -> date:
@@ -202,6 +225,9 @@ def calendar_literal(text: str, value: str) -> bool:
                 return True
         except ValueError:
             return False
+    # 完整月日原词即使缺年份，也不能作为其他业务筛选。
+    if any(normal(value) == normal(part[0]) for part in partial_days(text)):
+        return True
     return any(
         normal(value) == normal(day[0][day.start(1) - day.start() :])
         for day in _ONLY.finditer(text)
@@ -215,7 +241,7 @@ def temporal_only(text: str, token: str) -> bool:
     if not token or token not in text:
         return False
     remaining = text
-    for matcher in (_TAIL, _EXACT, _DAILY, _REL_MONTH, _MONTH, _REL):
+    for matcher in (_TAIL, _EXACT, _PARTIAL_DAY, _DAILY, _REL_MONTH, _MONTH, _REL):
         # 单独要求的单位、名称或其它上下文必须留在原句里。
         remaining = matcher.sub(" ", remaining)
     return token not in remaining
@@ -232,7 +258,22 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
     """按原话证据裁决时间，不根据用户行业或字段名猜测。"""
     combined = job.question + ("\n补充：" + job.supplement if job.supplement else "")
     text = job.supplement if job.supplement and has_date(job.supplement) else combined
+    # 完整年月补充只能补齐原来唯一的月日，不能将其解释为新的整月。
+    year = job.reference_year
+    clarified_month = None
+    original_days = partial_days(job.question)
+    if (
+        job.supplement
+        and len(original_days) == 1
+        and (supplied := _MONTH.fullmatch(job.supplement.strip().rstrip("。！？!?")))
+    ):
+        explicit = supplied[1] or supplied[3]
+        clarified_month = int(supplied[2] or supplied[4])
+        text = job.question
+        if explicit:
+            year = int(explicit)
     exact = list(_EXACT.finditer(text))
+    partial = partial_days(text)
     relative = list(_REL.finditer(text))
     months = list(_MONTH.finditer(text))
     shifts = list(_REL_MONTH.finditer(text))
@@ -270,6 +311,29 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
     # 相对日期是一个整体，内部的 before 不能再次解释为日期边界。
     if _BOUND.search(_REL.sub("", check)):
         return scope
+    if partial:
+        # 日期的年份只来自原话、明确补充或同一已执行历史，不允许模型截取月份。
+        if (
+            exact
+            or relative
+            or shifts
+            or len(partial) != 1
+            or len(months) != 1
+            or _PERIOD.search(text)
+        ):
+            return scope
+        part = partial[0]
+        tail = _TAIL.match(text, part.end())
+        if _ADDITIONAL_DAY.search(text[tail.end() if tail else part.end() :]):
+            return scope
+        if not year:
+            return scope.model_copy(update={"needsMonth": True})
+        point = date(year, clarified_month or int(part[1]), int(part[2]))
+        if tail:
+            return scope.model_copy(
+                update={"kind": "RANGE", "start": point, "end": point.replace(day=int(tail[1]))}
+            )
+        return scope.model_copy(update={"kind": "DAY", "start": point, "end": point})
     if len(exact) == 2 and not relative:
         first, last = exact
         if re.fullmatch(r"\s*(?:到|至|—|–|~|～)\s*", text[first.end() : last.start()]):

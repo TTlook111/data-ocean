@@ -2,6 +2,9 @@
 依据同源目录和资料生成关联或指标候选。
 """
 
+import json
+import re
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
@@ -21,6 +24,8 @@ DISCOVERY_PROMPT = (
     "并将 relationWindow 留 null 供人工核对。日期无法确定时也留 null。"
     "METRIC 的 relationWindow 留 null。\n"
     "METRIC：优先提取资料明确定义且能用当前表字段计算的指标。"
+    "scope.existingMetrics 是已有的已确认指标。只有名称不同、公式和业务范围相同的指标直接复用，"
+    "不生成新候选。只有原文明确提供不同口径时才提出新指标。"
     "可根据当前表真实的主键、数量或金额字段提出有据的计算线索。"
     "pairs 为空数组，fields 填写公式和筛选所用的全部字段 ID。"
     "meaning 写统计含义，rule 只写计算公式。"
@@ -37,6 +42,7 @@ DISCOVERY_PROMPT = (
     "COLUMN 时 unitFieldId 填币种或计量单位的实际文本列 ID，代表不允许不同列值直接相加。"
     "明确给出的统计粒度填 grain，允许分组的字段填 dimensionFieldIds，"
     "每次必须由用户指定单一值的字段填 requiredFilterFieldIds，未说明时都填 null。"
+    "业务日期用于绑定日历期间，不能仅因为存在业务日期列就将它登记为必须单一等值过滤的字段。"
     "规则引用的字段都要纳入 fields。未能从证据确定的模式、条件和字段留 null，"
     "不要用 NONE 或空数组代替未知。RELATION 的 metricRules 留 null。\n"
     "物理字段在说明中按实际表名.列名书写。未知规则、筛选及单位不可补造。"
@@ -110,6 +116,8 @@ class DiscoveryScope(BaseModel):
 
     # 当前确切同源范围。
     tables: list[TableSummary]
+    # 有权读取的现行确认指标，只用于识别重复定义。
+    existingMetrics: list["ExistingMetric"] = Field(default_factory=list)  # noqa: N815
 
 
 class MetricFilter(BaseModel):
@@ -171,6 +179,19 @@ class RelationWindow(BaseModel):
     validThrough: str | None = Field(default=None, max_length=10)  # noqa: N815
 
 
+class ExistingMetric(BaseModel):
+    """复用平台确认定义中的指标字段，其余界面属性不参与生成。"""
+
+    # 真实业务名称、含义和使用范围。
+    name: str
+    meaning: str
+    usage: str
+    # 实际公式、依赖字段及已确认执行约束。
+    rule: str
+    fields: list[str]
+    metricRules: MetricRules | None = None  # noqa: N815
+
+
 class Candidate(BaseModel):
     """
     模型提出的待确认定义和可对账标识。
@@ -203,6 +224,65 @@ class Candidate(BaseModel):
     metricRules: MetricRules | None = None  # noqa: N815
     # 资料可确证的日期窗口，治理确认前仍是候选。
     relationWindow: RelationWindow | None = None  # noqa: N815
+
+
+def metric_fields(metric: Candidate | ExistingMetric) -> set[str]:
+    """同一指标的公式依赖及规则引用，统一用于可见性和候选复用。"""
+    fields = set(metric.fields)
+    rules = metric.metricRules
+    if rules:
+        # 日期、单位、筛选和维度均属于待核验的真实依赖。
+        fields.update(value for value in (rules.dateFieldId, rules.unitFieldId) if value)
+        fields.update(item.fieldId for item in rules.fixedFilters or [])
+        fields.update(rules.requiredFilterFieldIds or [])
+        fields.update(rules.dimensionFieldIds or [])
+    return fields
+
+
+@dataclass(frozen=True)
+class MetricSignature:
+    """计算口径和支持该口径的同源字段身份。"""
+
+    # 公式及完整结构化业务范围。
+    calculation: str
+    # 实际字段和规则引用的稳定标识集合。
+    dependencies: frozenset[str]
+
+    def equivalent(self, other: "MetricSignature") -> bool:
+        """同一计算可以复用更完整的依赖，互不包含的字段范围仍须分别核对。"""
+        return self.calculation == other.calculation and (
+            self.dependencies <= other.dependencies or other.dependencies <= self.dependencies
+        )
+
+
+def metric_signature(metric: Candidate | ExistingMetric) -> MetricSignature | None:
+    """
+    仅同一公式、依赖和完整结构化执行约束才构成可确定复用的候选。
+    不对含义不同、缺少证据或不同粒度的指标做近似合并。
+    """
+    if not metric.metricRules or not metric.fields:
+        return None
+    rules = metric.metricRules.model_dump()
+    if any(rules.get(key) is None for key in ("dateMode", "fixedFilters", "unitMode")):
+        return None
+    # 保持字符串常量及物理标识原样，仅忽略公式空白和集合顺序。
+    pieces = re.split(r"('(?:''|[^'])*')", metric.rule)
+    formula = "".join(
+        part if index % 2 else re.sub(r"\s+", "", part) for index, part in enumerate(pieces)
+    )
+    rules["fixedFilters"] = sorted(
+        rules["fixedFilters"], key=lambda item: (item["fieldId"], item["value"])
+    )
+    for key in ("requiredFilterFieldIds", "dimensionFieldIds"):
+        if rules.get(key) is not None:
+            rules[key] = sorted(rules[key])
+    return MetricSignature(
+        json.dumps([formula, rules], ensure_ascii=False, sort_keys=True),
+        frozenset(metric_fields(metric)),
+    )
+
+
+DiscoveryScope.model_rebuild()
 
 
 class DiscoveryAnswer(BaseModel):

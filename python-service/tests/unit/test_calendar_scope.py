@@ -85,6 +85,21 @@ def test_full_day_stays_atomic_when_followed_by_a_dimension():
     assert resolve("不要查2024年2月，按设备分组", qualifier="按设备分组").kind == "MODEL"
 
 
+def test_partial_date_never_collapses_into_month():
+    """
+    具体日号可以等待年份，也可以用明确补充的年月恢复为单日。
+    """
+    unclear = resolve("那3月12日呢？")
+    assert unclear.kind == "MODEL" and unclear.needsMonth
+    assert resolve("3月12日的工时", "2025年3月").start == date(2025, 3, 12)
+    assert resolve("3月12日的工时", "2025年4月").start == date(2025, 4, 12)
+    assert resolve("2月29日的工时", "2025年2月").kind == "INVALID"
+    assert resolve("3月12日的工时", "4月").needsMonth
+    assert resolve("3月12日、3月13日的工时").kind == "MODEL"
+    assert resolve("3月12日和13日的工时").kind == "MODEL"
+    assert resolve("3月12日至15日的工时", "2025年3月").end == date(2025, 3, 15)
+
+
 def test_calendar_axis_does_not_consume_an_explicit_unit():
     """
     日期后缀和时间轴不等于独立的单位要求。
@@ -131,3 +146,4 @@ def test_calendar_values_require_exact_proof():
     assert not calendar_literal("排除昨天", "昨天")
     assert calendar_literal("the day before yesterday", "the day before yesterday")
     assert calendar_literal("2026年9月份数据", "2026年9月份")
+    assert calendar_literal("那11月21日呢？", "11月21日")

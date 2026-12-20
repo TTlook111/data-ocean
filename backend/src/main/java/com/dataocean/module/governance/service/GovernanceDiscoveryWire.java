@@ -2,6 +2,7 @@ package com.dataocean.module.governance.service;
 
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.dto.RelationWindowDTO;
+import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 
 import java.util.List;
 
@@ -19,8 +20,9 @@ public final class GovernanceDiscoveryWire {
      * @param kind 关联或指标
      * @param anchor 当前发起对象
      * @param tables 同源成功目录中的有界对象
+     * @param existingMetrics 当前已确认且实际获准阅读的指标定义
      */
-    public record Scope(String kind, String anchor, List<Table> tables) {}
+    public record Scope(String kind, String anchor, List<Table> tables, List<Definition> existingMetrics) {}
 
     /**
      * @param id 对象字符串标识

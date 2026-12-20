@@ -46,7 +46,8 @@ public interface GovernanceDiscoveryMapper {
             Page<Candidate> page,
             @Param("source") long source,
             @Param("object") long object,
-            @Param("kind") String kind);
+            @Param("kind") String kind,
+            @Param("state") String state);
 
     /**
      * 源锁内只允许办理当前页面确切归属的候选。

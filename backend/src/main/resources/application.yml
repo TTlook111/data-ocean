@@ -173,3 +173,5 @@ dataocean:
   bootstrap-department-code: ROOT
   # 随项目提供的开发示例密码文件。
   bootstrap-password-file: classpath:development/initial-password.txt
+  # 只在开发验收环境采用文档中的合成数据原因保留期限，正式部署仍须显式配置。
+  feedback-reason-retention: 7d

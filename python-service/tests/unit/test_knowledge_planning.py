@@ -5,6 +5,7 @@
 import json
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -12,7 +13,8 @@ from dataocean_ai.adapters import model_receipts
 from dataocean_ai.knowledge import planning
 
 
-def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
+@pytest.mark.parametrize("first_response", ["normal", "format", "reference"])
+def test_document_plan_uses_its_model_and_approved_facts(monkeypatch, first_response):
     """
     规划只向模型提供当前源资料，并绑定知识规划回执归属。
     """
@@ -27,6 +29,8 @@ def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
         "gaps": [],
         "basis": [1],
     }
+
+    attempts = 0
 
     async def response(config, system, data, schema):
         """
@@ -43,6 +47,14 @@ def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
         assert actual["facts"][0]["fact"]["revisionId"] == "31"
         assert actual["sourceName"] == "验收库存源"
         assert "configuration" not in actual
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1 and first_response == "format":
+            # 完整返回但不符合 Schema 的结果可以在原任务内纠正一次。
+            raise planning.StructuredOutputError("MODEL_FORMAT", ("documents:missing",))
+        if attempts == 1 and first_response == "reference":
+            # 模型给出未提供的编号时不能直接落库。
+            return schema.model_validate({"documents": [{**candidate, "basis": [99]}]}), None
         return schema.model_validate({"documents": [candidate]}), None
 
     generate = AsyncMock(side_effect=response)
@@ -83,4 +95,4 @@ def test_document_plan_uses_its_model_and_approved_facts(monkeypatch):
     assert actual.json()["documents"] == [{**candidate, "existingDocumentId": None}]
     assert invalid.status_code == 422
     assert "配置占位秘密" not in invalid.text
-    generate.assert_awaited_once()
+    assert generate.await_count == (1 if first_response == "normal" else 2)

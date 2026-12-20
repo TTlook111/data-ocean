@@ -1,6 +1,7 @@
 package com.dataocean.module.governance.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.Ids;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
@@ -208,7 +209,35 @@ public class GovernanceDiscovery {
             }
             tables.add(new Table(Long.toString(entry.id()), qualified(entry), fields, keys));
         }
-        return new DiscoveryInput(new Scope(kind, Long.toString(anchor.id()), tables), refs);
+        return new DiscoveryInput(new Scope(kind, Long.toString(anchor.id()), tables, List.of()), refs);
+    }
+
+    /**
+     * 仅为模型输入补充已确认、仍可用且可见的指标；回执核对无须重复读取该批定义。
+     */
+    public Scope promptScope(Source source, Entry anchor, String kind) {
+        var input = input(source, anchor, kind);
+        var scope = input.scope();
+        if (!"METRIC".equals(kind)) {
+            return scope;
+        }
+        // 给 Python 提供有界正式指标，查询不统计总量，也不让未确认候选占用输入空间。
+        var existing = new ArrayList<Definition>();
+        var contexts = new LinkedHashMap<GovernanceTarget, GovernanceEntries.Context>();
+        for (var row : candidates
+                .list(new Page<>(1, 40, false), source.id(), anchor.id(), kind, "CONFIRMED")
+                .getRecords()) {
+            // 同批指标可能共用表和列的确认依据，复用当前目录视图。
+            var current =
+                    view(row, source, target -> contexts.computeIfAbsent(target, key -> entries.get(source, key)));
+            var definition = current.getDefinition();
+            if ("CONFIRMED".equals(current.getState())
+                    && definition != null
+                    && input.refs().keySet().containsAll(definition.getFields())) {
+                existing.add(definition);
+            }
+        }
+        return new Scope(kind, scope.anchor(), scope.tables(), existing);
     }
 
     /**
@@ -330,7 +359,8 @@ public class GovernanceDiscovery {
     public PageVO<GovernanceCandidateVO> list(long source, long object, String kind, PageQuery page) {
         node(kind);
         var origin = catalog.source(source, false);
-        return PageVO.from(candidates.list(page.toFixedOrderMpPage(), source, object, kind), row -> view(row, origin));
+        return PageVO.from(
+                candidates.list(page.toFixedOrderMpPage(), source, object, kind, null), row -> view(row, origin));
     }
 
     /**
@@ -865,6 +895,8 @@ public class GovernanceDiscovery {
             Source origin, Basis basis, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var targets = new LinkedHashSet<GovernanceTarget>();
         var checkedFields = new LinkedHashMap<GovernanceTarget, GovernanceEntries.Context>();
+        // 以对象、原修订、现修订为键，一次审核中同一结构推进只读取一次历史观察。
+        var additiveRevisions = new LinkedHashMap<List<Long>, Boolean>();
         for (StructureRef ref : basis.structures()) {
             // 优先检查发现时的技术依赖仍有效。
             var object = Ids.parse(ref.objectId());
@@ -873,7 +905,15 @@ public class GovernanceDiscovery {
             if (!"AVAILABLE".equals(field.availability())
                     || !ref.fieldRevision().equals(Ids.text(field.columnRevision()))
                     || !ref.objectRevision()
-                            .equals(Ids.text(field.entry().observation().revisionId()))) {
+                                    .equals(Ids.text(field.entry().observation().revisionId()))
+                            && !additiveRevisions.computeIfAbsent(
+                                    List.of(
+                                            object,
+                                            Ids.parse(ref.objectRevision()),
+                                            field.entry().observation().revisionId()),
+                                    key -> catalog.additiveRevision(
+                                            origin, field.entry(), Ids.parse(ref.objectRevision())))) {
+                // 只在原列和对象键完整保持不变的新增列采集中允许沿用确认。
                 throw BizIllegalException.state("来源结构已变化，请重新发现：" + ref.label());
             }
             targets.add(GovernanceTarget.table(origin.id(), object));
