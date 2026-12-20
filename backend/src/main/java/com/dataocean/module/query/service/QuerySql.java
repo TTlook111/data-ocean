@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.common.Ids;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -36,6 +37,19 @@ import tools.jackson.databind.json.JsonMapper;
  * 把经治理的有限关系和运算编译为参数化只读 SQL，任何模型文本都不成为 SQL。
  */
 final class QuerySql {
+
+    /** 没有审核客户端时不允许采用含正文的关联。 */
+    private final DefinitionReview review;
+
+    /** 无正文的目录检查无需访问内部服务。 */
+    QuerySql() {
+        this(null);
+    }
+
+    /** 执行编译使用当前受认证的客户端。 */
+    QuerySql(DefinitionReview review) {
+        this.review = review;
+    }
 
     /**
      * 输出列、实际血缘和参数固定后才允许派发。
@@ -322,7 +336,9 @@ final class QuerySql {
                 plan.fields(),
                 filters,
                 time,
-                plan.grouping());
+                plan.grouping(),
+                plan.section(),
+                plan.factor());
     }
 
     /**
@@ -348,6 +364,13 @@ final class QuerySql {
                 || plan.fields().size() > 4
                 || plan.filters().size() > 8) {
             throw QueryFailure.knowledge();
+        }
+        if (plan.factor() != null
+                && (!"COUNT_SHARE".equals(plan.operation())
+                        || !Set.of(10, 100).contains(plan.factor())
+                        || plan.unit() == null
+                        || !MetricRules.validUnit(plan.unit()))) {
+            throw QueryFailure.invalidParameter();
         }
         var arity = ARITY.get(plan.operation());
         if (arity == null && !"VALUES".equals(plan.operation())
@@ -445,7 +468,7 @@ final class QuerySql {
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {
                 // 模型可以省略单位，但不能把不同分母的提议改贴成已确认单位。
-                unit = "COUNT_SHARE".equals(plan.operation()) && "成".equals(plan.unit()) ? "成" : rules.getUnit();
+                unit = plan.factor() != null ? plan.unit() : rules.getUnit();
                 if (plan.unit() != null
                         && !plan.unit().isBlank()
                         && !plan.unit().equals(unit)) {
@@ -541,7 +564,8 @@ final class QuerySql {
         required.forEach(name -> aliases.put(name, "t" + aliases.size()));
         var selected =
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
-        String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, unit);
+        String select =
+                arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, plan.factor());
         String dimension = grouping == null ? null : sqlField(grouping.field(), aliases, mysql);
         String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
@@ -586,7 +610,7 @@ final class QuerySql {
         boolean perKey = "SUM_PER_DISTINCT".equals(plan.operation());
         var first = perKey ? plan.fields().get(1).table() : required.iterator().next();
         sql.append(sqlTable(basis, first, mysql, database)).append(' ').append(aliases.get(first));
-        var path = new QueryJoinPath().select(basis, required, first, plan, filters);
+        var path = new QueryJoinPath(review).select(basis, required, first, plan, filters);
         join(
                 basis,
                 path,
@@ -831,7 +855,7 @@ final class QuerySql {
     /**
      * 运算结构只来自服务端允许的语法。
      */
-    private String aggregate(String operation, List<String> fields, String unit) {
+    private String aggregate(String operation, List<String> fields, Integer factor) {
         var first = fields.get(0);
         return switch (operation) {
             case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + first + ")";
@@ -847,7 +871,7 @@ final class QuerySql {
             }
             case "COUNT_SHARE" -> {
                 // 相同去重键、相同外层范围，只在分子中绑定已确认取值。
-                var scale = "成".equals(unit) ? "10.0" : "100.0";
+                var scale = Integer.toString(factor == null ? 100 : factor) + ".0";
                 yield ratio(
                         "COUNT(DISTINCT CASE WHEN " + fields.get(1) + " = ? THEN " + first + " END) * " + scale,
                         "COUNT(DISTINCT " + first + ")");

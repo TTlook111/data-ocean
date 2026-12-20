@@ -1,5 +1,6 @@
 """组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。"""
 
+import re
 from datetime import date, timedelta
 from typing import Literal
 
@@ -86,6 +87,9 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
     if not value or value not in term.phrase:
         return None
     candidates = identities(evidence, term.replyDimension or term.field)
+    if (term.field or term.replyDimension) and not candidates:
+        # 明确给出的维度没有同版身份时，不能将其值绑定到任意其他列。
+        return None
     choices = set()
     for field, fact in fields(evidence):
         if candidates and field not in candidates:
@@ -94,11 +98,18 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
             if value in names(mapping):
                 choices.add((field.table, field.column, mapping["code"]))
     if not choices:
+        # 枚举域不能以任意原文充当真实编码。
+        restricted = [field for field, fact in fields(evidence) if fact.get("mappings")]
+        candidates = [field for field in candidates if field not in restricted]
+        if (term.field or term.replyDimension) and not candidates:
+            return None
         # 不把示例值、截断短语或自动生成的编码补进 WHERE。
         choices = {
             (c.field.table, c.field.column, value)
             for c in draft.filters
-            if c.value == value and (not candidates or c.field in candidates)
+            if c.value == value
+            and c.field not in restricted
+            and (not candidates or c.field in candidates)
         }
         if not choices:
             choices = {(c.table, c.column, value) for c in candidates}
@@ -277,6 +288,15 @@ async def resolve(job: Input) -> Resolution:
             intent = Intent(retrievalQuery=job.context.question, conditions=[term])
             job = job.model_copy(update={"intent": intent})
             reuse = True
+    if edit and (
+        not intent.conditions
+        or goal.measure
+        or goal.dimension
+        or goal.memberCount
+        or goal.axis
+        or goal.subset
+    ):
+        return gap
     if intent and intent.ambiguous:
         metrics = list(
             dict.fromkeys(
@@ -312,6 +332,37 @@ async def resolve(job: Input) -> Resolution:
     ):
         return gap
     rules = definitions[0] if definitions else {}
+    if not reuse and goal:
+        # 只约束确有同版身份的分组。其它口语映射交给独立的语义复核。
+        groups = identities(evidence, goal.dimension)
+        if groups and (not plan.grouping or plan.grouping.field not in groups):
+            return gap
+        if goal.memberCount and not goal.dimension and plan.grouping:
+            return gap
+    if not reuse and plan.operation != "VALUES":
+        # 同名但单位、计算输入或固定约束不同的候选不能靠召回排序自动消歧。
+        for item in job.evidence:
+            if item.snippet.get("binding") == plan.binding:
+                continue
+            for other in item.snippet.get("metrics") or []:
+                alternative = other.get("metricRules")
+                if other.get("name") != plan.metric or not alternative or alternative == rules:
+                    continue
+                limits = [
+                    Condition.model_validate(c) for c in alternative.get("fixedFilters") or []
+                ]
+                stated = (
+                    [locate(term, evidence, plan) for term in (intent.conditions or [])]
+                    if intent
+                    else []
+                )
+                if any(
+                    c and c.field == f.field and (c.value == f.value) == bool(c.exclude)
+                    for c in stated
+                    for f in limits
+                ):
+                    continue
+                return wait("有多个已发布的统计口径，你想查哪个范围？")
     dates = []
     for item in evidence:
         for field in item.dates:
@@ -376,13 +427,21 @@ async def resolve(job: Input) -> Resolution:
         ):
             conditions.append(item)
             referenced = True
-        elif item.value in job.context.question or item.value in (job.context.supplement or ""):
+        elif not intent and re.search(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(item.value)}(?![A-Za-z0-9_.-])",
+            job.context.question + " " + (job.context.supplement or ""),
+        ):
+            # 旧回执缺少条件列表时只接受独立的完整字面量。
             conditions.append(item)
         elif not (goal and goal.whole and plan.grouping and item.field == plan.grouping.field):
             return gap
     filters = [item for item in conditions if item not in fixed] + fixed
     if len(filters) > 8:
         return gap
+    for required in rules.get("requiredFilters") or []:
+        field = Column.model_validate(required)
+        if len([c for c in filters if c.field == field and not c.exclude]) != 1:
+            return gap if intent and intent.resolvesClarification else wait("请补充所需的筛选值。")
     result = plan.model_copy(update={"filters": filters, "time": time})
     return Resolution(
         action="READY",

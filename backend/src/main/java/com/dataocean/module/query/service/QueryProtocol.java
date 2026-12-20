@@ -656,7 +656,35 @@ public final class QueryProtocol {
             List<Condition> filters,
             TimeSelection time,
             @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer section) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer section,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor) {
+        /** 章节选择和普通计划不含额外展示倍率。 */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping,
+                Integer section) {
+            this(
+                    decision,
+                    clarification,
+                    binding,
+                    operation,
+                    metric,
+                    unit,
+                    fields,
+                    filters,
+                    time,
+                    grouping,
+                    section,
+                    null);
+        }
         /**
          * 数据计划不携带知识答复的章节定位。
          */

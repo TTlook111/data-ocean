@@ -1107,7 +1107,13 @@ class QueryWorker {
             if (candidate != chosen
                     && !chosen.sameOutcome(
                             candidate,
-                            new QueryTextComparison(jdbc, () -> runAccess.requireRules(row, signature), intent))) {
+                            new QueryTextComparison(
+                                    jdbc,
+                                    () -> runAccess.requireRules(row, signature),
+                                    plan.filters().stream()
+                                            .filter(term -> Boolean.TRUE.equals(term.member()))
+                                            .map(QueryProtocol.Condition::value)
+                                            .toList()))) {
                 throw QueryFailure.knowledge();
             }
         }

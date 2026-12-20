@@ -245,7 +245,11 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         # 缺少能力和用户未提供条件分开处理，避免向用户重复索取已有条件。
         return {"result": gap}
     result = await decide(state["phase"], job)
-    if isinstance(result, Plan) and result.decision.startswith(("MISSING_", "UNSUPPORTED_")):
+    if isinstance(result, Plan) and (
+        result.factor is not None
+        or any(c.member or c.exclude for c in result.filters)
+        or result.decision.startswith(("MISSING_", "UNSUPPORTED_"))
+    ):
         raise ModelFailure("QUERY_PLAN_INVALID")
     return {"result": result}
 

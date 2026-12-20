@@ -25,6 +25,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
 import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.NoteRef;
@@ -57,7 +58,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -72,12 +72,6 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class GovernanceDiscovery {
-
-    /**
-     * 解析普通 `表名.列名` 及带 Schema 的物理引用。
-     */
-    private static final Pattern QUALIFIED = Pattern.compile(
-            "([\\p{L}_][\\p{L}\\p{N}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}_]*)?)\\.([\\p{L}_][\\p{L}\\p{N}_]*)");
 
     /**
      * 平台候选及版本操作。
@@ -128,6 +122,9 @@ public class GovernanceDiscovery {
      * 查看和审核时重新检查实际样本的权限。
      */
     private final GovernanceSampleAccess sampleAccess;
+
+    /** 只按 Python 返回的引用核验依赖。 */
+    private final DefinitionReview review;
 
     /**
      * 将外部类型转换为已接入的实际业务节点。
@@ -524,7 +521,7 @@ public class GovernanceDiscovery {
             // 部分草稿允许没有依赖，正式确认至少需要当前对象的实际字段。
             throw BizIllegalException.invalid("请为当前治理对象选择依赖字段");
         }
-        references(definition, basis.structures());
+        var reviewed = references(definition, basis.structures());
         if ("METRIC".equals(kind)) {
             // 计算公式及独立的固定筛选均须能用已选目录字段执行。
             var formula = MetricFormula.parse(definition.getRule());
@@ -542,12 +539,7 @@ public class GovernanceDiscovery {
             if (!MetricRules.validOperands(formula, definition.getMetricRules(), ids, types::get)) {
                 throw BizIllegalException.invalid("请核对公式字段和类型。复合量须指定固定单位，条件占比用 %，分子条件不可再作全局筛选");
             }
-        } else if (RelationWindows.usable(
-                        definition.getRelationWindow(),
-                        definition.getMeaning(),
-                        definition.getRule(),
-                        definition.getUsage())
-                == null) {
+        } else if (RelationWindows.bounds(definition.getRelationWindow()) == null || !reviewed.allowed()) {
             // 有额外条件或日期待核实时，保留草稿供治理人员处理。
             throw BizIllegalException.invalid("请核实关联适用条件。日期限制须填写有效适用期，其他筛选条件暂不能确认");
         }
@@ -842,22 +834,21 @@ public class GovernanceDiscovery {
     /**
      * 技术引用须能在给出的实际字段集合中找到。
      */
-    private void references(Definition value, List<StructureRef> structures) {
-        // 字符串常量不参与物理字段判断。
-        var source = String.join(" ", value.getMeaning(), value.getRule(), value.getUsage())
-                .replaceAll("'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "");
-        var matcher = QUALIFIED.matcher(source);
-        while (matcher.find()) {
-            // 保留表限定名，避免把同名字段当作等价。
-            String qualified = matcher.group();
+    private DefinitionReview.Decision references(Definition value, List<StructureRef> structures) {
+        var result = review.inspect(value);
+        for (var qualified : result.references()) {
+            // 只核验确切目录引用，不读正文决定依赖。
             if (structures.stream()
                     .noneMatch(ref -> ref.label().equalsIgnoreCase(qualified)
                             || ref.label()
                                     .toLowerCase(Locale.ROOT)
                                     .endsWith("." + qualified.toLowerCase(Locale.ROOT)))) {
-                throw BizIllegalException.invalid("技术引用未纳入当前依赖：" + qualified);
+                // 只允许回显用户已提交的完整技术标识。
+                String suffix = qualified.length() <= 160 && value.getRule().contains(qualified) ? "：" + qualified : "";
+                throw BizIllegalException.invalid("技术引用未纳入当前依赖" + suffix);
             }
         }
+        return result;
     }
 
     /**

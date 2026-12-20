@@ -230,3 +230,73 @@ def test_qualified_names_and_shape():
     with pytest.raises(ValidationError):
         Plan.model_validate({"decision": "READY", "sql": "select x"})
     assert date.fromisoformat(decide("运费").plan.time.start).year == 2026
+
+
+def test_nested_protocol_rejects_unknown_keys_and_scalar_coercion():
+    """物理列、过滤和排序都不能绕过外层协议。"""
+    for delta in [
+        {"fields": [dict(AMOUNT, sql="unsafe")]},
+        {"filters": [{"field": STATE, "value": "A", "extra": 1}]},
+        {"filters": [{"field": STATE, "value": 1}]},
+        {"grouping": {"field": SITE, "order": "ASC", "limit": "2"}},
+        {"time": {"field": DAY, "mode": "DAY", "defaulted": 1}},
+    ]:
+        with pytest.raises(ValidationError):
+            Plan.model_validate(BASE.model_dump() | delta)
+
+
+def test_superseded_earlier_turns_never_reach_summary():
+    """同一运算已替换条件时删除旧条件，保留不同指标的已授权早期计划。"""
+    from dataocean_ai.query.frame import MemoryEntry, compact
+
+    def turn(identity, metric, value):
+        """每一条只包含可验证的来源编号和结构化计划。"""
+        return MemoryEntry(
+            requestId=identity,
+            plan=BASE.model_copy(
+                update={"metric": metric, "filters": [Condition(field=SITE, value=value)]}
+            ),
+        )
+
+    memory = context("沿用前一轮").memory
+    memory.earlier = [
+        turn("old", "运费", "A"),
+        turn("fixed", "运费", "B"),
+        turn("other", "运量", "A"),
+    ]
+    assert compact(memory) == ["fixed", "other"]
+    memory.recent = [turn("new", "运费", "C")]
+    assert compact(memory) == ["other"]
+
+
+def test_multiple_publications_are_chosen_before_compilation():
+    """冲突发布必须在 Python 消歧。不能由编译器在同名片段中另选一份。"""
+    main, other = evidence(), evidence()
+    other.snippet["binding"] = "2"
+    for proof, code in [(main, "F"), (other, "V")]:
+        proof.snippet["metrics"][0]["metricRules"]["fixedFilters"] = [
+            {"field": STATE, "value": code}
+        ]
+    source = context("已完成运费")
+    item = Input(
+        frame=asyncio.run(frame(source)),
+        context=source,
+        intent=intent(),
+        draft=BASE,
+        evidence=[main, other],
+    )
+    assert asyncio.run(resolve(item)).action == "WAIT"
+    item.intent = intent(term("已完成"))
+    bound = asyncio.run(resolve(item))
+    assert bound.action == "READY" and bound.plan.binding == "1"
+    assert bound.plan.filters == [Condition(field=STATE, value="F")]
+
+
+def test_missing_mapping_or_group_identity_cannot_be_filled_by_example():
+    """未知编码、异列分组、例句中的数字都没有参数授权。"""
+    result = decide("站点丙", intent=intent(term("丙", phrase="站点丙", field="站点")))
+    assert result.action != "READY"
+    result = decide("按站点统计", intent=intent(dimension="站点"))
+    assert result.action != "READY"
+    invented = BASE.model_copy(update={"filters": [Condition(field=STATE, value="1")]})
+    assert decide("2026年11月运费", plan=invented, intent=intent()).action == "GAP"

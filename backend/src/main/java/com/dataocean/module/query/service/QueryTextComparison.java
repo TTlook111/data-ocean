@@ -4,8 +4,6 @@ import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Field;
-import com.dataocean.module.query.service.QueryProtocol.Intent;
-import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
 
 import java.util.HashMap;
@@ -38,28 +36,14 @@ final class QueryTextComparison implements ValueComparison {
      */
     private final Runnable verify;
 
-    /**
-     * 只从统一意图取原话中的名单，不把模型自行提议的筛选扩充为成员。
-     */
+    /** 只按已绑定的源参数批量比较，不读取用户意图。 */
     private final List<String> members;
 
-    /**
-     * 只对完整、有限且同一范围的成员集合做合并优化，其余比较按需处理。
-     */
-    QueryTextComparison(QueryJdbc jdbc, Runnable verify, Intent intent) {
+    /** 文本比较仅复用同一获准请求中的有限物理参数。 */
+    QueryTextComparison(QueryJdbc jdbc, Runnable verify, List<String> values) {
         this.jdbc = jdbc;
         this.verify = verify;
-        var count =
-                intent == null || intent.goal() == null ? null : intent.goal().memberCount();
-        var values = count == null || intent.conditions() == null
-                ? List.<String>of()
-                : intent.conditions().stream()
-                        .filter(term -> "INCLUDE".equals(term.mode()) && !"REMOVE".equals(term.action()))
-                        .map(RequestedTerm::value)
-                        .filter(Objects::nonNull)
-                        .distinct()
-                        .toList();
-        members = count != null && count <= 8 && values.size() == count ? values : List.of();
+        this.members = values.size() <= 8 ? values.stream().distinct().toList() : List.of();
     }
 
     /**

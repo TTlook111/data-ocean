@@ -94,7 +94,9 @@ def share(job: ModelJob, plan: Plan, catalog: list[dict]) -> Plan:
     unit = "成" if "TENTHS" in goal.answer.calculations else "%"
     if plan.unit not in (None, "%", unit):
         return gap
-    return plan.model_copy(update={"unit": unit, "filters": outer})
+    return plan.model_copy(
+        update={"unit": unit, "filters": outer, "factor": 10 if unit == "成" else 100}
+    )
 
 
 def unit_key(text: str) -> str:

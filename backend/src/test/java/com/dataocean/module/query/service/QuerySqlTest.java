@@ -15,6 +15,7 @@ import com.dataocean.module.governance.entity.dto.MetricFilterDTO;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
@@ -312,7 +313,9 @@ class QuerySqlTest {
                 share.fields(),
                 List.of(new Condition(basis.fields().get("19"), "USD")),
                 null,
-                group);
+                group,
+                null,
+                10);
         var compiled = compiler.compile(basis, ranked, true, "sales");
         assertThat(compiled.unit()).isEqualTo("成");
         assertThat(compiled.sql())
@@ -1051,7 +1054,10 @@ class QuerySqlTest {
         definition.put("usage", "自 2026-11-25 开始生效（含当日）");
         definition.putObject("relationWindow").put("mode", "DATE_RANGE").put("validFrom", "2026-11-25");
         var basis = orderBasis(orderOutlet, outletRegion);
-        var compiler = new QuerySql();
+        var reviewer = mock(DefinitionReview.class);
+        when(reviewer.inspect(org.mockito.ArgumentMatchers.any(DefinitionReview.Input.class)))
+                .thenReturn(new DefinitionReview.Decision(true, List.of()));
+        var compiler = new QuerySql(reviewer);
         var date = new Field("orders", "business_day");
         var outside = orderRegionPlan(new Condition(date, "2026-11-24"));
         var inside = orderRegionPlan(new Condition(date, "2026-11-25"));
@@ -1097,6 +1103,8 @@ class QuerySqlTest {
                 });
         assertThat(compiler.compile(basis, inside, true, "sales").sql()).contains("JOIN `sales`.`outlet`");
         definition.remove("relationWindow");
+        when(reviewer.inspect(org.mockito.ArgumentMatchers.any(DefinitionReview.Input.class)))
+                .thenReturn(new DefinitionReview.Decision(false, List.of()));
         definition.put("usage", "此关系仅适用于 2026-11-25 起的已付款订单。");
         assertThatThrownBy(() -> compiler.compile(basis, inside, true, "sales"))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> {

@@ -97,6 +97,8 @@ class Column(BaseModel):
     模型只使用服务端提供的逻辑表名和列名。
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
     table: str = Field(min_length=1, max_length=80)
     column: str = Field(min_length=1, max_length=80)
 
@@ -105,6 +107,8 @@ class Condition(BaseModel):
     """
     业务值由 JDBC 参数化绑定。
     """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     field: Column
     value: str = Field(min_length=1, max_length=120)
@@ -127,6 +131,8 @@ class TimeSelection(BaseModel):
     日口径只能绑定已确认的实际业务日期，默认值依据冻结锚点计算。
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
     field: Column
     mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
     start: str | None = Field(default=None, min_length=10, max_length=10)
@@ -138,6 +144,8 @@ class Grouping(BaseModel):
     """
     一个已确认的业务分组列，以及对分组后的聚合值进行排序和截取的提议。
     """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     # 组名随实际聚合结果交付，字段必须出自相同的已发布片段。
     field: Column
@@ -152,7 +160,7 @@ class Plan(BaseModel):
     结构化提议不包含原始 SQL 或任何业务库实际结果。
     """
 
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     decision: Literal[
         "READY",
@@ -199,6 +207,8 @@ class Plan(BaseModel):
     time: TimeSelection | None = None
     # 业务维度分组与日期范围分别表达，旧计划可省略分组。
     grouping: Grouping | None = None
+    # 只允许 Python 根据确认目标生成展示倍率，不能通过模型指令变更。
+    factor: SkipJsonSchema[Literal[10, 100] | None] = None
 
     @model_serializer(mode="wrap")
     def keep_legacy_plan_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -206,6 +216,8 @@ class Plan(BaseModel):
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
         data = handler(self)
+        if self.factor is None:
+            data.pop("factor", None)
         if self.section is None:
             data.pop("section", None)
         if self.grouping is None:

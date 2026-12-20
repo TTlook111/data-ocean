@@ -7,6 +7,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.governance.entity.dto.CodeMeaningDTO;
 import com.dataocean.module.governance.entity.dto.ColumnDefinitionDTO;
 import com.dataocean.module.governance.entity.dto.TableDefinitionDTO;
+import com.dataocean.module.governance.service.DefinitionReview;
 
 import java.lang.reflect.Modifier;
 import java.time.DateTimeException;
@@ -15,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 import org.springframework.stereotype.Component;
@@ -47,6 +47,9 @@ public class GovernanceContent {
      * 共用的严格 JSON 映射器。
      */
     private final JsonCodec json;
+
+    /** 由 Python 识别尚未明确的治理内容。 */
+    private final DefinitionReview review;
 
     /**
      * 通过对应 DTO 拒绝未知字段并规范化内容，普通空白可先保存。
@@ -115,56 +118,32 @@ public class GovernanceContent {
      */
     public void confirm(boolean column, String nativeType, JsonNode content, String comment) {
         var errors = new ArrayList<FieldErrorVO>();
-        if (column) {
-            // 原生日期时间与明确业务含义决定需提供的值域说明。
-            validateField(nativeType, content, comment, errors);
-        } else {
-            // 表说明确认必须明示业务用途与记录粒度。
-            require(content, "purpose", "请填写业务用途", errors);
-            require(content, "rowGrain", "请填写一行代表什么", errors);
+        var decision = review.content(new DefinitionReview.Content(column, nativeType, content, comment));
+        for (var key : decision.missing()) {
+            // 平台只负责缺项定位和本地化，不从业务名或说明推断是否需要填写。
+            var message =
+                    switch (key) {
+                        case purpose -> "请填写业务用途";
+                        case rowGrain -> "请填写一行代表什么";
+                        case meaning -> "请填写业务含义";
+                        case unit -> "请填写业务单位或单位来源";
+                        case valueDescription -> "请说明实际适用的编码和取值";
+                        case timeSemantics -> "请说明业务时间含义";
+                        case businessTimeZone -> "请明确业务时区或说明无时区含义";
+                    };
+            errors.add(error(key.name(), message));
+        }
+        var zone = content.path("businessTimeZone").asText("");
+        if (!zone.isBlank()) {
+            // JVM 仅校验提供的时区标识是否可以解析。
+            try {
+                ZoneId.of(zone);
+            } catch (DateTimeException failure) {
+                errors.add(error("businessTimeZone", "请填写有效的时区，如 Asia/Shanghai"));
+            }
         }
         if (!errors.isEmpty()) {
-            // 界面将真实业务门槛定位到对应输入。
             throw new FieldValidationException(errors);
-        }
-    }
-
-    /**
-     * 核对动态列义、业务时间和适用的编码或单位。
-     */
-    private void validateField(String nativeType, JsonNode content, String comment, List<FieldErrorVO> errors) {
-        require(content, "meaning", "请填写业务含义", errors);
-        String meaning = (content.path("meaning").asText("") + " "
-                        + content.path("businessName").asText("") + " " + (comment == null ? "" : comment))
-                .toLowerCase(Locale.ROOT);
-        if ("REQUIRED".equals(content.path("unitRequirement").asText(""))) {
-            // 计量字段可填写固定单位，也可说明所依据的单位字段。
-            require(content, "unit", "请填写业务单位或单位来源", errors);
-        }
-        if (meaning.matches("(?s).*(状态|编码|\\bstatus\\b|\\benum\\b).*")
-                && !content.has("valueMappings")
-                && !known(content.path("valueDescription").asText(""))) {
-            // 编码可用逐行映射或明确取值说明表达。
-            errors.add(error("valueDescription", "请说明实际适用的编码和取值"));
-        }
-        String type = nativeType.toUpperCase(Locale.ROOT);
-        if (type.contains("TIME") || type.equals("DATE")) {
-            // 时刻与仅业务日期需要区分，技术写入时间不能代替业务解释。
-            require(content, "timeSemantics", "请说明业务时间含义", errors);
-        }
-        if (type.contains("TIMESTAMP") || type.contains("DATETIME")) {
-            // 明确已知的时区，只有业务说明实际声明无时区时可省略。
-            String zone = content.path("businessTimeZone").asText("");
-            if (zone.isBlank() && !content.path("timeSemantics").asText("").contains("无时区")) {
-                errors.add(error("businessTimeZone", "请明确业务时区或说明无时区含义"));
-            } else if (!zone.isBlank()) {
-                // 对可计算时区使用 JVM 的标准 IANA 或偏移校验。
-                try {
-                    ZoneId.of(zone);
-                } catch (DateTimeException failure) {
-                    errors.add(error("businessTimeZone", "请填写有效的时区，如 Asia/Shanghai"));
-                }
-            }
         }
     }
 
@@ -212,23 +191,6 @@ public class GovernanceContent {
                     entry.put("queryAliases", text);
                 }
             }
-        }
-    }
-
-    /**
-     * 判断业务条件中明确的未知和未填写值。
-     */
-    private boolean known(String value) {
-        return !value.isBlank() && !Set.of("未知", "待确认", "待核实", "待补充", "不适用").contains(value);
-    }
-
-    /**
-     * 将必要字段缺失纳入单次校验回执。
-     */
-    private void require(JsonNode content, String key, String message, List<FieldErrorVO> errors) {
-        if (!known(content.path(key).asText(""))) {
-            // 缺字段不允许提交确认为业务事实。
-            errors.add(error(key, message));
         }
     }
 

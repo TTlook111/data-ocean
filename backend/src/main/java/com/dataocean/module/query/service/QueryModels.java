@@ -247,7 +247,19 @@ class QueryModels {
      * 原问不在平台解析，同一次回执用于跨阶段恢复。
      */
     Frame frame(Run run, FrameInput input) {
-        return observe(run, "frame", "/frame", input, Frame.class);
+        var result = observe(run, "frame", "/frame", input, Frame.class);
+        if (result.calendar() == null
+                || result.history() == null
+                || result.targets() == null
+                || result.earlier() == null
+                || result.action() == null
+                || (result.action() == QueryDispatch.Action.WAIT) != (result.clarification() != null)
+                || result.clarification() != null
+                        && (result.clarification().isBlank()
+                                || result.clarification().length() > 180)) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return result;
     }
 
     /**
@@ -270,8 +282,20 @@ class QueryModels {
                     .toList();
             evidence.add(new Evidence(snippets.get(i), basis.fields(), dates));
         }
-        return observe(
+        var result = observe(
                 run, step, "/resolve", new ResolutionInput(frame, context, evidence, intent, draft), Resolution.class);
+        if (result.action() == null
+                || result.conditions() == null
+                || (result.action() == Next.READY) != (result.plan() != null)
+                || (result.action() == Next.WAIT) != (result.prompt() != null)
+                || result.prompt() != null
+                        && (result.prompt().isBlank() || result.prompt().length() > 180)
+                || result.action() != Next.READY
+                        && (!result.conditions().isEmpty() || result.previousId() != null || result.retain())
+                || result.action() == Next.PLAN && draft != null) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return result;
     }
 
     /**

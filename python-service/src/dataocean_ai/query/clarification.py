@@ -59,6 +59,8 @@ def annotate(intent: Intent, question: str) -> Intent:
         prompt = f"请补充要查询的{field}。"
     elif count and count > 0 and count < intent.goal.memberCount:
         prompt = f"还差 {count} 个，请补充剩余的名称或编号。"
+    elif intent.ambiguity == "MEMBERS":
+        prompt = "请列出要统计的对象名称或编号。"
     return intent.model_copy(update={"prompt": prompt})
 
 

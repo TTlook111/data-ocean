@@ -593,7 +593,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             "使用真实业务日期时，time 的 start 和 end 必须写完整 YYYY-MM-DD。\n"
                         )
                         if "filters.grouping" in failure.issues:
-                            # 共用原有的一次结构修正，Java 对再次出现的无来源筛选仍会阻断。
+                            # 共用原有的一次结构修正，绑定节点拒绝没有来源的筛选。
                             correction += (
                                 "用户没有指定成员，删除分组列上的枚举筛选，保留分组和完整时间范围。"
                             )

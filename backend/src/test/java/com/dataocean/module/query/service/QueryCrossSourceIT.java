@@ -24,6 +24,7 @@ import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
@@ -313,7 +314,12 @@ class QueryCrossSourceIT {
         when(cipher.decrypt(token, "datasource:credential:" + id, "test")).thenReturn(password);
         var source = new Source(id, type, "ENABLED", 4L, 3L, 1, false, null, null, null, null);
         var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, cipher);
-        return new Runtime(source, destination, sourceJdbc, new QueryJdbc(connections, sourceJdbc), password);
+        return new Runtime(
+                source,
+                destination,
+                sourceJdbc,
+                new QueryJdbc(connections, sourceJdbc, org.mockito.Mockito.mock(DefinitionReview.class)),
+                password);
     }
 
     /**

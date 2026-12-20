@@ -5,6 +5,7 @@ import com.dataocean.module.datasource.service.QuerySourceConnections;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceJdbc.TextPair;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
@@ -56,6 +57,9 @@ class QueryJdbc {
      */
     private final SourceJdbc jdbc;
 
+    /** 编译前取得已发布关联的确定性回执。 */
+    private final DefinitionReview review;
+
     /**
      * 按真实源执行编号保留本机 JDBC 句柄，供核实及取消。
      */
@@ -72,7 +76,7 @@ class QueryJdbc {
     Compiled compile(QueryCorpus.Basis basis, Plan plan) {
         var source = basis.source();
         var database = connections.database(source.id(), source.configurationId());
-        return new QuerySql().compile(basis, plan, "MYSQL".equals(database.type()), database.name());
+        return new QuerySql(review).compile(basis, plan, "MYSQL".equals(database.type()), database.name());
     }
 
     /**

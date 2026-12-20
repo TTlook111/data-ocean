@@ -79,3 +79,24 @@ def test_execution_classes_do_not_read_business_text():
         ), name
     compiler = (JAVA / "QuerySql.java").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:question|supplement|QueryGoal|RequestedTerm|Intent)\b", compiler)
+
+
+def test_no_free_text_recognition_in_approval_or_execution():
+    """增加业务含义或取值不能让审批、知识校验和 JDBC 再次解析输入文本。"""
+    if not (ROOT / "backend").is_dir():
+        return
+    modules = JAVA.parents[1]
+    for path in (
+        "governance/service/RelationWindows.java",
+        "governance/service/impl/GovernanceDiscovery.java",
+        "governance/service/impl/GovernanceContent.java",
+        "knowledge/service/KnowledgeValidationQuery.java",
+        "query/service/QuerySql.java",
+        "query/service/QueryTextComparison.java",
+    ):
+        code = (modules / path).read_text(encoding="utf-8")
+        assert not re.search(
+            r"\.(?:contains|matches|startsWith|endsWith)\(\"[^\"\n]*[一-龥]", code
+        ), path
+        assert not re.search(r"Pattern\.compile\(\s*\"[^\"\n]*[一-龥]", code), path
+        assert not re.search(r"\b(?:QueryGoal|RequestedTerm|Intent)\b", code), path

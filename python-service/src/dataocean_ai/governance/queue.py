@@ -12,6 +12,14 @@ from redis import Redis
 from redis.exceptions import RedisError, WatchError
 
 from dataocean_ai.core.config import GovernanceSettings
+from dataocean_ai.governance.definition import (
+    ContentDecision,
+    ContentInput,
+    Decision,
+    DefinitionInput,
+    check_content,
+    inspect_definition,
+)
 from dataocean_ai.governance.security import verify_java
 
 # 内部端点由机器身份保护，只接受单个真实任务。
@@ -24,6 +32,18 @@ router = APIRouter(
 knowledge_router = APIRouter(
     prefix="/internal/v1/tasks/knowledge", dependencies=[Depends(verify_java)]
 )
+
+
+@router.post("/content-review")
+async def review_content(job: ContentInput) -> ContentDecision:
+    """只返回需要补齐的字段身份。"""
+    return check_content(job)
+
+
+@router.post("/definition-review")
+async def review_definition(job: DefinitionInput) -> Decision:
+    """对已获准的定义进行确定性检查，不调用模型或派发任务。"""
+    return inspect_definition(job)
 
 
 class QueueState(BaseModel):

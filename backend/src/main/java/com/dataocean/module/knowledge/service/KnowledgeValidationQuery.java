@@ -10,6 +10,7 @@ import com.dataocean.module.datasource.service.GovernanceSourceRows;
 import com.dataocean.module.datasource.service.GovernanceSourceRows.Count;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.MetricFormula;
@@ -52,6 +53,9 @@ public class KnowledgeValidationQuery {
      */
     private final JsonCodec json;
 
+    /** 与正式确认共用 Python 的限制条件结论。 */
+    private final DefinitionReview review;
+
     /**
      * 审核时检查文档依据能否组成当前支持的执行条件，无需连接业务源。
      */
@@ -81,10 +85,10 @@ public class KnowledgeValidationQuery {
         var filter = reference(evidence, "COLUMN", rule.getCategoryId());
         var metric = definition(source, reference(evidence, "METRIC", rule.getMetricId()));
         var relation = definition(source, reference(evidence, "RELATION", rule.getRelationId()));
-        var window = RelationWindows.usable(
-                relation.getRelationWindow(), relation.getMeaning(), relation.getRule(), relation.getUsage());
-
-        if (window == null || !window.unrestricted()) {
+        var window = RelationWindows.bounds(relation.getRelationWindow());
+        if (window == null
+                || !window.unrestricted()
+                || !review.inspect(relation).allowed()) {
             // 计数题只绑定分类值，没有可用于证明关联适用的业务日期。
             throw BizIllegalException.invalid("自动计数题只支持适用范围已核实且不限日期的关联");
         }

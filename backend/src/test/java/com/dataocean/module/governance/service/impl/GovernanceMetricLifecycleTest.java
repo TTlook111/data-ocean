@@ -37,6 +37,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
 import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.entity.vo.MutationVO;
@@ -59,6 +60,16 @@ import tools.jackson.databind.json.JsonMapper;
  * 从人工录入到知识引用核对跨表指标。只替换目录、持久化与权限边界，修订内容由实际治理服务生成。
  */
 class GovernanceMetricLifecycleTest {
+    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
+    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+
+    /** 真实修订及依赖检查在核验通过后继续执行。 */
+    @org.junit.jupiter.api.BeforeEach
+    void acknowledgeReview() {
+        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
+                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
+                .thenReturn(new DefinitionReview.Decision(true, java.util.List.of()));
+    }
 
     /**
      * 明细和任务属于同一确认快照。
@@ -108,7 +119,8 @@ class GovernanceMetricLifecycleTest {
             commands,
             audit,
             mock(GovernanceSampleMapper.class),
-            mock(GovernanceSampleAccess.class));
+            mock(GovernanceSampleAccess.class),
+            review);
 
     /**
      * 测试中只回读已送交持久层的候选，避免手工拼接预期公式和依赖。
@@ -364,6 +376,9 @@ class GovernanceMetricLifecycleTest {
                 .hasMessageContaining("当前治理对象");
         var measure = column("1", "11");
         review.setFields(List.of(measure));
+        // Python 提供已解析的完整引用，Java 必须逐一核对实际加入的依赖。
+        when(this.review.inspect(any(com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
+                .thenReturn(new DefinitionReview.Decision(true, List.of("readings.energy", "jobs.id")));
         assertThatThrownBy(() -> discovery.review(2, 1, id, review))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("jobs.id");

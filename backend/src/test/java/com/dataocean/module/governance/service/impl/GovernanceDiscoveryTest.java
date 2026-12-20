@@ -38,6 +38,7 @@ import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidat
 import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
 import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
@@ -62,6 +63,16 @@ import tools.jackson.databind.json.JsonMapper;
  * 验证只有同源的可定位依据才能成为候选。
  */
 class GovernanceDiscoveryTest {
+    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
+    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+
+    /** 真实修订及依赖检查在核验通过后继续执行。 */
+    @org.junit.jupiter.api.BeforeEach
+    void acknowledgeReview() {
+        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
+                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
+                .thenReturn(new DefinitionReview.Decision(true, java.util.List.of()));
+    }
 
     /**
      * 固定两端同名字段，具体约束由测试提供。
@@ -106,7 +117,8 @@ class GovernanceDiscoveryTest {
             mock(MutationService.class),
             mock(AuditService.class),
             mock(GovernanceSampleMapper.class),
-            mock(GovernanceSampleAccess.class));
+            mock(GovernanceSampleAccess.class),
+            review);
 
     /**
      * 只有同名字段的关系建议不能进入业务记录。
@@ -306,6 +318,7 @@ class GovernanceDiscoveryTest {
      */
     @Test
     void leavesUnsupportedRelationConditionsInDraft() {
+        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(false, List.of()));
         var source = mock(Source.class);
         var window = new RelationWindowDTO();
         window.setMode("NONE");
