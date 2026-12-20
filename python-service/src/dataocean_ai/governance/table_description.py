@@ -5,6 +5,7 @@
 import json
 import re
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from functools import partial
 from itertools import islice
 from typing import Literal, TypedDict
@@ -527,6 +528,14 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
     }
 
 
+def response_body(response: httpx.Response) -> dict:
+    """服务端信封必须是对象，拒绝把列表或空回包当作有效上下文。"""
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError
+    return body
+
+
 async def load_context(_state: ModelGraphState, runtime: Runtime[TaskContext]) -> ModelGraphState:
     """
     在图开始时读取 Java 核对后的固定版本来源。
@@ -540,7 +549,7 @@ async def load_context(_state: ModelGraphState, runtime: Runtime[TaskContext]) -
             headers={"Authorization": "Bearer " + worker_token()},
         )
         response.raise_for_status()
-        return {"context": SourceContext.model_validate(response.json()["data"])}
+        return {"context": SourceContext.model_validate(response_body(response)["data"])}
     except httpx.HTTPStatusError as error:
         # 区分当前资格变化与服务暂时不可达。
         stale = error.response.status_code in {403, 404, 409}
@@ -551,7 +560,10 @@ async def load_context(_state: ModelGraphState, runtime: Runtime[TaskContext]) -
 
 
 async def propose_column(
-    config: ChatConfiguration, prompt: str, recheck, sample
+    config: ChatConfiguration,
+    prompt: str,
+    recheck: Callable[[], Awaitable[None]],
+    sample: Callable[[int, str, str | None], Awaitable[dict]] | None,
 ) -> tuple[ModelAnswer, CallReceipt]:
     """
     资料和结构在首轮同时可见。需要补查时仅在原任务内重验，额度和样本次数沿用现有上限。
@@ -610,11 +622,11 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
             reason = {
                 409005: "MODEL_UNAVAILABLE",
                 409403: "MODEL_RESULT_UNKNOWN",
-            }.get(response.json().get("code"))
+            }.get(response_body(response).get("code"))
             if reason is not None:
                 raise ModelFailure(reason)
         response.raise_for_status()
-        config = ChatConfiguration.model_validate(response.json()["data"])
+        config = ChatConfiguration.model_validate(response_body(response)["data"])
     except httpx.HTTPStatusError as error:
         # 当前任务资格失效时拒绝外发，内部错误按原请求待核查。
         expired = error.response.status_code in {403, 404, 409}
@@ -705,8 +717,19 @@ async def read_sample(task: TaskContext, round_number: int, reason: str, field: 
             headers={"Authorization": "Bearer " + worker_token()},
         )
         response.raise_for_status()
-        return response.json()["data"]
-    except (httpx.HTTPError, KeyError, OSError):
+        sample = response_body(response)["data"]
+        if (
+            not isinstance(sample, dict)
+            or not isinstance(sample.get("values"), list)
+            or not all(isinstance(value, str) for value in sample["values"])
+            or type(sample.get("remaining")) is not int
+            or sample["remaining"] < 0
+            or sample["values"]
+            and sample.get("status") != "SUCCEEDED"
+        ):
+            raise ValueError
+        return sample
+    except (httpx.HTTPError, KeyError, OSError, ValueError):
         # 回包丢失或不可核实的样本不进入提示。
         return {"status": "UNAVAILABLE", "values": [], "remaining": 0}
 
@@ -716,6 +739,11 @@ def terms(value: str) -> list[str]:
     return [term.strip() for term in re.split(r"[;；\n]", value) if term.strip()]
 
 
+def evidence_token(value: str) -> re.Pattern[str]:
+    """编码和枚举都按完整标识核实，不能匹配较长标识的局部片段。"""
+    return re.compile(r"(?<![a-zA-Z0-9_])" + re.escape(value) + r"(?![a-zA-Z0-9_])")
+
+
 def supported_mapping(rows: list[Mapping], excerpts: list[str]) -> bool:
     """每一行编码和含义须有同一出处，不把其它编码的子串作为依据。"""
     codes = {row.code.strip() for row in rows}
@@ -723,7 +751,7 @@ def supported_mapping(rows: list[Mapping], excerpts: list[str]) -> bool:
         return False
     for row in rows:
         # 原编码是字符串，前导零属于身份。
-        pattern = re.compile(r"(?<![a-zA-Z0-9_])" + re.escape(row.code) + r"(?![a-zA-Z0-9_])")
+        pattern = evidence_token(row.code)
         required = [row.meaning.strip(), *terms(row.queryAliases)]
         if (
             not required[0]
@@ -733,7 +761,7 @@ def supported_mapping(rows: list[Mapping], excerpts: list[str]) -> bool:
             or not any(
                 pattern.search(line) and all(term in line for term in required)
                 for text in excerpts
-                for line in re.split(r"[\n。；;、]", text)
+                for line in re.split(r"[\n。；;、，,]", text)
             )
         ):
             return False
@@ -793,7 +821,7 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
     labels = {
         item.value.strip()
         for item in answer.fields
-        if item.field == "businessName" and isinstance(item.value, str)
+        if item.field in allowed and item.field == "businessName" and isinstance(item.value, str)
     }
     payload = json.loads(state["prompt"])
     target = payload.get("targetColumn")
@@ -829,7 +857,7 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                 elif key == "unitRequirement" and (
                     not texts
                     or value not in {"REQUIRED", "OPTIONAL"}
-                    or not any(value in text for text in texts)
+                    or not any(evidence_token(value).search(text) for text in texts)
                 ):
                     issues[key] = "MISSING_EVIDENCE"
                 elif target and not grounded_field(key, value.strip(), texts, target):
