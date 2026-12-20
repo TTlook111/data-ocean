@@ -429,6 +429,45 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     }
 
     /**
+     * 已授权资料按实际可用性逐件读取，缺失原件不发给模型，也不提供引用位置。
+     */
+    static List<GovernanceGenerationWire.Note> readAttachments(
+            GovernanceNotes notes, List<Note> inputs, List<String> inputLimits) {
+        var attachments = new ArrayList<GovernanceGenerationWire.Note>();
+        int remaining = 4 * MAX_ATTACHMENT_BYTES;
+        for (var note : inputs) {
+            // 仅选择受控预算内的原件，较大原件保留在来源记录供人工阅读。
+            var files = new ArrayList<GovernanceGenerationWire.Attachment>();
+            for (var file : note.files()) {
+                if (file.byteSize() <= MAX_ATTACHMENT_BYTES && file.byteSize() <= remaining) {
+                    // 原件按当前已核验的确切历史修订读取。
+                    remaining -= file.byteSize();
+                    try {
+                        files.add(new GovernanceGenerationWire.Attachment(
+                                Long.toString(file.id()),
+                                file.name(),
+                                Base64.getEncoder().encodeToString(notes.attachment(note, file.id()))));
+                    } catch (BizIllegalException unavailable) {
+                        if (unavailable.getCode() != ErrorCode.DEPENDENCY_UNAVAILABLE.getCode()) {
+                            // 权限、成员或修订异常必须阻断，不能作为普通网络缺失忽略。
+                            throw unavailable;
+                        }
+                        // 仅跳过不可验证的原件，正文和其它实际读取的附件继续使用。
+                        if (!inputLimits.contains("ATTACHMENT_UNAVAILABLE")) {
+                            inputLimits.add("ATTACHMENT_UNAVAILABLE");
+                        }
+                    }
+                } else if (!inputLimits.contains("INPUT_BUDGET")) {
+                    // 仅回传触发预算的原因，原件仍按来源权限回看。
+                    inputLimits.add("INPUT_BUDGET");
+                }
+            }
+            attachments.add(new GovernanceGenerationWire.Note(Long.toString(note.noteId()), note.body(), files));
+        }
+        return attachments;
+    }
+
+    /**
      * Python 工作者真正执行前只取仍符合当前资格的固定任务输入。
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -441,27 +480,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         var source = catalog.source(task.getSourceId(), false);
         var current = eligible(task, source);
         var inputs = inputs(task);
-        var attachments = new ArrayList<GovernanceGenerationWire.Note>();
         var inputLimits = new ArrayList<String>();
-        int remaining = 4 * MAX_ATTACHMENT_BYTES;
-        for (var note : inputs) {
-            // 仅选择受控预算内的原件，较大原件保留在来源记录供人工阅读。
-            var files = new ArrayList<GovernanceGenerationWire.Attachment>();
-            for (var file : note.files()) {
-                if (file.byteSize() <= MAX_ATTACHMENT_BYTES && file.byteSize() <= remaining) {
-                    // 原件按当前已核验的确切历史修订读取。
-                    remaining -= file.byteSize();
-                    files.add(new GovernanceGenerationWire.Attachment(
-                            Long.toString(file.id()),
-                            file.name(),
-                            Base64.getEncoder().encodeToString(notes.attachment(note, file.id()))));
-                } else if (!inputLimits.contains("INPUT_BUDGET")) {
-                    // 仅回传触发预算的原因，原件仍按来源权限回看。
-                    inputLimits.add("INPUT_BUDGET");
-                }
-            }
-            attachments.add(new GovernanceGenerationWire.Note(Long.toString(note.noteId()), note.body(), files));
-        }
+        var attachments = readAttachments(notes, inputs, inputLimits);
         var origin = current.entry().observation().structure().object();
         if (current.entry().columns().size() > 100) {
             // Java 的结构选择上限也进入当次模型上下文回执。
