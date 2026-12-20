@@ -400,7 +400,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # JSON 模式不会把 Pydantic 的嵌套 Schema 自动发送给提供方。
     shape = schema.model_json_schema()
     if planning:
-        if step == "plan" and any(item.get("section") is not None for item in job.evidence):
+        if (
+            step == "plan"
+            and not (job.goal and job.goal.answer)
+            and any(item.get("section") is not None for item in job.evidence)
+        ):
             # 问题性质由模型依据完整意图判断，不能通过词表决定是否执行。
             system += (
                 "先判断答复是否需要实际数据。仅询问已发布定义、适用边界或计算方法且有完整依据时，"
@@ -478,6 +482,16 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     if kind == "output":
         # 采用同一计划的披露字段，查询绑定值和知识示例不参与核权。
         data = _output_review_input(data)
+    if not planning and job.goal and job.goal.answer and job.goal.answer.mode == "MIXED":
+        # 混合问题的独立核验必须包含实际交付的同一章节。
+        if len(job.evidence) != 1 or not job.evidence[0].get("text"):
+            return Check(decision="INSUFFICIENT")
+        data["excerpt"] = job.evidence[0]["text"]
+        system += (
+            "还须核对完整 excerpt 是否允许披露。"
+            if kind == "output"
+            else "用户同时要求定义和实查数值。必须核对 excerpt 足以解释实际使用的同版定义。"
+        )
     if not planning and job.plan and job.plan.decision == "KNOWLEDGE":
         # 审核面对的文字必须与实际可交付正文一致，不接受其它章节补足。
         excerpts = [

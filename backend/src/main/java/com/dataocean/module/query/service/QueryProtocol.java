@@ -165,6 +165,36 @@ public final class QueryProtocol {
     public record Ranking(String order, Integer limit) {}
 
     /**
+     * 一次理解确定答复类型与运算要求，后续规划只负责绑定证据。
+     *
+     * @param mode 数据、定义或混合问题
+     * @param calculations 原问明确要求的计算类别，不能由规划自行降级
+     */
+    public record AnswerIntent(AnswerMode mode, List<QueryCalculation> calculations) {
+        /**
+         * 已声明的目标必须完整，不接受空类型或未知运算。
+         */
+        public AnswerIntent {
+            if (mode == null || calculations == null || calculations.size() > QueryCalculation.values().length) {
+                throw new IllegalArgumentException("答复目标不完整");
+            }
+            calculations = List.copyOf(calculations);
+        }
+    }
+
+    /**
+     * 只有纯知识问题可以跳过源端执行。
+     */
+    public enum AnswerMode {
+        /** 需要业务数值。 */
+        DATA,
+        /** 只需正式定义。 */
+        KNOWLEDGE,
+        /** 同时需要业务数值和同版定义。 */
+        MIXED
+    }
+
+    /**
      * 独立于检索扩写的统计目标。物理字段和可执行公式仍由当前发布提供。
      *
      * @param measure 原话中的完整度量短语
@@ -178,6 +208,7 @@ public final class QueryProtocol {
      * @param axis 时间序列的原文依据，独立于按业务分组的聚合值排名
      * @param whole 明确覆盖全体的原文，与具体筛选值分开核对
      * @param referenceClause 已在本轮原话定位的独立回指前缀
+     * @param answer 已核实的答复类型和运算约束，旧任务没有此字段
      * @param filterOnly 只编辑已核验的上轮范围，保留原公式、日期和分组
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -193,7 +224,40 @@ public final class QueryProtocol {
             String axis,
             String whole,
             String referenceClause,
-            Boolean filterOnly) {
+            Boolean filterOnly,
+            AnswerIntent answer) {
+        /**
+         * 尚未固定答复类型的历史意图。
+         */
+        public QueryGoal(
+                String measure,
+                String dimension,
+                String qualifier,
+                String subset,
+                String weight,
+                Ranking ranking,
+                Integer memberCount,
+                String population,
+                String axis,
+                String whole,
+                String referenceClause,
+                Boolean filterOnly) {
+            this(
+                    measure,
+                    dimension,
+                    qualifier,
+                    subset,
+                    weight,
+                    ranking,
+                    memberCount,
+                    population,
+                    axis,
+                    whole,
+                    referenceClause,
+                    filterOnly,
+                    null);
+        }
+
         /**
          * 兼容尚未声明筛选编辑意图的原始回执。
          */
@@ -649,7 +713,21 @@ public final class QueryProtocol {
             List<Field> projection,
             List<String> modelRevisions,
             Plan plan,
-            Long configuration) {}
+            Long configuration,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean includeDefinition) {
+        /**
+         * 旧版及独立知识答复无需额外披露混合问题的章节。
+         */
+        public Reasoning(
+                QueryEvidenceVO evidence,
+                String sql,
+                List<Field> projection,
+                List<String> modelRevisions,
+                Plan plan,
+                Long configuration) {
+            this(evidence, sql, projection, modelRevisions, plan, configuration, null);
+        }
+    }
 
     /**
      * 强一致召回验证使用冻结摘要。

@@ -460,7 +460,11 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
         # 不可将截短的正向状态作为公式依据，也不退回只按指标名放行。
         parts["subset"] = question
     # 排序包含规范化方向和数字，只对原词字段做逐字核验。
-    return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
+    return (
+        QueryGoal(**parts, ranking=goal.ranking, answer=goal.answer)
+        if parts or goal.ranking or goal.answer
+        else None
+    )
 
 
 def schema_prompt(
@@ -952,7 +956,7 @@ def filter_change(
         or result.scopeReference
         or result.objectScope != "QUERY"
         or not goal
-        or set(goal.model_dump()) - {"ranking", "filterOnly", "measure"}
+        or set(goal.model_dump()) - {"ranking", "filterOnly", "measure", "answer"}
         or goal.measure
         and goal.measure != (previous or {}).get("metric")
         or goal.ranking
@@ -986,7 +990,7 @@ def filter_change(
     return result.model_copy(
         update={
             "conditions": terms,
-            "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE")),
+            "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE"), answer=goal.answer),
         }
     )
 
@@ -1005,7 +1009,7 @@ async def verified_filter_change(
         result.objectScope != "QUERY"
         or result.goal.measure
         and result.goal.measure != previous.get("metric")
-        or set(result.goal.model_dump()) - {"filterOnly", "measure", "ranking"}
+        or set(result.goal.model_dump()) - {"filterOnly", "measure", "ranking", "answer"}
     ):
         # 其他口径变化不能由局部编辑的复核消除。
         return checked
@@ -1259,10 +1263,19 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 if turn["plan"].get("time"):
                     turn["plan"]["time"].pop("field", None)
         prompt += (
-            "仅当用户只修改上一轮业务筛选、沿用其余范围和指标时，goal 只填 filterOnly=true。"
+            "仅改上轮筛选且沿用其它目标时，goal 除答复类型外只填 filterOnly=true。"
             "conditions 仅记录本轮改动，新增或换值填写当前原文值和字段，不提供历史值。"
             "撤销整列限制填写 action=REMOVE 和原文 field，value、mode 均为空。"
             "本轮修改的字段不填 scopeReference。日期、指标、分组或排名变化不能标为只改筛选。"
+        )
+    if job.workflowVersion == 2:
+        # 由独立理解节点先确定输出类型。用户问法只作为业务输入，不能跳过权限核验。
+        prompt += (
+            "必须给出 goal.answer，包含 mode 和 calculations 两个键。"
+            "仅解释定义、边界或计算方法为 KNOWLEDGE，需要实查为 DATA，同时要求数值和口径为 MIXED。"
+            "原话明确指定的运算逐项加入 calculations，未要求则为空数组。"
+            "成数 TENTHS、百分比 PERCENT、相除 DIVISION、平均 AVERAGE、乘积 PRODUCT、"
+            "并列输出多个量 PARALLEL。不能把多个筛选成员或维度当成多个量。"
         )
     prompt += schema_prompt(QuestionIntent, numbers, share, history)
     if hint:
@@ -1284,6 +1297,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         async with asyncio.timeout(job.model.timeout):
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
+                if job.workflowVersion == 2 and not (result.goal and result.goal.answer):
+                    raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
                 if (
                     not result.scopeReference
                     and (not result.ambiguous or result.ambiguity == "SCOPE")
@@ -1330,7 +1345,11 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                         "没有说出字段名则 field 为 null，日期范围不列为等值筛选。"
                     )
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
-            if result.conditions is None:
+            if (
+                result.conditions is None
+                or job.workflowVersion == 2
+                and not (result.goal and result.goal.answer)
+            ):
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
             if history and result.goal and result.goal.filterOnly:

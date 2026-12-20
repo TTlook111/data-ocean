@@ -84,6 +84,29 @@ class QueryModelsTest {
     }
 
     /**
+     * 新协议明确回答方式和计算请求，不允许从重写后的检索表达猜测。
+     */
+    @Test
+    void readsTypedOperationAndMode() {
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var models = client((request, bytes, execution) -> {
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("\"workflowVersion\":2");
+            return response(
+                    HttpStatus.OK,
+                    """
+                    {"retrievalQuery":"生产量","conditions":[],"ambiguous":false,
+                     "goal":{"answer":{"mode":"MIXED","calculations":["AVERAGE"]}}}
+                    """);
+        });
+        var intent = models.understand(new Run("query-a", 3, 0, 2), 31, 10, "单台产量和它的计算依据", memory);
+        assertThat(intent.goal().answer().mode()).isEqualTo(QueryProtocol.AnswerMode.MIXED);
+        assertThat(intent.goal().answer().calculations()).containsExactly(QueryCalculation.AVERAGE);
+        var total = new QueryProtocol.Plan("READY", null, "6", "SUM", "产量", "件", List.of(), List.of());
+        assertThatThrownBy(() -> QueryCalculation.verify(intent.goal().answer().calculations(), total, false))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 提交与检查点回读必须携带同一份目标与用户条件。
      */
     @Test

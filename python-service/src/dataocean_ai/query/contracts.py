@@ -299,12 +299,31 @@ class Ranking(BaseModel):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+class AnswerIntent(BaseModel):
+    """意图阶段冻结数据、定义或混合答复，运算要求独立于物理绑定。"""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["DATA", "KNOWLEDGE", "MIXED"]
+    calculations: list[
+        Literal["TENTHS", "PERCENT", "DIVISION", "AVERAGE", "PRODUCT", "PARALLEL"]
+    ] = Field(max_length=6)
+
+
+class ChapterChoice(BaseModel):
+    """知识选择只接受本轮候选序号，不允许生成 SQL 或自行撰写答案。"""
+
+    model_config = ConfigDict(extra="forbid")
+    index: StrictInt | None = Field(ge=0)
+
+
 class QueryGoal(BaseModel):
     """
     用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
     """
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 新协议在理解阶段确定，后续节点不得改写。
+    answer: AnswerIntent | None = None
     # 完整度量短语。名称不明确时可以只填写其他有证据的属性。
     measure: str | None = Field(default=None, min_length=1, max_length=120)
     # 分组维度属于结果粒度，不能充当等值参数。
@@ -358,6 +377,8 @@ class ContextJob(BaseModel):
     question: str = Field(min_length=1, max_length=1210, repr=False)
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
+    # 版本冻结后不因恢复而自动升级。
+    workflowVersion: Literal[2] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -373,7 +394,7 @@ class ContextJob(BaseModel):
         省略未使用的澄清问题，保持既有节点的回执指纹。
         """
         data = handler(self)
-        for key in ("clarification", "originalQuestion", "memberCount", "prior"):
+        for key in ("clarification", "originalQuestion", "memberCount", "prior", "workflowVersion"):
             # 新旧可选字段都不改变既有节点的回读指纹。
             if data.get(key) is None:
                 data.pop(key, None)

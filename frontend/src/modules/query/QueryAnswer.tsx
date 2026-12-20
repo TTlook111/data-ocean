@@ -281,6 +281,16 @@ export function QueryAnswer({
             )}
           </>
         )}
+        {/* 混合问题将同一正式章节与实际结果一起呈现。 */}
+        {row.knowledge && row.evidence && (
+          <details open>
+            <summary>
+              <BookOutlined aria-hidden /> {row.evidence.title} · 第 {row.evidence.revision} 版 · 第{' '}
+              {row.evidence.fragment + 1} 节
+            </summary>
+            <p className={styles.explanation}>{row.knowledge}</p>
+          </details>
+        )}
         {/* 已交付结果的说明等待使用行内动效，停止入口留在原处。 */}
         {thinking && (
           <div className={styles.explanationState} role={historical ? undefined : 'status'}>

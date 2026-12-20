@@ -161,7 +161,7 @@ class QueryEvidenceRetrieval {
                     stated.goal());
         }
         var original = models.understand(
-                new QueryModels.Run(run.id(), run.version(), 0),
+                new QueryModels.Run(run.id(), run.version(), 0, run.workflowVersion()),
                 revision,
                 QueryModels.MODEL_TIMEOUT_SECONDS,
                 row.question(),

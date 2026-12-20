@@ -139,7 +139,14 @@ class QueryModels {
     /**
      * 处理代次只控制租约，补充序号决定同一请求中的回执身份。
      */
-    record Run(String id, int version, int round) {
+    record Run(String id, int version, int round, Integer workflowVersion) {
+        /**
+         * 兼容旧回读和不需要工作流版本的单节点。
+         */
+        Run(String id, int version, int round) {
+            this(id, version, round, null);
+        }
+
         /**
          * 首次补充继续沿用既有步骤名和检查点。
          */
@@ -372,6 +379,12 @@ class QueryModels {
                 memberCount,
                 prior,
                 Intent.class);
+        if (Integer.valueOf(2).equals(run.workflowVersion())
+                && "intent".equals(step)
+                && (intent.goal() == null || intent.goal().answer() == null || intent.conditions() == null)) {
+            // 新任务不能在原始目标缺失后回到按原话推测运算的过渡路径。
+            throw QueryFailure.step("RETRIEVING", "QUERY_PROTOCOL_INVALID");
+        }
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
             // 旧版或异常响应不能作为下一步检索输入。
@@ -416,7 +429,8 @@ class QueryModels {
                 clarification,
                 originalQuestion,
                 memberCount,
-                prior);
+                prior,
+                run.workflowVersion());
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
@@ -428,7 +442,8 @@ class QueryModels {
                 clarification,
                 originalQuestion,
                 memberCount,
-                prior);
+                prior,
+                run.workflowVersion());
         return callFirst(run, step, path, input, reference, type);
     }
 

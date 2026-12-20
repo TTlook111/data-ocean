@@ -342,7 +342,10 @@ class QueryWorker {
         var frozen = prepare(row, signature, onlyFieldRules);
         var round = frozen.clarifications().size();
         var run = new QueryModels.Run(
-                row.id(), row.runVersion(), round == 0 && row.clarificationCommand() != null ? 1 : round);
+                row.id(),
+                row.runVersion(),
+                round == 0 && row.clarificationCommand() != null ? 1 : round,
+                frozen.workflowVersion());
         var history = history(row, signature, frozen, run);
         var memory = history.memory();
         var recent = memory.recent();
@@ -543,10 +546,18 @@ class QueryWorker {
             // 沿用上一轮已核验的计划，在编译每份候选时落实新条件。
             proposed = previous;
         }
+        var answer = goal == null ? null : goal.answer();
+        boolean mixed = answer != null && answer.mode() == QueryProtocol.AnswerMode.MIXED;
+        if (answer != null
+                && ("READY".equals(proposed.decision()) || "KNOWLEDGE".equals(proposed.decision()))
+                && ("KNOWLEDGE".equals(proposed.decision()) != (answer.mode() == QueryProtocol.AnswerMode.KNOWLEDGE))) {
+            // 原意与所选答复类型不符。不能用定义替代数值，或把查定义变成查业务库。
+            throw QueryFailure.planTargetMismatch();
+        }
         switch (proposed.decision()) {
             case "READY" -> {
                 // 即使模型误选了可执行的单个数量，也不能代替用户请求的复合运算。
-                proposed = QueryCalculation.check(question, proposed, requestedComparison != null);
+                proposed = checkCalculation(answer, question, proposed, requestedComparison != null);
             }
             case "CLARIFY" -> {
                 // 缺少改变业务结果的条件时，暂停在原轮次。
@@ -564,7 +575,7 @@ class QueryWorker {
             case "DENIED" -> throw QueryFailure.denied();
             case "NO_KNOWLEDGE" -> {
                 // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
-                QueryCalculation.check(question, proposed, requestedComparison != null);
+                checkCalculation(answer, question, proposed, requestedComparison != null);
                 throw QueryFailure.evidence(true);
             }
             case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
@@ -640,7 +651,7 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             checked = compile(
                     scope,
-                    QueryCalculation.check(question, revised, requestedComparison != null),
+                    checkCalculation(answer, question, revised, requestedComparison != null),
                     historicalFollowup,
                     memory,
                     question,
@@ -729,6 +740,14 @@ class QueryWorker {
         }
         output.checkProjection(rules, basis, compiled.projection());
         output.checkDisclosure(rules, basis.binding().title(), compiled.scope());
+        if (mixed) {
+            // 正文和数字必须来自同一实际章节，不能拿另一个章节拼凑解释。
+            if (basis.composed() || basis.text() == null || basis.text().isBlank()) {
+                throw QueryFailure.evidence(true);
+            }
+            output.checkProjection(rules, basis, List.copyOf(basis.fields().values()));
+            output.checkDisclosure(rules, basis.text());
+        }
         updateStage(row, "CHECKING");
         long semantic = frozen.semanticRevision();
         verifyEarlier(row, signature, memory);
@@ -748,7 +767,7 @@ class QueryWorker {
                                     QueryModels.MODEL_TIMEOUT_SECONDS,
                                     review,
                                     null,
-                                    null))) {
+                                    mixed ? scopeIntent : null))) {
                         // 没有明确披露许可就不进入源端。
                         throw QueryFailure.denied();
                     }
@@ -826,7 +845,8 @@ class QueryWorker {
                 compiled.projection(),
                 revisions,
                 plan,
-                basis.source().configurationId());
+                basis.source().configurationId(),
+                mixed ? Boolean.TRUE : null);
         var contextIds = new ArrayList<>(checked.parameterUse().contextRequestIds());
         if (checked.usesHistoricalScope()) {
             // 实际沿用上轮计划或日期时登记确切轮次。
@@ -843,6 +863,16 @@ class QueryWorker {
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
         return new PreparedPlan(basis, compiled, reasoning, usage, referenced == null ? null : referenced.previous());
+    }
+
+    /**
+     * 旧意图不得因协议变化跳过既有保护，结构化目标则直接校验运算。
+     */
+    private QueryProtocol.Plan checkCalculation(
+            QueryProtocol.AnswerIntent answer, String question, QueryProtocol.Plan plan, boolean comparingMonths) {
+        return answer == null
+                ? QueryCalculation.check(question, plan, comparingMonths)
+                : QueryCalculation.verify(answer.calculations(), plan, comparingMonths);
     }
 
     /**

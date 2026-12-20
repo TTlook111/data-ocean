@@ -748,22 +748,16 @@ public class QueryService {
                     throw BizIllegalException.denied();
                 }
                 reasoning = json.read(row.reasoning(), Reasoning.class);
-                var pinned = versions.requirePinnedForQuery(row.sourceId(), row.bindingId());
-                var proof = reasoning.evidence();
-                if (!Ids.text(pinned.documentRevisionId()).equals(proof.getRevisionId())) {
-                    throw BizIllegalException.denied();
-                }
-                knowledge = publishedIndex.verifiedChunks(pinned).stream()
-                        .filter(chunk -> chunk.ordinal() == proof.getFragment())
-                        .map(KnowledgeQueryIndex.Chunk::body)
-                        .findFirst()
-                        .orElseThrow(BizIllegalException::denied);
-                output.checkDisclosure(scope.getRules(), proof.getTitle(), knowledge);
+                knowledge = readDefinition(row, scope, reasoning);
             }
             if (hasLiveResult(row)) {
                 // 读结果和依据时使用实际当前规则及固定正式版本。
                 data = requireReadableResult(row, scope);
                 reasoning = json.read(row.reasoning(), Reasoning.class);
+                if (Boolean.TRUE.equals(reasoning.includeDefinition())) {
+                    // 混合问题仅在原结果仍可读时一并交付同版定义。
+                    knowledge = readDefinition(row, scope, reasoning);
+                }
             }
             boolean sql = data != null && permissions.effective(row.userId()).contains("query.sql");
             var latest = data == null ? null : explanations.latest(row.id());
@@ -802,6 +796,24 @@ public class QueryService {
                     readVersion(readHead(row, latest), data != null, sql),
                     knowledge);
         });
+    }
+
+    /**
+     * 从当前仍可用的原发布取同一章节，纯知识答复和混合答复共享门禁。
+     */
+    private String readDefinition(Request row, AccessScopeVO scope, Reasoning reasoning) {
+        var pinned = versions.requirePinnedForQuery(row.sourceId(), row.bindingId());
+        var proof = reasoning.evidence();
+        if (!Ids.text(pinned.documentRevisionId()).equals(proof.getRevisionId())) {
+            throw BizIllegalException.denied();
+        }
+        var knowledge = publishedIndex.verifiedChunks(pinned).stream()
+                .filter(chunk -> chunk.ordinal() == proof.getFragment())
+                .map(KnowledgeQueryIndex.Chunk::body)
+                .findFirst()
+                .orElseThrow(BizIllegalException::denied);
+        output.checkDisclosure(scope.getRules(), proof.getTitle(), knowledge);
+        return knowledge;
     }
 
     /**

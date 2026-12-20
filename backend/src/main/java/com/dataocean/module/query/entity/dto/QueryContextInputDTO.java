@@ -56,4 +56,10 @@ public class QueryContextInputDTO<T> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private ClarificationContext prior;
+
+    /**
+     * 来自冻结请求的协议版本，历史任务不追加指纹键。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer workflowVersion;
 }

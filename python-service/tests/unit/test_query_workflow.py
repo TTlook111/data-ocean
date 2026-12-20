@@ -86,3 +86,78 @@ def test_provider_failure_uses_structured_codes_only():
     assert provider_failure(429, {"message": "insufficient_quota"}) == "MODEL_RATE_LIMIT"
     assert provider_failure(402) == "MODEL_QUOTA"
     assert provider_failure(400, {"error": []}) == "MODEL_FORMAT"
+
+
+def test_knowledge_and_mixed_routes(monkeypatch):
+    """纯定义只选择章节，混合答复必须保留实查计划。"""
+    from dataocean_ai.query.contracts import AnswerIntent, ChapterChoice
+
+    model = {
+        "revisionId": "1",
+        "protocol": "OPENAI_CHAT_COMPLETIONS",
+        "endpoint": "https://fixture.invalid",
+        "modelName": "fixture",
+        "timeoutSeconds": 10,
+        "apiKey": "fixture",
+    }
+    goal = QueryGoal(answer=AnswerIntent(mode="KNOWLEDGE", calculations=[]))
+    job = ModelJob(
+        model=model,
+        question="服务完成日如何界定",
+        goal=goal,
+        evidence=[{"binding": "4", "section": 0, "text": "服务完成时刻归属的业务日"}],
+    )
+    calls = []
+
+    async def choose(model, system, payload, schema):
+        """知识分支没有 SQL 操作值可选。"""
+        calls.append(schema)
+        return ChapterChoice(index=0), None
+
+    async def plan(phase, job):
+        """数据分支仍需验证结构化计划。"""
+        calls.append(phase)
+        return Plan(decision="READY", binding="4", operation="SUM")
+
+    monkeypatch.setattr(workflow, "generate", choose)
+    monkeypatch.setattr(workflow, "decide", plan)
+    selected = asyncio.run(workflow.run("plan", job))
+    assert selected.decision == "KNOWLEDGE" and selected.section == 0
+    mixed = QueryGoal(answer=AnswerIntent(mode="MIXED", calculations=[]))
+    assert (
+        asyncio.run(workflow.run("plan", job.model_copy(update={"goal": mixed}))).decision
+        == "READY"
+    )
+    assert calls == [ChapterChoice, "plan"]
+
+
+def test_v2_intent_bound_before_planning(monkeypatch):
+    """运行实际理解和图路由，只代替外部提供方。"""
+    from dataocean_ai.query import understanding
+    from dataocean_ai.query.contracts import QuestionIntent
+
+    model = {
+        "revisionId": "1",
+        "protocol": "OPENAI_CHAT_COMPLETIONS",
+        "endpoint": "https://fixture.invalid",
+        "modelName": "fixture",
+        "timeoutSeconds": 10,
+        "apiKey": "fixture",
+    }
+    job = ContextJob(model=model, question="合格率的分母如何定义", workflowVersion=2)
+
+    async def classify(model, prompt, text, schema):
+        """定义问答不应在规划前丢失目标。"""
+        assert schema is QuestionIntent and "KNOWLEDGE" in prompt
+        return QuestionIntent(
+            retrievalQuery=job.question,
+            objectScope="QUERY",
+            conditions=[],
+            ambiguous=False,
+            goal={"measure": "合格率", "answer": {"mode": "KNOWLEDGE", "calculations": []}},
+        ), None
+
+    monkeypatch.setattr(understanding, "generate", classify)
+    result = asyncio.run(workflow.run("intent", job))
+    assert result.goal.answer.mode == "KNOWLEDGE"
+    assert result.goal.measure == "合格率"

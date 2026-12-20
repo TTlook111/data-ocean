@@ -2,6 +2,8 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -9,7 +11,7 @@ import java.util.regex.Pattern;
  * 对照当前可执行的计划类型，拦截把明确的复合计算降级成单个原始数量的提议。
  * 只识别运算关系，不从行业名词或字段名猜测公式。
  */
-enum QueryCalculation {
+public enum QueryCalculation {
     /**
      * 成数与百分数采用不同的展示尺度。
      */
@@ -62,10 +64,20 @@ enum QueryCalculation {
      * 沿用原有权限拒绝和澄清。按组、按月或多列明细并列展示仍由原执行器核验。
      */
     static Plan check(String question, Plan plan, boolean comparingMonths) {
-        for (var calculation : values()) {
-            if (!calculation.expression.matcher(question).find()) {
-                continue;
-            }
+        // 仅无结构化运算目标的旧回执沿用原检查，恢复时不重新调用模型。
+        return verify(
+                Arrays.stream(values())
+                        .filter(value -> value.expression.matcher(question).find())
+                        .toList(),
+                plan,
+                comparingMonths);
+    }
+
+    /**
+     * 新协议只验证 Python 的明确业务约束与实际计划一致，不二次理解用户原话。
+     */
+    static Plan verify(List<QueryCalculation> required, Plan plan, boolean comparingMonths) {
+        for (var calculation : required) {
             // 只放行与原文一致的运算类别，具体字段、顺序和条件交由已发布公式核对。
             if (!calculation.matches(plan, comparingMonths)) {
                 throw QueryFailure.unsupported(calculation);
@@ -73,7 +85,7 @@ enum QueryCalculation {
         }
         if ("COUNT_SHARE".equals(plan.operation())) {
             // 缺省沿用治理百分比，只有用户明确要求成数才能换算，拒绝其他单位提议。
-            var unit = TENTHS.expression.matcher(question).find() ? "成" : "%";
+            var unit = required.contains(TENTHS) ? "成" : "%";
             if (!"%".equals(plan.unit())) {
                 QueryMetricOutput.requireUnit(plan.unit(), unit);
             }
