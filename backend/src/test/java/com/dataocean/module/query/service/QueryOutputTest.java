@@ -91,12 +91,7 @@ class QueryOutputTest {
     void appliesTheCustomerPhoneRuleWithoutAddingAnotherRestriction() {
         var rules = List.of(rule(1, " 不得返回客户联系电话。 "));
         assertThat(OutputRuleSupport.queryExecutable(rules.get(0).getContent())).isTrue();
-        assertThatCode(() -> output.checkDirectRequest(rules, "2026-11-20 的净销量是多少？"))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> output.checkDirectRequest(rules, "采购单价是多少？")).doesNotThrowAnyException();
-        assertThatThrownBy(() -> output.checkDirectRequest(rules, "转接头的客户联系电话是多少？"))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("PERMISSION_DENIED");
+        assertThat(output.requestPolicies(rules)).containsExactly("CUSTOMER_PHONE");
         assertThat(OutputRuleSupport.queryExecutable("不得返回客户联系电话，但可下载")).isFalse();
     }
 
@@ -173,8 +168,8 @@ class QueryOutputTest {
     void deniesUnknownContentAlongsideAnExecutableRule() {
         String unknown = "不得返回商品采购成本或采购单价，但允许导出";
         assertThat(OutputRuleSupport.queryExecutable(unknown)).isFalse();
-        assertThatThrownBy(() -> output.checkDirectRequest(
-                        List.of(rule(1, OutputRuleSupport.PROCUREMENT), rule(2, unknown)), "可售库存是多少？"))
+        assertThatThrownBy(
+                        () -> output.requestPolicies(List.of(rule(1, OutputRuleSupport.PROCUREMENT), rule(2, unknown))))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("PERMISSION_DENIED");
     }
@@ -185,10 +180,7 @@ class QueryOutputTest {
     @Test
     void usesActualOutputLineage() {
         var rules = List.of(rule(1, "不得返回商品采购成本或采购单价"));
-        assertThatThrownBy(() -> output.checkDirectRequest(rules, "请给出商品采购单价"))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("PERMISSION_DENIED");
-        assertThatCode(() -> output.checkDirectRequest(rules, "按采购单价筛选，返回商品编码")).doesNotThrowAnyException();
+        assertThat(output.requestPolicies(rules)).containsExactly("PROCUREMENT");
         var cost = new Field("sku", "cost_amount");
         var quantity = new Field("inventory", "remaining");
         var basis = new QueryCorpus.Basis(

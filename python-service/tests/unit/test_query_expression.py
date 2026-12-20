@@ -380,3 +380,61 @@ def test_multiplicity_is_not_a_filter_when_model_quotes_the_whole_sentence():
     assert apply_proof(target, question, proof, None).conditions == [terms[1]]
     # 另一个独立位置存在同一原词时，不能仅凭子串删除待核实项。
     assert apply_proof(target, question + "，一次", proof, None).conditions == terms
+
+
+def test_temporal_order_requires_more_than_a_snapshot():
+    """
+    同一份静态状态不能证明事件次序，模型未引用到的操作顺序不得改变能力要求。
+    """
+    from dataocean_ai.query.contracts import Intent, ModelJob
+    from dataocean_ai.query.roles import RoleProof, apply_proof, unavailable
+
+    question = "本季度先停机再重启的机组占比"
+    target = Intent(
+        retrievalQuery=question,
+        conditions=[],
+        goal={"subset": "先停机再重启", "answer": {"mode": "DATA", "calculations": ["PERCENT"]}},
+    )
+    proof = RoleProof(
+        kind="SHARE", expression="机组占比", sequence="先停机再重启", role="NUMERATOR", value=""
+    )
+    actual = apply_proof(target, question, proof, None)
+    assert (
+        unavailable(
+            ModelJob.model_construct(goal=actual.goal, question=question, evidence=[{}])
+        ).decision
+        == "NO_KNOWLEDGE"
+    )
+    rejected = apply_proof(target, question, proof.model_copy(update={"sequence": "不存在"}), None)
+    assert rejected.goal.answer.requirement.kind == "SHARE"
+
+
+def test_negative_subphrase_requires_a_unique_internal_complement():
+    """
+    同一分子中提取的否定片段不能再作用到分母，真实同名编码与独立限制不省略。
+    """
+    from dataocean_ai.query.contracts import Plan, RequestedTerm
+    from dataocean_ai.query.resolution import Evidence, duplicates_operand
+
+    domain = {
+        "id": "1",
+        "kind": "COLUMN",
+        "label": "line.state",
+        "mappings": [{"code": "R", "meaning": "退回"}],
+    }
+    item = Evidence(
+        snippet={"semantic": {"concepts": [domain]}},
+        fields={"1": {"table": "line", "column": "state"}},
+        dates=[],
+    )
+    text = "未退回的工单占多少"
+    term = RequestedTerm(phrase=text, value="未退回", mode="INCLUDE", source="QUESTION")
+    role = {"未退回的工单": {("line.state", "R", "WHEN_NOT_EQUAL")}}
+    draft = Plan(decision="READY")
+    assert duplicates_operand(term, text, role, [item], draft)
+    assert not duplicates_operand(term, text + "，单查未退回", role, [item], draft)
+    assert not duplicates_operand(
+        term, text, {"未退回的工单": {("line.state", "R", "WHEN_EQUAL")}}, [item], draft
+    )
+    domain["mappings"].append({"code": "U", "meaning": "未退回"})
+    assert not duplicates_operand(term, text, role, [item], draft)

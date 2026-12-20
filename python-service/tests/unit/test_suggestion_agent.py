@@ -37,7 +37,7 @@ class FixtureModel(FakeMessagesListChatModel):
 @pytest.mark.parametrize("revoked", [False, True])
 def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bool) -> None:
     """
-    模型要求读资料时取证，第二轮之前撤权则阻止生成。
+    模型要求补取样本时取证，第二轮之前撤权则阻止生成。
     """
     calls = 0
     model = FixtureModel(
@@ -45,7 +45,11 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
             AIMessage(
                 content="",
                 tool_calls=[
-                    {"name": "read_business_notes", "args": {}, "id": "read"},
+                    {
+                        "name": "read_field_values",
+                        "args": {"reason": "MEANING", "field": "status"},
+                        "id": "read",
+                    },
                 ],
             ),
             AIMessage(
@@ -101,7 +105,14 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
             "sourceExcerpts": [{"id": "E1", "text": "status 表示销售订单状态"}],
         }
     )
-    operation = suggestion_agent.generate_with_evidence(settings, prompt, ModelAnswer, recheck)
+
+    async def sample(_round, _reason, _field):
+        """样本工具只供首次调用，下一次生成必须重新核权。"""
+        return {"status": "SUCCEEDED", "values": ["A"], "remaining": 0}
+
+    operation = suggestion_agent.generate_with_evidence(
+        settings, prompt, ModelAnswer, recheck, sample
+    )
     if revoked:
         # 确认第二次调用没有因为工具选择而绕过权限。
         with pytest.raises(ModelFailure, match="STALE_INPUT"):
@@ -109,9 +120,8 @@ def test_agent_reads_current_task_evidence_and_rechecks(monkeypatch, revoked: bo
         assert model.i == 1
     else:
         # 只有真实取用的备注和固定修订才进入回执。
-        answer, receipt, read_notes = asyncio.run(operation)
+        answer, receipt = asyncio.run(operation)
         assert receipt.revision_id == "17"
-        assert read_notes
         assert answer.fields[0].citations == ["E1"]
     assert calls == 2
 
@@ -260,3 +270,45 @@ def test_all_governance_nodes_can_request_a_sample(
     ] + ([("recheck", {"runVersion": "2"})] if native_final else [])
     assert "read_field_values" in fixture.tools_by_call[0]
     assert "read_field_values" not in fixture.tools_by_call[-1]
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_field_document_first_rechecks_before_any_additional_sample_call(monkeypatch, revoke):
+    """
+    目标资料首轮可见。真实值按需读取且不扩大范围，再次调用前的撤权不能绕过。
+    """
+    from unittest.mock import AsyncMock
+
+    prompt = json.dumps(
+        {
+            "targetColumn": {"name": "stage"},
+            "sourceExcerpts": [{"id": "E1", "text": "stage 表示工段"}],
+        }
+    )
+    config = SimpleNamespace(revision_id="local")
+    receipt = CallReceipt(
+        revision_id="local",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=2,
+        input_tokens=3,
+        output_tokens=4,
+    )
+    initial = table_description.FieldProposal(fields=[], sampleReason="VALUE_FORMAT")
+    final = ModelAnswer(fields=[{"field": "format", "value": "两位编码", "citations": []}])
+    provider = AsyncMock(side_effect=[(initial, receipt), (final, receipt)])
+    monkeypatch.setattr(table_description, "generate", provider)
+    check = AsyncMock(side_effect=[None, ModelFailure("STALE_INPUT") if revoke else None])
+    sample = AsyncMock(return_value={"values": ["01"], "remaining": 0})
+    task = table_description.propose_column(config, prompt, check, sample)
+    if revoke:
+        # 补充资料不能在权限收回后继续外发。
+        with pytest.raises(ModelFailure, match="STALE_INPUT"):
+            asyncio.run(task)
+        assert provider.await_count == 1
+    else:
+        answer, used = asyncio.run(task)
+        assert answer == final and used.input_tokens == 6 and used.output_tokens == 8
+        assert provider.await_args.args[-1] is ModelAnswer
+    sample.assert_awaited_once_with(1, "VALUE_FORMAT", "stage")
+    assert check.await_count == 2

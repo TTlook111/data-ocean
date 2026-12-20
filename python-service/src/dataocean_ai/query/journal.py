@@ -22,12 +22,12 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, ResponseError
-from redisvl.exceptions import RedisSearchError
+from redisvl.exceptions import RedisSearchError, RedisVLError
 
 from dataocean_ai.adapters.chat import ModelFailure
 
 logger = logging.getLogger(__name__)
-_STORAGE_ERRORS = (RedisError, RedisSearchError, OSError, TimeoutError)
+_STORAGE_ERRORS = (RedisError, RedisVLError, OSError, TimeoutError)
 
 # 分开约束外部调用与同步写入；后到的并发回执可以等前一次完整租期。
 _NODE_SECONDS = 45
@@ -383,20 +383,22 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
             try:
                 response = await invoke_step(invoke, digest)
                 # 多个解释修订可能前后交叉返回。读取最新线程状态和写入在同一短锁内。
-                async with (
-                    client.lock(
-                        f"{prefix}:writer:{query_id}",
-                        timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
-                        blocking_timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
-                    ),
-                    asyncio.timeout(_CHECKPOINT_WRITE_SECONDS),
+                async with client.lock(
+                    f"{prefix}:writer:{query_id}",
+                    timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
+                    blocking_timeout=_CHECKPOINT_WRITE_LEASE_SECONDS,
                 ):
-                    result = await graph.ainvoke(
-                        {"step": step, "digest": digest},
-                        options,
-                        context={"saved": response},
-                        durability="sync",
-                    )
+                    # 写入预算与可选清理预算分开计算，二者都在写租约有效时完成。
+                    async with asyncio.timeout(_CHECKPOINT_WRITE_SECONDS):
+                        result = await graph.ainvoke(
+                            {"step": step, "digest": digest},
+                            options,
+                            context={"saved": response},
+                            # 完整外发已经在图外完成，单节点图只持久化带完整回执的退出状态。
+                            durability="exit",
+                        )
+                    # 保留最新快照和前一份，旧版同步检查点同样可读。清理必须受同一请求写锁保护。
+                    await prune_receipts(graph, query_id)
                 logger.info("问数节点回执已落盘，request=%s，step=%s", query_id, step)
                 return receipt(result["receipts"][step], digest)
             finally:
@@ -405,6 +407,21 @@ async def journal(request: Request, payload: Any, invoke: Callable[[], Awaitable
     except _STORAGE_ERRORS:
         # 存储不可用时不在内存中代替已有的持久检查点。
         raise checkpoint_unavailable(can_confirm_unstarted) from None
+
+
+async def prune_receipts(graph: CompiledStateGraph, query_id: str) -> None:
+    """
+    只回收同一请求的冗余历史快照。最新状态包含所有步骤回执，首发指纹和活动标记不参与清理。
+    """
+    saver = graph.checkpointer
+    if not isinstance(saver, QueryRedisSaver):
+        return
+    try:
+        # 清理失败不撤销已落盘回执，过期时间仍提供最终的存储上限。
+        async with asyncio.timeout(2):
+            await saver.aprune([query_id], keep_last=2)
+    except _STORAGE_ERRORS:
+        logger.warning("冗余问数快照暂未回收，request=%s", query_id)
 
 
 def checkpoint_unavailable(can_confirm_unstarted: bool) -> QueryStepError:

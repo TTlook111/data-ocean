@@ -28,6 +28,13 @@ from dataocean_ai.query.contracts import (
     RerankOrder,
     Retrieval,
 )
+from dataocean_ai.query.delivery import (
+    RequestReview,
+    SeriesInput,
+    SeriesSummary,
+    review_request,
+    summarize,
+)
 from dataocean_ai.query.dispatch import Decision, Observation, next_action
 from dataocean_ai.query.frame import Frame, FrameInput, frame
 from dataocean_ai.query.journal import QueryStepError, journal
@@ -68,6 +75,22 @@ class QueryRoute(APIRoute):
 router = APIRouter(
     prefix="/internal/v1/query", dependencies=[Depends(verify_java)], route_class=QueryRoute
 )
+
+
+@router.post("/request-review")
+async def request_review(job: RequestReview) -> Check:
+    """
+    在任何模型外发之前核对原话的披露要求。
+    """
+    return review_request(job)
+
+
+@router.post("/series-summary")
+async def series_summary(job: SeriesInput) -> SeriesSummary:
+    """
+    只使用内部授权的时间序列。无模型调用、外部请求或持久化副作用。
+    """
+    return summarize(job)
 
 
 @router.post("/frame")

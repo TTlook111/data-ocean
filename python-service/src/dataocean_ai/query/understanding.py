@@ -370,6 +370,14 @@ def restore_question_clauses(
         quoted = [part.strip() for part in QUESTION_BOUNDARY.split(term.phrase) if part.strip()]
         fragment = quoted[0] if len(quoted) == 1 else ""
         matches = [clause for clause in clauses if fragment and fragment in clause]
+        if not matches and fragment and term.value and term.value in fragment:
+            # 只允许标点、排版空白差异，不接受删去否定或替换原始值。
+            compact = "".join(fragment.split())
+            matches = [
+                part
+                for part in clauses
+                if compact in "".join(part.split()) and part.count(term.value) == 1
+            ]
         unique_reference_quote = bool(quoted) and original.count("\n".join(quoted)) == 1
         if len(matches) == 1 and (
             repeats_natural_month(term, matches[0]) or repeats_date_range(term, matches[0])
@@ -1421,6 +1429,12 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 fields = "、".join(error.issues) or "JSON 结构"
                 logging.getLogger(__name__).info("理解节点校正字段=%s", fields)
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                if "goal.answer" in error.issues:
+                    # 省略已知目标也必须提交答复结构，不能在后续阶段从上次结果猜测。
+                    correction += (
+                        '目标形状例为 {"goal":{"answer":{"mode":"DATA","calculations":[]}}}。'
+                        "仅修改时间或筛选的追问仍要求实际数据，仍须提供目标结构和 conditions 数组。"
+                    )
                 if "goal:literal_error" in error.issues:
                     # 按当前协议给出准确的嵌套结构，禁止把其它节点的运算码或上下文角色抄入目标。
                     spec = QuestionIntent.model_json_schema()["$defs"]
@@ -1443,6 +1457,14 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                         "未点名的其他条件保持不变时，scopeReference 填 null。"
                         "对本轮明确改变的值只填 conditions，不得复制历史字段名、编码或旧值。"
                     )
+                if "conditions:literal_error" in error.issues:
+                    # 动作与筛选方向是两个独立枚举。只纠正已确认的结构异常，不自行映射未知词。
+                    correction += (
+                        "conditions 每项的 mode 只允许 INCLUDE、EXCLUDE 或 null。"
+                        "action 只允许 APPEND、REPLACE、REMOVE 或 null。不得把替换动作填入 mode。"
+                        "用新值替换时 mode=INCLUDE，action=REPLACE；未更改的条件不输出。"
+                        "不得输出 source、through、replyDimension。"
+                    )
                 if "conditions.field/value" in error.issues:
                     # 只纠正原文定位格式，第二份仍由同一原文和方向校验决定是否澄清。
                     correction += (
@@ -1464,6 +1486,14 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
             link = None
             if history and job.workflowVersion == 3:
+                # 仅对明确独立的历史维度引用恢复原词，不能把它再次当作分组或未给定名单。
+                first = re.split(r"[,，。；;！？!?]", job.question, maxsplit=1)[0].strip()
+                if (
+                    result.goal.dimension
+                    and reference_only(first, result.goal.dimension)
+                    and not result.scopeReference
+                ):
+                    result = result.model_copy(update={"scopeReference": result.goal.dimension})
                 link = await choose_turn(job, numbers, result)
                 if isinstance(link, Intent):
                     if link.goal.filterOnly and link.conditions:

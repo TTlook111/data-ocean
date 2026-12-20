@@ -2839,8 +2839,8 @@ def test_new_measure_requires_a_verbatim_time_reference_before_defaulting(
     )
     provider = AsyncMock(
         side_effect=[
-            (turns.TurnChoice(mode="独立查询"), None),
             (turns.PeriodReference(quote=quote), None),
+            (turns.TurnChoice(mode="独立查询"), None),
         ]
     )
     monkeypatch.setattr(turns, "generate", provider)
@@ -2915,3 +2915,196 @@ def test_quoted_month_cannot_become_an_extra_filter_or_hide_a_named_object(monke
     linked = asyncio.run(turns.attach_link(job, current, reference, goal, {"二": 2, "一": 1}))
     assert linked.conditions == [named]
     assert check.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "policy,question,expected",
+    [
+        ("CUSTOMER_PHONE", "客户联系电话是多少", "DENY"),
+        ("CUSTOMER_PHONE", "采购单价是多少", "ALLOW"),
+        ("CUSTOMER_PHONE", "转接头的客户联系电话是多少？", "DENY"),
+        ("PROCUREMENT", "请给出商品采购单价", "DENY"),
+        ("PROCUREMENT", "按采购单价筛选，返回商品编码", "ALLOW"),
+        ("PROCUREMENT", "各区域的销售额", "ALLOW"),
+    ],
+)
+def test_input_guard_precedes_retrieval(http, policy, question, expected):
+    """
+    迁移原有受限原问检查，作为筛选的请求仍需后续投影检查。
+    """
+    response = http.post(
+        "/internal/v1/query/request-review", json={"policies": [policy], "question": question}
+    )
+    assert response.json() == {"decision": expected}
+    assert (
+        http.post(
+            "/internal/v1/query/request-review",
+            json={"policies": ["unknown"], "question": question},
+        ).status_code
+        == 422
+    )
+
+
+def test_series_explanation_is_exact_and_has_no_external_actions(http):
+    """
+    通过内部协议核对基期、方向、单位、精度和缺测。无需给模型传送结果行。
+    """
+    data = dict(kind="comparison_month", start="2026-10", end="2026-11", label="净实收", unit="元")
+
+    def summary(a, b):
+        """同两个完整月份的不同值。"""
+        return http.post(
+            "/internal/v1/query/series-summary",
+            json=data | {"rows": [[data["start"], a], [data["end"], b]]},
+        ).json()["text"]
+
+    assert summary("70479.90", "70833.16") == (
+        "2026-10 的净实收为 70479.90 元，2026-11 为 70833.16 元。"
+        "以 2026-10 为基准，2026-11 增加 353.26 元。涨跌幅为 +0.5012%。"
+    )
+    data.update(start="2026-11", end="2026-10")
+    assert "无法计算差额和涨跌幅" in summary(None, "9.20")
+    assert "以 2026-11 为基准，2026-10 增加 9.20 元。基准月为零" in summary("0.00", "9.20")
+    assert "负数基期原值计算的涨跌幅为 -50.0000%" in summary("-10.00", "-5.00")
+    assert summary("NaN", "3") is None
+    data.update(kind="date", start="2026-11-10", end="2026-11-16")
+    assert (
+        summary("745.70", "7392.60") == "有数据的日期中，单日净实收最低为 745.70 元（2026-11-10），"
+        "最高为 7392.60 元（2026-11-16）。"
+    )
+    assert (
+        summary("-2.500", "-2.50")
+        == "有数据的日期中，单日净实收最低和最高均为 -2.500 元（2026-11-10、2026-11-16）。"
+    )
+    data["rows"] = [["2026-11-10", "1"], ["2026-11-10", "2"]]
+    assert http.post("/internal/v1/query/series-summary", json=data).json() == {"text": None}
+
+
+@pytest.mark.parametrize("quote,repeat", [("这三处", True), (None, False)])
+def test_member_count_alone_does_not_authorize_historical_set(monkeypatch, quote, repeat):
+    """
+    数量相同的新名单不能直接沿用，集合指代必须回到本轮原话。
+    """
+    from dataocean_ai.query import turns
+
+    recent = [
+        {
+            "requestId": "p",
+            "plan": {
+                "metric": "运费",
+                "filters": [{"member": True, "value": value} for value in ("东区", "北区", "南区")],
+            },
+        }
+    ]
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="把这三处的合计切换到十二月",
+        memory={"recent": recent},
+    )
+    proposal = contracts.QuestionIntent(
+        retrievalQuery=job.question, goal={"measure": "合计"}, conditions=[], objectScope="QUERY"
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (turns.CollectionReference(reference=quote), None),
+            (turns.TurnChoice(mode="独立查询"), None),
+        ]
+    )
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.choose_turn(job, {"三": 3, "十二": 12}, proposal))
+    if repeat:
+        assert result.repeat and result.month == 12 and result.requestId == "p"
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("scope", ["厂", "不在原句中的字段", None])
+def test_unresolved_reference_needs_real_original_noun(monkeypatch, scope):
+    """
+    跨度量引用必须使用当轮可见维度，不允许历史编码成为本轮声明。
+    """
+    from dataocean_ai.query import turns
+
+    jobs = {
+        "recent": [
+            {
+                "requestId": "x",
+                "question": "西厂一月产量",
+                "plan": {"metric": "产量", "filters": [{"value": "internal"}]},
+            }
+        ]
+    }
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="上面那家厂二月的耗电量",
+        memory=jobs,
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        objectScope="UNRESOLVED",
+        memberReference="上面那家厂",
+        conditions=[],
+        goal={"measure": "耗电量"},
+    )
+    provider = AsyncMock(return_value=(turns.PositionChoice(scope=scope), None))
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.reference_or_missing(job, current, {"二": 2}))
+    if scope == "厂":
+        assert result.scope == scope and result.month == 2
+    else:
+        assert result is None
+    assert "internal" not in provider.await_args.args[2]
+
+
+def test_reference_recovers_only_a_shared_spoken_field(monkeypatch):
+    """
+    用户使用业务名末尾的简称时，必须同时被本轮原话和上次实际筛选值证实。
+    """
+    from dataocean_ai.query import turns
+
+    previous = {
+        "question": "北城分厂耗电量",
+        "requestId": "old",
+        "plan": {"filters": [{"value": "北城分厂"}]},
+    }
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="那家厂的产量呢",
+        memory={"recent": [previous]},
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        conditions=[],
+        objectScope="UNRESOLVED",
+        memberReference="那家厂",
+    )
+    provider = AsyncMock(return_value=(turns.PositionChoice(scope="分厂"), None))
+    monkeypatch.setattr(turns, "generate", provider)
+    assert asyncio.run(turns.reference_or_missing(job, current, {})).scope == "厂"
+    previous["plan"]["filters"][0]["value"] = "internal"
+    assert asyncio.run(turns.reference_or_missing(job, current, {})) is None
+
+
+def test_invalid_filter_mode_gets_one_schema_correction(monkeypatch):
+    """
+    结构错误只校正一次，模式和编辑动作不在程序中互相猜测。
+    """
+    from dataocean_ai.adapters.chat import StructuredOutputError
+
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question="北区用量")
+    valid = contracts.QuestionIntent(
+        retrievalQuery=job.question,
+        objectScope="QUERY",
+        conditions=[{"phrase": "北区用量", "value": "北区", "mode": "INCLUDE"}],
+        ambiguous=False,
+    )
+    provider = AsyncMock(
+        side_effect=[
+            StructuredOutputError("MODEL_FORMAT", ("conditions:literal_error",)),
+            (valid, None),
+        ]
+    )
+    monkeypatch.setattr(understanding, "generate", provider)
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.conditions[0].mode == "INCLUDE" and provider.await_count == 2
+    assert "不得把替换动作填入 mode" in provider.await_args.args[1]

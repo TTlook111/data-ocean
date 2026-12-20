@@ -274,3 +274,20 @@ def test_qualifier_cannot_masquerade_as_a_separate_result_unit(
     if expected == "READY":
         # 交付单位始终来自同版的固定规则。
         assert actual.unit == "元"
+
+
+def test_column_unit_is_resolved_once_against_confirmed_unit_domain():
+    """
+    计量单位来自同一版的指定列，不能将名称当真实编码或按相近拼法擅自换算。
+    """
+    current = job()
+    current.question = "以千克报告运费"
+    rules = current.evidence[0]["metrics"][0]["metricRules"]
+    rules.update(unitMode="COLUMN", unitField=STATE, unit=None)
+    domain = [{"code": "kg", "meaning": "千克"}, {"code": "g", "meaning": "克"}]
+    current.evidence[0]["semantic"] = {
+        "concepts": [{"kind": "COLUMN", "label": "routes.state", "mappings": domain}]
+    }
+    assert bind_metric(current, proposal(unit="千克")).unit == "kg"
+    domain.append({"code": "x", "meaning": "千克"})
+    assert bind_metric(current, proposal(unit="千克")).decision == "MISSING_UNIT_SCALE"

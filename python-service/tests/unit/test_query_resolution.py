@@ -506,3 +506,84 @@ def test_partial_scope_does_not_inherit_old_metric_filters_from_draft():
         Condition(field=SITE, value="A"),
         Condition(field=STATE, value="V"),
     ]
+
+
+@pytest.mark.parametrize(
+    "direction,point", [("NEXT_MONTH", "2027-01-01"), ("PREVIOUS_MONTH", "2026-11-01")]
+)
+def test_month_offset_uses_proven_full_window(direction, point):
+    """
+    缺省年份必须以实际完整月为准，不能把日观察或不完整区间扩大成整月。
+    """
+    prior = decide("2026年12月运费合计").plan
+    link = dict(requestId="old", repeat=True, period=direction, grouping=False)
+    reply = decide("以原统计月份移动", plan=None, intent=intent(link=link), previous=prior)
+    assert reply.plan.time.start == point
+    day = decide("昨天运费").plan
+    assert decide("移动统计月份", plan=None, intent=intent(link=link), previous=day).action == "GAP"
+
+
+def test_explicit_calendar_always_wins_over_a_relative_proposal():
+    """
+    明确指定的新年月不能被相邻月提议覆盖。
+    """
+    prior = decide("2025年12月运费合计").plan
+    link = dict(requestId="old", repeat=True, period="NEXT_MONTH", month=4, grouping=False)
+    answer = decide("调整到2026年4月", plan=None, intent=intent(link=link), previous=prior)
+    assert answer.plan.time.start == "2026-04-01" and answer.plan.time.end == "2026-04-30"
+
+
+def test_partial_name_is_unique_in_the_previously_bound_dimension():
+    """
+    原词必须完整拼出正式值和同一已用列的名称前缀，不得根据全库的相似度猜测列。
+    """
+    from dataocean_ai.query.resolution import locate
+
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["businessName"] = "服务站点"
+    prior = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    request = term("西站服务", action="REPLACE")
+    assert locate(request, [proof], prior).value == "B"
+    assert locate(request, [proof], BASE) is None
+    assert locate(term("西站其它", action="REPLACE"), [proof], prior) is None
+
+
+def test_missing_governed_member_is_a_knowledge_gap_not_a_request_for_repetition():
+    """
+    明确指定了封闭枚举字段与新编码时，不把用户原句再次当作待补条件。
+    """
+    actual = decide("站点为南站", intent=intent(term("南站", "站点为南站", field="站点")))
+    assert actual.action == "GAP" and actual.prompt is None
+
+
+def test_calendar_transition_does_not_turn_aggregate_into_daily_series():
+    """
+    单日切换到整月仍为整期合计，明确要求逐日时保留时间轴。
+    """
+    previous = decide("昨天运费").plan
+    link = dict(requestId="old", repeat=True, period="QUESTION", month=10, grouping=False)
+    for query, mode in (("改为2026年10月", "RANGE"), ("按天查看2026年10月", "TREND")):
+        result = decide(query, plan=None, previous=previous, intent=intent(link=link))
+        assert result.plan.time.mode == mode
+
+
+def test_filter_reference_and_adjacent_day_share_the_same_source():
+    """
+    局部引用和日期位移可以同时存在，不得丢失任何一项。
+    """
+    previous = decide("昨天东站运费", intent=intent(term("东站"))).plan
+    link = dict(requestId="old", repeat=False, period="NEXT", scope="站点", grouping=False)
+    result = decide("这个站点的下一个业务日", previous=previous, intent=intent(link=link))
+    assert result.plan.time.start == "2026-11-22" and result.plan.filters == previous.filters
+
+
+def test_comparison_population_requires_matching_authorized_code():
+    """
+    只把明确可核对的总体作为比较范围，不能借原词增加其他业务值。
+    """
+    scope = intent(population="东站网点", measure="运费")
+    text = "比较2026年9月和10月的东站网点运费"
+    current = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    assert decide(text, plan=current, intent=scope).plan.filters == current.filters
+    other = BASE.model_copy(update={"filters": [Condition(field=SITE, value="B")]})
+    assert decide(text, plan=other, intent=scope).action == "GAP"

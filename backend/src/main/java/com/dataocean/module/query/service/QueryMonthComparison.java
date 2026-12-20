@@ -4,8 +4,6 @@ import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -95,54 +93,5 @@ record QueryMonthComparison(YearMonth base, YearMonth target) {
         data.setRows(List.of(
                 Arrays.asList(base.toString(), actual.get(base.toString())),
                 Arrays.asList(target.toString(), actual.get(target.toString()))));
-    }
-
-    /**
-     * 只从实际月值计算差额和涨跌幅，基期为零时不返回虚构百分比。
-     */
-    String summarize(QueryDataVO data) {
-        if (data.isTruncated()
-                || data.getRows().size() != 2
-                || data.getColumns().size() != 2
-                || !COLUMN.equals(data.getColumns().get(0).getName())) {
-            return null;
-        }
-        var before = data.getRows().get(0);
-        var after = data.getRows().get(1);
-        if (before.size() != 2
-                || after.size() != 2
-                || !base.toString().equals(before.get(0))
-                || !target.toString().equals(after.get(0))) {
-            return null;
-        }
-        var label = data.getColumns().get(1).getLabel();
-        var unit = data.getUnit() == null || data.getUnit().isBlank() ? "" : " " + data.getUnit();
-        var amounts = base + " 的" + label + "为 " + amount(before.get(1), unit) + "，" + target + " 为 "
-                + amount(after.get(1), unit) + "。";
-        if (before.get(1) == null || after.get(1) == null) {
-            return amounts + "有月份缺少数据，无法计算差额和涨跌幅。";
-        }
-        try {
-            var baseline = new BigDecimal(before.get(1));
-            var difference = new BigDecimal(after.get(1)).subtract(baseline);
-            var detail = "以 " + base + " 为基准，" + target
-                    + (difference.signum() < 0 ? " 减少 " : difference.signum() > 0 ? " 增加 " : " 持平，差额为 ")
-                    + difference.abs().toPlainString() + unit + "。";
-            if (baseline.signum() == 0) {
-                return amounts + detail + "基准月为零，涨跌幅无法计算。";
-            }
-            var percent = difference.movePointRight(2).divide(baseline, 4, RoundingMode.HALF_UP);
-            var rate = baseline.signum() < 0 ? "按负数基期原值计算的涨跌幅为 " : "涨跌幅为 ";
-            return amounts + detail + rate + (percent.signum() > 0 ? "+" : "") + percent.toPlainString() + "%。";
-        } catch (NumberFormatException invalid) {
-            return amounts + "结果无法按数值计算差额和涨跌幅。";
-        }
-    }
-
-    /**
-     * 缺测与实测零值分开显示。
-     */
-    private String amount(String value, String unit) {
-        return value == null ? "暂无数据" : value + unit;
     }
 }

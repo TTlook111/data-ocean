@@ -27,7 +27,7 @@ from dataocean_ai.query.history import (
     ReferenceInput,
     select_reference,
 )
-from dataocean_ai.query.roles import covers_all, names, object_tail
+from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail
 from dataocean_ai.semantics import Expression
 
 
@@ -101,6 +101,7 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
     # 不允许跨列拼接，也不按相似度挑选不同的编码。
     choices = set()
     qualified = set()
+    retained = set()
     for field, fact in fields(evidence):
         if candidates and field not in candidates:
             continue
@@ -117,9 +118,23 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
                 for alias in aliases
             ):
                 qualified.add(identity)
+            elif (
+                term.action == "REPLACE"
+                and not term.field
+                and any(c.field == field and not c.exclude for c in draft.filters)
+            ):
+                # 仅替换上次已用的同一列。已确认的完整成员和字段名连续组成原词时才可缩写字段。
+                label = fact.get("businessName") or ""
+                if any(
+                    len(tail := object_tail(value, alias)) >= 2
+                    and label.startswith(tail)
+                    and term.phrase.count(value) == 1
+                    for alias in aliases
+                ):
+                    retained.add(identity)
     if not choices:
         # 有多个解释时仍由下方唯一性检查拒绝。
-        choices = qualified
+        choices = qualified or retained
     if not choices:
         # 枚举域不能以任意原文充当真实编码。
         restricted = [field for field, fact in fields(evidence) if fact.get("mappings")]
@@ -296,6 +311,22 @@ def duplicates_operand(
     if len(targets) != 1 or term.mode not in ("INCLUDE", "EXCLUDE"):
         return False
     bound = locate(term, evidence, plan)
+    if not bound and term.mode == "INCLUDE":
+        # 复述的否定短语须完整覆盖同一取值，且确实由分子内部的不等条件实现。
+        # 独立同名编码已由 locate 优先处理，不能把多义、双重否定或另一字段静默消去。
+        meanings = [
+            (f"{field.table}.{field.column}", mapping)
+            for field, fact in fields(evidence)
+            for mapping in fact.get("mappings", [])
+        ]
+        if any(value in names(mapping) for _, mapping in meanings):
+            return False
+        resolved = {
+            (key, mapping["code"], "WHEN_NOT_EQUAL")
+            for key, mapping in meanings
+            if any(value.endswith(alias) and negated_atom(value, alias) for alias in names(mapping))
+        }
+        return len(resolved) == 1 and resolved == targets[0]
     if not bound:
         return False
     identity = f"{bound.field.table}.{bound.field.column}"
@@ -500,7 +531,19 @@ def bind_period(
         mode = "MONTH_COMPARE"
     elif calendar.start:
         start, end = calendar.start, calendar.end
-        total = calendar.total or plan.grouping or time and time.mode == "RANGE"
+        # 单日合计扩展到整月时，旧 DAY 仅说明旧窗口，不能据此擅自逐日展开。
+        total = (
+            calendar.total
+            or plan.grouping
+            or time
+            and time.mode == "RANGE"
+            or (
+                history.kind == "CHANGE_DATE"
+                and old
+                and old.mode == "DAY"
+                and calendar.kind == "MONTH"
+            )
+        )
         mode = "DAY" if start == end else "TREND" if calendar.daily or not total else "RANGE"
     elif calendar.kind == "MODEL":
         if not time or not time.start or not time.end:
@@ -533,8 +576,39 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
         "continuation": True,
         "kind": "NEW",
     }
-    if link.period in ("NEXT", "PREVIOUS"):
-        if not link.repeat or not old or not old.start or old.start != old.end or calendar.start:
+    if (
+        calendar.kind == "MONTH"
+        and link.repeat
+        and link.month
+        and calendar.start
+        and link.month == calendar.start.month
+    ):
+        # 已有明确完整年月时，原文窗口优先于生成模型错误的方向标记。
+        change["kind"] = "CHANGE_DATE"
+    elif link.period in ("NEXT_MONTH", "PREVIOUS_MONTH"):
+        # 不把单日、缺月或不完整区间当作月度基准。明确的新日历窗口优先，冲突时停止。
+        if (
+            not link.repeat
+            or link.month
+            or calendar.start
+            or not old
+            or old.mode != "RANGE"
+            or not old.start
+            or not old.end
+        ):
+            return None
+        try:
+            origin = date.fromisoformat(old.start)
+            if origin.day != 1 or date.fromisoformat(old.end) != month_offset(
+                origin, 1
+            ) - timedelta(days=1):
+                return None
+            start = month_offset(origin, 1 if link.period == "NEXT_MONTH" else -1)
+            change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
+        except (ValueError, OverflowError):
+            return None
+    elif link.period in ("NEXT", "PREVIOUS"):
+        if not old or not old.start or old.start != old.end or calendar.start:
             return None
         change.update(kind="ADJACENT", offset=1 if link.period == "NEXT" else -1)
     elif link.month and not calendar.start:
@@ -687,15 +761,25 @@ async def resolve(job: Input) -> Resolution:
                 dates.append(field)
     fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
     calendar = job.frame.calendar
-    if calendar.kind == "MODEL" and goal and goal.qualifier:
-        calendar = await calendar_scope(
-            CalendarInput(
-                anchor=job.context.memory.timeAnchor,
-                question=job.context.question,
-                supplement=job.context.supplement,
-                qualifier=goal.qualifier,
+    requirement = goal.answer.requirement if goal and goal.answer else None
+    if calendar.kind == "MODEL" and goal:
+        # 日期边界词可能位于分子或计次约束内。仅用已经逐字核实的业务短语消歧。
+        candidates = [goal.qualifier]
+        if requirement and requirement.kind in ("SHARE", "COUNT_ROWS", "SUM_ONCE"):
+            candidates.extend([goal.subset, requirement.expression])
+        for qualifier in candidates:
+            if not qualifier:
+                continue
+            calendar = await calendar_scope(
+                CalendarInput(
+                    anchor=job.context.memory.timeAnchor,
+                    question=job.context.question,
+                    supplement=job.context.supplement,
+                    qualifier=qualifier,
+                )
             )
-        )
+            if calendar.kind != "MODEL":
+                break
     try:
         # 仅替换或编辑历史筛选时，沿用上次实际执行的时间窗。
         # 明确变更日期仍交给日历节点，不能因本轮没有新日期而退回今天。
@@ -745,9 +829,61 @@ async def resolve(job: Input) -> Resolution:
         if selected.index is None:
             return wait(f"请补充要查询的{reference}。")
         chosen = prior_filters[selected.index]
+        if link and not goal.dimension and plan.grouping and plan.grouping.field == chosen.field:
+            # 只回指唯一筛选且没有要求逐组展示，不把来源列同时投影为结果维度。
+            plan = plan.model_copy(update={"grouping": None})
         if chosen not in base:
             base.append(chosen)
         referenced = True
+    if intent:
+        # 已唯一指明字段和值，但正式枚举没有该编码时应交由治理补齐，重复提问不会增加证据。
+        for term in intent.conditions or []:
+            source = job.context.supplement if term.source == "SUPPLEMENT" else job.context.question
+            if (
+                not source
+                or not term.field
+                or not term.value
+                or term.field not in term.phrase
+                or term.value not in term.phrase
+                or term.phrase not in source
+            ):
+                continue
+            candidates = identities(evidence, term.field)
+            keys = {(f.table, f.column) for f in candidates}
+            if (
+                len(keys) == 1
+                and any(f in candidates and fact.get("mappings") for f, fact in fields(evidence))
+                and not locate(term, evidence, plan)
+            ):
+                return gap
+    if (
+        goal
+        and goal.population
+        and plan.operation != "COUNT_SHARE"
+        and plan.operation != "EXPRESSION"
+        and calendar.kind == "COMPARE"
+        and not set(goal.answer.calculations if goal.answer else ()).intersection(
+            {"PERCENT", "TENTHS", "DIVISION"}
+        )
+        and job.context.question.count(goal.population) == 1
+    ):
+        # 跨期总体也可能限定业务范围。只有原词、列和正式映射均与提议一致才允许绑定。
+        hint = RequestedTerm(
+            phrase=job.context.question, value=goal.population, mode="INCLUDE", source="QUESTION"
+        )
+        match = locate(hint, evidence, plan)
+        if (
+            match
+            and match in plan.filters
+            and match not in base
+            and match not in fixed
+            and any(
+                field == match.field
+                and any(m["code"] == match.value for m in fact.get("mappings", []))
+                for field, fact in fields(evidence)
+            )
+        ):
+            base.append(match)
     conditions = apply_terms(job, plan, evidence, fixed, base)
     if conditions is None:
         if plan.operation == "EXPRESSION" and internal_roles(job, plan, evidence) is None:

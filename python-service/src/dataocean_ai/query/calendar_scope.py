@@ -40,9 +40,9 @@ _END = (
 )
 _EXACT = re.compile(
     _LEFT
-    + r"(?:(\d{4})([-/.])(\d{1,2})\2(\d{1,2})|(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号"
-    + _END
-    + r"))(?![A-Za-z0-9_/-]|\.\d)"
+    # 年月已经完整定位时，日和号具有相同的词法边界，不能再只截取前面的年月。
+    + r"(?:(\d{4})([-/.])(\d{1,2})\2(\d{1,2})|(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号])"
+    + r"(?![A-Za-z0-9_/-]|\.\d)"
 )
 _TAIL = re.compile(r"\s*(?:至|到|—|–|~|～)\s*(\d{1,2})\s*(?:日|号" + _END + r")")
 _ONLY = re.compile(
@@ -197,6 +197,19 @@ def calendar_literal(text: str, value: str) -> bool:
         normal(value) == normal(day[0][day.start(1) - day.start() :])
         for day in _ONLY.finditer(text)
     )
+
+
+def temporal_only(text: str, token: str) -> bool:
+    """
+    只有每一处都已归入日历或日期轴的原词，才不再作为独立计量单位。
+    """
+    if not token or token not in text:
+        return False
+    remaining = text
+    for matcher in (_TAIL, _EXACT, _DAILY, _REL_MONTH, _MONTH, _REL):
+        # 单独要求的单位、名称或其它上下文必须留在原句里。
+        remaining = matcher.sub(" ", remaining)
+    return token not in remaining
 
 
 def has_date(text: str) -> bool:

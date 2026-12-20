@@ -330,6 +330,70 @@ class QueryModels {
     }
 
     /**
+     * 请求预检只携带已授权策略及原话，不申请模型凭据。
+     *
+     * @param question 当前原问及实际补答
+     * @param policies 当前访问策略的受控标识
+     */
+    private record RequestReview(String question, List<String> policies) {}
+
+    /**
+     * 受限请求必须在模型外发前获得明确许可，不能因服务失败而跳过。
+     */
+    void checkRequest(String id, String question, List<String> policies) {
+        if (policies.isEmpty()) {
+            return;
+        }
+        requireWorker();
+        var check = pure(id, "request-review", new RequestReview(question, policies), Check.class);
+        if (!"ALLOW".equals(check.decision())) {
+            throw QueryFailure.denied();
+        }
+    }
+
+    /**
+     * 已核验的双列日期聚合快照，不传明细、凭据或无关业务信息。
+     *
+     * @param kind 执行器确定的投影类型
+     * @param start 实际窗口起点
+     * @param end 实际窗口终点
+     * @param label 输出列标题
+     * @param unit 原始显示单位
+     * @param rows 原始日期及数值对
+     */
+    record SeriesInput(String kind, String start, String end, String label, String unit, List<List<String>> rows) {}
+
+    /**
+     * 内部服务对已授权的时间序列生成的说明。
+     *
+     * @param text 不适用时为空
+     */
+    private record SeriesSummary(String text) {}
+
+    /**
+     * 直接核验机器回包，计算结果不触发供应商调用或新的 SQL 执行。
+     */
+    String summarizeSeries(String id, SeriesInput input) {
+        requireWorker();
+        var text = pure(id, "series-summary", input, SeriesSummary.class).text();
+        if (text != null && (text.isBlank() || text.length() > 1000)) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return text;
+    }
+
+    /**
+     * 无外部副作用的内部计算不登记模型请求，也不进入回执重放。
+     */
+    private <T> T pure(String id, String step, Object input, Class<T> type) {
+        try {
+            return send(id, step, false, "/" + step, input, type);
+        } catch (RestClientException unavailable) {
+            throw QueryFailure.technical("QUERY_STEP_FAILED");
+        }
+    }
+
+    /**
      * 异步执行前确认内部模型服务客户端仍可用。
      */
     void requireWorker() {
@@ -959,7 +1023,13 @@ class QueryModels {
     private <T> T send(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
         var bytes = worker.getObject()
                 .mutate()
-                .requestFactory(HISTORY_PATH.equals(path) || RERANK_PATH.equals(path) ? optionalFactory : factory)
+                .requestFactory(
+                        HISTORY_PATH.equals(path)
+                                        || RERANK_PATH.equals(path)
+                                        || "/series-summary".equals(path)
+                                        || "/request-review".equals(path)
+                                ? optionalFactory
+                                : factory)
                 .build()
                 .post()
                 .uri("/internal/v1/query" + path)

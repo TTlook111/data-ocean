@@ -581,6 +581,7 @@ class QueryServiceTest {
         when(jdbc.compile(any(), any())).thenReturn(compiled);
         doAnswer(call -> {
                     // 模拟 JDBC 已完成单位列一致性核验，进入工作者的交付检查。
+                    when(row.executionId()).thenReturn(call.getArgument(1, String.class));
                     call.<Predicate<QueryDataVO>>getArgument(4).test(data);
                     return null;
                 })
@@ -591,7 +592,7 @@ class QueryServiceTest {
 
         verify(jdbc).execute(eq(source), anyString(), eq(compiled), any(), any());
         verify(requests)
-                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), anyString(), anyString(), anyString(), any());
+                .stop(eq(id), eq(2), eq("KNOWLEDGE_INSUFFICIENT"), eq("SUCCEEDED"), anyString(), anyString(), any());
         verify(requests, never()).capture(anyString(), anyString(), anyString());
     }
 
@@ -1388,7 +1389,7 @@ class QueryServiceTest {
                 .stop(id, 2, "PERMISSION_DENIED", "SUCCEEDED", null, previouslyCaptured ? null : signature, null);
         verify(requests, never()).capture(anyString(), anyString(), anyString());
         verify(requests, never()).deliver(anyString(), anyInt());
-        verify(explanations, never()).initial(any());
+        verify(explanations, never()).initial(any(), any());
     }
 
     /**
@@ -1479,7 +1480,7 @@ class QueryServiceTest {
                 .permit(argThat(permit ->
                         BINDING == permit.binding() && permit.reasoning().contains("SELECT route")));
         verify(requests).deliver(id, 2);
-        verify(explanations).initial(deliveredRequest);
+        verify(explanations).initial(deliveredRequest, null);
         worker.expire();
         verify(requests).expireResults();
         verify(explanations).expire();

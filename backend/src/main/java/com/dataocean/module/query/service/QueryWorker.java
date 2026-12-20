@@ -209,7 +209,7 @@ class QueryWorker {
             var rules = runAccess.checked(row).getRules();
             String signature = output.signature(rules);
             String question = row.supplement() == null ? row.question() : row.question() + "\n补充：" + row.supplement();
-            output.checkDirectRequest(rules, question);
+            models.checkRequest(row.id(), question, output.requestPolicies(rules));
             evidenceSignature = signature;
             var prepared = preparePlan(row, signature, question, rules);
             if (prepared == null) {
@@ -834,6 +834,10 @@ class QueryWorker {
                             }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
+                        } catch (QueryFailure rejected) {
+                            // 已完整收到 JDBC 结果。交付核验拒绝不能把已知执行误记为回执不明。
+                            stop(row, rejected.state(), "SUCCEEDED", rejected.diagnostic(), signature, null);
+                            return true;
                         } catch (BizIllegalException denied) {
                             // 源端已成功返回，轮次因输出限制结束。
                             stop(row, "PERMISSION_DENIED", "SUCCEEDED", null, signature, null);
@@ -1316,6 +1320,15 @@ class QueryWorker {
      * 已捕获结果可被新调度进程交付，交付前核对当前权限和原快照内容。
      */
     private void finish(Request row) {
+        // 只在快照已持久化且授权复验通过后调用内部纯计算，禁止在持锁事务中等待网络。
+        var series = explanations.series(row);
+        String summary = null;
+        if (series != null) {
+            var rules = runAccess.requireRules(row, row.ruleSignature());
+            output.checkResult(rules, json.read(row.result(), QueryDataVO.class), json);
+            summary = explanations.compute(row.id(), series);
+        }
+        var preparedSummary = summary;
         tx.executeWithoutResult(status -> {
             // 交付和解释登记都基于同一受保护的已捕获结果。
             guard.lockShared();
@@ -1340,7 +1353,12 @@ class QueryWorker {
                 throw QueryFailure.technical();
             }
             // 首次说明读取同一事务内的交付记录及独立额度。
-            explanations.initial(requests.get(row.id()));
+            // 展示前再次校验计算说明，快照发生变化时不得使用旧说明。
+            var text = Objects.equals(row.result(), captured.result()) ? preparedSummary : null;
+            if (text != null) {
+                output.checkDisclosure(rules, text);
+            }
+            explanations.initial(requests.get(row.id()), text);
         });
     }
 

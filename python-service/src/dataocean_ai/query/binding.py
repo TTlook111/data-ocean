@@ -320,6 +320,9 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     if any(True for _ in programs(job)) and (reason := unavailable(job)):
         return reason
     for kind in goal.answer.calculations:
+        if kind == "PARALLEL" and goal.link and goal.link.grouping:
+            # 目标分组将在正式解析中按前一轮实际投影绑定，缺列仍须拒绝。
+            continue
         if not compatible(kind, plan):
             return Plan(decision=f"UNSUPPORTED_{kind}")
     if plan.operation == "VALUES":
@@ -360,8 +363,27 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
             ):
                 return Plan(decision="MISSING_UNIT_SCALE")
         return plan.model_copy(update={"unit": unit})
-    if rule.get("unitMode") == "COLUMN" and requested:
-        return plan.model_copy(update={"unit": requested})
+    if rule.get("unitMode") == "COLUMN" and (requested or plan.unit):
+        # 同一单位列的已确认代码和名称等价，不能据此执行数量级换算。
+        source = rule.get("unitField") or {}
+        units = [
+            m
+            for item in catalog
+            if item.get("kind") == "COLUMN"
+            and item.get("label", "").split(".")[-2:] == [source.get("table"), source.get("column")]
+            for m in item.get("mappings", [])
+        ]
+        choices = set()
+        for value in (requested, plan.unit):
+            if not value:
+                continue
+            codes = {m["code"] for m in units if value in names(m)}
+            if len(codes) > 1:
+                return Plan(decision="MISSING_UNIT_SCALE")
+            choices.add(next(iter(codes), value))
+        if len(choices) != 1:
+            return Plan(decision="MISSING_UNIT_SCALE")
+        return plan.model_copy(update={"unit": choices.pop()})
     return plan
 
 

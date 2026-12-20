@@ -351,7 +351,9 @@ class QueryExplanationsTest {
         when(row.result()).thenReturn(json.write(data));
         when(row.remainingMillis()).thenReturn(0);
 
-        service.initial(row);
+        when(models.summarizeSeries(eq(id), any()))
+                .thenReturn("单日净实收最低为 745.70 元（2026-11-14），最高为 7392.60 元（2026-11-11）。");
+        service.initial(row, service.compute(id, service.series(row)));
 
         verify(revisions).addCompleted(id, "单日净实收最低为 745.70 元（2026-11-14），最高为 7392.60 元（2026-11-11）。");
         verify(revisions, never()).add(anyString(), anyInt(), anyString(), anyString());
@@ -366,6 +368,7 @@ class QueryExplanationsTest {
         var data = datedAmounts(List.of(List.of("2026-11-16", "-2.500"), List.of("2026-11-10", "-2.50")));
         when(row.result()).thenReturn(json.write(data));
         queued();
+        when(models.summarizeSeries(eq(id), any())).thenReturn("有数据的日期中，单日净实收最低和最高均为 -2.500 元（2026-11-10、2026-11-16）。");
 
         service.work();
 
@@ -384,7 +387,7 @@ class QueryExplanationsTest {
         data.setTruncated(true);
         when(row.result()).thenReturn(json.write(data));
 
-        service.initial(row);
+        service.initial(row, null);
 
         verify(revisions, never()).addCompleted(anyString(), anyString());
         verify(revisions).add(id, 1, id, "QUEUED");
@@ -421,7 +424,7 @@ class QueryExplanationsTest {
         when(row.result()).thenReturn(json.write(result));
         when(revisions.latest(id)).thenReturn(revision("UNAVAILABLE", 1));
 
-        service.initial(row);
+        service.initial(row, null);
         verify(revisions).add(id, 1, id, "UNAVAILABLE");
         var view = service.snapshot(row, result);
         assertThat(view.getStatus()).isEqualTo("UNAVAILABLE");
@@ -528,7 +531,7 @@ class QueryExplanationsTest {
         assertThatThrownBy(() -> service.retry(id, command)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.retry(id, command)).isInstanceOf(BizIllegalException.class);
         assertThatThrownBy(() -> service.retry("invalid", command)).isInstanceOf(BizIllegalException.class);
-        service.initial(row);
+        service.initial(row, null);
         service.stop(id);
         service.expire();
         verify(revisions).add(id, 1, id, "QUEUED");
@@ -562,7 +565,7 @@ class QueryExplanationsTest {
         var data = dataWithRows(rows);
         when(row.remainingMillis()).thenReturn(budget);
         when(row.result()).thenReturn(json.write(data));
-        service.initial(row);
+        service.initial(row, null);
         verify(revisions).add(id, 1, id, expected);
 
         // 升级前若已有首条任务排队，也直接反映当前限制。
