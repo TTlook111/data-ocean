@@ -22,8 +22,6 @@ import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Grouping;
-import com.dataocean.module.query.service.QueryProtocol.Memory;
-import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
@@ -137,29 +135,6 @@ class QuerySqlTest {
                 .containsExactly(0, 1);
         assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).schemaVersion())
                 .isEqualTo(2);
-        // 跨表去重时，附加状态和编号即使无法按原话确认，也不能删掉后按全量计算。
-        var state = new Condition(data.fields().get("18"), "ACTIVE");
-        var guessed = new Condition(data.fields().get("14"), "1");
-        var count = new Plan(
-                "READY",
-                null,
-                "1",
-                "COUNT_DISTINCT",
-                "任务数",
-                "笔",
-                List.of(data.fields().get("103")),
-                List.of(state, guessed),
-                null,
-                new Grouping(data.fields().get("32"), null, null));
-        var question = "按区域统计已完成的不同任务，多行也只计算一次";
-        assertThat(QuerySql.needsGroupScope(merged, count, List.of(), question)).isTrue();
-        var cleaned = sql.withTime(count, List.of(), null);
-        assertThat(QuerySql.needsGroupScope(merged, cleaned, List.of(), question))
-                .isTrue();
-        assertThat(QuerySql.needsGroupScope(merged, cleaned, List.of(state), question))
-                .isFalse();
-        assertThat(QuerySql.needsGroupScope(merged, count, List.of(state), question))
-                .isTrue();
         // 跨发布、同名替换和二次组合均不成为候选。
         var foreign = new Basis(
                 null, mock(Binding.class), 1, "其他版本", data.tables(), data.fields(), data.facts(), data.labels());
@@ -435,8 +410,6 @@ class QuerySqlTest {
                 .contains(" IN (?, ?)", " <> ?", " = ?")
                 .doesNotContain("GROUP BY", "LIMIT", "WEST", "EAST");
         assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE");
-        // 模型无权给未验证提议设置名单标记。
-        assertThatThrownBy(() -> QuerySql.normalize(plan)).isInstanceOf(QueryFailure.class);
     }
 
     /**
@@ -526,7 +499,7 @@ class QuerySqlTest {
                 """);
         var metric = new GovernanceFactVO(
                 new GovernanceTargetVO("1", "METRIC", "8"), "9", 1, "10", "日末可售量", metricBody, List.of());
-        var plan = QuerySql.normalize(proposal);
+        var plan = proposal;
         var result = new QuerySql().compile(basis("TABLE", stock, locked, date, metric), plan, true, "warehouse");
         assertThat(result.sql())
                 .isEqualTo(
@@ -606,339 +579,6 @@ class QuerySqlTest {
     }
 
     /**
-     * 业务日默认从原请求锚点取值，显式时间和不同统计口径仍独立。
-     */
-    @Test
-    void usesCurrentBusinessDayForPointAndSevenDaysForTrend() {
-        var stock = new Field("stock_snapshot", "on_hand");
-        var locked = new Field("stock_snapshot", "locked");
-        var date = new Field("stock_snapshot", "business_date");
-        var definition = JsonMapper.builder()
-                .build()
-                .readTree(
-                        """
-                {"rule":"SUM(stock_snapshot.on_hand - stock_snapshot.locked)",
-                 "meaning":"实际在库扣除锁定。","usage":"按业务日期统计。",
-                 "metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"6","fixedFilters":[],"unitMode":"NONE"}}
-                """);
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "8"),
-                "9",
-                1,
-                "10",
-                "日末可售量",
-                definition,
-                List.of(new GovernanceTargetVO("1", "COLUMN", "6")));
-        var evidence = basis("TABLE", stock, locked, date, fact);
-        var compiler = new QuerySql();
-        var today = LocalDate.of(2026, 11, 22);
-        var point = new Plan("READY", null, "1", "SUM_DIFFERENCE", "日末可售量", null, List.of(stock, locked), List.of());
-        var implicit = compiler.resolveTime(evidence, point, today, "SKU-1001 可售库存有多少？", false);
-        var one = compiler.compile(evidence, implicit, true, "warehouse");
-        assertThat(one.parameters()).containsExactly(today);
-        assertThat(one.scope()).contains("默认当前业务日");
-        assertThat(one.series()).isNull();
-
-        var requested = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM_DIFFERENCE",
-                "日末可售量",
-                null,
-                List.of(stock, locked),
-                List.of(),
-                new TimeSelection(date, "TREND", "2026-11-14", "2026-11-20", false));
-        var trend = compiler.resolveTime(evidence, requested, today, "看 SKU-1001 的库存每日趋势", false);
-        var chart = compiler.compile(evidence, trend, true, "warehouse");
-        assertThat(chart.parameters()).containsExactly(today.minusDays(6), today);
-        assertThat(chart.sql()).contains("BETWEEN ? AND ?", "GROUP BY", "ORDER BY");
-        assertThat(chart.series().getStart()).isEqualTo("2026-11-16");
-
-        var specified = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM_DIFFERENCE",
-                "日末可售量",
-                null,
-                List.of(stock, locked),
-                List.of(new Condition(date, "2026-11-20")));
-        var dateFromUser = compiler.resolveTime(evidence, specified, today, "只查 2026-11-20 日末库存", false);
-        var exact = compiler.compile(evidence, dateFromUser, true, "warehouse");
-        assertThat(exact.parameters()).containsExactly(LocalDate.of(2026, 11, 20));
-
-        // 单个完整日期也约束没有历史依赖的计划，不能沿用模型旧值。
-        var corrected = compiler.resolveTime(evidence, specified, today, "只查 2026-11-19 日末库存", false);
-        assertThat(compiler.compile(evidence, corrected, true, "warehouse").parameters())
-                .containsExactly(LocalDate.of(2026, 11, 19));
-
-        // SSE 或模型节点重用旧提议时，样例中的日期仍无法变成查询条件。
-        var namesOnly = compiler.resolveTime(evidence, specified, today, "原味燕麦奶 1 L 的可售库存是多少箱？", false);
-        assertThat(compiler.compile(evidence, namesOnly, true, "warehouse").parameters())
-                .containsExactly(today);
-        var reused = compiler.resolveTime(evidence, specified, today, "沿用刚才的日期，查可售库存", true);
-        assertThat(compiler.compile(evidence, reused, true, "warehouse").parameters())
-                .containsExactly(LocalDate.of(2026, 11, 20));
-        var relative = compiler.resolveTime(evidence, specified, today, "上周五的可售库存还有多少？", false);
-        assertThat(compiler.compile(evidence, relative, true, "warehouse").parameters())
-                .containsExactly(LocalDate.of(2026, 11, 13));
-    }
-
-    /**
-     * 整月实收使用带符号的已确认金额和自然月范围，不引入用户未提出的互斥值。
-     */
-    @Test
-    void totalsNaturalMonthWithoutInventedFilters() {
-        var amount = new Field("stock_snapshot", "on_hand");
-        var flow = new Field("stock_snapshot", "locked");
-        var date = new Field("stock_snapshot", "business_date");
-        var content = JsonMapper.builder()
-                .build()
-                .readTree(
-                        """
-                {"rule":"SUM(stock_snapshot.on_hand)",
-                 "metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"6","fixedFilters":[],"unitMode":"FIXED","unit":"元"}}
-                """);
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "8"),
-                "9",
-                1,
-                "10",
-                "净实收",
-                content,
-                List.of(new GovernanceTargetVO("1", "COLUMN", "6")));
-        var basis = basis("TABLE", amount, flow, date, fact);
-        var sql = new QuerySql();
-        var anchor = LocalDate.of(2026, 12, 6);
-        var question = "上个月合计收了多少钱？";
-        var proposal = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM",
-                "净实收",
-                null,
-                List.of(amount),
-                List.of(new Condition(flow, "PAYMENT"), new Condition(flow, "REFUND")),
-                new TimeSelection(date, "TREND", "2026-10-01", "2026-10-31", false));
-        var grounded = sql.groundIndependentFilters(basis, proposal, question, anchor);
-        var resolved = sql.resolveTime(basis, grounded, anchor, question, false);
-        var aggregate = sql.compile(basis, resolved, true, "warehouse");
-        // 月初和月末不能同时作为两个等值条件。度量中的方向词不改变已确认的整月。
-        var adjusted = "上个月各区域在结算之后的净实收合计";
-        var duplicateDates = sql.withTime(
-                grounded,
-                List.of(new Condition(date, "2026-11-01"), new Condition(date, "2026-11-30")),
-                new TimeSelection(date, "RANGE", "2026-11-01", "2026-11-30", false));
-        assertThatThrownBy(() -> sql.resolveTime(basis, duplicateDates, anchor, adjusted, false))
-                .isInstanceOf(QueryFailure.class);
-        var verified = new QueryDates.DateSelection(null, null, QueryDates.requestedMonth(adjusted, anchor, "结算之后"));
-        var wholeMonth = sql.resolveTimeWithDates(basis, duplicateDates, anchor, adjusted, false, verified);
-        assertThat(wholeMonth.filters()).isEmpty();
-        assertThat(sql.compile(basis, wholeMonth, true, "warehouse").parameters())
-                .containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
-        // 明确的整月排行不会因模型遗漏 RANGE 丢失分组或退化为每日趋势。
-        var ranked = new Plan(
-                "READY", null, "1", "SUM", "净实收", "元", List.of(amount), List.of(), null, new Grouping(flow, "DESC", 5));
-        var rankedMonth = sql.resolveTime(basis, ranked, anchor, "2026年11月净实收排在最前面的五个区域", false);
-        assertThat(rankedMonth.time().mode()).isEqualTo("RANGE");
-        var ranking = sql.compile(basis, rankedMonth, true, "warehouse");
-        assertThat(ranking.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), 5);
-        assertThat(ranking.sql()).contains("GROUP BY").endsWith("2 DESC, 1 ASC LIMIT ?");
-        assertThat(aggregate.parameters()).containsExactly(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
-        assertThat(aggregate.sql()).contains("BETWEEN ? AND ?").doesNotContain("GROUP BY", "`locked`");
-        assertThat(aggregate.series()).isNull();
-        var current = sql.resolveTime(basis, grounded, anchor, "本月合计收了多少钱？", false);
-        assertThat(sql.compile(basis, current, true, "warehouse").parameters())
-                .containsExactly(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
-        var daily = sql.resolveTime(basis, grounded, anchor, "上个月每日净实收走势", false);
-        assertThat(sql.compile(basis, daily, true, "warehouse").sql()).contains("GROUP BY");
-
-        // “每天合计”只合并同一天内的记录，不应变成整月一个值。
-        var totalsByDay = sql.resolveTime(basis, grounded, anchor, "上个月每天合计多少？", false);
-        assertThat(totalsByDay.time().mode()).isEqualTo("TREND");
-        var window = new QueryDates.DateSelection(
-                null, new QueryDates.DayRange(LocalDate.of(2026, 11, 9), LocalDate.of(2026, 11, 15)), null);
-        for (var proposed : new String[] {null, "RANGE", "TREND"}) {
-            // 同一时间范围内，明确逐日时按日期输出；未指定粒度时保留有效的趋势提议。
-            var time = proposed == null ? null : new TimeSelection(date, proposed, null, null, false);
-            var requested = sql.withTime(grounded, List.of(), time);
-            for (var wording : List.of("2026年11月9日至15日净实收", "2026年11月9日至15日每天净实收")) {
-                // 核对实际 SQL 的日期、参数和分组，防止仅修改摘要。
-                var bound = sql.resolveTimeWithDates(basis, requested, anchor, wording, false, window);
-                var actual = sql.compile(basis, bound, true, "warehouse");
-                assertThat(actual.parameters())
-                        .containsExactly(window.range().start(), window.range().end());
-                assertThat(actual.sql().contains("GROUP BY"))
-                        .isEqualTo(wording.contains("每天") || "TREND".equals(proposed));
-            }
-        }
-
-        // 非相邻月份按两条完整窗口过滤，保持用户指定的倒向基准。
-        var compared = sql.resolveTime(basis, grounded, anchor, "2026 年 11 月和 9 月的净实收分别是多少？以 11 月为基准。", false);
-        for (boolean mysql : List.of(false, true)) {
-            var grouped = sql.compile(basis, compared, mysql, "warehouse");
-            assertThat(grouped.parameters())
-                    .containsExactly(
-                            LocalDate.of(2026, 11, 1),
-                            LocalDate.of(2026, 11, 30),
-                            "2026-11",
-                            "2026-09",
-                            LocalDate.of(2026, 11, 1),
-                            LocalDate.of(2026, 11, 30),
-                            LocalDate.of(2026, 9, 1),
-                            LocalDate.of(2026, 9, 30));
-            assertThat(grouped.sql()).contains("CASE WHEN", " OR ", "GROUP BY 1 ORDER BY 1");
-            assertThat(grouped.columns())
-                    .extracting(column -> column.getName())
-                    .containsExactly("comparison_month", "value");
-            assertThat(grouped.series()).isNull();
-        }
-    }
-
-    /**
-     * 业务别名须来自字段治理，知识里的例子不能肯定还没核实的参数。
-     */
-    @Test
-    void acceptsGovernedAliasButRejectsInventedFilter() {
-        var code = new Field("equipment", "code");
-        var column = new Column(6, 7, "code", "varchar", false, "", 1);
-        var entry = new Entry(1, 1, false, null, List.of(column));
-        var content = JsonMapper.builder()
-                .build()
-                .readTree(
-                        """
-                {"valueMappings":[{"code":"DEMO-1","meaning":"主冷却设备","queryAliases":"冷却机甲；主冷机"}]}
-                """);
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "6"), "7", 1, "1", "设备标识", content, List.of());
-        var evidence = new Basis(
-                null,
-                null,
-                0,
-                "示例 DEMO-20。",
-                Map.of("equipment", new Table(entry, Map.of("code", "设备标识"))),
-                Map.of(),
-                Map.of("COLUMN:6", fact),
-                Map.of(code, "设备标识"));
-        var compiler = new QuerySql();
-        var memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
-        var published =
-                new Plan("READY", null, "1", "SUM", "库存", null, List.of(code), List.of(new Condition(code, "DEMO-1")));
-        var guessed =
-                new Plan("READY", null, "1", "SUM", "库存", null, List.of(code), List.of(new Condition(code, "DEMO-2")));
-        assertThat(compiler.checkFilterEvidence(evidence, published, "查主冷机能耗", memory, List.of())
-                        .published())
-                .isTrue();
-        compiler.checkFilterEvidence(evidence, guessed, "查 DEMO-2 的能耗", memory, List.of());
-        assertThatThrownBy(() -> compiler.checkFilterEvidence(evidence, guessed, "查 DEMO-20 的能耗", memory, List.of()))
-                .isInstanceOf(QueryFailure.class)
-                .hasMessage("KNOWLEDGE_INSUFFICIENT");
-    }
-
-    /**
-     * 规格数字不能命中同版文档中的示例分类编号。
-     */
-    @Test
-    void ignoresNumericExampleFiltersOutsideTheRequestedDimension() {
-        var category = new Field("equipment", "category_id");
-        var column = new Column(6, 7, "category_id", "int", false, "", 1);
-        var entry = new Entry(1, 1, false, null, List.of(column));
-        var content = JsonMapper.builder()
-                .build()
-                .readTree("""
-                {"valueMappings":[{"code":"1","meaning":"常规设备"}]}
-                """);
-        var fact = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "COLUMN", "6"), "7", 1, "1", "分类编号", content, List.of());
-        var basis = new Basis(
-                null,
-                null,
-                0,
-                "常规设备的分类编号为 1。",
-                Map.of("equipment", new Table(entry, Map.of(category.column(), "分类编号"))),
-                Map.of(),
-                Map.of("COLUMN:6", fact),
-                Map.of(category, "分类编号"));
-        var filter = new Condition(category, "1");
-        var proposal = new Plan("READY", null, "1", "VALUES", null, null, List.of(category), List.of(filter));
-        var compiler = new QuerySql();
-        var anchor = LocalDate.of(2026, 12, 6);
-
-        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看 1 升规格的设备", anchor)
-                        .filters())
-                .isEmpty();
-        assertThat(compiler.groundIndependentFilters(basis, proposal, "查看分类编号为 1 的设备", anchor)
-                        .filters())
-                .containsExactly(filter);
-    }
-
-    /**
-     * 纯日期追问使用上轮业务日跨月移动，同一口径保留其他条件，拒绝从多日走势猜基准。
-     */
-    @Test
-    void followsOnlyOneConfirmedDateInTheSameMetric() {
-        var stock = new Field("stock_snapshot", "on_hand");
-        var locked = new Field("stock_snapshot", "locked");
-        var date = new Field("stock_snapshot", "business_date");
-        var basis = basis("TABLE", stock, locked, date, null);
-        var compiler = new QuerySql();
-        var fixed = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM",
-                "可售量",
-                null,
-                List.of(stock),
-                List.of(new Condition(stock, "5"), new Condition(date, "2026-11-01")));
-        var shifted = compiler.followBusinessDay(basis, fixed, fixed, -1);
-        assertThat(shifted.time()).isEqualTo(new TimeSelection(date, "DAY", "2026-10-31", "2026-10-31", false));
-        assertThat(shifted.filters()).containsExactly(new Condition(stock, "5"));
-        assertThat(compiler.keepsBusinessDay("换成另一个规格，其他条件照旧。")).isTrue();
-        assertThat(compiler.keepsBusinessDay("其他条件照旧，但改成昨天。")).isFalse();
-        var series = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM",
-                "可售量",
-                null,
-                List.of(stock),
-                List.of(),
-                new TimeSelection(date, "TREND", "2026-11-01", "2026-11-04", false));
-        assertThat(compiler.followBusinessDay(basis, fixed, series, -1)).isNull();
-    }
-
-    /**
-     * 上周追问沿用已验证的原计划，按业务自然周区间逐日执行。
-     */
-    @Test
-    void keepsConfirmedFiltersWhenFollowingPreviousCalendarWeek() {
-        var stock = new Field("stock_snapshot", "on_hand");
-        var locked = new Field("stock_snapshot", "locked");
-        var date = new Field("stock_snapshot", "business_date");
-        var evidence = basis("TABLE", stock, locked, date, null);
-        var previous = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM",
-                "库存",
-                null,
-                List.of(stock),
-                List.of(new Condition(stock, "5"), new Condition(date, "2026-11-19")),
-                new TimeSelection(date, "DAY", "2026-11-19", "2026-11-19", false));
-
-        var week = new QuerySql().followPreviousWeek(evidence, previous, LocalDate.of(2026, 11, 24));
-
-        assertThat(week.time()).isEqualTo(new TimeSelection(date, "TREND", "2026-11-16", "2026-11-22", false));
-        assertThat(week.filters()).containsExactly(new Condition(stock, "5"));
-        assertThat(week.metric()).isEqualTo(previous.metric());
-    }
-
-    /**
      * 已确认的指标名称与计算式要同时匹配，同片段的近义指标不能代替。
      */
     @Test
@@ -989,70 +629,6 @@ class QuerySqlTest {
         // Java 不再自行解释指标名后缀。
         assertThatThrownBy(() -> compiler.compile(evidence, alias, true, "warehouse"))
                 .isInstanceOf(QueryFailure.class);
-    }
-
-    /**
-     * 日期解析与商品校验对「上周」使用同一组纯追问表达。
-     */
-    @ParameterizedTest
-    @ValueSource(strings = {"上周？", "那么上个星期？", "那上周呢？"})
-    void acceptsConfirmedProductForAllPreviousWeekFollowups(String question) {
-        var code = new Field("product", "code");
-        var evidence = new Basis(null, null, 0, "", Map.of(), Map.of(), Map.of(), Map.of(code, "SKU 编码"));
-        var plan =
-                new Plan("READY", null, "1", "SUM", "库存", null, List.of(code), List.of(new Condition(code, "DEMO-2")));
-        var memory = new Memory(
-                "2026-11-24T00:00:00Z", List.of(new MemoryTurn("confirmed", "查 DEMO-2 的库存", null, plan)), List.of());
-
-        assertThat(QueryDates.previousWeekFollowup(question)).isTrue();
-        assertThat(new QuerySql()
-                        .checkFilterEvidence(evidence, plan, question, memory, List.of())
-                        .contextRequestIds())
-                .containsExactly("confirmed");
-        assertThatThrownBy(() ->
-                        new QuerySql().checkFilterEvidence(evidence, plan, question + "另查其他商品。", memory, List.of()))
-                .isInstanceOf(QueryFailure.class);
-    }
-
-    /**
-     * 跨日去重的存在性指标不因为模型添加了示例日期而误缩小到当前业务日。
-     */
-    @Test
-    void leavesCrossDayCountUnboundedWhenUserOmitsDate() {
-        var stock = new Field("stock_snapshot", "on_hand");
-        var locked = new Field("stock_snapshot", "locked");
-        var date = new Field("stock_snapshot", "business_date");
-        var definition = JsonMapper.builder()
-                .build()
-                .readTree(
-                        """
-                {"rule":"COUNT(DISTINCT stock_snapshot.on_hand)",
-                 "meaning":"统计有快照的唯一键。","usage":"跨日或跨仓出现的同一商品只计一次。",
-                 "metricRules":{"dateMode":"NONE","fixedFilters":[],"unitMode":"NONE"}}
-                """);
-        var metric = new GovernanceFactVO(
-                new GovernanceTargetVO("1", "METRIC", "8"),
-                "9",
-                1,
-                "10",
-                "有快照的商品数",
-                definition,
-                List.of(new GovernanceTargetVO("1", "COLUMN", "6")));
-        var basis = basis("TABLE", stock, locked, date, metric);
-        var plan = new Plan(
-                "READY",
-                null,
-                "1",
-                "COUNT_DISTINCT",
-                "有快照的商品数",
-                null,
-                List.of(stock),
-                List.of(new Condition(date, "2026-11-20")),
-                new TimeSelection(date, "DAY", "2026-11-20", "2026-11-20", false));
-        var resolved =
-                new QuerySql().resolveTime(basis, plan, LocalDate.of(2026, 11, 22), "换个问题。常温饮料中，有库存快照的商品有多少种？", false);
-        assertThat(resolved.filters()).isEmpty();
-        assertThat(resolved.time()).isNull();
     }
 
     /**
@@ -1323,8 +899,7 @@ class QuerySqlTest {
         var fixed = usage.historicalBasis(mixed, original);
         assertThat(fixed.facts().values()).contains(currentRegion).doesNotContain(historicalRegion);
 
-        var moved = compiler.followBusinessDay(fixed, original, original, -1);
-        var plan = compiler.historicalConditions(fixed, moved, original, "那前一天呢？", moved.time());
+        var plan = orderRegionPlan(new Condition(date, "2026-11-24"));
         var actual = compiler.compile(fixed, plan, true, "sales");
         var other = compiler.compile(orderBasis(orderOutlet, historicalRegion), plan, true, "sales");
         assertThat(usage.sameHistoricalScope(actual.usage())).isTrue();
@@ -1368,25 +943,13 @@ class QuerySqlTest {
                 current.labels());
         var date = new Field("orders", "business_day");
         var original = orderRegionPlan(new Condition(date, "2026-11-25"));
-        var proposal = new Plan(
-                "READY",
-                null,
-                "1",
-                "SUM",
-                "订单金额",
-                null,
-                List.of(new Field("orders", "gross_amount")),
-                orderRegionPlan().filters());
         var compiler = new QuerySql();
-        var question = "改查 2026-11-24，其他条件不变";
-        var changed =
-                compiler.changedHistoricalDate(basis, original, proposal, question, null, LocalDate.of(2026, 11, 24));
-        var plan = compiler.historicalConditions(basis, proposal, original, question, changed);
+        var plan = orderRegionPlan(new Condition(date, "2026-11-24"));
         var compiled = compiler.compile(basis, plan, true, "sales");
 
         assertThat(compiled.sql()).startsWith("SELECT SUM(t0.`amount`)").doesNotContain("gross_amount");
         assertThat(compiled.parameters()).containsExactly(LocalDate.of(2026, 11, 24), "华东区");
-        assertThat(compiler.withHistoricalMetric(proposal, original).fields()).isEqualTo(original.fields());
+        assertThat(plan.fields()).isEqualTo(original.fields());
     }
 
     /**
@@ -1402,7 +965,7 @@ class QuerySqlTest {
         var compiler = new QuerySql();
         var plan = orderRegionPlan();
         var today = LocalDate.of(2026, 11, 25);
-        assertThatThrownBy(() -> compiler.resolveTime(basis, plan, today, "查华东区订单金额", false))
+        assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
 
@@ -1410,12 +973,15 @@ class QuerySqlTest {
         definition.set(
                 "metricRules",
                 mapper.valueToTree(new MetricRulesDTO("BUSINESS_DAY", "16", List.of(), "NONE", null, null)));
-        assertThatThrownBy(() -> compiler.resolveTime(basis, plan, today, "查华东区订单金额", false))
+        assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
         // 日期列在目录中存在还不够，也必须属于该指标正式依赖。
         fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "16")));
-        var dated = compiler.resolveTime(basis, plan, today, "查华东区订单金额", false);
+        var dated = compiler.withTime(
+                plan,
+                plan.filters(),
+                new TimeSelection(basis.fields().get("16"), "DAY", today.toString(), today.toString(), false));
         assertThat(compiler.compile(basis, dated, true, "sales").parameters()).contains(today);
         assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales"))
                 .isInstanceOf(QueryFailure.class)

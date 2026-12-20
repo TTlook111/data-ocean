@@ -37,7 +37,6 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -124,9 +123,8 @@ class QueryCrossSourceIT {
                 null,
                 List.of(amount),
                 List.of(new Condition(zone, "装配区")),
-                new TimeSelection(day, "TREND", null, null, null));
-        var sql = new QuerySql();
-        var scoped = sql.resolveTime(basis, plan, LocalDate.of(2026, 11, 22), "装配区净用电量走势", false);
+                new TimeSelection(day, "TREND", "2026-11-16", "2026-11-22", true));
+        var scoped = plan;
         var compiled = runtime.jdbc().compile(basis, scoped);
         var permits = new AtomicInteger();
         var captured = new AtomicReference<QueryDataVO>();

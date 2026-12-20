@@ -39,7 +39,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
@@ -146,7 +145,7 @@ public class QueryCorpus {
     /**
      * 按实际库表身份补查本轮冻结的发布。匹配后仍用常规依据复核正文。
      */
-    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, String question, String supplement) {
+    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, Set<Name> requested) {
         var source = catalog.source(sourceId, false);
         var directories = new HashMap<Long, GovernanceCatalog.Entry>();
         var available = new ArrayList<TableHit>();
@@ -172,8 +171,6 @@ public class QueryCorpus {
                 available.add(new TableHit(new Hit(Ids.text(id), chunk.ordinal(), chunk.digest()), Set.copyOf(tables)));
             }
         }
-        var names = available.stream().flatMap(hit -> hit.tables().stream()).collect(Collectors.toSet());
-        var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
             // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
             return new Scope(recalled, Set.of());
@@ -539,6 +536,21 @@ public class QueryCorpus {
 
         /**
          * 模型上下文仅含已授权确认内容及逻辑表列。
+         */
+        static QueryEvidenceSnippetDTO evidenceSnippet(Basis basis, Integer version) {
+            var result = basis.snippet();
+            if (QueryProtocol.structured(version)) {
+                result.setSemantic(com.dataocean.module.governance.service.SemanticCatalog.from(
+                        basis.facts().values()));
+                if (!basis.composed()) {
+                    result.setSection(basis.ordinal());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * 仅提供逻辑表列与当前已确认的事实。
          */
         QueryEvidenceSnippetDTO snippet() {
             var columns = new LinkedHashMap<String, Map<String, String>>();

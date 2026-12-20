@@ -224,7 +224,11 @@ class QueryCorpusTest {
      */
     @Test
     void findsAndCompilesOnlyTheRequestedPublishedTable() {
-        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查biz_a.deliveries的线路", null);
+        var scope = corpus.targetedScope(
+                SOURCE,
+                List.of(BINDING),
+                List.of(),
+                java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries")));
         assertThat(scope.requiredObjects()).containsExactly("11");
         assertThat(scope.bases()).hasSize(1);
         var basis = scope.bases().get(0);
@@ -242,7 +246,7 @@ class QueryCorpusTest {
     @Test
     void preservesRecallWhenDottedTextIsNotATable() {
         var recalled = List.of(mock(QueryCorpus.Basis.class));
-        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, "版本 alpha.beta 的用量是多少", null);
+        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, java.util.Set.of());
         assertThat(scope.requiredObjects()).isEmpty();
         assertThat(scope.bases()).isEqualTo(recalled);
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -253,7 +257,11 @@ class QueryCorpusTest {
      */
     @Test
     void reportsKnowledgeGapAfterTheAuthorizedLookup() {
-        assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_c.deliveries", null))
+        assertThatThrownBy(() -> corpus.targetedScope(
+                        SOURCE,
+                        List.of(BINDING),
+                        List.of(),
+                        java.util.Set.of(new QueryTableSelection.Name("biz_c", "deliveries"))))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -265,7 +273,11 @@ class QueryCorpusTest {
     @Test
     void rechecksAuthorizationBeforeReadingSupplementaryEvidence() {
         when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
-        assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_a.deliveries", null))
+        assertThatThrownBy(() -> corpus.targetedScope(
+                        SOURCE,
+                        List.of(BINDING),
+                        List.of(),
+                        java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries"))))
                 .isInstanceOf(BizIllegalException.class);
         verify(builds, never()).chunks("verified-build");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);

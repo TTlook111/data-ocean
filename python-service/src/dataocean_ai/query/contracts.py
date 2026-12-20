@@ -110,6 +110,16 @@ class Condition(BaseModel):
     value: str = Field(min_length=1, max_length=120)
     # 排除只用于交给复核的实际条件。
     exclude: bool | None = None
+    # 集合身份只由本地绑定节点写入，模型不能选择集合运算。
+    member: SkipJsonSchema[bool | None] = None
+
+    @model_serializer(mode="wrap")
+    def keep_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """没有集合身份的旧条件保持原始指纹。"""
+        data = handler(self)
+        if self.member is None:
+            data.pop("member", None)
+        return data
 
 
 class TimeSelection(BaseModel):

@@ -1,0 +1,395 @@
+"""组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。"""
+
+from datetime import date, timedelta
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from dataocean_ai.query.calendar_scope import (
+    CalendarInput,
+    calendar_literal,
+    calendar_scope,
+    month_offset,
+)
+from dataocean_ai.query.contracts import (
+    Column,
+    Condition,
+    Intent,
+    Plan,
+    RequestedTerm,
+    TimeSelection,
+)
+from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
+from dataocean_ai.query.roles import names
+
+
+class Evidence(BaseModel):
+    """片段提供的逻辑列和发布修订，不包含凭据或业务数据行。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    snippet: dict
+    fields: dict[str, Column]
+    dates: list[Column]
+
+
+class Input(BaseModel):
+    """只允许本次已选版本或同一会话的上一轮正式计划。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    frame: Frame
+    context: FrameInput
+    evidence: list[Evidence] = Field(min_length=1, max_length=8)
+    intent: Intent | None = None
+    draft: Plan | None = None
+
+
+class Resolution(BaseModel):
+    """明确返回调用规划、等待、拒绝或已完成的计划。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["PLAN", "WAIT", "READY", "GAP"]
+    plan: Plan | None = None
+    prompt: str | None = Field(default=None, max_length=180)
+    previousId: str | None = None  # noqa: N815
+    # 复用计划时同时锁定上一轮实际表和关联修订。
+    retain: bool = False
+    conditions: list[Condition] = Field(default_factory=list, max_length=8)
+
+
+def wait(prompt: str) -> Resolution:
+    """已填条件不进入下一次追问。"""
+    return Resolution(action="WAIT", prompt=prompt)
+
+
+def fields(evidence: list[Evidence]):
+    """每个映射都必须来自包含该物理列的同版语义目录。"""
+    for item in evidence:
+        for fact in (item.snippet.get("semantic") or {}).get("concepts", []):
+            if fact["kind"] == "COLUMN" and (field := item.fields.get(fact["id"])):
+                yield field, fact
+
+
+def identities(evidence: list[Evidence], dimension: str | None) -> list[Column]:
+    """只接受精确的稳定列、业务名或治理别名，不做任意后缀匹配。"""
+    if not dimension:
+        return []
+    return [
+        field
+        for field, fact in fields(evidence)
+        if dimension in (names(fact) | {field.column, fact["label"]})
+    ]
+
+
+def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condition | None:
+    """编码只使用已批准的值域，字面参数须原样绑定到模型指定的获准列。"""
+    value = term.value
+    if not value or value not in term.phrase:
+        return None
+    candidates = identities(evidence, term.replyDimension or term.field)
+    choices = set()
+    for field, fact in fields(evidence):
+        if candidates and field not in candidates:
+            continue
+        for mapping in fact.get("mappings", []):
+            if value in names(mapping):
+                choices.add((field.table, field.column, mapping["code"]))
+    if not choices:
+        # 不把示例值、截断短语或自动生成的编码补进 WHERE。
+        choices = {
+            (c.field.table, c.field.column, value)
+            for c in draft.filters
+            if c.value == value and (not candidates or c.field in candidates)
+        }
+        if not choices:
+            choices = {(c.table, c.column, value) for c in candidates}
+    if len(choices) != 1:
+        return None
+    table, column, code = choices.pop()
+    return Condition(
+        field=Column(table=table, column=column),
+        value=code,
+        exclude=True if term.mode == "EXCLUDE" else None,
+    )
+
+
+def apply_terms(
+    job: Input, plan: Plan, evidence: list[Evidence], fixed: list[Condition], base: list[Condition]
+) -> list[Condition] | None:
+    """按原次序应用用户编辑。禁止清空固定条件或以其他字段的答复覆盖原字段。"""
+    goal = job.intent.goal if job.intent else None
+    context = job.context
+    pending = []
+    for term in (job.intent.conditions or []) if job.intent else []:
+        source = context.supplement if term.source == "SUPPLEMENT" else context.question
+        if (
+            not source
+            or term.phrase not in source
+            or term.through
+            and not source.startswith(term.through)
+        ):
+            return None
+        if term.action == "REMOVE" and not term.value:
+            targets = identities(evidence, term.field)
+            if not targets or not any(item.field in targets for item in base):
+                return None
+            base[:] = [item for item in base if item.field not in targets]
+            continue
+        value = term.value
+        if not term.action and not term.field and term.mode == "INCLUDE" and value:
+            if calendar_literal(source, value) and job.frame.calendar.kind not in ("NONE", "MODEL"):
+                continue
+            structural = goal and value in (goal.whole, goal.dimension, goal.axis, goal.subset)
+            if structural and not any(
+                value in names(mapping)
+                for _, fact in fields(evidence)
+                for mapping in fact.get("mappings", [])
+            ):
+                continue
+            if goal and value == goal.subset and plan.operation == "COUNT_SHARE":
+                continue
+        bound = locate(term, evidence, plan)
+        if not bound:
+            return None
+        if term.action == "REMOVE":
+            if bound not in base:
+                return None
+            base.remove(bound)
+            continue
+        if term.action == "REPLACE":
+            base[:] = [item for item in base if item.field != bound.field]
+        if bound not in base:
+            base.append(bound)
+        pending.append(bound)
+    if goal and goal.memberCount:
+        members = [item for item in pending if not item.exclude]
+        groups = {(item.field.table, item.field.column) for item in members}
+        if len(groups) != 1 or len({item.value for item in members}) != goal.memberCount:
+            return None
+        base = [
+            item.model_copy(update={"member": True}) if item in members else item for item in base
+        ]
+    # 固定条件作为单独的发布约束，不得被用户编辑覆盖。
+    for condition in fixed:
+        if any(
+            c.field == condition.field and (c.value == condition.value) == bool(c.exclude)
+            for c in base
+        ):
+            return None
+    return base
+
+
+def bind_period(
+    plan: Plan, calendar, dates: list[Column], rules: dict, history, previous: Plan | None
+) -> TimeSelection | None:
+    """在冻结的业务时钟和上一轮真实日期上绑定窗口，示例日期不进入默认范围。"""
+    time = plan.time
+    old = previous.time if previous else None
+    registered = rules.get("dateField")
+    field = Column.model_validate(registered) if registered else time.field if time else None
+    if previous and history.kind in (
+        "ADJACENT",
+        "WEEK",
+        "MONTH",
+        "CHANGE_DATE",
+        "KEEP_DATE",
+        "KEEP_SCOPE",
+    ):
+        if not old:
+            options = [c for c in previous.filters if c.field in dates and not c.exclude]
+            if len(options) > 1 and field:
+                options = [c for c in options if c.field == field]
+            if len(options) == 1:
+                target = options[0]
+                old = TimeSelection(
+                    field=target.field,
+                    mode="DAY",
+                    start=target.value,
+                    end=target.value,
+                    defaulted=False,
+                )
+        if old:
+            field = old.field
+        if history.kind in ("KEEP_DATE", "KEEP_SCOPE"):
+            return old
+    if not field and calendar.kind in ("DAY", "MONTH", "RANGE", "COMPARE") and len(dates) == 1:
+        field = dates[0]
+    if not field:
+        return None
+    defaulted = False
+    if history.offset:
+        if not old or not old.start or old.start != old.end:
+            return None
+        start = end = date.fromisoformat(old.start) + timedelta(days=history.offset)
+        mode = "DAY"
+    elif history.kind in ("MONTH", "WEEK"):
+        start, end = history.start, history.end
+        mode = "TREND" if history.kind == "WEEK" else "RANGE"
+    elif calendar.kind == "COMPARE":
+        start = calendar.start
+        end = month_offset(calendar.end, 1) - timedelta(days=1)
+        mode = "MONTH_COMPARE"
+    elif calendar.start:
+        start, end = calendar.start, calendar.end
+        total = calendar.total or plan.grouping or time and time.mode == "RANGE"
+        mode = "DAY" if start == end else "TREND" if calendar.daily or not total else "RANGE"
+    elif calendar.kind == "MODEL":
+        if not time or not time.start or not time.end:
+            return None
+        start, end = date.fromisoformat(time.start), date.fromisoformat(time.end)
+        mode = time.mode
+    else:
+        if not registered and not (time and time.mode == "TREND"):
+            return None
+        defaulted = True
+        end = calendar.anchor
+        mode = "TREND" if calendar.daily or time and time.mode == "TREND" else "DAY"
+        start = end - timedelta(days=6 if mode == "TREND" else 0)
+    return TimeSelection(
+        field=field, mode=mode, start=start.isoformat(), end=end.isoformat(), defaulted=defaulted
+    )
+
+
+async def resolve(job: Input) -> Resolution:
+    """首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。"""
+    history = job.frame.history
+    prior = (
+        job.context.memory.recent[-1] if history.previousId and job.context.memory.recent else None
+    )
+    previous = prior.plan if prior and history.previousId == prior.requestId else None
+    intent = job.intent
+    goal = intent.goal if intent else None
+    edit = bool(goal and goal.filterOnly)
+    reuse = history.kind in ("ADJACENT", "MONTH", "WEEK", "CHANGE_DATE", "KEEP_SCOPE") or edit
+    gap = Resolution(action="GAP")
+    if reuse and not previous:
+        return gap
+    if history.shortValue and previous:
+        # 简短替换只接受上轮条件所在的确认列。
+        term = RequestedTerm(
+            phrase=job.context.question,
+            value=history.shortValue,
+            mode="INCLUDE",
+            action="REPLACE",
+            source="QUESTION",
+        )
+        replacement = locate(term, job.evidence, previous)
+        if replacement and any(old.field == replacement.field for old in previous.filters):
+            intent = Intent(retrievalQuery=job.context.question, conditions=[term])
+            job = job.model_copy(update={"intent": intent})
+            reuse = True
+    if intent and intent.ambiguous:
+        metrics = list(
+            dict.fromkeys(
+                m["name"]
+                for item in job.evidence
+                for m in item.snippet.get("metrics") or []
+                if m.get("name") and len(m["name"]) <= 32
+            )
+        )
+        prompts = {
+            "METRIC": "你想看哪个指标？"
+            + ("可查看" + "、".join(metrics[:3]) + "。" if metrics else ""),
+            "RANKING": "请确认按哪个维度排名、排序方向和要取的组数。",
+            "MEMBERS": "请列出要统计的对象名称或编号。",
+        }
+        return wait(intent.prompt or prompts.get(intent.ambiguity, "你想包含或排除哪些业务范围？"))
+    if not reuse and not job.draft:
+        return Resolution(action="PLAN")
+    plan = previous if reuse else job.draft
+    if not plan or plan.decision != "READY":
+        return gap
+    evidence = [item for item in job.evidence if item.snippet.get("binding") == plan.binding]
+    if not evidence:
+        return gap
+    definitions = [
+        metric["metricRules"]
+        for item in evidence
+        for metric in item.snippet.get("metrics") or []
+        if metric.get("name") == plan.metric and metric.get("metricRules")
+    ]
+    if plan.operation != "VALUES" and (
+        not definitions or any(d != definitions[0] for d in definitions)
+    ):
+        return gap
+    rules = definitions[0] if definitions else {}
+    dates = []
+    for item in evidence:
+        for field in item.dates:
+            if field not in dates:
+                dates.append(field)
+    fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
+    calendar = job.frame.calendar
+    if calendar.kind == "MODEL" and goal and goal.qualifier:
+        calendar = await calendar_scope(
+            CalendarInput(
+                anchor=job.context.memory.timeAnchor,
+                question=job.context.question,
+                supplement=job.context.supplement,
+                qualifier=goal.qualifier,
+            )
+        )
+    try:
+        time = bind_period(plan, calendar, dates, rules, history, previous)
+    except (ValueError, OverflowError):
+        return gap
+    if not time and history.kind in ("ADJACENT", "CHANGE_DATE", "WEEK", "MONTH"):
+        return wait(_WEEK_PROMPT if history.kind == "WEEK" else _DATE_PROMPT)
+    if not time and (rules.get("dateField") or calendar.kind not in ("NONE", "MODEL")):
+        return gap
+    base = (
+        [
+            item
+            for item in previous.filters
+            if item not in fixed and (not time or item.field != time.field)
+        ]
+        if reuse
+        else []
+    )
+    reference = intent.scopeReference if intent else None
+    referenced = False
+    if reference and not any(
+        term.source == "SUPPLEMENT" and reference in (term.field, term.replyDimension)
+        for term in intent.conditions or []
+    ):
+        target = identities(evidence, reference)
+        matches = (
+            [c for c in previous.filters if c.field in target and not c.exclude] if previous else []
+        )
+        if len(matches) != 1:
+            return wait(f"请补充要查询的{reference}。")
+        if matches[0] not in base:
+            base.append(matches[0])
+        referenced = True
+    conditions = apply_terms(job, plan, evidence, fixed, base)
+    if conditions is None:
+        if intent and intent.resolvesClarification:
+            return gap
+        return wait("你想包含或排除哪些业务范围？")
+    for item in plan.filters if not reuse else []:
+        if item.field in dates or item in fixed or any(c.field == item.field for c in conditions):
+            continue
+        if (
+            history.continuation
+            and previous
+            and previous.binding == plan.binding
+            and item in previous.filters
+        ):
+            conditions.append(item)
+            referenced = True
+        elif item.value in job.context.question or item.value in (job.context.supplement or ""):
+            conditions.append(item)
+        elif not (goal and goal.whole and plan.grouping and item.field == plan.grouping.field):
+            return gap
+    filters = [item for item in conditions if item not in fixed] + fixed
+    if len(filters) > 8:
+        return gap
+    result = plan.model_copy(update={"filters": filters, "time": time})
+    return Resolution(
+        action="READY",
+        plan=result,
+        conditions=conditions,
+        retain=reuse,
+        previousId=history.previousId
+        if reuse or referenced or history.kind == "KEEP_DATE"
+        else None,
+    )

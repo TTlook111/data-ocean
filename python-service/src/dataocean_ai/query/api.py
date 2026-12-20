@@ -14,7 +14,6 @@ from fastapi.routing import APIRoute
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.query.binding import Priority, prioritize
-from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 from dataocean_ai.query.contracts import (
     Check,
     ContextJob,
@@ -30,15 +29,10 @@ from dataocean_ai.query.contracts import (
     Retrieval,
 )
 from dataocean_ai.query.dispatch import Decision, Observation, next_action
-from dataocean_ai.query.history import (
-    HistoryDecision,
-    HistoryInput,
-    ReferenceChoice,
-    ReferenceInput,
-    resolve_history,
-    select_reference,
-)
+from dataocean_ai.query.frame import Frame, FrameInput, frame
 from dataocean_ai.query.journal import QueryStepError, journal
+from dataocean_ai.query.resolution import Input as ResolutionInput
+from dataocean_ai.query.resolution import Resolution, resolve
 from dataocean_ai.query.roles import ScopeBinding, bind_scope
 from dataocean_ai.query.workflow import run
 
@@ -76,16 +70,16 @@ router = APIRouter(
 )
 
 
-@router.post("/history")
-async def history(job: HistoryInput, request: Request) -> HistoryDecision:
-    """仅使用原请求的获准摘要，禁止从其它会话取值。"""
-    return await journal(request, job, lambda: resolve_history(job))
+@router.post("/frame")
+async def frame_step(job: FrameInput, request: Request) -> Frame:
+    """从已冻结的原始上下文确定时间、话题和目标表。"""
+    return await journal(request, job, lambda: frame(job))
 
 
-@router.post("/reference")
-async def reference(job: ReferenceInput, request: Request) -> ReferenceChoice:
-    """只在平台已核验的实际筛选中选取回指身份。"""
-    return await journal(request, job, lambda: select_reference(job))
+@router.post("/resolve")
+async def resolution_step(job: ResolutionInput, request: Request) -> Resolution:
+    """返回单个封闭的可执行计划或等待决定。"""
+    return await journal(request, job, lambda: resolve(job))
 
 
 @router.post("/priority")
@@ -98,12 +92,6 @@ async def priority(job: Priority, request: Request) -> RerankOrder:
 async def scope_binding(job: ScopeBinding, request: Request) -> Intent:
     """按本次已验证映射核验初始范围。该步骤不领取新的模型凭据。"""
     return await journal(request, job, lambda: bind_scope(job))
-
-
-@router.post("/calendar")
-async def calendar(job: CalendarInput, request: Request) -> CalendarScope:
-    """同一时钟、原话和补答固定同一个日历决定。"""
-    return await journal(request, job, lambda: calendar_scope(job))
 
 
 @router.post("/dispatch")

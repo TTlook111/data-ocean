@@ -2607,3 +2607,38 @@ def test_index_search_checks_generation_and_releases_connection(monkeypatch):
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):
         retrieval.search(selected, [0.11])
     assert client.close.call_count == 4
+
+
+def test_frame_and_resolution_round_trip_without_model_access(http):
+    """与 Java 回传的命名和空值一致，未授权的 SQL 键必须在编译前失败。"""
+    context = {
+        "question": "查biz_a.deliveries的线路",
+        "supplement": None,
+        "prompt": None,
+        "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
+    }
+    first = http.post("/internal/v1/query/frame", json=context)
+    assert first.status_code == 200
+    frame = first.json()
+    assert frame["targets"] == [{"schema": "biz_a", "table": "deliveries"}]
+    field = {"table": "deliveries", "column": "route"}
+    body = {
+        "context": context,
+        "frame": frame,
+        "intent": None,
+        "draft": None,
+        "evidence": [{"snippet": {"binding": "1"}, "fields": {"1": field}, "dates": []}],
+    }
+    route = http.post("/internal/v1/query/resolve", json=body)
+    assert route.status_code == 200 and route.json()["action"] == "PLAN"
+    body["draft"] = {
+        "decision": "READY",
+        "binding": "1",
+        "operation": "VALUES",
+        "fields": [field],
+        "filters": [],
+    }
+    result = http.post("/internal/v1/query/resolve", json=body)
+    assert result.status_code == 200 and result.json()["action"] == "READY"
+    body["draft"]["sql"] = "select unsafe"
+    assert http.post("/internal/v1/query/resolve", json=body).status_code == 422

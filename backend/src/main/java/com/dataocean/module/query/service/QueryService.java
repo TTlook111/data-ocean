@@ -434,13 +434,17 @@ public class QueryService {
         if (row.previousId() == null || !row.inheritContext()) {
             return true;
         }
-        if (row.runInput() == null || !QueryDates.restatesMonth(row.question(), row.supplement())) {
+        if (row.runInput() == null
+                || row.supplement() == null
+                || row.supplement().isBlank()) {
             // 缺失快照与确认没有历史不同，不把依赖上文的条件降级为独立查询。
             return false;
         }
         var frozen = json.read(row.runInput(), RunInput.class);
         var memory = frozen.memory();
         return memory != null
+                && Objects.equals(
+                        frozen.standaloneRound(), frozen.clarifications().size())
                 && memory.timeAnchor() != null
                 && memory.recent().isEmpty()
                 && memory.earlier().isEmpty()

@@ -1,7 +1,12 @@
 package com.dataocean.module.query.service;
 
+import com.dataocean.common.Ids;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
+import com.dataocean.module.query.service.QueryProtocol.CandidateEvidence;
+import com.dataocean.module.query.service.QueryProtocol.ColumnIdentity;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
+import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.JoinAssessment;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.SelectionReview;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
@@ -9,7 +14,10 @@ import com.dataocean.module.query.service.QuerySql.BoundFilter;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 import com.dataocean.module.query.service.QuerySql.ValueComparison;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -131,5 +139,62 @@ record QueryCandidate(
             Basis basis, Set<BoundFilter> required, Set<BoundFilter> available, ValueComparison comparison) {
         return required.stream().allMatch(first -> available.stream()
                 .anyMatch(second -> QuerySql.sameBoundFilter(basis, first, second, comparison)));
+    }
+
+    /**
+     * 使用同一取证形状提供已选和未选的实际物理身份与绑定证据。
+     */
+    static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled) {
+        return candidateEvidence(basis, plan, compiled, null);
+    }
+
+    /**
+     * 编译失败时提供实际检查的关系和日期，成功时记录实际 SQL 范围。
+     */
+    static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled, JoinAssessment assessment) {
+        var columns = basis.labels().keySet().stream()
+                .map(field -> physical(basis, field))
+                .filter(Objects::nonNull)
+                .map(field -> new ColumnIdentity(
+                        field.field(),
+                        Ids.text(field.object()),
+                        field.generation(),
+                        Ids.text(field.column()),
+                        Ids.text(field.revision())))
+                .toList();
+        var objects = compiled == null
+                ? List.<String>of()
+                : compiled.usage().objects().stream()
+                        .map(QueryUsage.ObjectRef::objectId)
+                        .toList();
+        var dates = compiled == null
+                ? List.<String>of()
+                : compiled.parameters().stream()
+                        .filter(LocalDate.class::isInstance)
+                        .map(Object::toString)
+                        .distinct()
+                        .toList();
+        var fieldOrder = Comparator.comparing(Field::table).thenComparing(Field::column);
+        var keys = compiled == null
+                ? List.<List<Field>>of()
+                : compiled.joinKeys().stream()
+                        .map(pair -> pair.stream().sorted(fieldOrder).toList())
+                        .sorted(Comparator.comparing((List<Field> pair) -> pair.get(0), fieldOrder)
+                                .thenComparing(pair -> pair.get(pair.size() - 1), fieldOrder))
+                        .toList();
+        return new CandidateEvidence(basis.snippet(), columns, plan, objects, dates, keys, assessment);
+    }
+
+    /** 物理列的身份来自实际发布快照。 */
+    private record PhysicalField(Field field, long object, long generation, long column, long revision) {}
+
+    /** 只记录实际可核验的目录列。 */
+    private static PhysicalField physical(Basis basis, Field field) {
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        if (column == null) {
+            return null;
+        }
+        var entry = basis.tables().get(field.table()).entry();
+        return new PhysicalField(field, entry.id(), entry.generation(), column.columnId(), column.revisionId());
     }
 }

@@ -109,17 +109,19 @@ class QueryModelsTest {
      */
     @Test
     void checksCalendarEvidence() {
-        when(steps.issue("query-a", 3, "calendar")).thenReturn(1);
+        when(steps.issue("query-a", 3, "frame")).thenReturn(1);
         var models = client(
                 (request, bytes, execution) -> response(
                         HttpStatus.OK,
                         """
-                {"anchor":"2026-11-22","kind":"MONTH","start":"2026-10-01","end":"2026-10-31",
-                 "daily":false,"total":true,"needsMonth":false,"restated":false}
+                {"calendar":{"anchor":"2026-11-22","kind":"MONTH","start":"2026-10-01","end":"2026-10-31",
+                 "daily":false,"total":true,"needsMonth":false,"restated":false},
+                "history":{"kind":"NEW","search":"合计","continuation":false},"targets":[],"earlier":[],"action":"UNDERSTAND"}
                 """));
         var day = LocalDate.parse("2026-11-22");
-        var result = models.calendar(run, new QueryCalendar.Input(memory.timeAnchor(), "上月合计", null, null));
-        assertThat(result.verify(day).month().toString()).isEqualTo("2026-10");
+        var result = models.frame(run, new QueryModels.FrameInput("上月合计", null, null, memory))
+                .calendar();
+        assertThat(result.verify(day).start().toString()).isEqualTo("2026-10-01");
         assertThatThrownBy(() -> result.verify(day.plusDays(1))).isInstanceOf(QueryFailure.class);
         var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false);
         assertThatThrownBy(() -> wrong.verify(day)).isInstanceOf(QueryFailure.class);
@@ -130,14 +132,12 @@ class QueryModelsTest {
      */
     @Test
     void rejectsForeignHistory() {
-        var prior = new QueryHistory.Prior("one", "昨天", "能耗", null, true);
-        var input = new QueryHistory.Input("那前一天呢", null, "NONE", null, prior, null);
         var correct = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
-        assertThat(correct.verify(input)).isSameAs(correct);
+        assertThat(correct.verify("one", null)).isSameAs(correct);
         var foreign = new QueryHistory("two", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
         var arbitrary = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, 3, null, true, "能耗");
-        assertThatThrownBy(() -> foreign.verify(input)).isInstanceOf(QueryFailure.class);
-        assertThatThrownBy(() -> arbitrary.verify(input)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> foreign.verify("one", null)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> arbitrary.verify("one", null)).isInstanceOf(QueryFailure.class);
     }
 
     /**

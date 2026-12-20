@@ -213,13 +213,7 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
             // 同名指标须能定位回本次题单选中的确切修订。
             throw QueryFailure.knowledge();
         }
-        // 题单范围来自人工审核的绑定参数及同版确认的指标条件。
-        sql.checkFilterEvidence(
-                basis,
-                sql.applyMetricFilters(basis, plan),
-                "",
-                new QueryProtocol.Memory(null, List.of(), List.of()),
-                filters);
+        // 编译时统一核验题单中的实际物理列、固定参数与发布约束。
         return jdbc.compile(basis, plan);
     }
 

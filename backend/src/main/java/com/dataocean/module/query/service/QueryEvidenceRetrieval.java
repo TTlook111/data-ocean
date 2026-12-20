@@ -12,7 +12,6 @@ import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -81,7 +80,7 @@ class QueryEvidenceRetrieval {
             boolean fixedDateFollowup,
             QueryCalendar calendar,
             QueryHistory reference) {
-        String search = reference != null ? reference.search() : retrievalText(question, memory);
+        String search = reference.search();
         QueryProtocol.Intent intent = null;
         if (frozen.intentRevision() != null && !fixedDateFollowup) {
             // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
@@ -91,12 +90,7 @@ class QueryEvidenceRetrieval {
                 intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen, calendar);
                 var flow = new QueryDispatch(models, run);
                 boolean missing = Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity());
-                boolean candidate = missing
-                        && (reference != null
-                                ? reference.shortValue() != null
-                                        && (intent.goal() == null
-                                                || intent.goal().memberCount() == null)
-                                : canResolvePreviousValue(row.question(), row.supplement(), memory, intent));
+                boolean candidate = missing && reference.shortValue() != null;
                 if (flow.active()
                         ? flow.next(
                                         Stage.INTENT,
@@ -175,11 +169,7 @@ class QueryEvidenceRetrieval {
             String signature,
             RunInput frozen,
             QueryCalendar calendar) {
-        if (memory.recent().isEmpty()
-                && memory.earlier().isEmpty()
-                && (calendar != null
-                        ? calendar.restated()
-                        : QueryDates.restatesMonth(row.question(), row.supplement()))) {
+        if (memory.recent().isEmpty() && memory.earlier().isEmpty() && calendar.restated()) {
             // 原问只有月份且没有可用前文，补充是首份完整问题，不能让模型对不存在的条件做替换。
             var stated = models.understand(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
             var conditions = stated.conditions() == null
@@ -258,56 +248,22 @@ class QueryEvidenceRetrieval {
     }
 
     /**
-     * 上一轮已有实际筛选且当前没有名单数量时，允许先查发布映射再判定是否真的缺少成员。
-     */
-    static boolean canResolvePreviousValue(
-            String question, String supplement, QueryProtocol.Memory memory, QueryProtocol.Intent intent) {
-        if (supplement != null
-                || memory.recent().isEmpty()
-                || intent.goal() != null && intent.goal().memberCount() != null
-                || QueryRequestedScope.shortFollowupValue(question) == null) {
-            // 多成员与补答依旧需要按原请求逐一补齐。
-            return false;
-        }
-        var previous = memory.recent().get(memory.recent().size() - 1).plan();
-        return previous != null
-                && previous.filters() != null
-                && !previous.filters().isEmpty();
-    }
-
-    /**
-     * 缺值提示与回执匹配共用同一原话维度，不让模型自拟的提问改变值的归属。
-     */
-    static String dimensionPrompt(String dimension) {
-        return "请补充要查询的" + dimension + "。";
-    }
-
-    /**
-     * 指标待确定时，只列出当前用户已获准的召回片段提供的确认指标。
-     */
-    String metricClarification(List<QueryCorpus.Basis> bases) {
-        var options = bases.stream()
-                .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
-                .map(fact -> fact.getLabel())
-                .filter(label -> label != null && !label.isBlank() && label.length() <= 32)
-                .distinct()
-                .limit(3)
-                .toList();
-        return options.isEmpty() ? "你想看哪个指标？" : "你想看哪个指标？可查看" + String.join("、", options) + "。";
-    }
-
-    /**
      * 在调用规划模型前固定指定表的依据范围，首轮漏召回时定向补查。
      */
     Scope planningScope(
-            Request row, String signature, RunInput frozen, QueryProtocol.Memory memory, RetrievedBasis retrieval) {
+            Request row,
+            String signature,
+            RunInput frozen,
+            QueryProtocol.Memory memory,
+            RetrievedBasis retrieval,
+            List<QueryTableSelection.Name> requested) {
         var recalled = retrieval.bases();
-        if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
+        var targets = Set.copyOf(requested);
+        if (targets.isEmpty()) {
             // 采用 Python 返回的候选次序，容量受平台上限约束。
             return new Scope(recalled, java.util.Set.of());
         }
-        var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
+        var matching = QueryTableSelection.matchingScope(recalled, targets);
         if (matching.isPresent()) {
             // 已有指定表的候选时，规划只使用这些候选。
             return matching.orElseThrow();
@@ -316,8 +272,7 @@ class QueryEvidenceRetrieval {
             // 补查仍受本轮发布、原发起者和当前权限约束。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            var scope =
-                    corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, row.question(), row.supplement());
+            var scope = corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, targets);
             runAccess.requireRules(row, signature);
             return scope;
         });
@@ -423,18 +378,5 @@ class QueryEvidenceRetrieval {
             context.verify(row, signature, memory);
             return null;
         });
-    }
-
-    /**
-     * 检索使用有界同源上下文，步骤回执指纹同时绑定原提问和已确认条件。
-     */
-    private String retrievalText(String question, QueryProtocol.Memory memory) {
-        if (memory.recent().isEmpty()) {
-            // 没有可采用的前文时只使用当前用户原话。
-            return question;
-        }
-        var prior = memory.recent().get(memory.recent().size() - 1);
-        var metric = prior.plan() == null ? "" : Objects.toString(prior.plan().metric(), "");
-        return question + "\n同源上轮：" + prior.question() + "\n已确认指标：" + metric;
     }
 }

@@ -273,12 +273,98 @@ class QueryServiceTest {
     private Request row;
 
     /**
+     * 输入来自 Python 回执，测试不在 Java 中按原话构造任何业务规则。
+     */
+    private void frameDecision(
+            QueryDispatch.Action action,
+            String prompt,
+            String search,
+            boolean restated,
+            List<QueryTableSelection.Name> targets) {
+        org.mockito.Mockito.doAnswer(call -> {
+                    var input = call.<QueryModels.FrameInput>getArgument(1);
+                    var memory = input.memory();
+                    var prior = memory.recent().isEmpty()
+                            ? null
+                            : memory.recent().get(memory.recent().size() - 1);
+                    var calendar = new QueryCalendar(
+                            java.time.Instant.parse(memory.timeAnchor())
+                                    .atZone(ZoneId.of("Asia/Shanghai"))
+                                    .toLocalDate(),
+                            QueryCalendar.Kind.NONE,
+                            null,
+                            null,
+                            false,
+                            false,
+                            false,
+                            restated);
+                    return new QueryModels.Frame(
+                            calendar,
+                            new QueryHistory(
+                                    prior == null ? null : prior.requestId(),
+                                    QueryHistory.Kind.NEW,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    false,
+                                    search == null ? input.question() : search),
+                            targets,
+                            null,
+                            memory.earlier().stream().map(MemoryTurn::requestId).toList(),
+                            action,
+                            prompt);
+                })
+                .when(models)
+                .frame(any(), any());
+    }
+
+    /** 目标是 Python 确认的物理表，Java 仍须核对实际目录和编译血缘。 */
+    private void targetTable(String schema, String name) {
+        frameDecision(
+                QueryDispatch.Action.UNDERSTAND,
+                null,
+                null,
+                false,
+                List.of(new QueryTableSelection.Name(schema, name)));
+    }
+
+    /** 原轮次只读复用，执行许可检查仍基于真实原始血缘。 */
+    private void reuse(Plan bound) {
+        frameDecision(QueryDispatch.Action.RECALL, null, null, false, List.of());
+        decision(
+                "route",
+                new QueryModels.Resolution(
+                        QueryModels.Next.READY, bound, null, "old-with-typed-date", true, bound.filters()));
+    }
+
+    /** 提供一次确定阶段回执，不允许伪造 JDBC 的执行结果。 */
+    private void decision(String step, QueryModels.Resolution value) {
+        org.mockito.Mockito.doReturn(value)
+                .when(models)
+                .resolve(any(), eq(step), any(), any(), anyList(), anyList(), any(), any());
+    }
+
+    /**
      * 测试使用真实服务安全上下文和事务回调。
      */
     @BeforeEach
     void setup() {
         // 已有场景覆盖迁移前的冻结请求，版本三通过独立的调度用例核对。
         when(models.workflowVersion()).thenReturn(2);
+        // 默认协议样本不解析任何提问。日期、回指和约束测试提供各自的结构化决定。
+        frameDecision(QueryDispatch.Action.UNDERSTAND, null, null, false, List.of());
+        when(models.resolve(any(), anyString(), any(), any(), anyList(), anyList(), any(), any()))
+                .thenAnswer(call -> {
+                    var draft = call.<Plan>getArgument(7);
+                    return new QueryModels.Resolution(
+                            draft == null ? QueryModels.Next.PLAN : QueryModels.Next.READY,
+                            draft,
+                            null,
+                            null,
+                            false,
+                            draft == null ? List.of() : draft.filters());
+                });
         SecurityContextHolder.getContext()
                 .setAuthentication(
                         new UsernamePasswordAuthenticationToken(new IamPrincipal(USER, 1L, "fixture", "物流操作员"), null));
@@ -893,7 +979,22 @@ class QueryServiceTest {
         }
         when(row.runInput())
                 .thenReturn(json.write(new RunInput(
-                        signature, empty, List.of(BINDING), 30L, 31L, null, null, null, null, null, null, null, null)));
+                        signature,
+                        empty,
+                        List.of(BINDING),
+                        30L,
+                        31L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        0,
+                        List.of(),
+                        3)));
         assertThat(service.canReplayFeedback(id, grant)).isTrue();
         assertThat(service.canRebuildFeedback(id, grant)).isFalse();
         var accepted = service.replayFeedback(id, grant, command, null);
@@ -1039,8 +1140,7 @@ class QueryServiceTest {
                 null,
                 null,
                 null,
-                true,
-                true,
+                null,
                 history,
                 null);
         when(row.runInput()).thenReturn(json.write(base));
@@ -1517,6 +1617,7 @@ class QueryServiceTest {
                         eq(new Intent(text, conditions, false))))
                 .thenReturn(plan);
 
+        frameDecision(QueryDispatch.Action.UNDERSTAND, null, null, true, List.of());
         worker.work();
 
         verify(models).understand(any(), eq(31L), anyInt(), eq(text), any());
@@ -1548,6 +1649,7 @@ class QueryServiceTest {
         when(models.understand(any(), eq(31L), anyInt(), eq("按线路呢？"), eq(memory)))
                 .thenReturn(new Intent("按线路呢？"));
 
+        frameDecision(QueryDispatch.Action.UNDERSTAND, null, "按线路呢？\n同源上轮：妥投量是多少？\n已确认指标：妥投量", false, List.of());
         worker.work();
 
         verify(models).retrieve(any(), eq("按线路呢？\n同源上轮：妥投量是多少？\n已确认指标：妥投量"), anyList(), anyInt());
@@ -1589,6 +1691,7 @@ class QueryServiceTest {
         String prompt = "上周你想查什么指标？请说明要统计的范围。";
         when(requests.waitForAnswer(id, 2, prompt)).thenReturn(1);
 
+        frameDecision(QueryDispatch.Action.WAIT, prompt, null, false, List.of());
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, prompt);
@@ -1803,6 +1906,9 @@ class QueryServiceTest {
             when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                     .thenThrow(QueryFailure.knowledge());
         }
+        if (target) {
+            targetTable("north", "deliveries");
+        }
         worker.work();
         // 回退只改变实际送入规划的集合，恢复后必须得到完全相同的输入。
         var expected =
@@ -1981,8 +2087,7 @@ class QueryServiceTest {
                 0L,
                 null,
                 null,
-                true,
-                true,
+                null,
                 List.of(
                         new Clarification(command, "列出线路", first, partial, null),
                         new Clarification("second", "还差一个", last, null, null)),
@@ -2172,20 +2277,11 @@ class QueryServiceTest {
         var previous = historicalDeliveryDates(bases);
         var question = adjacent ? "那前一天呢？" : "其他条件不变，查线路";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay(question)).thenReturn(adjacent ? -1 : null);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(previous);
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
-        worker.work();
-
-        if (adjacent) {
-            // 日期偏移已经确定，不能让模型再次解释历史列名或覆盖原筛选。
-            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
-            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
-        }
-        var snippet = bases.get(0).snippet();
         var day = adjacent ? "2026-11-19" : "2026-11-20";
         var expected = new Plan(
                 "READY",
@@ -2197,6 +2293,16 @@ class QueryServiceTest {
                 List.of(label),
                 List.of(previous.filters().get(1)),
                 new TimeSelection(previous.filters().get(0).field(), "DAY", day, day, false));
+        reuse(expected);
+        worker.work();
+
+        if (adjacent) {
+            // 日期偏移已经确定，不能让模型再次解释历史列名或覆盖原筛选。
+            verify(models, never()).understand(any(), anyLong(), anyInt(), anyString(), any());
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        }
+        var snippet = bases.get(0).snippet();
+
         verify(models)
                 .check(
                         any(),
@@ -2236,8 +2342,6 @@ class QueryServiceTest {
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
-        worker.work();
-
         var expected = new Plan(
                 "READY",
                 null,
@@ -2248,6 +2352,9 @@ class QueryServiceTest {
                 List.of(label),
                 conditions,
                 new TimeSelection(field, "RANGE", "2026-11-01", "2026-11-30", false));
+        reuse(expected);
+        worker.work();
+
         var snippet = bases.get(0).snippet();
         verify(models)
                 .check(
@@ -2275,7 +2382,6 @@ class QueryServiceTest {
         var previous = historicalDeliveryDates(bases);
         var question = "new-date".equals(mode) ? "改查昨天，其他条件不变" : "那前一天呢？";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay("那前一天呢？")).thenReturn(-1);
         when(models.retrieve(any(), anyString(), anyList(), anyInt()))
                 .thenReturn(List.of(new Hit("6", 1, "another-digest")));
         if (clarified) {
@@ -2287,6 +2393,7 @@ class QueryServiceTest {
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(previous);
 
+        reuse(previous);
         worker.work();
 
         verify(requests)
@@ -2357,7 +2464,6 @@ class QueryServiceTest {
             case "clarified" -> {
                 // 用户仅选择日期字段，原追问的偏移仍由服务端计算。
                 question = "那前一天呢？";
-                when(context.adjacentDay(question)).thenReturn(-1);
                 when(row.clarificationCommand()).thenReturn("clarified-command");
                 when(row.clarification()).thenReturn("上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。");
                 when(row.supplement()).thenReturn("按业务日");
@@ -2430,6 +2536,27 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        // 重放已绑定的计划，明确验证 Java 不再从旧提议重建日期或条件。
+        var chosenDay = changesDate ? newDay : "2026-11-20";
+        var bound = !changesDate && !mixed
+                ? previous
+                : new Plan(
+                        "READY",
+                        null,
+                        "6",
+                        "VALUES",
+                        null,
+                        null,
+                        List.of(label),
+                        List.of(
+                                "change-second".equals(mode)
+                                        ? previous.filters().get(0)
+                                        : "change-mixed".equals(mode)
+                                                ? new Condition(arrival, "第二批")
+                                                : previous.filters().get(1)),
+                        new TimeSelection(
+                                "change-second".equals(mode) ? arrival : business, "DAY", chosenDay, chosenDay, false));
+        reuse(bound);
         worker.work();
 
         var execution = ArgumentCaptor.forClass(Compiled.class);
@@ -2456,15 +2583,7 @@ class QueryServiceTest {
         var semanticQuestion = ArgumentCaptor.forClass(QueryModels.Review.class);
         verify(models)
                 .check(any(), eq("semantic"), anyLong(), anyInt(), semanticQuestion.capture(), isNull(), isNull());
-        if (mode.startsWith("change-wrong") || "change-supplement".equals(mode)) {
-            // 独立审核看到的确认日期必须与实际 SQL 使用的日期一致。
-            assertThat(semanticQuestion.getValue().question())
-                    .contains("系统确认的查询业务日期：" + newDay)
-                    .doesNotContain("系统确认的查询业务日期：2026-11-18");
-        } else if ("change-partial".equals(mode)) {
-            // 模型提议的年份缺少用户依据时不做系统背书。
-            assertThat(semanticQuestion.getValue().question()).doesNotContain("系统确认的查询业务日期");
-        }
+        assertThat(semanticQuestion.getValue().plan()).isEqualTo(bound);
     }
 
     /**
@@ -2493,6 +2612,9 @@ class QueryServiceTest {
         var clarification = "上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。";
         when(requests.waitForAnswer(id, 2, clarification)).thenReturn(1);
 
+        decision(
+                "route",
+                new QueryModels.Resolution(QueryModels.Next.WAIT, null, clarification, null, false, List.of()));
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, clarification);
@@ -2521,11 +2643,12 @@ class QueryServiceTest {
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        targetTable("biz_a", "deliveries");
         worker.work();
 
         var snippet = bases.get(0).snippet();
         verify(models).plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any(), isNull());
-        verify(corpus, never()).targetedScope(anyLong(), anyList(), anyList(), anyString(), any());
+        verify(corpus, never()).targetedScope(anyLong(), anyList(), anyList(), any());
         verify(models)
                 .check(
                         any(),
@@ -2600,31 +2723,24 @@ class QueryServiceTest {
         var region = new Field("region", "id");
         var current = Set.of(Set.of(new Field("deliveries", "region_id"), region));
         var historical = Set.of(Set.of(new Field("deliveries", "historical_region_id"), region));
-        when(jdbc.compile(eq(chosen), any())).thenReturn(crossBindingCompiled(left, current, "元"));
-        when(jdbc.compile(eq(sibling), any()))
-                .thenReturn(crossBindingCompiled(
+        // 物理冲突判定不依赖重排，也不在 Java 替用户挑选第二份发布。
+        var one = new QueryCandidate(plan, chosen, crossBindingCompiled(left, current, "元"), false, null, null);
+        var two = new QueryCandidate(
+                plan,
+                sibling,
+                crossBindingCompiled(
                         right,
                         "keys".equals(conflict) ? historical : current,
-                        conflict.startsWith("unit") ? "万元" : "元"));
-
+                        conflict.startsWith("unit") ? "万元" : "元"),
+                false,
+                null,
+                null);
+        assertThat(one.sameOutcome(two, (basis, field, a, b) -> a.equals(b))).isFalse();
+        assertThat(two.sameOutcome(one, (basis, field, a, b) -> a.equals(b))).isFalse();
+        decision("route", new QueryModels.Resolution(QueryModels.Next.GAP, null, null, null, false, List.of()));
         worker.work();
-
-        verify(jdbc)
-                .compile(eq(chosen), argThat(candidate -> "6".equals(candidate.binding()) && candidate.time() == null));
-        verify(jdbc)
-                .compile(
-                        eq(sibling), argThat(candidate -> "7".equals(candidate.binding()) && candidate.time() == null));
-        verify(requests)
-                .stop(
-                        id,
-                        2,
-                        "KNOWLEDGE_INSUFFICIENT",
-                        "NOT_SUBMITTED",
-                        "INSUFFICIENT_KNOWLEDGE",
-                        new QueryOutput().signature(List.of()),
-                        null);
+        verify(jdbc, never()).compile(any(), any());
         verify(requests, never()).permit(any());
-        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 
     /**
@@ -2648,6 +2764,18 @@ class QueryServiceTest {
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        if (sameInput) {
+            // Python 选定另一获准发布，平台只能按该引用编译。
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(
+                            QueryModels.Next.READY,
+                            new Plan("READY", null, "7", "VALUES", null, null, List.of(label), List.of()),
+                            null,
+                            null,
+                            false,
+                            List.of()));
+        }
         worker.work();
 
         if (sameInput) {
@@ -2820,6 +2948,18 @@ class QueryServiceTest {
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
+        var selectedPlan = new Plan(
+                "READY",
+                null,
+                "7",
+                "SUM",
+                "订单金额",
+                null,
+                List.of(amount),
+                List.of(),
+                new TimeSelection(businessDate, "DAY", today.toString(), today.toString(), true));
+        decision(
+                "bind", new QueryModels.Resolution(QueryModels.Next.READY, selectedPlan, null, null, false, List.of()));
         worker.work();
 
         verify(jdbc)
@@ -2985,9 +3125,10 @@ class QueryServiceTest {
                 .thenReturn("DENY");
         worker.work();
         if (valid) {
-            // 后备发布保留分组，主计划进入独立复核后仍尊重复核拒绝。
+            // 仅编译回包指定的发布，主计划进入独立复核后仍尊重复核拒绝。
             var expected = dimension;
-            verify(jdbc).compile(eq(candidates.get(1)), argThat(p -> expected.equals(p.grouping())));
+            verify(jdbc).compile(eq(candidates.get(0)), argThat(p -> expected.equals(p.grouping())));
+            verify(jdbc, never()).compile(eq(candidates.get(1)), any());
             verify(models)
                     .check(
                             any(),
@@ -3104,16 +3245,17 @@ class QueryServiceTest {
         when(models.check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull()))
                 .thenReturn("DENY");
 
-        worker.work();
-
+        // 使用真实参数类型绑定比较等价性。Java 不可擅自执行第二个发布。
         if (compareSibling) {
-            // 普通问法的其他发布可独立应用自己的固定条件。
-            verify(jdbc).compile(eq(candidates.get(1)), argThat(plan -> plan.filters()
-                    .equals(List.of(new Condition(scope, alternativeValue)))));
-        } else {
-            // 用户明确要求已支付，按已确认值对照保留范围。
-            verify(jdbc, never()).compile(eq(candidates.get(1)), any());
+            var one = QuerySql.bindFilter(candidates.get(0), new Condition(scope, primaryValue));
+            var two = QuerySql.bindFilter(candidates.get(1), new Condition(scope, alternativeValue));
+            assertThat(one.equals(two)).isEqualTo(accepts);
         }
+        if (!accepts) {
+            decision("route", new QueryModels.Resolution(QueryModels.Next.GAP, null, null, null, false, List.of()));
+        }
+        worker.work();
+        verify(jdbc, never()).compile(eq(candidates.get(1)), any());
         if (accepts) {
             // 通过候选与商品核验后，仍使用常规独立语义复核。
             verify(models).check(any(), eq("semantic"), anyLong(), anyInt(), any(), isNull(), isNull());
@@ -3140,7 +3282,7 @@ class QueryServiceTest {
                 "same-release",
                 "same-release-reversed"
             })
-    void selectsUsingGroundedUserConditionsAndIncludesExclusionInReview(String scenario) throws SQLException {
+    void reviewsOnlyBoundUserConditionsAndRealProjection(String scenario) throws SQLException {
         ready();
         var candidates = crossBindingCandidates();
         var amount = new Field("deliveries", "amount");
@@ -3264,6 +3406,17 @@ class QueryServiceTest {
         when(requests.waitForAnswer(id, 2, "有多个已发布的统计口径，你想查哪个范围？")).thenReturn(1);
         when(requests.waitForAnswer(id, 2, "你想包含或排除哪些业务范围？")).thenReturn(1);
 
+        if (clipped || unlimited || sameRelease) {
+            var prompt = clipped ? "你想包含或排除哪些业务范围？" : "有多个已发布的统计口径，你想查哪个范围？";
+            decision("route", new QueryModels.Resolution(QueryModels.Next.WAIT, null, prompt, null, false, List.of()));
+        } else {
+            var selectedId = negated || sku || amended ? "7" : "6";
+            var actualFilters = negated ? List.of(requested, new Condition(field, otherValue)) : List.of(requested);
+            var bound = new Plan("READY", null, selectedId, "SUM", "订单金额", null, List.of(amount), actualFilters);
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(QueryModels.Next.READY, bound, null, null, false, List.of(requested)));
+        }
         worker.work();
 
         if (clipped) {
@@ -3285,18 +3438,11 @@ class QueryServiceTest {
             assertThat(actual.getValue().question()).isEqualTo(amended ? question + "\n补充：" + correction : question);
             assertThat(review.getValue().terms()).isEqualTo(plannedTerms);
             assertThat(review.getValue().conditions()).containsExactly(requested);
-            assertThat(review.getValue().excluded()).singleElement().satisfies(reason -> {
-                // 复核模型可独立核对另一候选的物理字段和已确认固定口径。
-                assertThat(reason.binding()).isEqualTo("6".equals(selected) ? "7" : "6");
-                assertThat(reason.reason()).isEqualTo("USER_CONDITION_CONFLICT");
-                assertThat(reason.fixedFilters())
-                        .containsExactly(new Condition(field, "6".equals(selected) ? otherValue : firstValue));
-                assertThat(reason.evidence().snippet().getBinding()).isEqualTo(reason.binding());
-                assertThat(reason.evidence().columns())
-                        .anyMatch(identity -> identity.field().equals(field));
-                assertThat(reason.comparison().requested()).isEqualTo(requested);
-                assertThat(reason.comparison().equal()).isEqualTo(negated);
-            });
+            // 绑定后的语义复核只能引用实际编译的片段、参数及物理身份。
+            var proof = review.getValue().selected();
+            assertThat(proof.snippet().getBinding()).isEqualTo(selected);
+            assertThat(proof.columns()).anyMatch(identity -> identity.field().equals(field));
+            assertThat(proof.observedPlan()).isEqualTo(actual.getValue().plan());
         }
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
@@ -3349,9 +3495,10 @@ class QueryServiceTest {
         var bases = rerankPhysicalTables("biz_b", 21, true, false);
         when(row.question()).thenReturn(question);
         when(jdbc.compile(bases.get(0), plan)).thenThrow(QueryFailure.knowledge());
-        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), eq(question), eq(null)))
+        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), any()))
                 .thenThrow(QueryFailure.knowledge());
 
+        targetTable("not_authorized", "deliveries");
         worker.work();
 
         verify(requests)
@@ -3408,10 +3555,11 @@ class QueryServiceTest {
         boolean missing = "missing".equals(scenario);
         if (missing) {
             // 只有定向补查仍缺少指定表时才结算知识不足。
-            when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), anyString(), eq(null)))
+            when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), anyList(), any()))
                     .thenThrow(QueryFailure.knowledge());
         }
 
+        targetTable("biz_a", "receipts");
         worker.work();
 
         verify(requests)
@@ -3453,7 +3601,7 @@ class QueryServiceTest {
         var question = "查biz_a.deliveries的线路";
         when(row.question()).thenReturn(question);
         when(models.retrieve(any(), anyString(), anyList(), anyInt())).thenReturn(hits);
-        when(corpus.targetedScope(SOURCE, List.of(BINDING), recalled, question, null))
+        when(corpus.targetedScope(eq(SOURCE), eq(List.of(BINDING)), eq(recalled), any()))
                 .thenReturn(new Scope(List.of(first), Set.of("11")));
         var captured = record("FINALIZING");
         delivered(captured);
@@ -3474,12 +3622,13 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        targetTable("biz_a", "deliveries");
         worker.work();
 
         var snippet = first.snippet();
         var order = inOrder(models, corpus, requests, jdbc);
         order.verify(models).retrieve(any(), anyString(), anyList(), anyInt());
-        order.verify(corpus).targetedScope(SOURCE, List.of(BINDING), recalled, question, null);
+        order.verify(corpus).targetedScope(eq(SOURCE), eq(List.of(BINDING)), eq(recalled), any());
         order.verify(models)
                 .plan(any(), anyLong(), anyInt(), anyString(), eq(List.of(snippet)), anyList(), any(), isNull());
         var execution = ArgumentCaptor.forClass(Compiled.class);
@@ -3607,6 +3756,8 @@ class QueryServiceTest {
         var answer = product ? "原味燕麦奶" : "装配区";
         // 正式治理记录可以只有业务名称，物理列、说明和查询别名均不同。
         boolean businessName = scenario.startsWith("business-name-");
+        // 只返回测试已授权的原候选，使用资格独立按原回执核验。
+        when(corpus.retainHistory(anyLong(), anyList(), anyList(), any())).thenAnswer(call -> call.getArgument(2));
         var alias = businessName || "product-unaliased-answer".equals(scenario) ? "" : dimension;
         var clarification = "请补充要查询的" + dimension + "。";
         var amount = new Field("deliveries", "amount");
@@ -3693,7 +3844,7 @@ class QueryServiceTest {
                 // 理解阶段仍可读取，派发时历史已失效。
                 var usage =
                         compiler.compile(basis, previous, false, "logistics").usage();
-                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, (QueryUsage) null);
+                when(context.executionUsage(eq(row), anyString(), any())).thenReturn(usage, usage, (QueryUsage) null);
             }
         }
         if ("business-name-supplement-history".equals(scenario)) {
@@ -3777,6 +3928,23 @@ class QueryServiceTest {
         });
         when(requests.deliver(id, 2)).thenReturn(1);
 
+        if (mustAsk || "unknown-answer".equals(scenario) || "product-unaliased-answer".equals(scenario)) {
+            decision(
+                    "route",
+                    new QueryModels.Resolution(QueryModels.Next.WAIT, null, waitingPrompt, null, false, List.of()));
+        } else {
+            decision(
+                    "bind",
+                    new QueryModels.Resolution(
+                            QueryModels.Next.READY,
+                            expected,
+                            null,
+                            scenario.endsWith("history") || expiredBeforeDispatch || resolvedAmbiguity
+                                    ? "old-with-typed-date"
+                                    : null,
+                            false,
+                            expected.filters()));
+        }
         worker.work();
 
         if (expiredBeforeDispatch) {
@@ -3811,10 +3979,7 @@ class QueryServiceTest {
                             any(),
                             anyLong(),
                             anyInt(),
-                            argThat(input -> input.contains("本轮筛选维度和取值：" + dimension + "为")
-                                    && input.contains("2026-11-17 至 2026-11-20")
-                                    && input.contains("净能耗")
-                                    && input.contains("折线图")),
+                            argThat(input -> input.contains("净能耗") && input.contains("折线图")),
                             anyList(),
                             anyList(),
                             any(),
@@ -3858,13 +4023,15 @@ class QueryServiceTest {
         var question = "那前一天呢？";
         var clarification = "上一轮无法确定要调整的日期条件。请说明要调整哪一列，如有新日期请一并给出。";
         when(row.question()).thenReturn(question);
-        when(context.adjacentDay(question)).thenReturn(-1);
         var order = partialFirst ? List.of(1, 0) : List.of(0, 1);
         when(models.rerank(any(), eq(51L), anyInt(), anyString(), anyList())).thenReturn(new RerankOrder(order));
         when(requests.freezeDecision(eq(id), eq(2), eq("$.rerank"), anyString()))
                 .thenReturn(1);
         when(requests.waitForAnswer(id, 2, clarification)).thenReturn(1);
 
+        decision(
+                "route",
+                new QueryModels.Resolution(QueryModels.Next.WAIT, null, clarification, null, false, List.of()));
         worker.work();
 
         verify(requests).waitForAnswer(id, 2, clarification);
@@ -4308,7 +4475,7 @@ class QueryServiceTest {
                 true,
                 revised);
         var answers = List.of(
-                new Clarification(command, QueryEvidenceRetrieval.dimensionPrompt("线路"), first, prior, null),
+                new Clarification(command, "请补充要查询的线路。", first, prior, null),
                 new Clarification("second", "哪种运费？", last, current, null));
         var frozen = new RunInput(
                 new QueryOutput().signature(List.of()),
@@ -4324,8 +4491,7 @@ class QueryServiceTest {
                 0L,
                 null,
                 null,
-                true,
-                true,
+                null,
                 answers,
                 2);
         when(row.runInput()).thenReturn(json.write(frozen));
@@ -4355,20 +4521,6 @@ class QueryServiceTest {
     void checksAuthorizedTransitions(boolean crossed) throws SQLException {
         ready();
         when(models.workflowVersion()).thenReturn(3);
-        when(models.calendar(any(), any()))
-                .thenReturn(new QueryCalendar(
-                        time.toInstant(ZoneOffset.UTC)
-                                .atZone(ZoneId.of("Asia/Shanghai"))
-                                .toLocalDate(),
-                        QueryCalendar.Kind.NONE,
-                        null,
-                        null,
-                        false,
-                        false,
-                        false,
-                        false));
-        when(models.history(any(), any()))
-                .thenReturn(new QueryHistory(null, QueryHistory.Kind.NEW, null, null, null, null, false, "物流状态"));
         var actions = new ArrayList<QueryDispatch.Stage>();
         when(models.dispatch(any(), any())).thenAnswer(call -> {
             var observation = call.<QueryDispatch.Observation>getArgument(1);
@@ -4454,7 +4606,6 @@ class QueryServiceTest {
             List<TextPair> pairs = call.getArgument(2);
             return pairs.stream().collect(Collectors.toMap(pair -> pair, pair -> false));
         });
-        when(context.adjacentDay(anyString())).thenReturn(null);
         when(requests.candidates()).thenReturn(List.of(id));
         when(requests.next(id)).thenReturn(row);
         when(requests.claim(id, 2)).thenReturn(1);

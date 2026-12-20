@@ -226,7 +226,7 @@ class QueryContextTest {
      */
     @ParameterizedTest
     @ValueSource(strings = {"？", "? ", "。", "："})
-    void stopsReadingHistoryAtExplicitTopicChanges(String separator) {
+    void leavesTopicChoiceToPython(String separator) {
         var rows = mock(QueryRequestMapper.class);
         var versions = mock(KnowledgeVersionService.class);
         var json = new JsonCodec(JsonMapper.builder().build());
@@ -247,32 +247,18 @@ class QueryContextTest {
         when(rows.get("new")).thenReturn(newTopic);
         var followup = request("followup", "new", "scope", 1, anchor, "{}");
 
-        assertThat(context.capture(newTopic, "scope").recent()).isEmpty();
+        // Java 只按授权读取原始轮次，是否换题由 Python 的话题裁剪测试覆盖。
+        assertThat(context.capture(newTopic, "scope").recent())
+                .extracting(MemoryTurn::requestId)
+                .containsExactly("old");
         assertThat(context.capture(followup, "scope").recent())
                 .extracting(MemoryTurn::requestId)
-                .containsExactly("new");
-        verify(rows, never()).get("old");
-
+                .containsExactly("old", "new");
         // 普通追问仍能回看同一条旧记录。
         var continuation = request("continued", "old", "scope", 1, anchor, "{}");
         assertThat(context.capture(continuation, "scope").recent())
                 .extracting(MemoryTurn::requestId)
                 .containsExactly("old");
-    }
-
-    /**
-     * 相邻日追问只处理单独的日期偏移。
-     */
-    @Test
-    void recognizesStandaloneAdjacentDayQuestions() {
-        var context = new QueryContext(
-                mock(QueryRequestMapper.class),
-                mock(KnowledgeVersionService.class),
-                new JsonCodec(JsonMapper.builder().build()));
-        assertThat(context.adjacentDay("那前一天呢？")).isEqualTo(-1);
-        assertThat(context.adjacentDay("再后1天呢")).isEqualTo(1);
-        assertThat(context.adjacentDay("昨天呢？")).isNull();
-        assertThat(context.adjacentDay("前一天只看 2 号仓。")).isNull();
     }
 
     /**

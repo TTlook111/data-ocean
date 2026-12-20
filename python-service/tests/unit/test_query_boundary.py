@@ -34,7 +34,14 @@ def test_contract_and_implementation_share_the_boundary():
             r"|核验计划所依据的业务定义)|业务口径与权限核验",
             doc,
         ), path
-    for name in ["QueryMetricOutput", "QueryRanking", "QueryScopeBinding"]:
+    for name in [
+        "QueryMetricOutput",
+        "QueryRanking",
+        "QueryScopeBinding",
+        "QueryRequestedScope",
+        "QueryDates",
+        "QueryAliases",
+    ]:
         assert not (JAVA / f"{name}.java").exists()
     code = "\n".join(file.read_text(encoding="utf-8") for file in JAVA.glob("*.java"))
     for retired in [
@@ -50,3 +57,25 @@ def test_contract_and_implementation_share_the_boundary():
     # 平台保存诊断码，不能再通过传入原话或计划自行决定运算。
     enum = (JAVA / "QueryCalculation.java").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:Pattern|Plan|question|QueryGoal)\b", enum)
+
+
+def test_execution_classes_do_not_read_business_text():
+    """阻止在 SQL 编译、物理选表、历史资格检查和工作者中重新引入问题解析。"""
+    if not (ROOT / "backend").is_dir():
+        return
+    for name in (
+        "QuerySql",
+        "QueryWorker",
+        "QueryTableSelection",
+        "QueryContext",
+        "QueryHistory",
+        "QueryEvidenceRetrieval",
+    ):
+        code = (JAVA / f"{name}.java").read_text(encoding="utf-8")
+        assert "Pattern.compile(" not in code and ".matcher(" not in code, name
+        assert not re.search(
+            r"(?:question|supplement)(?:\(\))?\.(?:contains|matches|startsWith|endsWith|indexOf|replace)",
+            code,
+        ), name
+    compiler = (JAVA / "QuerySql.java").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:question|supplement|QueryGoal|RequestedTerm|Intent)\b", compiler)

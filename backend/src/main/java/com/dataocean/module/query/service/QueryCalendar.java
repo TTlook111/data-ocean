@@ -40,16 +40,6 @@ record QueryCalendar(
     }
 
     /**
-     * 时钟只来自已冻结的本人请求，补充和接管不重置当前日。
-     *
-     * @param anchor 原始接受时刻
-     * @param question 用户原问
-     * @param supplement 本轮实际补充
-     * @param qualifier 已核验的度量限定
-     */
-    record Input(String anchor, String question, String supplement, String qualifier) {}
-
-    /**
      * 仅在受支持范围内接受跨端回执，禁止非法日期降级为默认值。
      */
     QueryCalendar verify(LocalDate expected) {
@@ -77,33 +67,5 @@ record QueryCalendar(
             }
         }
         return this;
-    }
-
-    /**
-     * 未指定单日时不可用区间起点替代。
-     */
-    LocalDate day() {
-        return kind == Kind.DAY ? start : null;
-    }
-
-    /**
-     * 两个比较月份不等于连续日期范围。
-     */
-    QueryDates.DayRange range() {
-        return kind == Kind.RANGE ? new QueryDates.DayRange(start, end) : null;
-    }
-
-    /**
-     * 已确认的自然月。
-     */
-    YearMonth month() {
-        return kind == Kind.MONTH ? YearMonth.from(start) : null;
-    }
-
-    /**
-     * 比较次序与回执保持一致。
-     */
-    QueryMonthComparison comparison() {
-        return kind == Kind.COMPARE ? new QueryMonthComparison(YearMonth.from(start), YearMonth.from(end)) : null;
     }
 }

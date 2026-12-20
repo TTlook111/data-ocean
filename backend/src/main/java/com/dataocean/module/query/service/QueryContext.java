@@ -18,7 +18,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
@@ -30,18 +29,6 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 class QueryContext {
-
-    /**
-     * 明确换题的起始语用于截断此前主题，包含这轮之后的回看。
-     */
-    private static final Pattern NEW_TOPIC =
-            Pattern.compile("^\\s*(?:换(?:个|一个|一道)问题|(?:另|再)问(?:个|一个)问题|新问题|换(?:个|一个)话题)[，,。.？?!！：:\\s]");
-
-    /**
-     * 仅识别只修改前后一天的短追问，保留带有其他条件的自然语言处理。
-     */
-    private static final Pattern ADJACENT_DAY =
-            Pattern.compile("^\\s*(?:那(?:么)?|再)?\\s*([前后上下])(?:一|1)天\\s*(?:呢|的呢)?[？?。.!！\\s]*$");
 
     /**
      * 原始轮次只从权威库回读。
@@ -60,7 +47,7 @@ class QueryContext {
      * 请求锚点使用真实接受时间，重启和补充不重新计算日期。
      */
     Memory capture(Request row, String ruleSignature) {
-        return captureFrom(row, inherits(row) ? row.previousId() : null, ruleSignature);
+        return captureFrom(row, row.inheritContext() ? row.previousId() : null, ruleSignature);
     }
 
     /**
@@ -72,13 +59,13 @@ class QueryContext {
         // 一次回溯内同源的多个历史轮次可共享当前发布检查，不带到下一次外发。
         var checked = new HashSet<Long>();
         for (int i = 0; previous != null && i < 24; i++) {
-            // 会话边界和换题语句都截断回溯。
+            // 这里只按已授权的会话边界回溯，Python 再裁剪话题。
             var turn = requests.get(previous);
             if (!belongs(row, turn)) {
                 // 无法确认归属时不能越过该轮继续读取。
                 break;
             }
-            previous = inherits(turn) ? turn.previousId() : null;
+            previous = turn.inheritContext() ? turn.previousId() : null;
             if (!usable(turn, ruleSignature, checked)) {
                 // 过期或失权结果不进入记忆。
                 continue;
@@ -110,7 +97,7 @@ class QueryContext {
         if (original == null
                 || original.runInput() == null
                 || previous == null
-                || !inherits(original)
+                || !original.inheritContext()
                 || previous.sourceId() != original.sourceId()
                 || !usable(previous, rules, new HashSet<>())) {
             // 不允许将前轮缺失、已过期或失效的追问当成单轮问题运行。
@@ -163,25 +150,6 @@ class QueryContext {
             }
         }
         return true;
-    }
-
-    /**
-     * 只对当前已确认的主题沿用上下文，保留同一对话的历史导航。
-     */
-    private boolean inherits(Request row) {
-        return row.inheritContext() && !NEW_TOPIC.matcher(row.question()).find();
-    }
-
-    /**
-     * 判定纯相邻日追问的偏移方向，前天和昨天等绝对相对日继续用提问时钟。
-     */
-    Integer adjacentDay(String question) {
-        var match = ADJACENT_DAY.matcher(question);
-        if (!match.matches()) {
-            // 更具体的问句仍交给普通计划节点处理。
-            return null;
-        }
-        return "前".equals(match.group(1)) || "上".equals(match.group(1)) ? -1 : 1;
     }
 
     /**

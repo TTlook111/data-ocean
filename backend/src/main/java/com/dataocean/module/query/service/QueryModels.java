@@ -204,24 +204,74 @@ class QueryModels {
                 : callFirst(run, step, path, input, input, type);
     }
 
+    /** 冻结原始输入与可用历史，不包含连接信息。 */
+    record FrameInput(String question, String supplement, String prompt, Memory memory) {}
+
+    /** Python 只能引用同一记忆范围和授权表。 */
+    record Frame(
+            QueryCalendar calendar,
+            QueryHistory history,
+            List<QueryTableSelection.Name> targets,
+            Integer first,
+            List<String> earlier,
+            QueryDispatch.Action action,
+            String clarification) {}
+
+    /** 当前阶段可返回的封闭动作。 */
+    enum Next {
+        PLAN,
+        WAIT,
+        READY,
+        GAP
+    }
+
+    /** 本轮实际可用的发布字段和日期列。 */
+    record Evidence(
+            QueryEvidenceSnippetDTO snippet,
+            Map<String, QueryProtocol.Field> fields,
+            List<QueryProtocol.Field> dates) {}
+
+    /** 生成、复用和参数修正的输入共享同一范围。 */
+    record ResolutionInput(Frame frame, FrameInput context, List<Evidence> evidence, Intent intent, Plan draft) {}
+
+    /** 经 Python 确认的最终执行状态与参数。 */
+    record Resolution(
+            Next action,
+            Plan plan,
+            String prompt,
+            String previousId,
+            boolean retain,
+            List<QueryProtocol.Condition> conditions) {}
+
     /**
-     * 回指前缀只在独立意图已经核实后进入第二步。
+     * 原问不在平台解析，同一次回执用于跨阶段恢复。
      */
-    QueryHistory history(Run run, QueryHistory.Input input) {
-        return observe(
-                        run,
-                        input.referenceClause() == null ? "history" : "history-clause",
-                        "/history",
-                        input,
-                        QueryHistory.class)
-                .verify(input);
+    Frame frame(Run run, FrameInput input) {
+        return observe(run, "frame", "/frame", input, Frame.class);
     }
 
     /**
-     * 映射只可选择现有候选序号。
+     * 只返回获准片段的列标识及物理类型，不把凭据交给规划端。
      */
-    QueryHistory.Choice reference(Run run, QueryHistory.Reference input) {
-        return observe(run, "reference", "/reference", input, QueryHistory.Choice.class);
+    Resolution resolve(
+            Run run,
+            String step,
+            Frame frame,
+            FrameInput context,
+            List<QueryCorpus.Basis> bases,
+            List<QueryEvidenceSnippetDTO> snippets,
+            Intent intent,
+            Plan draft) {
+        var evidence = new java.util.ArrayList<Evidence>();
+        for (int i = 0; i < bases.size(); i++) {
+            var basis = bases.get(i);
+            var dates = basis.fields().values().stream()
+                    .filter(field -> QueryCorpus.isDateField(basis, field))
+                    .toList();
+            evidence.add(new Evidence(snippets.get(i), basis.fields(), dates));
+        }
+        return observe(
+                run, step, "/resolve", new ResolutionInput(frame, context, evidence, intent, draft), Resolution.class);
     }
 
     /**
@@ -253,18 +303,6 @@ class QueryModels {
     RerankOrder prioritize(Run run, Intent intent, List<QueryCorpus.Basis> bases) {
         var metrics = bases.stream().map(basis -> basis.snippet().getMetrics()).toList();
         return observe(run, "priority", "/priority", Map.of("intent", intent, "metrics", metrics), RerankOrder.class);
-    }
-
-    /**
-     * 日期归一不领取模型凭据。度量限定仅在确有歧义时追加一次核对。
-     */
-    QueryCalendar calendar(Run run, QueryCalendar.Input input) {
-        return observe(
-                run,
-                input.qualifier() == null ? "calendar" : "qualified-calendar",
-                "/calendar",
-                input,
-                QueryCalendar.class);
     }
 
     /**
