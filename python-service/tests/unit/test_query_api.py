@@ -2607,3 +2607,311 @@ def test_index_search_checks_generation_and_releases_connection(monkeypatch):
     with pytest.raises(ModelFailure, match="INDEX_UNAVAILABLE"):
         retrieval.search(selected, [0.11])
     assert client.close.call_count == 4
+
+
+def test_frame_and_resolution_round_trip_without_model_access(http):
+    """与 Java 回传的命名和空值一致，未授权的 SQL 键必须在编译前失败。"""
+    context = {
+        "question": "查biz_a.deliveries的线路",
+        "supplement": None,
+        "prompt": None,
+        "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
+    }
+    first = http.post("/internal/v1/query/frame", json=context)
+    assert first.status_code == 200
+    frame = first.json()
+    assert frame["targets"] == [{"schema": "biz_a", "table": "deliveries"}]
+    field = {"table": "deliveries", "column": "route"}
+    body = {
+        "context": context,
+        "frame": frame,
+        "intent": None,
+        "draft": None,
+        "evidence": [{"snippet": {"binding": "1"}, "fields": {"1": field}, "dates": []}],
+    }
+    route = http.post("/internal/v1/query/resolve", json=body)
+    assert route.status_code == 200 and route.json()["action"] == "PLAN"
+    body["draft"] = {
+        "decision": "READY",
+        "binding": "1",
+        "operation": "VALUES",
+        "fields": [field],
+        "filters": [],
+    }
+    result = http.post("/internal/v1/query/resolve", json=body)
+    assert result.status_code == 200 and result.json()["action"] == "READY"
+    body["draft"]["sql"] = "select unsafe"
+    assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
+
+
+def test_only_approved_expression_fields_enter_a_repaired_selection(monkeypatch):
+    """
+    让模型选择真实候选序号，计算列和单位只能来自获准定义。
+    首次序号越界只允许纠正一次，结果必须回到选择的版本。
+    """
+    from unittest.mock import AsyncMock
+
+    from dataocean_ai.query import planning, workflow
+    from dataocean_ai.query.contracts import ExpressionSelection, ModelJob
+
+    column = {"table": "events", "column": "seq"}
+    metric = {
+        "name": "明细量",
+        "rule": '{"operator":"COUNT","arguments":[{"operator":"COLUMN","value":"events.seq"}]}',
+        "metricRules": {
+            "operation": "EXPRESSION",
+            "unit": "条",
+            "fields": [column],
+            "dateField": {"table": "events", "column": "issued_on"},
+        },
+    }
+    job = ModelJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="有多少行",
+        goal={
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_ROWS",
+                    "expression": "多少行",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                    "unit": "",
+                },
+            }
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "metrics": [{"name": "普通总量", "metricRules": {"operation": "SUM"}}],
+            },
+            {"binding": "2", "tables": {"events": {"seq": "序号"}}, "metrics": [metric]},
+        ],
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (ExpressionSelection(decision="READY", index=1), None),
+            (ExpressionSelection(decision="READY", index=0), None),
+        ]
+    )
+    monkeypatch.setattr(planning, "generate", provider)
+    actual = asyncio.run(workflow.run("plan", job))
+    assert provider.await_count == 2
+    assert (
+        actual.operation == "EXPRESSION"
+        and actual.metric == metric["name"]
+        and actual.binding == "2"
+    )
+    assert actual.unit == "条" and [field.model_dump() for field in actual.fields] == [column]
+    assert actual.time.mode == "RANGE" and actual.time.field.column == "issued_on"
+    assert not actual.time.start and not actual.time.end and not actual.filters
+    assert "普通总量" not in provider.await_args.args[2]
+    assert "issued_on" not in provider.await_args.args[2]
+    assert provider.await_args.args[3] is ExpressionSelection
+
+
+@pytest.mark.parametrize("ordinal,accepted", [("第一", True), ("第三", False), ("伪造", False)])
+def test_authorized_turn_indexes_are_bound_to_quoted_evidence(monkeypatch, ordinal, accepted):
+    """
+    只接受同一原话中的序号，不能跨过授权边界。模型不能看到历史物理参数。
+    """
+    from dataocean_ai.query import turns
+
+    recent = [
+        {
+            "requestId": str(i),
+            "question": "区域合计",
+            "plan": {"metric": "金额", "filters": ["private_value"]},
+        }
+        for i in range(2)
+    ]
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="第一轮的区域，二月统计笔数",
+        memory={"recent": recent},
+    )
+    choice = turns.TurnChoice(mode="引用筛选", scope="区域", ordinal=ordinal)
+    generate = AsyncMock(return_value=(choice, None))
+    monkeypatch.setattr(turns, "generate", generate)
+    result = asyncio.run(turns.choose_turn(job, {"一": 1, "二": 2}))
+    assert "private_value" not in generate.await_args.args[2]
+    if accepted:
+        # 只回指具体筛选不得复用旧的完整计划。
+        assert (
+            not result.repeat
+            and result.requestId == "0"
+            and result.scope == "区域"
+            and result.month == 2
+        )
+    else:
+        # 无法定位不能读取一个替代的历史轮次。
+        assert isinstance(result, contracts.Intent) and result.ambiguous
+
+
+def test_new_measure_closes_repeat_branch_even_after_invalid_turn_choice(monkeypatch):
+    """
+    当前要求新度量且原计划没有分组。已确认的结构错误只允许一次校正。
+    """
+    from dataocean_ai.query import turns
+
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="原时段改算耗电量",
+        memory={"recent": [{"requestId": "x", "plan": {"metric": "工时"}}]},
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question, conditions=[], goal={"measure": "耗电量"}, objectScope="QUERY"
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (turns.TurnChoice(mode="只改日期"), None),
+            (turns.TurnChoice(mode="沿用时间"), None),
+        ]
+    )
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.choose_turn(job, {}, current))
+    assert not result.repeat and result.period == "SAME" and result.requestId == "x"
+    assert provider.await_count == 2
+    assert "沿用分组" not in provider.await_args.args[2]
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_history_echo_cannot_remove_an_independent_user_limit(monkeypatch, conflict):
+    """
+    只删除经独立核对的空占位，用户明确的新限制和排除方向不能因此消失。
+    """
+    from dataocean_ai.query import turns
+
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"), question="沿用时段，排除南区，按站点统计能耗"
+    )
+    goal = contracts.QueryGoal(measure="能耗", dimension="站点")
+    prior = contracts.TurnLink(requestId="old", repeat=False, period="SAME", grouping=True)
+    empty = contracts.RequestedTerm(phrase="沿用时段")
+    excluded = contracts.RequestedTerm(phrase="排除南区", value="南区", mode="EXCLUDE")
+    proposed = contracts.QuestionIntent(
+        retrievalQuery=job.question, conditions=[empty, excluded], goal=goal, objectScope="QUERY"
+    )
+    review = contracts.ReferenceScopeReview(ambiguous=conflict)
+    monkeypatch.setattr(turns, "generate", AsyncMock(return_value=(review, None)))
+    actual = asyncio.run(turns.attach_link(job, proposed, prior, goal, {}))
+    assert actual.conditions == ([empty, excluded] if conflict else [excluded])
+    assert actual.goal.link == prior
+
+
+def test_explicit_filter_update_keeps_exact_value_and_mode():
+    """
+    只替换当前原话中的对象，模型提供的其它编码不能直接绑定。
+    """
+    from dataocean_ai.query import turns
+
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"), question="站点替换成西站"
+    )
+    choice = turns.TurnChoice(mode="替换取值", scope="站点", value="西站")
+    job.memory = {"recent": []}
+    approved = turns.bind_choice(job, choice, {})
+    assert approved.conditions[0].action == "REPLACE" and approved.conditions[0].value == "西站"
+    rejected = turns.bind_choice(job, choice.model_copy(update={"value": "internal_B"}), {})
+    assert not rejected.conditions
+
+
+@pytest.mark.parametrize(
+    "quote,retained", [("那个统计周期", True), ("模型推测的日期", False), (None, False)]
+)
+def test_new_measure_requires_a_verbatim_time_reference_before_defaulting(
+    monkeypatch, quote, retained
+):
+    """
+    新目标和日期承接分别取证。没有依据时不能套用上一轮时间。
+    """
+    from dataocean_ai.query import turns
+
+    prior = {"requestId": "recent", "plan": {"metric": "运费", "time": {"start": "2026-09-01"}}}
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="那个统计周期的货损率为多少",
+        memory={"recent": [prior]},
+    )
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question, conditions=[], goal={"measure": "货损率"}, objectScope="QUERY"
+    )
+    provider = AsyncMock(
+        side_effect=[
+            (turns.TurnChoice(mode="独立查询"), None),
+            (turns.PeriodReference(quote=quote), None),
+        ]
+    )
+    monkeypatch.setattr(turns, "generate", provider)
+    result = asyncio.run(turns.choose_turn(job, {}, current))
+    if retained:
+        assert result.period == "SAME" and not result.repeat and result.requestId == "recent"
+    else:
+        assert result is None
+
+
+def test_reference_review_compares_requested_turn_even_when_latest_differs():
+    """
+    回指不相邻的轮次时，不能用最后一笔的同列取值复核，其他提问仍可核对引用顺序。
+    """
+    from dataocean_ai.query.planning import reference_evidence
+
+    site = {"table": "log", "column": "site"}
+    chosen = {"field": site, "value": "A"}
+    other = {"field": site, "value": "B"}
+    recent = [
+        {"question": "甲站", "plan": {"filters": [chosen]}},
+        {"question": "乙站", "plan": {"filters": [other]}},
+    ]
+    frame = {
+        "memory": {"recent": recent},
+        "goal": {"link": {"scope": "站点"}},
+        "plan": {"filters": [other]},
+    }
+    evidence = reference_evidence(frame, 1)
+    assert evidence["comparison"] == [{"source": chosen, "current": [other]}]
+    assert recent[1] == {"question": "乙站"}
+    assert recent[0] == {"question": "甲站"}
+
+
+@pytest.mark.parametrize("decision", ["MISMATCH", "INSUFFICIENT", "DENY"])
+def test_reference_review_requires_all_axes_and_preserves_every_rejection(decision):
+    """
+    逐个维度验证拒绝不可被覆盖，缺项时不能默认放行。
+    """
+    from pydantic import ValidationError
+
+    fields = dict.fromkeys(contracts.ReferenceAudit.model_fields, "ALLOW")
+    assert contracts.ReferenceAudit(**fields).verdict().decision == "ALLOW"
+    for key in fields:
+        # 少一项证据或任一项被拒绝都禁止执行。
+        assert contracts.ReferenceAudit(**(fields | {key: decision})).verdict().decision == decision
+        with pytest.raises(ValidationError):
+            contracts.ReferenceAudit(**{k: v for k, v in fields.items() if k != key})
+
+
+def test_quoted_month_cannot_become_an_extra_filter_or_hide_a_named_object(monkeypatch):
+    """
+    同一月份已由时间节点处理，明确指向业务列的同名记录仍须进入筛选核验。
+    """
+    from dataocean_ai.query import turns
+
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        question="二月整段时间的运费，区域沿用第一轮，班次为二月",
+    )
+    goal = contracts.QueryGoal(measure="运费")
+    reference = contracts.TurnLink(
+        requestId="old", repeat=False, period="QUESTION", month=2, grouping=False, scope="区域"
+    )
+    repeated = contracts.RequestedTerm(phrase=job.question, value="二月整段时间", mode="INCLUDE")
+    named = contracts.RequestedTerm(phrase=job.question, field="班次", value="二月", mode="INCLUDE")
+    current = contracts.QuestionIntent(
+        retrievalQuery=job.question, goal=goal, objectScope="QUERY", conditions=[repeated, named]
+    )
+    check = AsyncMock(return_value=(contracts.ReferenceScopeReview(ambiguous=False), None))
+    monkeypatch.setattr(turns, "generate", check)
+    linked = asyncio.run(turns.attach_link(job, current, reference, goal, {"二": 2, "一": 1}))
+    assert linked.conditions == [named]
+    assert check.await_count == 1

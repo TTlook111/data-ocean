@@ -169,12 +169,22 @@
           AND state IN ('RETRIEVING','GENERATING','CHECKING') AND cancel_requested=FALSE
     </update>
 
+    <!-- 仅保留引用和审核依据，回看时重新授权并读取固定章节。 -->
+    <update id="deliverKnowledge">
+        UPDATE qry_request SET state='KNOWLEDGE_DELIVERED',binding_id=#{binding},
+            rule_signature=#{signature},reasoning=CAST(#{reasoning} AS JSON),updated_at=UTC_TIMESTAMP(3),
+            processing_started_at=NULL,lease_until=NULL
+        WHERE id=#{id} AND run_version=#{run} AND lease_until&gt;UTC_TIMESTAMP(3)
+          AND state='CHECKING' AND cancel_requested=FALSE AND execution_id IS NULL
+          AND execution_state='NOT_SUBMITTED' AND executed_at IS NULL AND result IS NULL
+    </update>
+
     <!-- 等待用户补充时释放当前工作者的处理资格。 -->
     <update id="waitForAnswer">
         UPDATE qry_request SET state='WAITING',clarification=#{text},updated_at=UTC_TIMESTAMP(3),
             processing_started_at=NULL,lease_until=NULL
         WHERE id=#{id} AND run_version=#{run} AND lease_until&gt;UTC_TIMESTAMP(3)
-          AND state='GENERATING' AND cancel_requested=FALSE AND execution_id IS NULL
+          AND state IN ('RETRIEVING','GENERATING') AND cancel_requested=FALSE AND execution_id IS NULL
           AND execution_state='NOT_SUBMITTED'
     </update>
 

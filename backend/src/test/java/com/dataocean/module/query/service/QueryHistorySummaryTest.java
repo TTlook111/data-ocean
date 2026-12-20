@@ -28,7 +28,7 @@ class QueryHistorySummaryTest {
         var otherMetric = turn("recent", "在途库存", "SKU-3");
         var memory = new Memory("anchor", List.of(otherMetric), List.of(initial, correction));
 
-        var input = QueryHistorySummary.input(memory);
+        var input = QueryHistorySummary.input(memory, List.of("corrected"));
 
         assertThat(input.earlier()).extracting(MemoryTurn::requestId).containsExactly("corrected");
         assertThat(input.earlier().get(0).plan().filters().get(0).value()).isEqualTo("SKU-2");
@@ -48,7 +48,7 @@ class QueryHistorySummaryTest {
         var otherMetric = turn("alsoOlder", "在途库存", "SKU-3");
         var recent = turn("recent", "日末可售库存", "SKU-2");
         var memory = new Memory("anchor", List.of(recent), List.of(older, otherMetric));
-        var input = QueryHistorySummary.input(memory);
+        var input = QueryHistorySummary.input(memory, List.of("alsoOlder"));
         assertThat(input.earlier()).extracting(MemoryTurn::requestId).containsExactly("alsoOlder");
 
         for (var bad : List.of(List.of("older"), List.of("recent"), List.of("alsoOlder", "alsoOlder"))) {

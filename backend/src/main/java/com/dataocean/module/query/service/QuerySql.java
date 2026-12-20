@@ -3,6 +3,7 @@ package com.dataocean.module.query.service;
 import com.dataocean.common.Ids;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.governance.service.MetricRules;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -12,12 +13,10 @@ import com.dataocean.module.query.service.QueryJoinPath.Relation;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
-import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -29,9 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -40,6 +37,19 @@ import tools.jackson.databind.json.JsonMapper;
  * 把经治理的有限关系和运算编译为参数化只读 SQL，任何模型文本都不成为 SQL。
  */
 final class QuerySql {
+
+    /** 没有审核客户端时不允许采用含正文的关联。 */
+    private final DefinitionReview review;
+
+    /** 无正文的目录检查无需访问内部服务。 */
+    QuerySql() {
+        this(null);
+    }
+
+    /** 执行编译使用当前受认证的客户端。 */
+    QuerySql(DefinitionReview review) {
+        this.review = review;
+    }
 
     /**
      * 输出列、实际血缘和参数固定后才允许派发。
@@ -100,205 +110,14 @@ final class QuerySql {
             "SUM_RATIO",
             2,
             "COUNT_SHARE",
-            2);
+            2,
+            "EXPRESSION",
+            0);
 
     /**
      * 指标修订把可执行规则存为固定 JSON，编译时按明确类型读取。
      */
     private static final JsonMapper RULES_JSON = JsonMapper.builder().build();
-
-    /**
-     * 核对原话是否允许采用具体日期，日期值仍由独立语义节点核对。
-     */
-    private static final Pattern REQUESTED_DATE = Pattern.compile(
-            """
-            (?ix)
-            (?<!\\d)\\d{4}[-/.]\\d{1,2}(?:[-/.]\\d{1,2})?(?!\\d)
-            | (?<![\\w-])\\d{1,2}[-/]\\d{1,2}(?![\\d-])
-            | (?<![\\w-])[0-9０-９〇零一二两三四五六七八九十]{1,4}\\s*(?:年|月(?!奶)|日)
-            | 昨[天日]|前天|[前去]年|明[天日]|后天|[上下这本]周|[上下这]个星期|[上下这本](?:个)?月|[上下这本]季|本年|今年|[月年][初末]|月底|季度
-            | (?:周|星期)[一二三四五六日天]
-            | (?:最近|过去|近|前|后|接下来)\\s*[零一二两三四五六七八九十百\\d]+\\s*(?:天|日|周|个?月|年)
-            | yesterday|tomorrow|\\b(?:last|next|this|past)\\s+(?:\\d+\\s+)?(?:days?|weeks?|months?|years?)\\b
-            """);
-
-    /**
-     * 沿用旧日期需要本题明示，并且冻结上下文中有已验证轮次。
-     */
-    private static final Pattern REFERENCED_DATE =
-            Pattern.compile("(?:同一|相同|原|之前的|上次的|刚才的)(?:天|日期|业务日|时间段|日期区间)|时间不变|日期不变|还是那天");
-
-    /**
-     * 已确认只修改部分条件时，日期也属于原来条件；本轮有新时间要求则新时间优先。
-     */
-    private static final Pattern UNCHANGED_CONDITIONS = Pattern.compile("(?:其他|其余|剩下的)条件(?:照旧|沿用|一样|不变)");
-
-    /**
-     * 明确当前时间的表达不再沿用上轮日期。
-     */
-    private static final Pattern CURRENT_DAY = Pattern.compile("今天|今日|当天|本日|现在|当前|实时");
-
-    /**
-     * 只有用户明确要求逐日输出才按日分组，普通月度聚合返回一个合计。
-     */
-    private static final Pattern DAILY_BREAKDOWN = Pattern.compile("每天|每日|逐日|按天|按日|走势|趋势|折线");
-
-    /**
-     * 日期绑定与分组复核使用同一份逐日输出判据。
-     */
-    static boolean requestsDailyBreakdown(String question) {
-        return DAILY_BREAKDOWN.matcher(question).find();
-    }
-
-    /**
-     * 用户明确要求把整个时间窗口汇总为一个结果。
-     */
-    private static final Pattern WINDOW_TOTAL = Pattern.compile("合计|汇总|累计|总共|一共|总计|总[额量数]");
-
-    /**
-     * 明确的上文指代允许核对前轮已执行的参数。
-     */
-    private static final Pattern CONDITION_CONTINUATION =
-            Pattern.compile("这个|那个|这款|那款|那件|同一|同款|同样|继续|刚才|上一轮|原来|[前后上下][一1]天");
-
-    /**
-     * 两列求和提议仍要通过既有相减指标的逐字段验证和独立语义核对。
-     */
-    static Plan normalize(Plan plan) {
-        return normalize(plan, false);
-    }
-
-    /**
-     * 已有原话条件时在绑定后再核对剩余模型过滤，便于去掉对用户条件的重复表达。
-     */
-    static Plan normalize(Plan plan, boolean deferFilterValidation) {
-        if (!deferFilterValidation
-                && plan.filters() != null
-                && plan.filters().stream()
-                        .anyMatch(filter ->
-                                filter != null && (filter.excluded() || Boolean.TRUE.equals(filter.member())))) {
-            // 规划模型不得自行声明排除或集合范围，用户条件由 Java 另行绑定。
-            throw QueryFailure.knowledge();
-        }
-        if ("SUM".equals(plan.operation())
-                && plan.fields() != null
-                && plan.fields().size() == 2
-                && !includesGroupingField(plan)) {
-            return new Plan(
-                    plan.decision(),
-                    plan.clarification(),
-                    plan.binding(),
-                    "SUM_DIFFERENCE",
-                    plan.metric(),
-                    plan.unit(),
-                    plan.fields(),
-                    plan.filters(),
-                    plan.time(),
-                    plan.grouping());
-        }
-        return plan;
-    }
-
-    /**
-     * 模型遗漏聚合字段或把分组列放进公式时，只根据已选发布中唯一的同名指标恢复计算列。
-     */
-    Plan completeMetricFields(Plan plan, List<Basis> bases) {
-        if (plan == null
-                || !"READY".equals(plan.decision())
-                || plan.operation() == null
-                || !ARITY.containsKey(plan.operation())
-                || plan.metric() == null
-                || plan.metric().isBlank()) {
-            // 明细、非执行提议及未指定指标的提议继续由原规则处理。
-            return plan;
-        }
-        boolean supplied = plan.fields() != null && !plan.fields().isEmpty() && !includesGroupingField(plan);
-        if (supplied && !"SUM_RATIO".equals(plan.operation())) {
-            // 仅汇总比值存在把去重键误作为求和权重的情形。
-            return plan;
-        }
-        var selected = bases.stream()
-                .filter(basis -> basis.binding() != null
-                        && Ids.text(basis.binding().id()).equals(plan.binding()))
-                .toList();
-        var metrics = selected.stream()
-                .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind())
-                        && plan.metric().equals(fact.getLabel()))
-                .toList();
-        if (metrics.isEmpty()
-                || metrics.stream()
-                                .map(GovernanceFactVO::getRevisionId)
-                                .distinct()
-                                .count()
-                        != 1) {
-            // 同一指标修订可见于多个片段，多个不同修订则不能凭排序选择。
-            return plan;
-        }
-        var metric = metrics.get(0);
-        var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
-        if (formula == null) {
-            return plan;
-        }
-        // 提议将去重键当作权重时，只能按同名唯一修订、完全相同的有序输入恢复分母。
-        boolean distinctDenominator =
-                "SUM_RATIO".equals(plan.operation()) && "SUM_PER_DISTINCT".equals(formula.operation());
-        if (!distinctDenominator && !plan.operation().equals(formula.operation())) {
-            return plan;
-        }
-        var inputs = selected.stream()
-                .filter(basis -> basis.facts().values().stream()
-                        .anyMatch(fact -> metric.getRevisionId().equals(fact.getRevisionId())))
-                .map(basis -> confirmedMetricFields(basis, metric, formula))
-                .filter(fields -> !fields.isEmpty())
-                .distinct()
-                .toList();
-        if (inputs.size() != 1) {
-            // 只有唯一有完整来源依据的有序字段集合才能进入后续核验。
-            return plan;
-        }
-        var confirmed = inputs.get(0);
-        if (distinctDenominator && !confirmed.equals(plan.fields())) {
-            // 缺少输入、倒置分子分母或另选列时，不替模型补写另一种运算。
-            return plan;
-        }
-        if (supplied && !distinctDenominator) {
-            // 已提供的汇总权重仍须逐列核验，不能被已确认字段覆盖。
-            return plan;
-        }
-        if (includesGroupingField(plan)) {
-            // 只移除误填的分组列。已给出的其他计算字段须与实际公式一致。
-            var dimension = plan.grouping().field();
-            var proposed = plan.fields().stream()
-                    .filter(field -> !dimension.equals(field))
-                    .toList();
-            if (confirmed.contains(dimension) || !proposed.isEmpty() && !proposed.equals(confirmed)) {
-                // 分组列本身也是公式输入或另有计算冲突时，沿用正常校验。
-                return plan;
-            }
-        }
-        return new Plan(
-                plan.decision(),
-                plan.clarification(),
-                plan.binding(),
-                formula.operation(),
-                plan.metric(),
-                plan.unit(),
-                confirmed,
-                plan.filters(),
-                plan.time(),
-                plan.grouping());
-    }
-
-    /**
-     * 检查模型是否把同一个物理列同时放入计算与结果分组。
-     */
-    private static boolean includesGroupingField(Plan plan) {
-        return plan.grouping() != null
-                && plan.grouping().field() != null
-                && plan.fields() != null
-                && plan.fields().contains(plan.grouping().field());
-    }
 
     /**
      * 从指标引用的确切目录列解析公式顺序，兼顾带模式的表列名。
@@ -325,186 +144,6 @@ final class QuerySql {
             fields.add(matches.get(0));
         }
         return List.copyOf(fields);
-    }
-
-    /**
-     * 仅为已确认需要业务日期的指标补默认值，显式筛选沿用原条件。
-     */
-    Plan resolveTime(Basis basis, Plan plan, LocalDate today, String question, boolean hasHistory) {
-        return resolveTime(basis, plan, today, question, hasHistory, QueryDates.requestedDay(question, today));
-    }
-
-    /**
-     * 采用从原问题与补充解析的独立日期，再核对候选时间条件。
-     */
-    Plan resolveTime(
-            Basis basis, Plan plan, LocalDate today, String question, boolean hasHistory, LocalDate requestedDay) {
-        return resolveTimeWithDates(
-                basis,
-                plan,
-                today,
-                question,
-                hasHistory,
-                new QueryDates.DateSelection(
-                        requestedDay,
-                        requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null,
-                        requestedDay == null ? QueryDates.requestedMonth(question, today) : null));
-    }
-
-    /**
-     * 使用原轮冻结规则得出的日期输入，恢复不会重解已经派发的日期。
-     */
-    Plan resolveTimeWithDates(
-            Basis basis,
-            Plan plan,
-            LocalDate today,
-            String question,
-            boolean hasHistory,
-            QueryDates.DateSelection dates) {
-        if (plan.operation() == null
-                || plan.filters() == null
-                || plan.filters().stream()
-                        .anyMatch(filter -> filter == null || filter.field() == null || filter.value() == null)) {
-            throw QueryFailure.knowledge();
-        }
-        var requestedDay = dates.day();
-        var businessDay = businessDate(basis, plan);
-        plan = dateInputs(basis, plan, question, hasHistory, requestedDay);
-        var comparison = requestedDay == null ? QueryDates.monthComparison(question, today) : null;
-        if (comparison != null) {
-            // 问题要求分别比较两个月，草案的连续区间不能变成一次合计。
-            if (businessDay == null || !ARITY.containsKey(plan.operation())) {
-                throw QueryFailure.knowledge();
-            }
-            var filters = plan.filters().stream()
-                    .filter(filter -> !businessDay.equals(filter.field()))
-                    .toList();
-            return withTime(plan, filters, comparison.bind(businessDay));
-        }
-        var month = requestedDay == null ? dates.month() : null;
-        if (businessDay != null && month != null) {
-            // 自然月由用户指代和请求时刻确定；业务日期列来自指标确认修订。
-            var filters = plan.filters().stream()
-                    .filter(filter -> !businessDay.equals(filter.field()))
-                    .toList();
-            // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
-            boolean total = plan.grouping() != null
-                    || WINDOW_TOTAL.matcher(question).find()
-                    || plan.time() != null && "RANGE".equals(plan.time().mode());
-            var mode = total && !requestsDailyBreakdown(question) ? "RANGE" : "TREND";
-            return withTime(
-                    plan,
-                    filters,
-                    new TimeSelection(
-                            businessDay,
-                            mode,
-                            month.atDay(1).toString(),
-                            month.atEndOfMonth().toString(),
-                            false));
-        }
-        var time = plan.time();
-        var range = ARITY.containsKey(plan.operation()) ? dates.range() : null;
-        if (range != null) {
-            // 保留用户明确指定的日期列，能否用于指标由后续编译核对。
-            var date = time != null && (businessDay == null || mentionsField(basis, question, time.field()))
-                    ? time.field()
-                    : businessDay;
-            if (date == null || !QueryCorpus.isDateField(basis, date)) {
-                throw QueryFailure.knowledge();
-            }
-            var filters = plan.filters().stream()
-                    .filter(filter -> !date.equals(filter.field()))
-                    .toList();
-            var mode =
-                    requestsDailyBreakdown(question) || time != null && "TREND".equals(time.mode()) ? "TREND" : "RANGE";
-            var selection = new TimeSelection(
-                    date, mode, range.start().toString(), range.end().toString(), false);
-            var resolved = withTime(plan, filters, selection);
-            return withTime(resolved, filters, resolvePeriod(basis, resolved, selection, today));
-        }
-        if (requestedDay != null) {
-            // 绑定用户原话中唯一的日历日期，模型只提供候选结构。
-            var date = time == null ? businessDay : time.field();
-            if (date == null) {
-                // 明细计划可用唯一的已确认日期筛选列承接用户所给日期。
-                var fields = plan.filters().stream()
-                        .map(Condition::field)
-                        .filter(field -> QueryCorpus.isDateField(basis, field))
-                        .distinct()
-                        .toList();
-                date = fields.size() == 1 ? fields.get(0) : null;
-            }
-            if (date != null && QueryCorpus.isDateField(basis, date)) {
-                // 同列的模型日期条件全部替换成已确认日，保留其他筛选。
-                var field = date;
-                var filters = plan.filters().stream()
-                        .filter(filter -> !field.equals(filter.field()))
-                        .toList();
-                String day = requestedDay.toString();
-                var selection = new TimeSelection(field, timeMode(time), day, day, false);
-                var resolved = withTime(plan, filters, selection);
-                return withTime(resolved, filters, resolvePeriod(basis, resolved, selection, today));
-            }
-        }
-        var selected = plan.time();
-        if (selected == null
-                && businessDay != null
-                && plan.filters().stream().noneMatch(filter -> businessDay.equals(filter.field()))) {
-            // 允许早期计划用等值日期条件，已经声明的业务日不再补一次。
-            selected = new TimeSelection(businessDay, "DAY", null, null, null);
-        }
-        if (selected == null) {
-            return plan;
-        }
-        return withTime(plan, plan.filters(), resolvePeriod(basis, plan, selected, today));
-    }
-
-    /**
-     * 仅保留实际提出的日期输入。候选各自的业务日默认值在此之后计算。
-     */
-    Plan dateInputs(Basis basis, Plan plan, String question, boolean hasHistory, LocalDate requestedDay) {
-        if (requestedDay != null) {
-            // 原话明确点出日期列时，以该列替换模型猜测的列。
-            var namedDates = basis.labels().keySet().stream()
-                    .filter(field -> QueryCorpus.isDateField(basis, field) && mentionsField(basis, question, field))
-                    .toList();
-            if (namedDates.size() == 1) {
-                return withTime(
-                        plan,
-                        plan.filters(),
-                        new TimeSelection(
-                                namedDates.get(0),
-                                timeMode(plan.time()),
-                                requestedDay.toString(),
-                                requestedDay.toString(),
-                                false));
-            }
-        } else if (plan.filters() != null
-                && !hasDateSelection(question)
-                && !(hasHistory && REFERENCED_DATE.matcher(question).find())) {
-            // 没有实际日期要求时，清除猜测的筛选和单日列，趋势仍保留其分组列。
-            var filters = plan.filters().stream()
-                    .filter(filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field()))
-                    .toList();
-            var time = plan.time();
-            var trend = time != null && "TREND".equals(time.mode())
-                    ? new TimeSelection(time.field(), "TREND", null, null, null)
-                    : null;
-            return withTime(plan, filters, trend);
-        }
-        return plan;
-    }
-
-    /**
-     * 业务日期只取已确认执行规则中的稳定 DATE 列，缺少完整证据的指标不跨日执行。
-     */
-    private Field businessDate(Basis basis, Plan plan) {
-        if (!ARITY.containsKey(plan.operation())) {
-            // 明细和普通实时字段保持其原有查询范围。
-            return null;
-        }
-        var rules = metricRules(basis, metric(basis, plan), plan.metric());
-        return "BUSINESS_DAY".equals(rules.getDateMode()) ? basis.fields().get(rules.getDateFieldId()) : null;
     }
 
     /**
@@ -551,172 +190,6 @@ final class QuerySql {
     }
 
     /**
-     * 其他发布自行应用其固定条件。只保留用户可核实的条件和其它实际输入。
-     */
-    Plan independentBindingFilters(Basis basis, Plan plan, String question) {
-        if (plan.filters() == null || plan.filters().isEmpty()) {
-            // 原计划没有筛选时可直接比较。
-            return plan;
-        }
-        var fixed = provenFixedFilters(basis, plan);
-        if (fixed.isEmpty()) {
-            // 只删除能对账到当前发布的固定值。
-            return plan;
-        }
-        try {
-            var values = fixed.stream().collect(Collectors.toMap(Condition::field, value -> bindFilter(basis, value)));
-            var filters = plan.filters().stream()
-                    .filter(filter -> filter == null
-                            || !values.containsKey(filter.field())
-                            || filter.value() == null
-                            || !values.get(filter.field()).equals(bindFilter(basis, filter))
-                            || requestedFilter(basis, filter, question)
-                            || mentionsMappedValue(basis, filter, question))
-                    .toList();
-            return withTime(plan, filters, plan.time());
-        } catch (QueryFailure invalid) {
-            // 输入绑定失败时由原编译流程识别并走参数修复，保留原提议。
-            return plan;
-        }
-    }
-
-    /**
-     * 只认当前列确认修订里能够唯一指向请求取值的业务词。
-     */
-    private boolean mentionsMappedValue(Basis basis, Condition filter, String question) {
-        return mappedCodes(basis, filter.field(), question).equals(Set.of(filter.value()));
-    }
-
-    /**
-     * 保留同一短语指向的全部治理编码。冲突不能靠选第一个匹配项消解。
-     */
-    private Set<String> mappedCodes(Basis basis, Field field, String question) {
-        var column = QueryCorpus.confirmedColumn(basis, field);
-        var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
-        if (fact == null || !fact.getContent().path("valueMappings").isArray()) {
-            // 没有审核过的值对照时，不能用指标说明猜测用户指定了哪个值。
-            return Set.of();
-        }
-        boolean namesField = mentionsField(basis, question, field);
-        var mentioned = new LinkedHashSet<String>();
-        for (var value : fact.getContent().path("valueMappings")) {
-            if (Stream.concat(Stream.of(value.path("meaning").asText()), QueryAliases.names(value))
-                    .anyMatch(name ->
-                            (namesField || !QueryAliases.numericLiteral(name)) && mentionsText(question, name))) {
-                // 同时出现多个不同业务值时保留歧义。
-                mentioned.add(value.path("code").asText());
-            }
-        }
-        return mentioned;
-    }
-
-    /**
-     * 已编译的占比必须有独立的分子依据。公共条件由筛选校验负责，去重键与两端字段由公式编译负责。
-     */
-    void requireShareEvidence(Basis basis, Plan plan, String question, QueryGoal goal) {
-        var subset = goal == null ? null : goal.subset();
-        var population = goal == null ? null : goal.population();
-        if (!"COUNT_SHARE".equals(plan.operation())) {
-            if (subset != null || population != null) {
-                // 已明确的占比不能退化成数量或另一个聚合。
-                throw QueryFailure.knowledge();
-            }
-            return;
-        }
-        var fact = metric(basis, plan);
-        var field = plan.fields().get(1);
-        if (population != null
-                && (!question.contains(population)
-                        || !mappedCodes(basis, field, population).isEmpty())) {
-            // 当前公式以所有状态为分母，不接受在分母内另选分子条件列的某个状态。
-            throw QueryFailure.knowledge();
-        }
-        if (approvedSubset(basis, plan, fact, question, subset) == null) {
-            // 缺少映射或只证明了另一个状态时，语义模型无权覆盖拒绝决定。
-            throw QueryFailure.knowledge();
-        }
-    }
-
-    /**
-     * 分子只有一个等值谓词，原值及已确认别名均须唯一匹配。
-     */
-    private Condition approvedSubset(Basis basis, Plan plan, GovernanceFactVO fact, String question, String text) {
-        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-        var field = plan.fields().get(1);
-        var condition = new Condition(field, formula.subsetValue());
-        if (mappedCodes(basis, field, question).stream().anyMatch(code -> !code.equals(condition.value()))) {
-            // 同一状态列还有其他已确认取值，单等式分子无法证明用户要求的并集或不同总体。
-            return null;
-        }
-        if (text == null) {
-            // 只有用户明确点名确切的发布指标时才允许省略状态。
-            return mentionsText(question, fact.getLabel()) ? condition : null;
-        }
-        if (!mentionsText(question, text)) {
-            return null;
-        }
-        // 按完整业务值核对，禁止在否定或并列状态内部截取能匹配的短名称。
-        var matches = QueryRequestedScope.governedValues(basis, text).stream()
-                .filter(candidate -> field.equals(candidate.field()))
-                .toList();
-        if (matches.isEmpty()) {
-            // 用户直接写出公式编码时不依赖中文别名。
-            return text.equals(condition.value()) ? condition : null;
-        }
-        return matches.equals(List.of(condition)) ? condition : null;
-    }
-
-    /**
-     * 模型有时重复提交分子等值条件。仅剔除由原话、同版编码映射和正式公式共同证明的重复项。
-     */
-    Plan separateSubset(Basis basis, Plan plan, String question, QueryGoal goal) {
-        if (!"COUNT_SHARE".equals(plan.operation()) || goal == null || plan.filters() == null) {
-            return plan;
-        }
-        var fact = metric(basis, plan);
-        var subset = approvedSubset(basis, plan, fact, question, goal.subset());
-        if (subset == null) {
-            // 不能证明是分子重复项时，不剔除任何条件。
-            return plan;
-        }
-        var filters = new ArrayList<Condition>();
-        for (var filter : plan.filters()) {
-            if (filter == null || !subset.field().equals(filter.field())) {
-                // 其他维度保留原值；非法条件仍由统一校验拒绝。
-                filters.add(filter);
-                continue;
-            }
-            if (filter.excluded() || !subset.value().equals(filter.value())) {
-                // 不能用分子取值替换其他状态或抹掉用户排除条件。
-                throw QueryFailure.knowledge();
-            }
-        }
-        return withTime(plan, filters, plan.time());
-    }
-
-    /**
-     * 跨片段分组不能在清理模型草案时丢掉业务条件。调用前已把原话绑定和指标固定值从草案分离。
-     * 跨表去重的集合还须有明确的指标身份或经核实的度量范围，不能从明细表的存在猜总体。
-     */
-    static boolean needsGroupScope(Basis basis, Plan draft, List<Condition> verified, String question) {
-        if (basis.composed()
-                && (draft.filters() == null
-                        || draft.filters().stream()
-                                .anyMatch(
-                                        filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field())))) {
-            // 既不能采纳未获授权的值，也不能删掉后放行范围更大的答案。
-            return true;
-        }
-        // 即使新发布已把关联放在单个片段中，跨表去重仍不能丢失用户限定。
-        return crossTableCount(draft)
-                && !mentionsText(question, draft.metric())
-                && verified.stream().noneMatch(condition -> condition
-                        .field()
-                        .table()
-                        .equals(draft.fields().get(0).table()));
-    }
-
-    /**
      * 分组与去重键来自不同表时，需要额外证明被计入的记录集合。
      */
     static boolean crossTableCount(Plan plan) {
@@ -724,92 +197,6 @@ final class QuerySql {
                 && plan.grouping() != null
                 && !plan.fields().isEmpty()
                 && !plan.fields().get(0).table().equals(plan.grouping().field().table());
-    }
-
-    /**
-     * 新问题只保留能溯源到原话或同版确认映射的模型筛选。
-     * 用户显式条件和指标固定筛选随后分别由各自的现有入口合并。
-     */
-    Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today) {
-        return groundIndependentFilters(basis, plan, question, today, null);
-    }
-
-    /**
-     * 同一分组原词不能被规划再次用作同列的筛选。用户条件与固定规则仍在候选核验中分别绑定。
-     */
-    Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today, QueryGoal goal) {
-        if (plan.filters() == null || plan.fields() == null) {
-            // 无效形状仍交由原编译校验拒绝。
-            return plan;
-        }
-        // 整体说明可能举出某个编码。它不能单独证明要用这个编码过滤，各项真实条件仍由范围绑定补回。
-        var whole = goal == null ? null : goal.whole();
-        var filterSource =
-                whole != null && QueryRequestedScope.structuralValue(List.of(basis), plan, goal, question, whole)
-                        ? question.replace(whole, " ")
-                        : question;
-        var filters = new ArrayList<>(plan.filters().stream()
-                // 分组名称不应变成同一列的等值条件。固定条件与用户明确选择的值仍独立核验。
-                .filter(filter -> filter == null
-                        || filter.excluded()
-                        || plan.grouping() == null
-                        || !Objects.equals(plan.grouping().field(), filter.field())
-                        || !QueryRequestedScope.structuralValue(List.of(basis), plan, goal, question, filter.value())
-                                && !QueryRequestedScope.describesGroup(List.of(basis), plan, question, filter.value()))
-                .filter(filter -> filter == null
-                        || filter.field() == null
-                        || filter.value() == null
-                        || QueryCorpus.isDateField(basis, filter.field())
-                        || requestedFilter(basis, filter, filterSource)
-                        || mentionsMappedValue(basis, filter, filterSource))
-                .toList());
-        var monthFilter = confirmedMonthFilter(basis, plan, QueryDates.requestedMonth(question, today));
-        var time = plan.time();
-        if (monthFilter != null) {
-            // 明细月份已绑定确认编码，未被原话指定的日期草案不能附加另一个时间范围。
-            var field = monthFilter.field();
-            filters.removeIf(filter -> filter != null && field.equals(filter.field()));
-            filters.add(monthFilter);
-            if (time != null
-                    && (field.equals(time.field())
-                            || time.field() != null && !mentionsField(basis, question, time.field()))) {
-                time = null;
-            }
-        }
-        return withTime(plan, filters, time);
-    }
-
-    /**
-     * 只在本次明细投影的对象里绑定唯一确认的 YYYY-MM 文本月份维度。
-     */
-    Condition confirmedMonthFilter(Basis basis, Plan plan, YearMonth month) {
-        if (month == null || !"VALUES".equals(plan.operation())) {
-            // 日期聚合依照指标的业务日期规则执行。
-            return null;
-        }
-        var tables = plan.fields().stream()
-                .filter(Objects::nonNull)
-                .map(Field::table)
-                .distinct()
-                .toList();
-        var months = basis.labels().keySet().stream()
-                .filter(field -> tables.contains(field.table()) && isConfirmedMonth(basis, field))
-                .toList();
-        return months.size() == 1 ? new Condition(months.get(0), month.toString()) : null;
-    }
-
-    /**
-     * 月份维度必须明确声明文本编码，不能把任意相似字符串列当成日期范围。
-     */
-    private boolean isConfirmedMonth(Basis basis, Field field) {
-        var column = QueryCorpus.confirmedColumn(basis, field);
-        if (column == null || !column.nativeType().matches("(?i)(?:var)?char(?:\\(\\d+\\))?")) {
-            return false;
-        }
-        var fact = basis.fact("COLUMN", column.columnId());
-        return fact != null
-                && fact.getContent().path("businessName").asText().contains("月份")
-                && fact.getContent().path("meaning").asText().contains("YYYY-MM");
     }
 
     /**
@@ -938,292 +325,6 @@ final class QuerySql {
     }
 
     /**
-     * 明示沿用日期或其他原条件时使用历史业务日，明确给出新日期则交给正常规划。
-     */
-    boolean keepsBusinessDay(String question) {
-        return !requestsDate(question) && (REFERENCED_DATE.matcher(question).find() || keepsOtherConditions(question));
-    }
-
-    /**
-     * 即使本轮修改日期，也需在服务端核对要求保留的原执行范围。
-     */
-    boolean keepsOtherConditions(String question) {
-        return UNCHANGED_CONDITIONS.matcher(question).find();
-    }
-
-    /**
-     * 区分补充新日期与仅明确要移动的历史日期列。
-     */
-    boolean requestsDate(String question) {
-        return hasDateSelection(question) || CURRENT_DAY.matcher(question).find();
-    }
-
-    /**
-     * 具体日号与问数入口使用同一规则，避免模型把对象编号转成日期筛选。
-     */
-    private static boolean hasDateSelection(String question) {
-        return REQUESTED_DATE.matcher(question).find() || QueryDates.mentionsSpecificDate(question);
-    }
-
-    /**
-     * 以实际历史条件为底稿，仅替换明确指定的日期和其他筛选。
-     */
-    Plan historicalConditions(Basis basis, Plan plan, Plan previous, String question, TimeSelection change) {
-        if (plan.operation() == null
-                || plan.filters() == null
-                || !Objects.equals(plan.binding(), previous.binding())
-                || !Objects.equals(plan.metric(), previous.metric())
-                || plan.filters().stream()
-                        .anyMatch(filter -> filter == null || filter.field() == null || filter.value() == null)) {
-            // 历史条件只能并入同一已核验口径的有效计划。
-            return null;
-        }
-        boolean keepOthers = change != null || keepsOtherConditions(question);
-        var changes = plan.filters().stream()
-                .filter(filter -> !QueryCorpus.isDateField(basis, filter.field()))
-                .filter(filter -> !keepOthers || requestedFilter(basis, filter, question))
-                .toList();
-        var replaced = changes.stream().map(Condition::field).collect(Collectors.toSet());
-        var priorTime = previous.time();
-        var priorTimeField = priorTime == null ? null : priorTime.field();
-        var changedDateField = change == null ? null : change.field();
-        var filters = previous.filters().stream()
-                .filter(filter -> !filter.field().equals(priorTimeField)
-                        && !filter.field().equals(changedDateField))
-                .filter(filter -> !replaced.contains(filter.field()))
-                .filter(filter -> keepOthers || QueryCorpus.isDateField(basis, filter.field()))
-                .collect(Collectors.toCollection(ArrayList::new));
-        filters.addAll(changes);
-        var time = change == null ? priorTime : change;
-        if (priorTime != null && change != null && !priorTime.field().equals(change.field())) {
-            // 单日可以作为另一日期维度的等值筛选同时保留。
-            if ("DAY".equals(priorTime.mode())) {
-                // 保留上一轮的单日，新日期承担本轮的时间维度。
-                filters.add(new Condition(priorTime.field(), priorTime.start()));
-            } else if ("DAY".equals(change.mode())) {
-                // 保留原区间，本轮修改的另一日期以等值筛选表达。
-                filters.add(new Condition(change.field(), change.start()));
-                time = priorTime;
-            } else {
-                // 当前受控计划只支持一个日期区间。
-                return null;
-            }
-        }
-        if (time == null) {
-            // 旧计划的单条日期筛选继续以正常的业务日表示。
-            var dates = filters.stream()
-                    .filter(filter -> QueryCorpus.isDateField(basis, filter.field()))
-                    .toList();
-            if (dates.size() == 1) {
-                // 提取唯一业务日并去掉同列的重复筛选。
-                var exact = dates.get(0);
-                time = new TimeSelection(exact.field(), "DAY", exact.value(), exact.value(), false);
-                filters.remove(exact);
-            } else if (dates.isEmpty() && !keepOthers) {
-                // 用户明确要求沿用日期时，缺少历史日期需要确认。
-                return null;
-            }
-        }
-        var base = change == null ? plan : previous;
-        if (time != null && "TREND".equals(time.mode()) && !ARITY.containsKey(base.operation())) {
-            // 逐日趋势口径只能继续用于支持聚合的运算。
-            return null;
-        }
-        return withTime(base, filters, time);
-    }
-
-    /**
-     * 日期追问沿用原发布、公式及输出字段，只从本轮计划读取待核实的筛选和时间。
-     */
-    Plan withHistoricalMetric(Plan proposal, Plan previous) {
-        return withTime(previous, proposal.filters(), proposal.time());
-    }
-
-    /**
-     * 只为唯一明确的日期列取得本轮的新时间条件。
-     */
-    TimeSelection changedHistoricalDate(
-            Basis basis,
-            Plan previous,
-            Plan proposed,
-            String question,
-            Integer clarifiedOffset,
-            LocalDate requestedDay) {
-        var named = basis.labels().keySet().stream()
-                .filter(field -> QueryCorpus.isDateField(basis, field) && mentionsField(basis, question, field))
-                .toList();
-        var historical = previous.filters().stream()
-                .map(Condition::field)
-                .filter(field -> QueryCorpus.isDateField(basis, field))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (previous.time() != null) {
-            // 显式时间也属于已确认的日期候选。
-            historical.add(previous.time().field());
-        }
-        var field = named.size() == 1
-                ? named.get(0)
-                : named.isEmpty() && historical.size() == 1
-                        ? historical.iterator().next()
-                        : null;
-        if (field == null) {
-            // 多日期列无法由模型建议直接消歧。
-            return null;
-        }
-        if (requestedDay != null) {
-            // 日期列由原口径和用户指代共同确定，日期值直接取自用户输入。
-            String day = requestedDay.toString();
-            return new TimeSelection(field, timeMode(proposed.time()), day, day, false);
-        }
-        if (clarifiedOffset != null) {
-            // 用户只补充日期列时仍以历史实际值计算相邻日。
-            var prior = previous.time();
-            var exact = prior != null && prior.field().equals(field) ? prior : singleDateFilter(previous, field);
-            if (exact == null || !"DAY".equals(exact.mode()) || !exact.start().equals(exact.end())) {
-                // 只有单日可以作为相邻日基准。
-                return null;
-            }
-            String day = parseDay(exact.start()).plusDays(clarifiedOffset).toString();
-            return new TimeSelection(field, "DAY", day, day, false);
-        }
-        var time = proposed.time();
-        return time != null && time.field().equals(field) && !Boolean.TRUE.equals(time.defaulted())
-                ? time
-                : singleDateFilter(proposed, field);
-    }
-
-    /**
-     * 保留已提议的逐日聚合形式，普通单日查询使用等值条件。
-     */
-    private String timeMode(TimeSelection proposed) {
-        return proposed != null && "TREND".equals(proposed.mode()) ? "TREND" : "DAY";
-    }
-
-    /**
-     * 将已指定日期列上的单条等值条件转换为业务日。
-     */
-    private TimeSelection singleDateFilter(Plan plan, Field field) {
-        var filters = plan.filters().stream()
-                .filter(filter -> field.equals(filter.field()))
-                .toList();
-        if (filters.size() != 1) {
-            // 多值或没有值都需要补充日期。
-            return null;
-        }
-        String day = parseDay(filters.get(0).value()).toString();
-        return new TimeSelection(field, "DAY", day, day, false);
-    }
-
-    /**
-     * 原值必须来源于原话或本字段已确认的取值映射。
-     */
-    private boolean requestedFilter(Basis basis, Condition filter, String question) {
-        String value = filter.value();
-        boolean namesField = mentionsField(basis, question, filter.field());
-        return mentionsText(question, value)
-                && (namesField || value.length() > 1 && !requestsDate(value) && !QueryAliases.numericLiteral(value));
-    }
-
-    /**
-     * 可用目录名、发布标题和含义定位用户明确指出的筛选列。
-     */
-    private boolean mentionsField(Basis basis, String question, Field field) {
-        var column = QueryCorpus.confirmedColumn(basis, field);
-        var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
-        return mentionsText(question, field.column())
-                || mentionsText(question, basis.labels().get(field))
-                || fact != null
-                        && (mentionsText(question, fact.getLabel())
-                                || QueryAliases.names(fact.getContent())
-                                        .anyMatch(alias -> mentionsText(question, alias)));
-    }
-
-    /**
-     * 对英文标识和代码按完整词记账，允许它们直接贴中文叙述。
-     */
-    static boolean mentionsText(String question, String value) {
-        return value != null
-                && !value.isBlank()
-                && Pattern.compile("(?i)(?<![A-Za-z0-9_$-])" + Pattern.quote(value) + "(?![A-Za-z0-9_$-])")
-                        .matcher(question)
-                        .find();
-    }
-
-    /**
-     * 复用本人当前主题最近一次确认的单个业务日期。期间不明确时不猜测基准日。
-     */
-    Plan followBusinessDay(Basis basis, Plan plan, Plan previous, int offset) {
-        if (plan.filters() == null
-                || previous == null
-                || !Objects.equals(plan.binding(), previous.binding())
-                || !Objects.equals(plan.metric(), previous.metric())
-                || offset == 0
-                        && plan.time() != null
-                        && "TREND".equals(plan.time().mode())) {
-            // 不向不同口径或不同知识绑定借用日期。
-            return null;
-        }
-        var time = previous.time();
-        if (time == null) {
-            var historical = previous.filters();
-            if (historical == null
-                    || historical.stream()
-                            .anyMatch(filter ->
-                                    filter == null || QueryCorpus.confirmedColumn(basis, filter.field()) == null)) {
-                // 片段看不到全部历史筛选时，不能据此断定哪一列是唯一日期。
-                return null;
-            }
-            // 兼容以普通等值条件保存的历史计划，只有确定为单个日期时才可沿用。
-            var dateFilters = historical.stream()
-                    .filter(filter -> QueryCorpus.isDateField(basis, filter.field()))
-                    .toList();
-            if (dateFilters.size() != 1) {
-                return null;
-            }
-            var date = dateFilters.get(0);
-            time = new TimeSelection(date.field(), "DAY", date.value(), date.value(), false);
-        }
-        if (!"DAY".equals(time.mode())
-                || time.start() == null
-                || !time.start().equals(time.end())
-                || !QueryCorpus.isDateField(basis, time.field())) {
-            // 多日结果没有唯一的前一天。
-            return null;
-        }
-        var field = time.field();
-        var date = parseDay(time.start()).plusDays(offset).toString();
-        var filters = plan.filters().stream()
-                .filter(filter -> !field.equals(filter.field()))
-                .toList();
-        return withTime(plan, filters, new TimeSelection(field, "DAY", date, date, false));
-    }
-
-    /**
-     * 只移动已验证日指标的时间范围，按日保留原计算和筛选，避免快照跨日相加。
-     */
-    Plan followPreviousWeek(Basis basis, Plan previous, LocalDate anchor) {
-        var time = previous.time();
-        if (time == null
-                || time.field() == null
-                || previous.filters() == null
-                || previous.operation() == null
-                || !ARITY.containsKey(previous.operation())
-                || !QueryCorpus.isDateField(basis, time.field())) {
-            // 尚未验证逐日统计口径时不能按历史结果推导新范围。
-            return null;
-        }
-        var date = time.field();
-        var filters = previous.filters().stream()
-                .filter(filter -> !date.equals(filter.field()))
-                .toList();
-        var monday = QueryDates.previousMonday(anchor);
-        return withTime(
-                previous,
-                filters,
-                new TimeSelection(
-                        date, "TREND", monday.toString(), monday.plusDays(6).toString(), false));
-    }
-
-    /**
      * 只改变业务日期条件，保留同一结构化计划中已确定的指标、字段和其他业务参数。
      */
     Plan withTime(Plan plan, List<QueryProtocol.Condition> filters, TimeSelection time) {
@@ -1237,127 +338,9 @@ final class QuerySql {
                 plan.fields(),
                 filters,
                 time,
-                plan.grouping());
-    }
-
-    /**
-     * 核对每个非时间参数是否来自本轮输入、固定指标口径或沿用的执行证据。
-     */
-    QueryUsage.ParameterUse checkFilterEvidence(
-            Basis basis, Plan plan, String question, QueryProtocol.Memory memory, List<Condition> requested) {
-        return checkFilterEvidence(basis, plan, question, memory, requested, null);
-    }
-
-    /**
-     * 将本轮独立得出的文本月份作为可追溯的等值参数共同核对。
-     */
-    QueryUsage.ParameterUse checkFilterEvidence(
-            Basis basis,
-            Plan plan,
-            String question,
-            QueryProtocol.Memory memory,
-            List<Condition> requested,
-            YearMonth month) {
-        boolean published = false;
-        var context = new LinkedHashSet<String>();
-        boolean follows = CONDITION_CONTINUATION.matcher(question).find()
-                || keepsOtherConditions(question)
-                || QueryDates.previousWeekFollowup(question)
-                || QueryRequestedScope.shortFollowupValue(question) != null
-                || memory.recent().stream()
-                        .anyMatch(turn -> turn.plan() != null
-                                && QueryDates.followupMonth(
-                                                question, turn.plan().time())
-                                        != null);
-        var fixed = provenFixedFilters(basis, plan);
-        var monthFilter = confirmedMonthFilter(basis, plan, month);
-
-        for (var filter : plan.filters()) {
-            if (QueryCorpus.isDateField(basis, filter.field())
-                    || requested.contains(filter)
-                    || filter.equals(monthFilter)) {
-                // 业务日期和已绑定原话条件分别由时间及范围流程核对。
-                continue;
-            }
-            if (fixed.contains(filter) || mentionsMappedValue(basis, filter, question)) {
-                // 只将确切采用的发布依据计入参数使用记录。
-                published = true;
-                continue;
-            }
-            if (requestedFilter(basis, filter, question)) {
-                // 可作为参数的字面值必须出现在用户原话中。
-                continue;
-            }
-            if (follows) {
-                // 同一发布上已核验的原参数可以在明确沿用时保留。
-                var inherited = Stream.concat(memory.recent().stream(), memory.earlier().stream())
-                        .filter(turn -> turn.plan() != null
-                                && Objects.equals(turn.plan().binding(), plan.binding())
-                                && turn.plan().filters() != null
-                                && turn.plan().filters().contains(filter))
-                        .findFirst();
-                if (inherited.isPresent()) {
-                    // 记录实际为这个参数提供证据的轮次。
-                    context.add(inherited.orElseThrow().requestId());
-                    continue;
-                }
-            }
-            // 未经确认的模型编码不能成为实际数据库参数。
-            throw QueryFailure.knowledge();
-        }
-        return new QueryUsage.ParameterUse(List.copyOf(context), published);
-    }
-
-    /**
-     * 明确日期优先，未给日期时只使用原请求时间锚点。
-     */
-    private TimeSelection resolvePeriod(Basis basis, Plan plan, TimeSelection selected, LocalDate today) {
-        if (selected.field() == null
-                || !QueryCorpus.isDateField(basis, selected.field())
-                || !("DAY".equals(selected.mode())
-                        || "TREND".equals(selected.mode())
-                        || "RANGE".equals(selected.mode()))) {
-            throw QueryFailure.knowledge();
-        }
-        boolean trend = "TREND".equals(selected.mode());
-        boolean range = "RANGE".equals(selected.mode());
-        if ((trend || range) && !ARITY.containsKey(plan.operation())) {
-            throw QueryFailure.knowledge();
-        }
-        LocalDate start = selected.start() == null ? null : parseDay(selected.start());
-        LocalDate end = selected.end() == null ? null : parseDay(selected.end());
-        boolean defaulted = start == null && end == null;
-        var exact = plan.filters().stream()
-                .filter(filter -> selected.field().equals(filter.field()))
-                .toList();
-        if (!exact.isEmpty()) {
-            // 同一日期上的等值与区间只能表达同一个已明确业务日。
-            var day = parseDay(exact.get(0).value());
-            if (exact.size() != 1 || start != null && !start.equals(day) || end != null && !end.equals(day)) {
-                throw QueryFailure.knowledge();
-            }
-            start = end = day;
-            defaulted = false;
-        }
-        if (trend) {
-            end = end == null ? today : end;
-            start = start == null ? end.minusDays(6) : start;
-        } else if (range) {
-            // 合计窗口必须提供两个确定边界，不继承趋势默认近七日。
-            if (start == null || end == null) {
-                throw QueryFailure.knowledge();
-            }
-        } else {
-            start = start != null ? start : end != null ? end : today;
-            end = end == null ? start : end;
-            if (!start.equals(end)) {
-                throw QueryFailure.knowledge();
-            }
-        }
-        if (end.isBefore(start) || java.time.temporal.ChronoUnit.DAYS.between(start, end) > 365) {
-            throw QueryFailure.resource();
-        }
-        return new TimeSelection(selected.field(), selected.mode(), start.toString(), end.toString(), defaulted);
+                plan.grouping(),
+                plan.section(),
+                plan.factor());
     }
 
     /**
@@ -1384,9 +367,16 @@ final class QuerySql {
                 || plan.filters().size() > 8) {
             throw QueryFailure.knowledge();
         }
+        if (plan.factor() != null
+                && (!"COUNT_SHARE".equals(plan.operation())
+                        || !Set.of(10, 100).contains(plan.factor())
+                        || plan.unit() == null
+                        || !MetricRules.validUnit(plan.unit()))) {
+            throw QueryFailure.invalidParameter();
+        }
         var arity = ARITY.get(plan.operation());
         if (arity == null && !"VALUES".equals(plan.operation())
-                || arity != null && arity != plan.fields().size()) {
+                || arity != null && arity != 0 && arity != plan.fields().size()) {
             throw QueryFailure.knowledge();
         }
         var required = new LinkedHashSet<String>();
@@ -1422,11 +412,21 @@ final class QuerySql {
         var unit = "";
         var meaning = "";
         Field unitField = null;
-        Object subset = null;
+        com.dataocean.module.governance.service.SemanticCatalog.Expression tree = null;
+        var expressionParameters = new ArrayList<Object>();
         if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
             var metric = metric(basis, plan);
             usage.fact(metric);
+            if ("EXPRESSION".equals(plan.operation())) {
+                // 只读取实际发布快照中的树，列序已由确切公式与依赖匹配。
+                var formula =
+                        MetricFormula.parse(metric.getContent().path("rule").asText());
+                tree = formula.bound(
+                        java.util.stream.IntStream.range(0, plan.fields().size())
+                                .mapToObj(Integer::toString)
+                                .toList());
+            }
             for (var fact : metric.getDependencies()) {
                 if ("COLUMN".equals(fact.getKind())) {
                     // 库存覆盖计数即使只投影商品键也必须关联快照存在性。
@@ -1438,6 +438,16 @@ final class QuerySql {
                 }
             }
             var rules = metricRules(basis, metric, plan.metric());
+            if (plan.grouping() != null
+                    && rules.getDimensionFieldIds() != null
+                    && rules.getDimensionFieldIds().stream()
+                            .noneMatch(id -> plan.grouping().field() != null
+                                    && plan.grouping()
+                                            .field()
+                                            .equals(basis.fields().get(id)))) {
+                // 分组清单只能收窄原有可用范围。即使命中，仍核对真实列、关联基数和输出权限。
+                throw QueryFailure.knowledge();
+            }
             if ("COUNT_SHARE".equals(plan.operation())) {
                 // 分子条件必须留在条件计数中，不能由模型通过外层筛选或分组缩小分母。
                 var field = plan.fields().get(1);
@@ -1448,8 +458,8 @@ final class QuerySql {
                 }
                 var formula =
                         MetricFormula.parse(metric.getContent().path("rule").asText());
-                subset = bindFilter(basis, new Condition(field, formula.subsetValue()))
-                        .value();
+                expressionParameters.add(bindFilter(basis, new Condition(field, formula.subsetValue()))
+                        .value());
                 usage.field(field, "FILTER");
                 // 只有整轮通过分子核验后才会将这份执行血缘写入许可。
                 usage.field(field, "SHARE_SUBSET");
@@ -1470,8 +480,12 @@ final class QuerySql {
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {
                 // 模型可以省略单位，但不能把不同分母的提议改贴成已确认单位。
-                unit = "COUNT_SHARE".equals(plan.operation()) && "成".equals(plan.unit()) ? "成" : rules.getUnit();
-                QueryMetricOutput.requireUnit(plan.unit(), unit);
+                unit = plan.factor() != null ? plan.unit() : rules.getUnit();
+                if (plan.unit() != null
+                        && !plan.unit().isBlank()
+                        && !plan.unit().equals(unit)) {
+                    throw QueryFailure.knowledge();
+                }
             }
             // 实际分组或额外筛选可能改变指标默认描述的统计范围，不能把默认范围拼进本轮说明。
             var fixed = fixedFilters(basis, rules);
@@ -1533,6 +547,21 @@ final class QuerySql {
             if (!QueryCorpus.isDateField(basis, time.field())) {
                 throw QueryFailure.knowledge();
             }
+            // 校验闭区间、类型、资源上限及比较窗口，不从原话推算任何日期。
+            if (time.start() == null
+                    || time.end() == null
+                    || time.mode() == null
+                    || !Set.of("DAY", "TREND", "RANGE", "MONTH_COMPARE").contains(time.mode())) {
+                throw QueryFailure.invalidParameter();
+            }
+            var start = parseDay(time.start());
+            var end = parseDay(time.end());
+            if (comparison == null
+                    && (end.isBefore(start)
+                            || java.time.temporal.ChronoUnit.DAYS.between(start, end) > 365
+                            || "DAY".equals(time.mode()) && !start.equals(end))) {
+                throw QueryFailure.resource();
+            }
             required.add(time.field().table());
             projection.add(time.field());
             usage.field(time.field(), "FILTER");
@@ -1547,8 +576,24 @@ final class QuerySql {
         required.forEach(name -> aliases.put(name, "t" + aliases.size()));
         var selected =
                 plan.fields().stream().map(f -> sqlField(f, aliases, mysql)).toList();
-        String select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, unit);
         String dimension = grouping == null ? null : sqlField(grouping.field(), aliases, mysql);
+        var renderer = new QueryExpression(basis, plan.fields(), selected, expressionParameters, usage);
+        boolean distinct = tree != null && "DISTINCT_BY".equals(tree.operator());
+        String select;
+        if (distinct) {
+            // 只允许唯一键和数值列来自同一物理行，维度保留在内层去重键中。
+            if (trend || comparison != null || grouping != null && grouping.order() != null) {
+                throw QueryFailure.knowledge();
+            }
+            select = renderer.distinctRows(tree);
+            if (dimension != null) {
+                dimension += " AS group_value";
+            }
+        } else if (tree != null) {
+            select = renderer.compile(tree);
+        } else {
+            select = arity == null ? String.join(", ", selected) : aggregate(plan.operation(), selected, plan.factor());
+        }
         String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
         var parameters = new ArrayList<Object>();
@@ -1571,10 +616,8 @@ final class QuerySql {
                             "dimension", detailColumn(basis, grouping.field()).getLabel()));
             select = dimension + ", " + select;
         }
-        if (subset != null) {
-            // 月份投影的参数在分子之前，公共筛选的参数在分子之后。
-            parameters.add(subset);
-        }
+        // 重复引用的常量按投影与排序实际出现顺序分别绑定。
+        parameters.addAll(expressionParameters);
         if (unitField != null) {
             // SUM、差额和及 COUNT DISTINCT 都忽略空操作数，单位校验使用相同的参与行。
             var identifier = sqlField(unitField, aliases, mysql);
@@ -1587,12 +630,14 @@ final class QuerySql {
             select += ", MIN(" + unitValue + "), MIN(" + exactUnit + ") = MAX(" + exactUnit + "), COUNT(" + unitValue
                     + ") = COUNT(" + contribution + "1 END)";
         }
-        var sql = new StringBuilder("SELECT ").append(select).append(" FROM ");
+        var sql = new StringBuilder(distinct ? "SELECT DISTINCT " : "SELECT ")
+                .append(select)
+                .append(" FROM ");
         // 每个去重对象的均值以分母为起点，缺少明细的对象仍计入同一业务范围。
         boolean perKey = "SUM_PER_DISTINCT".equals(plan.operation());
         var first = perKey ? plan.fields().get(1).table() : required.iterator().next();
         sql.append(sqlTable(basis, first, mysql, database)).append(' ').append(aliases.get(first));
-        var path = new QueryJoinPath().select(basis, required, first, plan, filters);
+        var path = new QueryJoinPath(review).select(basis, required, first, plan, filters, distinct);
         join(
                 basis,
                 path,
@@ -1661,6 +706,11 @@ final class QuerySql {
         if (!predicates.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", predicates));
         }
+        if (distinct) {
+            var outer = dimension == null ? "" : "group_value, ";
+            sql.insert(0, "SELECT " + outer + "SUM(source_value) FROM (").append(") rows_by_key");
+            dimension = "group_value";
+        }
         if (trend) {
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
         } else if (comparison != null) {
@@ -1671,10 +721,7 @@ final class QuerySql {
             scope.add("按" + columns.get(0).getLabel() + "分组");
             if (grouping.order() != null) {
                 // 排序取指标投影，维度值只用于消除并列顺序的不确定性。
-                if (subset != null) {
-                    // 排序中的空值判断再次使用同一条件表达式。
-                    parameters.add(subset);
-                }
+                parameters.addAll(expressionParameters);
                 sql.append("CASE WHEN ")
                         .append(measure)
                         .append(" IS NULL THEN 1 ELSE 0 END, 2 ")
@@ -1708,20 +755,21 @@ final class QuerySql {
      */
     GovernanceFactVO metric(Basis basis, Plan plan) {
         Integer arity = ARITY.get(plan.operation());
-        if (arity == null || plan.fields() == null || plan.fields().size() != arity) {
+        if (arity == null
+                || plan.fields() == null
+                || arity != 0 && plan.fields().size() != arity) {
             throw QueryFailure.knowledge();
         }
         var metrics = basis.facts().values().stream()
                 .filter(f -> "METRIC".equals(f.getTarget().getKind()))
                 .toList();
-        var named =
-                metrics.stream().filter(f -> f.getLabel().equals(plan.metric())).toList();
-        // 没有确切同名项时，只兼容原有的求和表述和未提供名称的旧计划。
-        var matches = (named.isEmpty() ? metrics : named)
-                .stream()
-                        .filter(f -> QueryMetricOutput.matchesName(plan, f.getLabel()))
-                        .filter(f -> matchesFormula(basis, plan, f))
-                        .toList();
+        // 执行端只接受精确引用。没有名称的历史计划也必须能唯一定位物理表达式。
+        var matches = metrics.stream()
+                .filter(f -> plan.metric() == null
+                        || plan.metric().isBlank()
+                        || plan.metric().equals(f.getLabel()))
+                .filter(f -> matchesFormula(basis, plan, f))
+                .toList();
         if (matches.size() != 1) {
             // 指定了已确认的指标时，不用同片段里的其他指标替代它的计算口径。
             throw QueryFailure.knowledge();
@@ -1838,7 +886,7 @@ final class QuerySql {
     /**
      * 运算结构只来自服务端允许的语法。
      */
-    private String aggregate(String operation, List<String> fields, String unit) {
+    private String aggregate(String operation, List<String> fields, Integer factor) {
         var first = fields.get(0);
         return switch (operation) {
             case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + first + ")";
@@ -1854,7 +902,7 @@ final class QuerySql {
             }
             case "COUNT_SHARE" -> {
                 // 相同去重键、相同外层范围，只在分子中绑定已确认取值。
-                var scale = "成".equals(unit) ? "10.0" : "100.0";
+                var scale = Integer.toString(factor == null ? 100 : factor) + ".0";
                 yield ratio(
                         "COUNT(DISTINCT CASE WHEN " + fields.get(1) + " = ? THEN " + first + " END) * " + scale,
                         "COUNT(DISTINCT " + first + ")");

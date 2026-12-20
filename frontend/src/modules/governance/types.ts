@@ -606,6 +606,8 @@ export interface Suggestion {
    * 当前条目的原始建议。
    */
   suggestionId: string;
+  /** 只供审核，无法随建议填入草稿。 */
+  issues?: Partial<Record<keyof Definition, 'CONFLICT' | 'MISSING_EVIDENCE'>> | null;
   /**
    * 由真实调用形成的候选内容。
    */

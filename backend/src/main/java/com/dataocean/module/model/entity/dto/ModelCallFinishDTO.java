@@ -22,7 +22,7 @@ public class ModelCallFinishDTO {
     /**
      * 失败的稳定分类，成功响应没有此值。
      */
-    @Pattern(regexp = "MODEL_AUTH|MODEL_RATE_LIMIT|MODEL_FORMAT|MODEL_RESULT_UNKNOWN")
+    @Pattern(regexp = "MODEL_AUTH|MODEL_RATE_LIMIT|MODEL_QUOTA|MODEL_FORMAT|MODEL_RESULT_UNKNOWN")
     private String failureCode;
 
     /**

@@ -18,6 +18,7 @@ public final class QueryProtocol {
      */
     static final Set<String> TERMINAL = Set.of(
             "RESULT_DELIVERED",
+            "KNOWLEDGE_DELIVERED",
             "PERMISSION_DENIED",
             "OUT_OF_SCOPE",
             "KNOWLEDGE_INSUFFICIENT",
@@ -32,6 +33,16 @@ public final class QueryProtocol {
     private QueryProtocol() {}
 
     /**
+     * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
+     */
+    static boolean structured(Integer version) {
+        if (version != null && version != 2 && version != 3) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return version != null;
+    }
+
+    /**
      * 先前已经核验的提问、补充与结构化口径。
      */
     public record MemoryTurn(String requestId, String question, String supplement, Plan plan) {}
@@ -39,7 +50,31 @@ public final class QueryProtocol {
     /**
      * 原查询接受时间和可披露的近期对话及更早摘要。
      */
-    public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {}
+    public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {
+        /**
+         * 只接受本次已经裁剪、冻结且仍可披露的轮次。外部编号不能触发新的历史查询。
+         */
+        MemoryTurn requireRecent(String requestId) {
+            return recent.stream()
+                    .filter(turn -> turn.requestId().equals(requestId))
+                    .findFirst()
+                    .orElseThrow(QueryFailure::knowledge);
+        }
+    }
+
+    /**
+     * Python 在理解阶段固定的上下文引用。平台只校验来源，变更内容交回 Python 绑定。
+     *
+     * @param requestId 本次授权记忆中的请求标识
+     * @param repeat 是否复用原计划
+     * @param period 已确认的时间承接方式
+     * @param month 原问题中指定的自然月
+     * @param grouping 是否沿用原分组
+     * @param scope 本轮指代的筛选原话
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TurnLink(
+            String requestId, boolean repeat, String period, Integer month, boolean grouping, String scope) {}
 
     /**
      * 原轮次内一次已接受的澄清。按数组位置确定补充序号，接管不增加序号。
@@ -54,6 +89,15 @@ public final class QueryProtocol {
     public record Clarification(String command, String prompt, String answer, Intent intent, RerankDecision rerank) {}
 
     /**
+     * 补充理解只接收已核实的目标和此前答复，不接收未经批准的模型猜测。
+     *
+     * @param goal 上一次已核验的完整目标
+     * @param snapshot Python 最近一次返回的完整意图
+     * @param answers 本轮已接收的更早答复，最新答复由 question 单独传入
+     */
+    public record ClarificationContext(QueryGoal goal, List<String> answers, Intent snapshot) {}
+
+    /**
      * 首次派发前固化许可及模型修订，任何凭据都不保存。
      *
      * @param repairRevision 修正节点固定修订，零表示本轮未配置，空值用于旧版已冻结输入
@@ -63,10 +107,11 @@ public final class QueryProtocol {
      * @param rerankRevision 候选重排的固定修订，零或空值表示沿用召回顺序
      * @param rerank 首次理解后的候选排序或回退
      * @param clarifiedRerank 同轮补充后生成的独立顺序
-     * @param scopedFollowups 是否启用可验证的单维度回指和省略式日期区间
-     * @param sharedGoal 新任务在规划、参数修正和复核中使用相同的目标，旧任务保留原检查点输入
+     * @param standaloneRound Python 确认可以独立复验的完整答复序号
+     * @param workflowVersion 冻结派发协议，升级前的在途请求沿用旧指纹
      * @param clarifications 原请求内按答复顺序追加的澄清记录
      */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties({"scopedFollowups", "sharedGoal"})
     public record RunInput(
             String signature,
             Memory memory,
@@ -81,9 +126,9 @@ public final class QueryProtocol {
             Long rerankRevision,
             RerankDecision rerank,
             RerankDecision clarifiedRerank,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean scopedFollowups,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean sharedGoal,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer standaloneRound,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Clarification> clarifications,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer workflowVersion) {
         /**
          * 用空列表读取旧快照，不改变旧回执形状。
          */
@@ -153,6 +198,58 @@ public final class QueryProtocol {
     public record Ranking(String order, Integer limit) {}
 
     /**
+     * 仅描述原问中的统计粒度、作用范围和目标单位，不携带物理 SQL。
+     *
+     * @param kind 请求的聚合语义
+     * @param expression 原话证据
+     * @param numerator 分子条件类型
+     * @param denominator 分母专属的状态限定
+     * @param unit 用户明示的输出单位
+     */
+    public record Requirement(String kind, String expression, String numerator, String denominator, String unit) {}
+
+    /**
+     * 一次理解确定答复类型与运算要求，后续规划只负责绑定证据。
+     *
+     * @param mode 数据、定义或混合问题
+     * @param calculations 原问明确要求的计算类别，不能由规划自行降级
+     * @param requirement 独立核验的运算角色，旧回执缺省
+     */
+    public record AnswerIntent(
+            AnswerMode mode,
+            List<QueryCalculation> calculations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Requirement requirement) {
+        /**
+         * 保持旧版的构造和回读形状。
+         */
+        public AnswerIntent(AnswerMode mode, List<QueryCalculation> calculations) {
+            this(mode, calculations, null);
+        }
+
+        /**
+         * 已声明的目标必须完整，不接受空类型或未知运算。
+         */
+        public AnswerIntent {
+            if (mode == null || calculations == null || calculations.size() > QueryCalculation.values().length) {
+                throw new IllegalArgumentException("答复目标不完整");
+            }
+            calculations = List.copyOf(calculations);
+        }
+    }
+
+    /**
+     * 只有纯知识问题可以跳过源端执行。
+     */
+    public enum AnswerMode {
+        /** 需要业务数值。 */
+        DATA,
+        /** 只需正式定义。 */
+        KNOWLEDGE,
+        /** 同时需要业务数值和同版定义。 */
+        MIXED
+    }
+
+    /**
      * 独立于检索扩写的统计目标。物理字段和可执行公式仍由当前发布提供。
      *
      * @param measure 原话中的完整度量短语
@@ -166,7 +263,9 @@ public final class QueryProtocol {
      * @param axis 时间序列的原文依据，独立于按业务分组的聚合值排名
      * @param whole 明确覆盖全体的原文，与具体筛选值分开核对
      * @param referenceClause 已在本轮原话定位的独立回指前缀
+     * @param answer 已核实的答复类型和运算约束，旧任务没有此字段
      * @param filterOnly 只编辑已核验的上轮范围，保留原公式、日期和分组
+     * @param link 由 Python 解析的已授权历史引用
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryGoal(
@@ -181,7 +280,42 @@ public final class QueryProtocol {
             String axis,
             String whole,
             String referenceClause,
-            Boolean filterOnly) {
+            Boolean filterOnly,
+            AnswerIntent answer,
+            TurnLink link) {
+        /**
+         * 尚未固定答复类型的历史意图。
+         */
+        public QueryGoal(
+                String measure,
+                String dimension,
+                String qualifier,
+                String subset,
+                String weight,
+                Ranking ranking,
+                Integer memberCount,
+                String population,
+                String axis,
+                String whole,
+                String referenceClause,
+                Boolean filterOnly) {
+            this(
+                    measure,
+                    dimension,
+                    qualifier,
+                    subset,
+                    weight,
+                    ranking,
+                    memberCount,
+                    population,
+                    axis,
+                    whole,
+                    referenceClause,
+                    filterOnly,
+                    null,
+                    null);
+        }
+
         /**
          * 兼容尚未声明筛选编辑意图的原始回执。
          */
@@ -232,13 +366,6 @@ public final class QueryProtocol {
         public QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {
             this(measure, dimension, qualifier, subset, weight, null, null);
         }
-
-        /**
-         * 仅业务聚合排序使用结构化的维度、方向与可选组数。
-         */
-        boolean ranked() {
-            return ranking != null && !"NONE".equals(ranking.order());
-        }
     }
 
     /**
@@ -250,6 +377,7 @@ public final class QueryProtocol {
      * @param ambiguity 区分指标、排行和业务范围歧义，允许旧回执省略
      * @param scopeReference 用户原话中明确要求沿用的业务维度，可为空
      * @param resolvesClarification 补充节点独立确认原问中被询问的缺项已明确，旧回执可为空
+     * @param prompt Python 返回的缺项提示，交付前按输出规则裁剪
      * @param goal 用户明确提出的统计目标，历史回执可缺省
      */
     public record Intent(
@@ -259,33 +387,20 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) String ambiguity,
             @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification,
-            @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String prompt) {
         /**
-         * 只统计来自已回复名单的不同原文，排除项和原问题中的其他筛选不占名额。
+         * 没有待补项的意图及既有回执不带提示。
          */
-        static int suppliedMembers(List<RequestedTerm> terms) {
-            return terms == null
-                    ? 0
-                    : (int) terms.stream()
-                            .filter(term -> "SUPPLEMENT".equals(term.source())
-                                    && "INCLUDE".equals(term.mode())
-                                    && term.value() != null
-                                    && !"REMOVE".equals(term.action()))
-                            .map(RequestedTerm::value)
-                            .distinct()
-                            .count();
-        }
-
-        /**
-         * 只提示仍需回答的数量，不展示历史值或未授权名称。
-         */
-        String memberPrompt() {
-            var count = goal == null ? null : goal.memberCount();
-            int supplied = suppliedMembers(conditions);
-            if (count != null && supplied > 0 && supplied < count) {
-                return "还差 " + (count - supplied) + " 个，请补充剩余的名称或编号。";
-            }
-            return "请列出要统计的对象名称或编号。";
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference,
+                Boolean resolvesClarification,
+                QueryGoal goal) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, resolvesClarification, goal, null);
         }
 
         /**
@@ -341,6 +456,7 @@ public final class QueryProtocol {
      * @param mode INCLUDE 或 EXCLUDE
      * @param source Java 记录的原问或补充来源
      * @param action 补充对用户条件执行 APPEND、REPLACE 或 REMOVE
+     * @param replyDimension 由平台按实际追问和当次答复还原的维度，不允许从模型请求中读入
      * @param through 补充原文从开头到本次编辑值或字段末尾的原样前缀
      */
     public record RequestedTerm(
@@ -350,7 +466,16 @@ public final class QueryProtocol {
             String mode,
             @JsonInclude(JsonInclude.Include.NON_NULL) String source,
             @JsonInclude(JsonInclude.Include.NON_NULL) String action,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String through) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String through,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String replyDimension) {
+        /**
+         * 模型只能提交原话，不能自行将短答指定给某一维度。
+         */
+        public RequestedTerm(
+                String phrase, String value, String field, String mode, String source, String action, String through) {
+            this(phrase, value, field, mode, source, action, through, null);
+        }
+
         /**
          * 模型及旧回执使用没有来源键的形状。
          */
@@ -370,14 +495,6 @@ public final class QueryProtocol {
          */
         RequestedTerm from(String origin) {
             return new RequestedTerm(phrase, value, field, mode, origin, action, through);
-        }
-
-        /**
-         * 恢复补充原文的累计位置。未提供位置的旧回执仍由完整句子定位。
-         */
-        RequestedTerm after(String prefix) {
-            return new RequestedTerm(
-                    phrase, value, field, mode, "SUPPLEMENT", action, through == null ? null : prefix + through);
         }
     }
 
@@ -558,7 +675,53 @@ public final class QueryProtocol {
             List<Field> fields,
             List<Condition> filters,
             TimeSelection time,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer section,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor) {
+        /** 章节选择和普通计划不含额外展示倍率。 */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping,
+                Integer section) {
+            this(
+                    decision,
+                    clarification,
+                    binding,
+                    operation,
+                    metric,
+                    unit,
+                    fields,
+                    filters,
+                    time,
+                    grouping,
+                    section,
+                    null);
+        }
+        /**
+         * 数据计划不携带知识答复的章节定位。
+         */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping) {
+            this(decision, clarification, binding, operation, metric, unit, fields, filters, time, grouping, null);
+        }
+
         /**
          * 保留已落盘的单值、明细及时间分组计划的形状。
          */
@@ -619,7 +782,21 @@ public final class QueryProtocol {
             List<Field> projection,
             List<String> modelRevisions,
             Plan plan,
-            Long configuration) {}
+            Long configuration,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean includeDefinition) {
+        /**
+         * 旧版及独立知识答复无需额外披露混合问题的章节。
+         */
+        public Reasoning(
+                QueryEvidenceVO evidence,
+                String sql,
+                List<Field> projection,
+                List<String> modelRevisions,
+                Plan plan,
+                Long configuration) {
+            this(evidence, sql, projection, modelRevisions, plan, configuration, null);
+        }
+    }
 
     /**
      * 强一致召回验证使用冻结摘要。

@@ -28,15 +28,13 @@ import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryCorpus.Table;
 import com.dataocean.module.query.service.QueryProtocol.Field;
-import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
-import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
-import com.dataocean.module.query.service.QueryProtocol.RequestedTerm;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
 import java.sql.Connection;
@@ -117,7 +115,7 @@ class QueryJdbcTest {
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
         when(statement.executeQuery()).thenReturn(rows);
         var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, mock(SourceSecretCodec.class));
-        query = new QueryJdbc(connections, sourceJdbc);
+        query = new QueryJdbc(connections, sourceJdbc, org.mockito.Mockito.mock(DefinitionReview.class));
     }
 
     /**
@@ -320,12 +318,7 @@ class QueryJdbcTest {
         var table = new Table(entry, Map.of("site", "站点"));
         var basis = new Basis(source, null, 0, "", Map.of("meter", table), Map.of(), Map.of(), Map.of(site, "站点"));
         var members = List.of("甲", "乙", "丙", "丁", "戊");
-        var terms = members.stream()
-                .map(value -> new RequestedTerm(value, value, null, "INCLUDE"))
-                .toList();
-        var intent =
-                new Intent("站点", terms, false, null, null, null, new QueryGoal(null, null, null, null, null, null, 5));
-        var compare = new QueryTextComparison(jdbc, access, intent);
+        var compare = new QueryTextComparison(jdbc, access, members);
         when(jdbc.compareText(eq(basis), eq(site), any(), eq(30))).thenAnswer(call -> {
             // 每个无序对只绑定一次。
             List<TextPair> pairs = call.getArgument(2);

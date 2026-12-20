@@ -1,6 +1,7 @@
 package com.dataocean.module.query.service;
 
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.RelationWindows;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
@@ -29,7 +30,13 @@ import tools.jackson.databind.JsonNode;
 /**
  * 从当前发布中选择满足业务日期及粒度的关联路径，保留无法选路时的复核依据。
  */
+@lombok.RequiredArgsConstructor
 final class QueryJoinPath {
+    /** 只有本次编译可复用同一确认修订的检查结果。 */
+    private final Map<String, Boolean> checked = new java.util.HashMap<>();
+
+    /** 正文是否可执行由 Python 决定。 */
+    private final DefinitionReview review;
 
     /**
      * 可按精确数值比较的目录类型，避免把字符串转换和浮点舍入用于唯一性证明。
@@ -84,7 +91,8 @@ final class QueryJoinPath {
     /**
      * 按实际筛选确定适用窗口，并从同一条路径证明聚合的行数约束。
      */
-    Map<String, Relation> select(Basis basis, Set<String> required, String first, Plan plan, List<Condition> filters) {
+    Map<String, Relation> select(
+            Basis basis, Set<String> required, String first, Plan plan, List<Condition> filters, boolean distinct) {
         var relationDates = relationDates(basis, first, plan.time(), filters);
         var applicability = new LinkedHashMap<Relation, Applicability>();
         for (var relation : relations(basis)) {
@@ -96,6 +104,8 @@ final class QueryJoinPath {
         List<Field> measures =
                 switch (plan.operation()) {
                     case "SUM", "SUM_DIFFERENCE", "SUM_PRODUCT", "SUM_RATIO" -> plan.fields();
+                        // 普通表达式逐列验证联接基数，已按同表主键和分组去重的子查询由内层强制唯一。
+                    case "EXPRESSION" -> distinct ? List.of() : plan.fields();
                     case "SUM_PER_DISTINCT" -> List.of(plan.fields().get(0));
                     default -> List.of();
                 };
@@ -147,9 +157,7 @@ final class QueryJoinPath {
                     String missingRule = unresolved.size() == 1
                                     && possiblePath != null
                                     && possiblePath.containsValue(unresolved.get(0))
-                                    && RelationWindows.usable(
-                                                    unresolved.get(0).fact().getContent())
-                                            == null
+                                    && window(unresolved.get(0)) == null
                             ? unresolved.get(0).fact().getRevisionId()
                             : null;
                     throw QueryFailure.join(
@@ -277,11 +285,34 @@ final class QueryJoinPath {
     }
 
     /**
+     * 结构化区间和正文明示的限制必须同时通过，不允许客户端缺失时跳过检查。
+     */
+    private RelationWindows.Window window(Relation relation) {
+        var content = relation.fact().getContent();
+        var window = RelationWindows.bounds(content);
+        if (window == null) {
+            return null;
+        }
+        var meaning = content.path("meaning").asText("");
+        var rule = content.path("rule").asText("");
+        var usage = content.path("usage").asText("");
+        if (meaning.isBlank() && rule.isBlank() && usage.isBlank()) {
+            return window;
+        }
+        var allowed = checked.computeIfAbsent(
+                relation.fact().getRevisionId(),
+                id -> review != null
+                        && review.inspect(new DefinitionReview.Input(meaning, rule, usage, window))
+                                .allowed());
+        return allowed ? window : null;
+    }
+
+    /**
      * 通过人工确认的业务日期窗口判断适用性。历史正文只用于标记待核实。
      */
     private Applicability appliesToDates(Relation relation, RelationDates dates) {
         var content = relation.fact().getContent();
-        var window = RelationWindows.usable(content);
+        var window = window(relation);
         if (window == null) {
             // 结构化日期与正文的其他条件共同决定关联能否使用。
             return Applicability.UNVERIFIABLE;

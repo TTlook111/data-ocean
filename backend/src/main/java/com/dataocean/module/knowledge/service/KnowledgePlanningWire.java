@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.service;
 
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO.DocumentReference;
 import com.dataocean.module.knowledge.entity.vo.KnowledgePlanVO.Suggestion;
 import com.dataocean.module.model.service.ModelInvocation;
@@ -47,8 +48,21 @@ final class KnowledgePlanningWire {
      * @param taskId 实际规划任务号
      * @param model 节点当前允许运行的固定修订
      * @param planning 冻结的源、需求和依据
+     * @param semantic 同一快照派生的版本化口径
      */
-    record Request(String taskId, ModelInvocation model, Snapshot planning) {}
+    record Request(String taskId, ModelInvocation model, Snapshot planning, SemanticCatalog semantic) {
+        /**
+         * 禁止把其它来源的事实拼入本轮快照。
+         */
+        Request(String taskId, ModelInvocation model, Snapshot planning) {
+            this(
+                    taskId,
+                    model,
+                    planning,
+                    SemanticCatalog.from(
+                            planning.facts().stream().map(Fact::fact).toList()));
+        }
+    }
 
     /**
      * Python 返回的待用户核对建议。

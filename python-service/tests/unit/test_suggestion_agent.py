@@ -245,7 +245,8 @@ def test_all_governance_nodes_can_request_a_sample(
                 state, SimpleNamespace(context={**task, "client": client})
             )
         key = "discovered" if discovery else "answer"
-        assert result[key].model_dump() == answer
+        # 定义任务同时返回独立的审核缺口，发现任务沿用原候选结构。
+        assert result[key].model_dump() == (answer if discovery else {**answer, "issues": {}})
 
     monkeypatch.setattr(suggestion_agent, "model_session", session)
     monkeypatch.setattr(suggestion_agent, "generate", finish_candidate)

@@ -104,6 +104,20 @@ export function GovernanceBatch({
     queryFn: () =>
       api<Page<ColumnRow>>(base + '/columns?' + queryString({ keyword, pageSize: 30 })),
   });
+  // 按原有十项上限从服务端待处理队列补入一批，保留人工选择。
+  const pending = useMutation({
+    mutationFn: () =>
+      api<Page<ColumnRow>>(base + '/columns?' + queryString({ status: 'PENDING', pageSize: 20 })),
+    onSuccess: ({ items }) =>
+      setFields((current) =>
+        [
+          ...current,
+          ...items
+            .filter((row) => !current.some((field) => field.value === row.target.targetId))
+            .map((row) => ({ value: row.target.targetId, label: row.name })),
+        ].slice(0, 10 - Number(tableSelected)),
+      ),
+  });
   const preview = useQuery({
     queryKey: ['governance', base, 'batch-preview', command],
     enabled: reviewing && !run,
@@ -212,7 +226,7 @@ export function GovernanceBatch({
               disabled={
                 reviewing
                   ? !preview.data
-                  : count === 0 || fields.length + Number(tableSelected) > 10
+                  : pending.isPending || count === 0 || fields.length + Number(tableSelected) > 10
               }
               onClick={() => {
                 // 先核对范围，实际提交仍由用户在下一步触发。
@@ -256,7 +270,19 @@ export function GovernanceBatch({
                 </Checkbox>
               ))}
             </Checkbox.Group>
-            <label htmlFor="gov-batch-fields">字段</label>
+            <Space>
+              <label htmlFor="gov-batch-fields">字段</label>
+              <Button
+                size="small"
+                onClick={() => pending.mutate()}
+                loading={pending.isPending}
+                disabled={fields.length + Number(tableSelected) >= 10}
+              >
+                补入待处理字段
+              </Button>
+              {pending.data?.items.length === 0 && <span role="status">暂无待处理字段</span>}
+            </Space>
+            {pending.error && <Alert type="error" title={pending.error.message} />}
             <Select
               id="gov-batch-fields"
               aria-label="搜索并选择字段"

@@ -19,6 +19,7 @@ import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.po.QueryConversationPO;
@@ -133,6 +134,11 @@ public class QueryService {
      * 固定版本当前是否可用。
      */
     private final KnowledgeVersionService versions;
+
+    /**
+     * 回看纯知识答复时按固定版本取正式原文。
+     */
+    private final KnowledgeQueryIndex publishedIndex;
     /**
      * 平台事务与业务源读分开。
      */
@@ -231,7 +237,7 @@ public class QueryService {
             for (var head : requests.readHeads(user, source, conversationId, requestsInView)) {
                 // 同一次事务中，同一固定绑定的治理、暂停和依赖只核对一次。
                 boolean live = liveResult(head.state(), head.hasResult(), head.executedAt(), cutoff);
-                if (live
+                if ((live || "KNOWLEDGE_DELIVERED".equals(head.state()))
                         && (!mayAsk
                                 || !signature.equals(head.ruleSignature())
                                 || head.bindingId() == null
@@ -428,13 +434,17 @@ public class QueryService {
         if (row.previousId() == null || !row.inheritContext()) {
             return true;
         }
-        if (row.runInput() == null || !QueryDates.restatesMonth(row.question(), row.supplement())) {
+        if (row.runInput() == null
+                || row.supplement() == null
+                || row.supplement().isBlank()) {
             // 缺失快照与确认没有历史不同，不把依赖上文的条件降级为独立查询。
             return false;
         }
         var frozen = json.read(row.runInput(), RunInput.class);
         var memory = frozen.memory();
         return memory != null
+                && Objects.equals(
+                        frozen.standaloneRound(), frozen.clarifications().size())
                 && memory.timeAnchor() != null
                 && memory.recent().isEmpty()
                 && memory.earlier().isEmpty()
@@ -733,10 +743,25 @@ public class QueryService {
             QueryDataVO data = null;
             Reasoning reasoning = null;
             String state = row.state();
+            String knowledge = null;
+            if ("KNOWLEDGE_DELIVERED".equals(state)) {
+                // 发布被暂停、权限或规则变化后不交付历史正文。
+                permissions.require("query.ask");
+                if (row.bindingId() == null
+                        || !output.signature(scope.getRules()).equals(row.ruleSignature())) {
+                    throw BizIllegalException.denied();
+                }
+                reasoning = json.read(row.reasoning(), Reasoning.class);
+                knowledge = readDefinition(row, scope, reasoning);
+            }
             if (hasLiveResult(row)) {
                 // 读结果和依据时使用实际当前规则及固定正式版本。
                 data = requireReadableResult(row, scope);
                 reasoning = json.read(row.reasoning(), Reasoning.class);
+                if (Boolean.TRUE.equals(reasoning.includeDefinition())) {
+                    // 混合问题仅在原结果仍可读时一并交付同版定义。
+                    knowledge = readDefinition(row, scope, reasoning);
+                }
             }
             boolean sql = data != null && permissions.effective(row.userId()).contains("query.sql");
             var latest = data == null ? null : explanations.latest(row.id());
@@ -772,8 +797,27 @@ public class QueryService {
                     row.runVersion(),
                     explanation,
                     data == null ? null : new QueryAnswerRefVO(row.id(), 1),
-                    readVersion(readHead(row, latest), data != null, sql));
+                    readVersion(readHead(row, latest), data != null, sql),
+                    knowledge);
         });
+    }
+
+    /**
+     * 从当前仍可用的原发布取同一章节，纯知识答复和混合答复共享门禁。
+     */
+    private String readDefinition(Request row, AccessScopeVO scope, Reasoning reasoning) {
+        var pinned = versions.requirePinnedForQuery(row.sourceId(), row.bindingId());
+        var proof = reasoning.evidence();
+        if (!Ids.text(pinned.documentRevisionId()).equals(proof.getRevisionId())) {
+            throw BizIllegalException.denied();
+        }
+        var knowledge = publishedIndex.verifiedChunks(pinned).stream()
+                .filter(chunk -> chunk.ordinal() == proof.getFragment())
+                .map(KnowledgeQueryIndex.Chunk::body)
+                .findFirst()
+                .orElseThrow(BizIllegalException::denied);
+        output.checkDisclosure(scope.getRules(), proof.getTitle(), knowledge);
+        return knowledge;
     }
 
     /**
@@ -782,7 +826,19 @@ public class QueryService {
     private String failureDetail(Request row) {
         if ("KNOWLEDGE_INSUFFICIENT".equals(row.state())) {
             // 只披露已知的运算限制，不直接透传内部原因。
-            return QueryCalculation.detail(row.failureCode());
+            return switch (Objects.toString(row.failureCode(), "")) {
+                case "MISSING_SHARE_EXCLUSION" -> "当前发布的占比公式只支持单个等值条件，无法核算排除某一状态后的占比。";
+                case "MISSING_SHARE_UNION" -> "当前发布缺少合并多个取值的分子口径，不能用其中一项代替。";
+                case "MISSING_SHARE_BASE" -> "已发布公式的分母范围与指定的总体不同，不能直接套用该占比。";
+                case "MISSING_ROW_GRAIN" -> "当前没有按明细行计数的已发布口径。按对象去重会改变统计粒度。";
+                case "MISSING_WEIGHT_BASIS" -> "指定的权重与现有均值公式不一致，需要确认对应的加权公式。";
+                case "MISSING_UNIT_SCALE" -> "当前口径未确认所需的单位换算，不能直接更换单位。";
+                case "MISSING_SUM_GRAIN" -> "当前没有按组内唯一键去重后再求和的口径。直接关联汇总可能重复计入。";
+                case "QUERY_DOCUMENT_GAP" -> "当前发布内容不足以回答这个问题。";
+                case "QUERY_RETRIEVAL_MISS" -> "当前发布中没有检索到可用依据。";
+                case "NO_PUBLISHED_KNOWLEDGE" -> "当前数据源还没有可用的已发布知识。";
+                default -> QueryCalculation.detail(row.failureCode());
+            };
         }
         if (!"TECHNICAL_FAILURE".equals(row.state()) || row.failurePhase() == null) {
             // 历史记录可能没有诊断，其他终态由现有文案表达。
@@ -810,6 +866,11 @@ public class QueryService {
                     case "MODEL_CONFIGURATION_UNAVAILABLE" -> "此步骤的模型节点当前不可用，请联系管理员。";
                     case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
                     case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
+                    case "QUERY_BINDING_CONFLICT" -> "已收到你的补充，但没有匹配到一致的已发布口径。";
+                    case "QUERY_PROTOCOL_INVALID" -> "内部服务返回的数据未通过格式核验。";
+                    case "QUERY_SEMANTIC_MISMATCH" -> "复核发现查询计划与本次提问不一致，已停止执行。";
+                    case "MODEL_QUOTA" -> "模型服务额度不足，请联系管理员核对。";
+                    case "QUERY_PLAN_INVALID" -> "查询计划引用了本轮依据之外的内容，已停止执行。";
                     case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
                     case "MODEL_RESULT_UNKNOWN" -> "未能确认模型服务的返回结果，请联系管理员核对模型连接和调用记录。";
                     case "MODEL_RECORD_UNAVAILABLE" -> "模型调用记录暂不可用。";

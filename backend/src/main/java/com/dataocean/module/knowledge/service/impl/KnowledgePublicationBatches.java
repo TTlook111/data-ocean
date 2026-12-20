@@ -307,7 +307,7 @@ public class KnowledgePublicationBatches implements KnowledgePublicationBatchSer
             var revision = documents
                     .revision(task.documentId(), task.documentRevisionId())
                     .revision();
-            rows.add(row(task.id(), task.title(), source.id(), current, null, revision, issue));
+            rows.add(row(task.id(), task.title(), current, null, revision, issue));
         }
         if (prepared.size() != selected.size()) {
             return new Plan(rows, null);
@@ -452,7 +452,7 @@ public class KnowledgePublicationBatches implements KnowledgePublicationBatchSer
     /**
      * 回退和发布按同一行表达实际指针及目标。
      */
-    Row row(long task, String title, long source, Binding current, Binding target, Integer revision, String issue) {
+    Row row(long task, String title, Binding current, Binding target, Integer revision, String issue) {
         return new Row(
                 Ids.text(task),
                 title,

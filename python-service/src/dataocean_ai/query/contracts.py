@@ -6,12 +6,15 @@ from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     StrictInt,
+    field_validator,
     model_serializer,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from dataocean_ai.adapters.chat import (
     ChatConfiguration,
@@ -19,6 +22,7 @@ from dataocean_ai.adapters.chat import (
     RerankProtocol,
 )
 from dataocean_ai.knowledge.index import Verified
+from dataocean_ai.semantics import SemanticCatalog
 
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
@@ -94,6 +98,8 @@ class Column(BaseModel):
     模型只使用服务端提供的逻辑表名和列名。
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
     table: str = Field(min_length=1, max_length=80)
     column: str = Field(min_length=1, max_length=80)
 
@@ -103,16 +109,30 @@ class Condition(BaseModel):
     业务值由 JDBC 参数化绑定。
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
     field: Column
     value: str = Field(min_length=1, max_length=120)
-    # 排除仅用于 Java 核对后交给复核的实际条件。
+    # 排除只用于交给复核的实际条件。
     exclude: bool | None = None
+    # 集合身份只由本地绑定节点写入，模型不能选择集合运算。
+    member: SkipJsonSchema[bool | None] = None
+
+    @model_serializer(mode="wrap")
+    def keep_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """没有集合身份的旧条件保持原始指纹。"""
+        data = handler(self)
+        if self.member is None:
+            data.pop("member", None)
+        return data
 
 
 class TimeSelection(BaseModel):
     """
-    日口径只能绑定已确认的实际业务日期，默认值由 Java 计算。
+    日口径只能绑定已确认的实际业务日期，默认值依据冻结锚点计算。
     """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     field: Column
     mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
@@ -126,6 +146,8 @@ class Grouping(BaseModel):
     一个已确认的业务分组列，以及对分组后的聚合值进行排序和截取的提议。
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
     # 组名随实际聚合结果交付，字段必须出自相同的已发布片段。
     field: Column
     # 排序针对聚合值，省略时由执行端按维度值稳定排序。
@@ -134,14 +156,54 @@ class Grouping(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=2000)
 
 
+class ExpressionSelection(BaseModel):
+    """
+    模型只选择已有表达式和展示维度，不能提交运算或自造字段列表。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 无匹配口径与用户缺少必要条件必须分开。
+    decision: Literal["READY", "NO_KNOWLEDGE", "DENIED", "OUT_OF_SCOPE", "CLARIFY"]
+    # 仅在当前候选列表内有效的零起始序号。
+    index: StrictInt | None = Field(default=None, ge=0)
+    # 用户真正需要补充的内容，不含内部推理。
+    clarification: str | None = Field(default=None, min_length=1, max_length=180)
+    # 只允许复述当前定义中唯一的固定限制，不传入任意值。
+    covered: bool = False
+    # 只引用已授权的输出维度序号，方向和组数从原始意图绑定。
+    groupIndex: StrictInt | None = Field(default=None, ge=0)  # noqa: N815
+
+
 class Plan(BaseModel):
     """
     结构化提议不包含原始 SQL 或任何业务库实际结果。
     """
 
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
-    decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
+    decision: Literal[
+        "READY",
+        "CLARIFY",
+        "DENIED",
+        "NO_KNOWLEDGE",
+        "OUT_OF_SCOPE",
+        "KNOWLEDGE",
+        "UNSUPPORTED_PRODUCT",
+        "UNSUPPORTED_AVERAGE",
+        "UNSUPPORTED_DIVISION",
+        "UNSUPPORTED_TENTHS",
+        "UNSUPPORTED_PERCENT",
+        "UNSUPPORTED_PARALLEL",
+        "MISSING_SHARE_EXCLUSION",
+        "MISSING_SHARE_UNION",
+        "MISSING_SHARE_BASE",
+        "MISSING_ROW_GRAIN",
+        "MISSING_WEIGHT_BASIS",
+        "MISSING_UNIT_SCALE",
+        "MISSING_SUM_GRAIN",
+    ]
+    # 知识答复只选择发布章节，模型不得返回自拟正文。
+    section: StrictInt | None = Field(default=None, ge=0, le=11)
     clarification: str | None = Field(default=None, max_length=180)
     binding: Identity | None = None
     operation: (
@@ -153,6 +215,7 @@ class Plan(BaseModel):
             "SUM_PER_DISTINCT",
             "SUM_RATIO",
             "COUNT_SHARE",
+            "EXPRESSION",
             "VALUES",
         ]
         | None
@@ -164,6 +227,8 @@ class Plan(BaseModel):
     time: TimeSelection | None = None
     # 业务维度分组与日期范围分别表达，旧计划可省略分组。
     grouping: Grouping | None = None
+    # 只允许 Python 根据确认目标生成展示倍率，不能通过模型指令变更。
+    factor: SkipJsonSchema[Literal[10, 100] | None] = None
 
     @model_serializer(mode="wrap")
     def keep_legacy_plan_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -171,10 +236,18 @@ class Plan(BaseModel):
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
         data = handler(self)
+        if self.factor is None:
+            data.pop("factor", None)
+        if self.section is None:
+            data.pop("section", None)
         if self.grouping is None:
             # 无业务维度分组时序列化和历史计划一致。
             data.pop("grouping", None)
         return data
+
+
+# 独立复核和各项局部复核共用一组封闭状态。
+CheckDecision = Literal["ALLOW", "DENY", "INSUFFICIENT", "MISMATCH"]
 
 
 class Check(BaseModel):
@@ -182,7 +255,36 @@ class Check(BaseModel):
     独立节点对提议或实际输出语义使用封闭状态。
     """
 
-    decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    decision: CheckDecision
+
+
+class ReferenceAudit(BaseModel):
+    """
+    局部引用时分别复核每项证据，不能用某一维度的全量结论替代其他维度的检查。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原问是否指向被选中的历史轮次和维度。
+    reference: CheckDecision
+    # 新日期或原日期窗口是否与原话相符。
+    period: CheckDecision
+    # 用户限制、指标固定条件与全量说明是否全部落实。
+    filters: CheckDecision
+    # 本轮指标、单位、运算和结果粒度。
+    metric: CheckDecision
+    # 发布选取、实际物理关系、证据和其他复核项。
+    evidence: CheckDecision
+
+    def verdict(self) -> Check:
+        """
+        外部模型的任意一项否决都要保留，只有完整的正向证据可以放行。
+        """
+        states = set(self.model_dump().values())
+        for state in ("DENY", "MISMATCH", "INSUFFICIENT"):
+            if state in states:
+                return Check(decision=state)
+        return Check(decision="ALLOW")
 
 
 class ContextRevisionReference(RevisionReference):
@@ -240,38 +342,6 @@ class RerankOrder(BaseModel):
     )
 
 
-class ContextJob(BaseModel):
-    """
-    检索前的上下文节点接收原话、获准记忆和必要的澄清问题。
-    """
-
-    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
-    # 首次调用含有凭据，回读只校验同一修订的身份。
-    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
-    # 用户本轮原话及补充内容。
-    question: str = Field(min_length=1, max_length=1210, repr=False)
-    # Java 核验过的同源历史和原业务时间锚点。
-    memory: dict | None = Field(default=None, repr=False)
-    # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
-    clarification: str | None = Field(default=None, max_length=180, repr=False)
-    # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
-    originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
-    # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
-    memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
-
-    @model_serializer(mode="wrap")
-    def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """
-        省略未使用的澄清问题，保持既有节点的回执指纹。
-        """
-        data = handler(self)
-        for key in ("clarification", "originalQuestion", "memberCount"):
-            # 新旧可选字段都不改变既有节点的回读指纹。
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
-
-
 class RequestedTerm(BaseModel):
     """
     用户明确指定的筛选片段及肯定或否定方向。
@@ -292,6 +362,8 @@ class RequestedTerm(BaseModel):
     action: Literal["APPEND", "REPLACE", "REMOVE"] | None = None
     # 从补充原文开头到当次值或字段末尾的前缀，用于验证实际位置。
     through: str | None = Field(default=None, min_length=1, max_length=1210)
+    # 仅由本地流程按实际追问绑定，外部模型无权指定。
+    replyDimension: SkipJsonSchema[str | None] = Field(default=None, max_length=80)  # noqa: N815
 
     @model_serializer(mode="wrap")
     def keep_legacy_location_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -299,6 +371,8 @@ class RequestedTerm(BaseModel):
         原问和旧回执未提供定位时，保留原响应与模型输入形状。
         """
         data = handler(self)
+        if self.replyDimension is None:
+            data.pop("replyDimension", None)
         if self.through is None:
             # 仅新补充有有效定位时才写入该字段。
             data.pop("through", None)
@@ -324,12 +398,72 @@ class Ranking(BaseModel):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+class Requirement(BaseModel):
+    """核验过原话位置的运算边界，不能由规划补造。"""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["MEASURE", "COUNT_KEYS", "COUNT_ROWS", "SUM_ONCE", "WEIGHTED", "SHARE", "UNKNOWN"]
+    expression: str = Field(max_length=120)
+    numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"]
+    denominator: str = Field(max_length=120)
+    unit: str = Field(max_length=32)
+
+
+class AnswerIntent(BaseModel):
+    """意图阶段冻结数据、定义或混合答复，运算要求独立于物理绑定。"""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["DATA", "KNOWLEDGE", "MIXED"]
+    calculations: list[
+        Literal["TENTHS", "PERCENT", "DIVISION", "AVERAGE", "PRODUCT", "PARALLEL"]
+    ] = Field(max_length=6)
+    # 只追加到已完成原话核对的意图，历史输入不新增空字段。
+    requirement: Requirement | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unverified(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """沿用原回执形状。"""
+        data = handler(self)
+        if self.requirement is None:
+            data.pop("requirement", None)
+        return data
+
+
+class ChapterChoice(BaseModel):
+    """知识选择只接受本轮候选序号，不允许生成 SQL 或自行撰写答案。"""
+
+    model_config = ConfigDict(extra="forbid")
+    index: StrictInt | None = Field(ge=0)
+
+
+class TurnLink(BaseModel):
+    """
+    历史引用落在已授权的实际轮次。模型不能直接生成请求标识。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 由本次冻结的记忆定位，不能从其他会话查询。
+    requestId: str = Field(min_length=1, max_length=36)  # noqa: N815
+    # 仅更换日期时复用整体计划，其余情形独立规划。
+    repeat: bool
+    # 日期由日历、原执行窗口或相邻日确定。
+    period: Literal["QUESTION", "SAME", "NEXT", "PREVIOUS"]
+    # 省略年份的月份只从被引用的单一年份补齐。
+    month: int | None = Field(default=None, ge=1, le=12)
+    # 只继承展示维度，不携带旧度量。
+    grouping: bool
+    # 仅引用一项明确的历史等值筛选。
+    scope: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class QueryGoal(BaseModel):
     """
     用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
     """
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 新协议在理解阶段确定，后续节点不得改写。
+    answer: AnswerIntent | None = None
     # 完整度量短语。名称不明确时可以只填写其他有证据的属性。
     measure: str | None = Field(default=None, min_length=1, max_length=120)
     # 分组维度属于结果粒度，不能充当等值参数。
@@ -346,6 +480,8 @@ class QueryGoal(BaseModel):
     whole: str | None = Field(default=None, min_length=1, max_length=120)
     # 由理解节点按原文边界确认的独立回指前缀，模型不能填写。
     referenceClause: str | None = Field(default=None, min_length=1, max_length=120)  # noqa: N815
+    # 由理解流程核实原句和候选序号后生成。
+    link: SkipJsonSchema[TurnLink | None] = None
     # 本轮只编辑历史筛选，保留其余已核实计划，旧回执没有此标志。
     filterOnly: bool | None = None  # noqa: N815
     # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
@@ -386,7 +522,9 @@ class Intent(BaseModel):
     # 与检索改写分离，供规划核对用户想要的输出。
     goal: QueryGoal | None = None
     # 旧版本回执只有检索表述，当前模型输出必须包含条件数组。
-    conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
+    conditions: list[RequestedTerm] | None = Field(default=None, max_length=16)
+    # 只由本地流程生成缺项提示，不能接受模型自行构造的提示。
+    prompt: SkipJsonSchema[str | None] = Field(default=None, max_length=180)
     # 无法确定包含、排除、组合或补充覆盖范围时置为真。
     ambiguous: bool | None = None
     # 区分没有选定指标与明确维度内的范围歧义。
@@ -402,6 +540,8 @@ class Intent(BaseModel):
         普通回执及历史回读保留原字段形状。
         """
         data = handler(self)
+        if self.prompt is None:
+            data.pop("prompt", None)
         if self.goal is None:
             # 历史回执不增加空目标。
             data.pop("goal", None)
@@ -413,6 +553,60 @@ class Intent(BaseModel):
         if self.resolvesClarification is None:
             # 旧回执保持原形状。
             data.pop("resolvesClarification", None)
+        return data
+
+
+class ClarificationContext(BaseModel):
+    """同一次问数此前的明确目标与已核验答复。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    goal: QueryGoal | None = None
+    answers: list[str] = Field(repr=False)
+    # 只供内部增量合并，模型不可改写前序确认结果。
+    snapshot: Intent | None = Field(default=None, repr=False)
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """不改变历史回执指纹。"""
+        data = handler(self)
+        if self.snapshot is None:
+            data.pop("snapshot", None)
+        return data
+
+
+class ContextJob(BaseModel):
+    """
+    检索前的上下文节点接收原话、获准记忆和必要的澄清问题。
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    # 首次调用含有凭据，回读只校验同一修订的身份。
+    model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
+    # 用户本轮原话及补充内容。
+    question: str = Field(min_length=1, max_length=1210, repr=False)
+    # Java 核验过的同源历史和原业务时间锚点。
+    memory: dict | None = Field(default=None, repr=False)
+    # 版本冻结后不因恢复而自动升级。
+    workflowVersion: Literal[2, 3] | None = None  # noqa: N815
+    # 新请求的补充理解不丢失此前已经给出的目标。
+    prior: ClarificationContext | None = Field(default=None, repr=False)
+    # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
+    clarification: str | None = Field(default=None, max_length=180, repr=False)
+    # 本轮澄清对应的原问，提供给补充理解检查是否仍有未解决的歧义。
+    originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
+    # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
+    memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
+
+    @model_serializer(mode="wrap")
+    def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        省略未使用的澄清问题，保持既有节点的回执指纹。
+        """
+        data = handler(self)
+        for key in ("clarification", "originalQuestion", "memberCount", "prior", "workflowVersion"):
+            # 新旧可选字段都不改变既有节点的回读指纹。
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
@@ -432,17 +626,51 @@ class ShareOperand(BaseModel):
     relation: Literal["EQUAL", "EXCLUDE", "COMPOUND", "UNKNOWN"]
 
 
+def normalize_provider_goal(value: object) -> object:
+    """
+    仅转换模型将基础聚合放进附加运算列表的单一表示。
+    真实公式仍由授权指标决定。混合运算、未知值及跨端回执继续严格校验。
+    """
+    if isinstance(value, dict) and isinstance(answer := value.get("answer"), dict):
+        # 普通汇总不构成额外的复合运算，不向后续节点下发模型指定的 SQL 算子。
+        if answer.get("calculations") == ["SUM"]:
+            return {**value, "answer": {**answer, "calculations": []}}
+    return value
+
+
+# 模型适配只在理解原问及补答时生效，正式 Intent 和 Plan 不放宽枚举。
+ProviderGoal = Annotated[QueryGoal, BeforeValidator(normalize_provider_goal)]
+
+
 class QuestionIntent(Intent):
     """
     首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
     """
 
+    # 对提供方返回的目标先做结构归一，再进入严格的内部协议。
+    goal: ProviderGoal | None = None
+    # 新问题可回指已授权历史，但无权对另一轮澄清作答。该标记仅由补充节点返回。
+    resolvesClarification: SkipJsonSchema[bool | None] = Field(default=None, exclude=True)  # noqa: N815
+    # 单次原问最多提供八项条件，补答由后续节点累计。
+    conditions: list[RequestedTerm] | None = Field(default=None, max_length=8)
+    # 多句任务分别记录是否要求交付数值或定义，仅在理解阶段汇总。
+    outputs: list[Literal["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]] | None = Field(
+        default=None, exclude=True
+    )
     # 按条件计算出的集合、逐一给定的对象、仍缺少身份的对象集合。
     objectScope: Literal["QUERY", "MEMBERS", "UNRESOLVED"] = Field(exclude=True)  # noqa: N815
     # 尚未落实为实际成员的指代原词，用于核对占位范围，不作为业务值传给规划。
     memberReference: str | None = Field(default=None, exclude=True, max_length=120)  # noqa: N815
     # 独立的分子定位结果只用于理解阶段的原文校验，后续沿用统一目标。
     numerator: ShareOperand | None = Field(default=None, exclude=True)
+
+    @field_validator("resolvesClarification")
+    @classmethod
+    def no_prior_answer(cls, value: bool | None) -> None:
+        """
+        首问没有对应的待答槽位，提供方返回的布尔值不能改变追问状态。
+        """
+        return None
 
 
 class ScopeEdit(BaseModel):
@@ -499,7 +727,7 @@ class SupplementIntent(BaseModel):
     # 每次编辑各占一条。
     edits: list[ScopeEdit] = Field(max_length=8)
     # 补充明确修订或补齐排行时才返回完整目标，单改筛选继续沿用原要求。
-    goal: QueryGoal | None = None
+    goal: ProviderGoal | None = None
     # 只有业务含义存在歧义时为真。
     ambiguous: bool
     # 在实际澄清上下文中确认补充是否明确消解了原问题的缺项。
@@ -607,7 +835,7 @@ class SelectionReview(BaseModel):
 
     # 提取的真实原话片段及其方向。
     terms: list[RequestedTerm] = Field(max_length=16)
-    # Java 绑定后的正式用户范围。
+    # 已绑定的正式用户范围。
     conditions: list[Condition] = Field(max_length=8)
     # 候选不能执行时的实际原因。
     excluded: list[CandidateExclusion] = Field(max_length=16)
@@ -632,8 +860,20 @@ class ModelJob(BaseModel):
     requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
     # 当前问题理解节点提取的目标，不得代替已发布指标。
     goal: QueryGoal | None = Field(default=None, repr=False)
+    # 补充理解已消解当前歧义。
+    resolvedClarification: bool | None = None  # noqa: N815
     # 仅语义复核读取服务端核对过的选路。
     selection: SelectionReview | None = Field(default=None, repr=False)
+
+    @field_validator("evidence")
+    @classmethod
+    def validate_semantics(cls, evidence: list[dict]) -> list[dict]:
+        """在写入节点指纹前核验新目录，旧回执仍使用原始键集合。"""
+        for snippet in evidence:
+            if "semantic" in snippet:
+                # 保留原始形状，不为旧调用追加缺省字段。
+                SemanticCatalog.model_validate(snippet["semantic"])
+        return evidence
 
     @model_serializer(mode="wrap")
     def keep_legacy_receipt_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -641,7 +881,7 @@ class ModelJob(BaseModel):
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
         data = handler(self)
-        for name in ("requestedTerms", "selection", "goal"):
+        for name in ("requestedTerms", "selection", "goal", "resolvedClarification"):
             # 明确的空条件列表属于新请求，仍保留。
             if data.get(name) is None:
                 data.pop(name, None)

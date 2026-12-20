@@ -70,4 +70,10 @@ public class QueryModelInputDTO<M> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private QueryGoal goal;
+
+    /**
+     * 补充理解已经核实本轮问题的明确缺项，不应按同一条件继续询问。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean resolvedClarification;
 }

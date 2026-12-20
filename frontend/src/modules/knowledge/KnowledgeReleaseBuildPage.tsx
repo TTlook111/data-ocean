@@ -118,6 +118,7 @@ const buildStates: Record<Build['state'], string> = {
 /** 只解释可披露的构建结果，办理指引由当前阶段和权限决定。 */
 const failureReasons: Record<string, string> = {
   MODEL_AUTH: '模型服务拒绝访问，请先核对模型配置。',
+  MODEL_QUOTA: '模型服务额度不足，请联系管理员核对。',
   MODEL_RATE_LIMIT: '模型服务请求过多，请稍等片刻。',
   MODEL_FORMAT: '模型返回的数据不完整或格式不一致，请先核对模型配置。',
   MODEL_RESULT_UNKNOWN: '未能确认模型服务的返回结果。',

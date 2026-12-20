@@ -22,6 +22,7 @@ import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,6 +46,21 @@ import org.springframework.web.client.RestClient;
 class QueryModelsTest {
 
     /**
+     * 显式引用可越过相邻轮次，但不能从摘要或其它会话自行恢复原始条件。
+     */
+    @Test
+    void onlyCurrentAuthorizedTurnsCanBeReferenced() {
+        var first = new QueryProtocol.MemoryTurn("first", null, null, null);
+        var recent = new QueryProtocol.MemoryTurn("last", null, null, null);
+        var older = new QueryProtocol.MemoryTurn("summary", null, null, null);
+        var memory = new Memory(null, List.of(first, recent), List.of(older));
+
+        assertThat(memory.requireRecent("first")).isSameAs(first);
+        assertThatThrownBy(() -> memory.requireRecent("summary")).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> memory.requireRecent("unknown")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 当前节点分配与外发登记由测试明确给出。
      */
     private final ModelRegistry registry = mock(ModelRegistry.class);
@@ -63,6 +79,81 @@ class QueryModelsTest {
      * 使用固定参考时间和空历史隔离本轮模型输入。
      */
     private final Memory memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
+
+    /**
+     * 机器协议拒绝任意 SQL、重复决定、尾随内容和字符串序号。
+     */
+    @Test
+    void rejectsNonCanonicalAnswers() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        for (var body : List.of(
+                "{\"decision\":\"READY\",\"sql\":\"forbidden\"}",
+                "{\"decision\":\"READY\",\"decision\":\"DENIED\"}",
+                "{\"decision\":\"READY\"} {}",
+                "{\"decision\":\"KNOWLEDGE\",\"section\":\"0\"}")) {
+            // 仅检查受控诊断，无效内容不得回显。
+            var models = client((request, bytes, execution) -> response(HttpStatus.OK, body));
+            assertThatThrownBy(() -> models.plan(run, 31, 10, "定义", List.of(), List.of(), memory, null))
+                    .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.diagnostic())
+                            .isEqualTo("QUERY_PROTOCOL_INVALID"));
+        }
+    }
+
+    /**
+     * 新协议明确回答方式和计算请求，不允许从重写后的检索表达猜测。
+     */
+    @Test
+    void readsTypedOperationAndMode() {
+        when(steps.issue("query-a", 3, "intent")).thenReturn(1);
+        var models = client((request, bytes, execution) -> {
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).contains("\"workflowVersion\":2");
+            return response(
+                    HttpStatus.OK,
+                    """
+                    {"retrievalQuery":"生产量","conditions":[],"ambiguous":false,
+                     "goal":{"answer":{"mode":"MIXED","calculations":["AVERAGE"]}}}
+                    """);
+        });
+        var intent = models.understand(new Run("query-a", 3, 0, 2), 31, 10, "单台产量和它的计算依据", memory);
+        assertThat(intent.goal().answer().mode()).isEqualTo(QueryProtocol.AnswerMode.MIXED);
+        assertThat(intent.goal().answer().calculations()).containsExactly(QueryCalculation.AVERAGE);
+    }
+
+    /**
+     * 真实 Jackson 读取日期，拒绝错误时钟和跨月冒充整月。
+     */
+    @Test
+    void checksCalendarEvidence() {
+        when(steps.issue("query-a", 3, "frame")).thenReturn(1);
+        var models = client(
+                (request, bytes, execution) -> response(
+                        HttpStatus.OK,
+                        """
+                {"calendar":{"anchor":"2026-11-22","kind":"MONTH","start":"2026-10-01","end":"2026-10-31",
+                 "daily":false,"total":true,"needsMonth":false,"restated":false},
+                "history":{"kind":"NEW","search":"合计","continuation":false},"targets":[],"earlier":[],"action":"UNDERSTAND"}
+                """));
+        var day = LocalDate.parse("2026-11-22");
+        var result = models.frame(run, new QueryModels.FrameInput("上月合计", null, null, memory))
+                .calendar();
+        assertThat(result.verify(day).start().toString()).isEqualTo("2026-10-01");
+        assertThatThrownBy(() -> result.verify(day.plusDays(1))).isInstanceOf(QueryFailure.class);
+        var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false);
+        assertThatThrownBy(() -> wrong.verify(day)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 禁止以其它会话的轮次或任意偏移替换已核实的上文。
+     */
+    @Test
+    void rejectsForeignHistory() {
+        var correct = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        assertThat(correct.verify("one", null)).isSameAs(correct);
+        var foreign = new QueryHistory("two", QueryHistory.Kind.ADJACENT, null, null, -1, null, true, "能耗");
+        var arbitrary = new QueryHistory("one", QueryHistory.Kind.ADJACENT, null, null, 3, null, true, "能耗");
+        assertThatThrownBy(() -> foreign.verify("one", null)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> arbitrary.verify("one", null)).isInstanceOf(QueryFailure.class);
+    }
 
     /**
      * 提交与检查点回读必须携带同一份目标与用户条件。
@@ -148,9 +239,9 @@ class QueryModelsTest {
                         """
                 {"retrievalQuery":"净能耗","goal":{"measure":"净能耗"},"conditions":[],"resolvesClarification":true}
                 """));
-        var missing = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null);
-        assertThat(missing.resolvesClarification()).isNull();
-        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null);
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", null, null, null))
+                .isInstanceOf(QueryFailure.class);
+        var complete = models.understandSupplement(run, 31, 10, "净能耗", memory, "哪种能耗？", "统计能耗", null, null);
         assertThat(complete.resolvesClarification()).isTrue();
         assertThat(complete.goal().measure()).isEqualTo("净能耗");
     }
@@ -415,7 +506,7 @@ class QueryModelsTest {
 
         assertThat(models.rerank(run, 31, 26, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
         assertThat(models.rerank(run, 31, 6, "路线", List.of("甲", "乙")).order()).containsExactly(1, 0);
-        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null))
+        assertThatThrownBy(() -> models.understandSupplement(run, 31, 9, "华东区", memory, null, null, null, null))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("TECHNICAL_FAILURE");
         assertThat(seen).containsExactly("rag-rerank:false", "rag-rerank:true", "supplement-scope:true");

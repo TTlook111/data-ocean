@@ -703,10 +703,25 @@ function repairEntries(
 
 /** 诊断来自固定服务端分类，详情不输出调用或数据库原始异常。 */
 const diagnostics: Record<string, string> = {
+  QUERY_PROTOCOL_INVALID: '问数回包未通过格式核验',
+  QUERY_PLAN_INVALID: '查询计划超出本轮依据',
+  QUERY_BINDING_CONFLICT: '补充后仍无法绑定已发布口径',
+  QUERY_SEMANTIC_MISMATCH: '查询计划与用户意图不一致',
+  // 知识缺口按实际缺失能力展示，不能将未授权的诊断内容直接回显。
+  MISSING_SHARE_EXCLUSION: '缺少排除条件的分子口径',
+  MISSING_SHARE_UNION: '缺少多取值合并的分子口径',
+  MISSING_SHARE_BASE: '占比的分母范围与发布口径不一致',
+  MISSING_ROW_GRAIN: '缺少明细行计数口径',
+  MISSING_WEIGHT_BASIS: '权重与已确认的均值公式不一致',
+  MISSING_UNIT_SCALE: '缺少输出单位换算规则',
+  MISSING_SUM_GRAIN: '缺少按组内唯一键去重后求和的口径',
+  QUERY_DOCUMENT_GAP: '已召回的发布内容不足',
+  QUERY_RETRIEVAL_MISS: '没有检索到可用依据',
   NO_PUBLISHED_KNOWLEDGE: '数据源暂无生效知识',
   INSUFFICIENT_KNOWLEDGE: '当前知识不足以确认查询口径',
   MODEL_CONFIGURATION_UNAVAILABLE: '问数模型配置不可用',
   MODEL_AUTH: '模型服务鉴权失败',
+  MODEL_QUOTA: '模型服务额度不足，请联系管理员核对。',
   MODEL_RATE_LIMIT: '模型服务限流',
   MODEL_FORMAT: '模型返回格式不符合要求',
   MODEL_RESULT_UNKNOWN: '模型调用结果待核查',

@@ -13,6 +13,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.GovernanceSourceRows;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
 import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
@@ -28,6 +29,16 @@ import tools.jackson.databind.json.JsonMapper;
  * 核对发布计数题在审核与执行入口共用关联适用性校验。
  */
 class KnowledgeValidationQueryTest {
+    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
+    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+
+    /** 真实修订及依赖检查在核验通过后继续执行。 */
+    @org.junit.jupiter.api.BeforeEach
+    void acknowledgeReview() {
+        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
+                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
+                .thenReturn(new DefinitionReview.Decision(false, java.util.List.of()));
+    }
 
     /**
      * 日期区间和额外业务筛选都不能被单个分类值替代。
@@ -63,7 +74,7 @@ class KnowledgeValidationQueryTest {
         rule.setMetricId("10");
         rule.setRelationId("11");
         rule.setCategoryValue("饮料");
-        var service = new KnowledgeValidationQuery(catalog, governance, rows, new JsonCodec(mapper));
+        var service = new KnowledgeValidationQuery(catalog, governance, rows, new JsonCodec(mapper), review);
 
         assertThatThrownBy(() -> service.verify(source, evidence, rule))
                 .isInstanceOf(BizIllegalException.class)

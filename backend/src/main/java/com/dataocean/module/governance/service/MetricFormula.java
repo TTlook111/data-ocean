@@ -1,16 +1,100 @@
 package com.dataocean.module.governance.service;
 
+import com.dataocean.module.governance.service.SemanticCatalog.Expression;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 治理确认与只读编译共享的封闭公式。只提取逻辑字段和分子常量，不保留 SQL 片段。
  *
  * @param operation 受支持的聚合运算
  * @param fields 运算依次引用的物理字段，保留可选的模式限定
+ * @param expression 已确认的结构化运算树，不接收自由 SQL
  * @param subsetValue 条件去重占比的分子取值，其他运算为空
  */
-public record MetricFormula(String operation, List<String> fields, String subsetValue) {
+public record MetricFormula(String operation, List<String> fields, String subsetValue, Expression expression) {
+    /** 只读取治理修订中已落盘的闭合表达式，不接受模型携带公式。 */
+    private static final JsonMapper TREE = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .build();
+
+    /** 原有不可变审批记录沿用原来的结构。 */
+    public MetricFormula(String operation, List<String> fields, String subsetValue) {
+        this(operation, fields, subsetValue, null);
+    }
+
+    /** 只提取字段槽位，所有实际列仍由本版直接依赖解析。 */
+    private static MetricFormula structured(String rule) {
+        if (rule.length() > 4000) {
+            return null;
+        }
+        try {
+            var tree = TREE.readValue(rule, Expression.class);
+            var names = new LinkedHashSet<String>();
+            if (!valid(tree, names, 0) || names.isEmpty() || names.size() > 4) {
+                return null;
+            }
+            return new MetricFormula("EXPRESSION", List.copyOf(names), null, tree);
+        } catch (JacksonException invalid) {
+            return null;
+        }
+    }
+
+    /** 封闭操作码、节点元数、深度和常量类型。未识别的指令不进入 SQL。 */
+    private static boolean valid(Expression node, Set<String> names, int depth) {
+        if (node == null || node.operator() == null || node.arguments() == null || depth > 12) {
+            return false;
+        }
+        var args = node.arguments();
+        var value = node.value();
+        int arity =
+                switch (node.operator()) {
+                    case "COLUMN", "LITERAL", "NUMBER" -> 0;
+                    case "SUM", "COUNT", "COUNT_DISTINCT", "ROUND" -> 1;
+                    case "MULTIPLY", "SUBTRACT", "DIVIDE", "COALESCE", "DISTINCT_BY" -> 2;
+                    case "WHEN_EQUAL", "WHEN_NOT_EQUAL" -> 3;
+                    default -> -1;
+                };
+        if (arity != args.size() || (arity == 0) != (value != null)) {
+            return false;
+        }
+        if (arity == 0) {
+            if ("COLUMN".equals(node.operator())) {
+                names.add(value);
+                return value.matches(FIELD);
+            }
+            return "NUMBER".equals(node.operator())
+                    ? value.matches("[0-9]{1,12}(?:\\.[0-9]{1,8})?")
+                    : !value.isBlank() && value.length() <= 120;
+        }
+        return args.stream().allMatch(child -> valid(child, names, depth + 1));
+    }
+
+    /** 将正式表列的槽位替换成当前发布的稳定编号，保留操作数顺序。 */
+    public Expression bound(List<String> ids) {
+        return bindNode(expression, ids);
+    }
+
+    /** 递归替换列引用，不更改常量。 */
+    private Expression bindNode(Expression node, List<String> ids) {
+        return new Expression(
+                node.operator(),
+                "COLUMN".equals(node.operator()) ? ids.get(fields.indexOf(node.value())) : node.value(),
+                node.arguments().stream().map(child -> bindNode(child, ids)).toList());
+    }
 
     /**
      * 字段须带表名。允许用模式区分同名表。
@@ -58,6 +142,9 @@ public record MetricFormula(String operation, List<String> fields, String subset
             return null;
         }
         var rule = text.strip();
+        if (rule.startsWith("{")) {
+            return structured(rule);
+        }
         var sum = SUM.matcher(rule);
         if (sum.matches()) {
             // 乘积和差额均先按行计算，再求和。
@@ -93,9 +180,27 @@ public record MetricFormula(String operation, List<String> fields, String subset
      */
     public boolean composite() {
         return switch (operation) {
-            case "SUM_PRODUCT", "SUM_RATIO", "SUM_PER_DISTINCT", "COUNT_SHARE" -> true;
+            case "EXPRESSION", "SUM_PRODUCT", "SUM_RATIO", "SUM_PER_DISTINCT", "COUNT_SHARE" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * 在同一授权修订集合内把限定列名绑定到稳定身份，保持公式顺序。缺项和重名都不能猜测。
+     */
+    public <T> List<String> bind(List<T> columns, Function<T, String> label, Function<T, String> identity) {
+        var keys = new ArrayList<String>();
+        for (var field : fields) {
+            // 不能通过候选顺序消解模式或表列身份冲突。
+            var matches = columns.stream()
+                    .filter(column -> references(field, label.apply(column)))
+                    .toList();
+            if (matches.size() != 1) {
+                return List.of();
+            }
+            keys.add(identity.apply(matches.get(0)));
+        }
+        return List.copyOf(keys);
     }
 
     /**

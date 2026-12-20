@@ -180,14 +180,23 @@ export function GovernanceGeneration({
     ({ target, discoveryKind }) => !discoveryKind && sameGovernanceTarget(target, item.target),
   );
   const suggestion = individual?.suggestion;
+  // 映射在编辑器中有独立的表单列表，在建议中按整组对比和选择。
+  const choices =
+    item.target.kind === 'COLUMN'
+      ? [...fields, { key: 'valueMappings' as const, label: '编码与含义' }]
+      : fields;
+  const issues = choices.filter(({ key }) => suggestion?.issues?.[key]);
   const differences = suggestion
-    ? fields.filter(
+    ? choices.filter(
         ({ key }) =>
           suggestion.content[key] &&
           JSON.stringify(suggestion.content[key]) !== JSON.stringify(current[key]),
       )
     : [];
-  const checked = selected ?? differences.filter(({ key }) => !current[key]).map(({ key }) => key);
+  // 结构化编码即使原本为空也须主动选择后才会替换整组。
+  const checked =
+    selected ??
+    differences.filter(({ key }) => key !== 'valueMappings' && !current[key]).map(({ key }) => key);
   const failed = (individual?.state ?? task.data?.state) === 'FAILED';
   const withheld = individual?.state === 'SUCCEEDED' && !suggestion;
 
@@ -225,7 +234,7 @@ export function GovernanceGeneration({
     if (!request) {
       // 预览之后才接收任务。
       launch.mutate();
-    } else if (suggestion && item.actions.canEdit) {
+    } else if (suggestion && item.actions.canEdit && differences.length) {
       // 只应用用户明确选中的内容。
       apply(suggestion, checked);
     } else {
@@ -245,11 +254,17 @@ export function GovernanceGeneration({
       onOk={advance}
       confirmLoading={launch.isPending}
       cancelText="关闭"
-      okText={!request ? '生成建议' : suggestion && item.actions.canEdit ? '填入草稿' : '完成'}
+      okText={
+        !request
+          ? '生成建议'
+          : suggestion && item.actions.canEdit && differences.length
+            ? '填入草稿'
+            : '完成'
+      }
       okButtonProps={{
         disabled: !request
           ? !preview.data || preview.isFetching || preview.isError
-          : Boolean(suggestion && item.actions.canEdit && !checked.length) ||
+          : Boolean(suggestion && differences.length && item.actions.canEdit && !checked.length) ||
             (!suggestion && !failed && !withheld),
       }}
     >
@@ -324,17 +339,29 @@ export function GovernanceGeneration({
                   </Checkbox>
                 </div>
                 <p className="gov-pre-line" role="cell">
-                  {typeof current[key] === 'string' ? current[key] || '—' : '—'}
+                  {renderValue(key, current[key])}
                 </p>
                 <p className="gov-pre-line gov-ai-proposal" role="cell">
-                  {typeof suggestion.content[key] === 'string' ? suggestion.content[key] : null}
+                  {renderValue(key, suggestion.content[key])}
                 </p>
               </div>
             ))}
           </div>
         </Checkbox.Group>
       )}
-      {suggestion && !differences.length && <Alert type="info" title="建议与当前内容相同" />}
+      {/* 只显示明确报告的冲突或缺失项，普通空白不生成待办。 */}
+      {issues.map(({ key, label }) => (
+        <Alert
+          key={key}
+          type="warning"
+          title={
+            label + ' · ' + (suggestion?.issues?.[key] === 'CONFLICT' ? '资料冲突' : '缺少依据')
+          }
+        />
+      ))}
+      {suggestion && !issues.length && !differences.length && (
+        <Alert type="info" title="建议与当前内容相同" />
+      )}
       {/* 只列获准的实际读数和诊断语句，原始值不出现在任务页面。 */}
       {!!individual?.samples?.length && (
         <details className="gov-dependency-summary">
@@ -360,4 +387,21 @@ export function GovernanceGeneration({
       )}
     </Modal>
   );
+}
+
+/**
+ * 不转换编码，保留前导零及同一编码的已记录别名。
+ */
+function renderValue(key: keyof Definition, value: Definition[keyof Definition]) {
+  if (Array.isArray(value)) {
+    return (
+      value
+        .map(({ code, meaning, queryAliases }) =>
+          [code, meaning, queryAliases].filter(Boolean).join(' · '),
+        )
+        .join('\n') || '—'
+    );
+  }
+  if (key === 'unitRequirement' && value) return value === 'REQUIRED' ? '必填' : '选填';
+  return value || '—';
 }

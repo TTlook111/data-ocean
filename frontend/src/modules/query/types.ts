@@ -130,7 +130,9 @@ export interface Snapshot extends Turn {
   }[];
   /** 服务端限量结果及实际查询口径。 */
   result: QueryResult | null;
-  /** 使用的正式文档与确切版本。 */
+  /** 授权回读的正式章节原文，与可导出数据隔离。 */
+  knowledge?: string | null;
+  /** 查阅获准的正式知识章节或查询依据。 */
   evidence: {
     /** 本轮实际引用的文档标题。 */
     title: string;

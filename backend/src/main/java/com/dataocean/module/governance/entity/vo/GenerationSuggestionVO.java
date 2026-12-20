@@ -33,4 +33,9 @@ public class GenerationSuggestionVO {
      * 有诊断权限时可定位实际模型调用。
      */
     private String modelCallId;
+
+    /**
+     * 明确缺口和冲突，只供审核人核对，不等同于人工补充任务。
+     */
+    private JsonNode issues;
 }

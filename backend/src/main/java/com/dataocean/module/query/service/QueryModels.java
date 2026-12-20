@@ -4,6 +4,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.access.service.OutputRuleSupport;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.model.service.ModelInvocation;
 import com.dataocean.module.model.service.ModelRegistry;
 import com.dataocean.module.model.service.ModelRegistry.RevisionReference;
@@ -27,6 +28,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -40,6 +42,12 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.json.JsonMapper;
+
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -48,6 +56,16 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 class QueryModels {
+
+    /**
+     * 机器回包使用独立严格解析器，不能因浏览器接口的宽松配置接受额外 SQL、重复键或隐式转换。
+     */
+    private static final JsonMapper RESPONSES = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .build();
 
     /**
      * 标准模型节点单次调用上限，实际时限还受固定模型配置约束。
@@ -123,7 +141,14 @@ class QueryModels {
     /**
      * 处理代次只控制租约，补充序号决定同一请求中的回执身份。
      */
-    record Run(String id, int version, int round) {
+    record Run(String id, int version, int round, Integer workflowVersion) {
+        /**
+         * 兼容旧回读和不需要工作流版本的单节点。
+         */
+        Run(String id, int version, int round) {
+            this(id, version, round, null);
+        }
+
         /**
          * 首次补充继续沿用既有步骤名和检查点。
          */
@@ -148,6 +173,160 @@ class QueryModels {
                 default -> step + "-clarified-" + round;
             };
         }
+    }
+
+    /**
+     * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
+     */
+    int workflowVersion() {
+        return 3;
+    }
+
+    /**
+     * 确定性调度使用同一套执行租约、指纹、原子登记与回读机制。
+     */
+    QueryDispatch.Decision dispatch(Run run, QueryDispatch.Observation input) {
+        return observe(
+                run,
+                "flow-" + input.stage().name().toLowerCase(Locale.ROOT).replace('_', '-'),
+                "/dispatch",
+                input,
+                QueryDispatch.Decision.class);
+    }
+
+    /**
+     * 同一受控观察由原步骤回读，不重复解释已确定的用户动作。
+     */
+    private <T> T observe(Run run, String name, String path, Object input, Class<T> type) {
+        var step = run.key(name);
+        return lookupIssuedStep(run, step)
+                ? call(run.id(), step, true, path, input, type)
+                : callFirst(run, step, path, input, input, type);
+    }
+
+    /** 冻结原始输入与可用历史，不包含连接信息。 */
+    record FrameInput(String question, String supplement, String prompt, Memory memory) {}
+
+    /** Python 只能引用同一记忆范围和授权表。 */
+    record Frame(
+            QueryCalendar calendar,
+            QueryHistory history,
+            List<QueryTableSelection.Name> targets,
+            Integer first,
+            List<String> earlier,
+            QueryDispatch.Action action,
+            String clarification) {}
+
+    /** 当前阶段可返回的封闭动作。 */
+    enum Next {
+        PLAN,
+        WAIT,
+        READY,
+        GAP
+    }
+
+    /** 本轮实际可用的发布字段和日期列。 */
+    record Evidence(
+            QueryEvidenceSnippetDTO snippet,
+            Map<String, QueryProtocol.Field> fields,
+            List<QueryProtocol.Field> dates) {}
+
+    /** 生成、复用和参数修正的输入共享同一范围。 */
+    record ResolutionInput(Frame frame, FrameInput context, List<Evidence> evidence, Intent intent, Plan draft) {}
+
+    /** 经 Python 确认的最终执行状态与参数。 */
+    record Resolution(
+            Next action,
+            Plan plan,
+            String prompt,
+            String previousId,
+            boolean retain,
+            List<QueryProtocol.Condition> conditions) {}
+
+    /**
+     * 原问不在平台解析，同一次回执用于跨阶段恢复。
+     */
+    Frame frame(Run run, FrameInput input) {
+        var result = observe(run, "frame", "/frame", input, Frame.class);
+        if (result.calendar() == null
+                || result.history() == null
+                || result.targets() == null
+                || result.earlier() == null
+                || result.action() == null
+                || (result.action() == QueryDispatch.Action.WAIT) != (result.clarification() != null)
+                || result.clarification() != null
+                        && (result.clarification().isBlank()
+                                || result.clarification().length() > 180)) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return result;
+    }
+
+    /**
+     * 只返回获准片段的列标识及物理类型，不把凭据交给规划端。
+     */
+    Resolution resolve(
+            Run run,
+            String step,
+            Frame frame,
+            FrameInput context,
+            List<QueryCorpus.Basis> bases,
+            List<QueryEvidenceSnippetDTO> snippets,
+            Intent intent,
+            Plan draft) {
+        var evidence = new java.util.ArrayList<Evidence>();
+        for (int i = 0; i < bases.size(); i++) {
+            var basis = bases.get(i);
+            var dates = basis.fields().values().stream()
+                    .filter(field -> QueryCorpus.isDateField(basis, field))
+                    .toList();
+            evidence.add(new Evidence(snippets.get(i), basis.fields(), dates));
+        }
+        var result = observe(
+                run, step, "/resolve", new ResolutionInput(frame, context, evidence, intent, draft), Resolution.class);
+        if (result.action() == null
+                || result.conditions() == null
+                || (result.action() == Next.READY) != (result.plan() != null)
+                || (result.action() == Next.WAIT) != (result.prompt() != null)
+                || result.prompt() != null
+                        && (result.prompt().isBlank() || result.prompt().length() > 180)
+                || result.action() != Next.READY
+                        && (!result.conditions().isEmpty() || result.previousId() != null || result.retain())
+                || result.action() == Next.PLAN && draft != null) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return result;
+    }
+
+    /**
+     * 条件角色只在模型理解和已发布字段域都取得后核对，回读不重新调用外部模型。
+     */
+    Intent bindScope(Run run, String question, Intent intent, List<QueryCorpus.Basis> bases) {
+        var domains = bases.stream()
+                .flatMap(basis -> SemanticCatalog.from(basis.facts().values()).concepts().stream())
+                .filter(concept -> "COLUMN".equals(concept.kind())
+                        && concept.mappings() != null
+                        && !concept.mappings().isEmpty())
+                .distinct()
+                .toList();
+        if (domains.isEmpty() || intent == null) {
+            return intent;
+        }
+        // 只提交当前授权快照，平台不解释原话，也不改写返回的意图。
+        return observe(
+                run,
+                "scope-binding",
+                "/scope-binding",
+                Map.of("question", question, "intent", intent, "domains", domains),
+                Intent.class);
+    }
+
+    /**
+     * 仅提交本轮候选的指标摘要。Python 不能添加片段或扩大平台的规划容量。
+     */
+    RerankOrder prioritize(Run run, Intent intent, List<QueryCorpus.Basis> bases) {
+        var metrics = bases.stream().map(basis -> basis.snippet().getMetrics()).toList();
+        return observe(run, "priority", "/priority", Map.of("intent", intent, "metrics", metrics), RerankOrder.class);
     }
 
     /**
@@ -292,6 +471,7 @@ class QueryModels {
                 null,
                 null,
                 null,
+                null,
                 HistorySummary.class);
     }
 
@@ -299,7 +479,7 @@ class QueryModels {
      * 使用问题理解自己的配置整理检索表述，恢复时回读同一阶段的已登记结果。
      */
     Intent understand(Run run, long revision, int seconds, String question, Memory memory) {
-        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null, null);
+        return understood(run, run.key("intent"), revision, seconds, question, memory, null, null, null, null);
     }
 
     /**
@@ -313,7 +493,8 @@ class QueryModels {
             Memory memory,
             String clarification,
             String originalQuestion,
-            Integer memberCount) {
+            Integer memberCount,
+            QueryProtocol.ClarificationContext prior) {
         return understood(
                 run,
                 run.key("supplement-scope"),
@@ -323,7 +504,8 @@ class QueryModels {
                 memory,
                 clarification,
                 originalQuestion,
-                memberCount);
+                memberCount,
+                prior);
     }
 
     /**
@@ -338,7 +520,8 @@ class QueryModels {
             Memory memory,
             String clarification,
             String originalQuestion,
-            Integer memberCount) {
+            Integer memberCount,
+            QueryProtocol.ClarificationContext prior) {
         var intent = contextStep(
                 run,
                 step,
@@ -350,25 +533,30 @@ class QueryModels {
                 clarification,
                 originalQuestion,
                 memberCount,
+                prior,
                 Intent.class);
+        if (QueryProtocol.structured(run.workflowVersion())
+                && "intent".equals(step)
+                && (intent.goal() == null || intent.goal().answer() == null || intent.conditions() == null)) {
+            // 新任务不能在原始目标缺失后回到按原话推测运算的过渡路径。
+            throw QueryFailure.step("RETRIEVING", "QUERY_PROTOCOL_INVALID");
+        }
         var query = intent.retrievalQuery();
         if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 600) {
             // 旧版或异常响应不能作为下一步检索输入。
             throw QueryFailure.technical();
         }
-        var dimension = intent.scopeReference();
-        if (dimension != null && (dimension.isBlank() || dimension.length() > 80 || !text.contains(dimension))) {
-            // 模型只能回指用户实际提到的维度。
-            throw QueryFailure.technical();
+        // 补答的维度可来自此前获准的原问。此处仅检查契约上限，保留完整回执。
+        if (intent.prompt() != null
+                        && (intent.prompt().isBlank() || intent.prompt().length() > 180)
+                || intent.conditions() != null && intent.conditions().size() > 16) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
-        return new Intent(
-                query.strip(),
-                intent.conditions(),
-                intent.ambiguous(),
-                intent.ambiguity(),
-                dimension,
-                clarification == null || originalQuestion == null ? null : intent.resolvesClarification(),
-                intent.goal());
+        if (intent.resolvesClarification() != null && (clarification == null || originalQuestion == null)) {
+            // 只有确实送出追问和原问的请求才允许确认答复。
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return intent;
     }
 
     /**
@@ -385,16 +573,31 @@ class QueryModels {
             String clarification,
             String originalQuestion,
             Integer memberCount,
+            QueryProtocol.ClarificationContext prior,
             Class<T> type) {
         boolean lookup = lookupIssuedStep(run, step);
         var reference = new QueryContextInputDTO<>(
-                models.revisionReference(revision), question, memory, clarification, originalQuestion, memberCount);
+                models.revisionReference(revision),
+                question,
+                memory,
+                clarification,
+                originalQuestion,
+                memberCount,
+                prior,
+                run.workflowVersion());
         if (lookup) {
             // 只有已登记的实际结果可恢复，不能重新外发。
             return call(run.id(), step, true, path, reference, type);
         }
         var input = new QueryContextInputDTO<>(
-                invocation(revision, seconds, path), question, memory, clarification, originalQuestion, memberCount);
+                invocation(revision, seconds, path),
+                question,
+                memory,
+                clarification,
+                originalQuestion,
+                memberCount,
+                prior,
+                run.workflowVersion());
         return callFirst(run, step, path, input, reference, type);
     }
 
@@ -571,8 +774,18 @@ class QueryModels {
         // 首次派发和恢复使用同一个经原文核对的目标，避免更换检查点输入。
         var terms = intent == null ? null : intent.conditions();
         var goal = intent == null ? null : intent.goal();
+        var resolved = intent == null ? null : intent.resolvesClarification();
         var reference = new QueryModelInputDTO<>(
-                models.revisionReference(revision), question, evidence, ruleText, plan, memory, terms, selection, goal);
+                models.revisionReference(revision),
+                question,
+                evidence,
+                ruleText,
+                plan,
+                memory,
+                terms,
+                selection,
+                goal,
+                resolved);
         if (lookup) {
             // 旧回执使用原输入和修订匹配指纹。
             return call(run.id(), step, true, "/model/" + kind, reference, type);
@@ -586,7 +799,8 @@ class QueryModels {
                 memory,
                 terms,
                 selection,
-                goal);
+                goal,
+                resolved);
         return callFirst(run, step, "/model/" + kind, input, reference, type);
     }
 
@@ -709,9 +923,12 @@ class QueryModels {
             case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
             case "MODEL_AUTH",
                     "MODEL_RATE_LIMIT",
+                    "MODEL_QUOTA",
                     "MODEL_FORMAT",
                     "MODEL_RESULT_UNKNOWN",
                     "MODEL_SEMANTIC_RESPONSE_INVALID",
+                    "QUERY_PLAN_INVALID",
+                    "QUERY_BINDING_CONFLICT",
                     "MODEL_RECORD_UNAVAILABLE",
                     "MODEL_CONFIGURATION_UNAVAILABLE" -> detail;
             default -> "QUERY_STEP_FAILED";
@@ -740,7 +957,7 @@ class QueryModels {
      * 私有内容、凭据与响应正文不进入日志。
      */
     private <T> T send(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
-        var result = worker.getObject()
+        var bytes = worker.getObject()
                 .mutate()
                 .requestFactory(HISTORY_PATH.equals(path) || RERANK_PATH.equals(path) ? optionalFactory : factory)
                 .build()
@@ -751,11 +968,20 @@ class QueryModels {
                 .header("X-Query-Lookup", Boolean.toString(lookup))
                 .body(input)
                 .retrieve()
-                .body(type);
-        if (result == null) {
+                .body(byte[].class);
+        if (bytes == null || bytes.length == 0) {
             // 空回包缺少节点结果，仍可尝试读原回执。
             throw new RestClientException("问数节点回包为空");
         }
-        return result;
+        try {
+            // 解析失败保留协议错误归属，不把响应原文写入日志或重新发起模型调用。
+            var result = RESPONSES.readValue(bytes, type);
+            if (result != null) {
+                return result;
+            }
+        } catch (JacksonException invalid) {
+            throw QueryFailure.step(phase(path), "QUERY_PROTOCOL_INVALID");
+        }
+        throw QueryFailure.step(phase(path), "QUERY_PROTOCOL_INVALID");
     }
 }

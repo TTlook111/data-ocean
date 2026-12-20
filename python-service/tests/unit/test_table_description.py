@@ -88,3 +88,53 @@ def test_unannotated_table_does_not_accept_unsupported_business_fields() -> None
     )
     result = validate_answer(state)["result"]
     assert result.content == {"rowGrain": "每条记录保存站点与登记日期"}
+
+
+def test_mappings_and_conflicts_need_actual_evidence():
+    """字段编码保留前导零，冲突项和无出处的推测不得进草稿。"""
+    context = SourceContext.model_validate(
+        {
+            "objectName": "tickets",
+            "sourceComment": "",
+            "columns": [],
+            "targetColumn": {"name": "stage", "type": "varchar", "comment": None},
+            "contentPaths": ["queryAliases", "valueMappings", "unit", "unitRequirement"],
+            "notes": [
+                {"id": "1", "body": "工序 01 受理 单位为件", "attachments": []},
+                {"id": "2", "body": "单位为次", "attachments": []},
+            ],
+        }
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="21",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=10,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    for code in ("01", "1"):
+        # 两种输入都带真实出处，仅精确编码能被采纳。
+        state["answer"] = ModelAnswer.model_validate(
+            {
+                "fields": [
+                    {
+                        "field": "valueMappings",
+                        "value": [{"code": code, "meaning": "受理"}],
+                        "citations": ["E1"],
+                    },
+                    {"field": "unit", "value": "件", "citations": ["E1"]},
+                    {"field": "unit", "value": "次", "citations": ["E2"]},
+                    {"field": "unitRequirement", "value": "REQUIRED", "citations": ["E99"]},
+                    {"field": "queryAliases", "value": "工序", "citations": ["E1"]},
+                ]
+            }
+        )
+        result = validate_answer(state)["result"]
+        assert result.issues["unit"] == "CONFLICT"
+        assert result.issues["unitRequirement"] == "MISSING_EVIDENCE"
+        assert result.content["queryAliases"] == "工序"
+        assert "unit" not in result.content
+        assert ("valueMappings" in result.content) == (code == "01")
+        assert {ref.noteId for ref in result.evidence if ref.contentPath == "unit"} == {"1", "2"}

@@ -33,11 +33,12 @@ import com.dataocean.module.query.service.QueryTableSelection.Scope;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongFunction;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
@@ -144,7 +145,7 @@ public class QueryCorpus {
     /**
      * 按实际库表身份补查本轮冻结的发布。匹配后仍用常规依据复核正文。
      */
-    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, String question, String supplement) {
+    Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, Set<Name> requested) {
         var source = catalog.source(sourceId, false);
         var directories = new HashMap<Long, GovernanceCatalog.Entry>();
         var available = new ArrayList<TableHit>();
@@ -170,11 +171,9 @@ public class QueryCorpus {
                 available.add(new TableHit(new Hit(Ids.text(id), chunk.ordinal(), chunk.digest()), Set.copyOf(tables)));
             }
         }
-        var names = available.stream().flatMap(hit -> hit.tables().stream()).collect(Collectors.toSet());
-        var requested = QueryTableSelection.requestedNames(names, question, supplement);
         if (requested.isEmpty()) {
             // 定向查表没有定位到对象时保留已有排序，不使用数量线索替代物理对象。
-            return QueryTableSelection.metricScope(recalled, question, supplement, false);
+            return new Scope(recalled, Set.of());
         }
         var matches = available.stream()
                 .filter(hit -> hit.tables().containsAll(requested))
@@ -202,6 +201,45 @@ public class QueryCorpus {
             throw QueryFailure.technical();
         }
         return chunks;
+    }
+
+    /**
+     * 承接已授权的历史查询时，保障上次实际使用的章节不会被候选限额挤掉。
+     * 固定绑定、构建和文档修订必须同时匹配，缺失时只可从同一固定发布补读。
+     */
+    List<Basis> retainHistory(long source, List<Long> frozen, List<Basis> recalled, QueryUsage usage) {
+        if (usage == null || usage.knowledge() == null || usage.knowledge().isEmpty()) {
+            throw QueryFailure.knowledge();
+        }
+        var selected = new LinkedHashSet<Basis>();
+        for (var ref : usage.knowledge()) {
+            long binding = Ids.parse(ref.bindingId());
+            if (!frozen.contains(binding)) {
+                throw QueryFailure.knowledge();
+            }
+            var basis = recalled.stream()
+                    .filter(item -> item.binding().id() == binding && item.ordinal() == ref.fragment())
+                    .findFirst()
+                    .orElseGet(() -> {
+                        // 完全未召回时用原片段摘要定位，仍复用普通回读的完整权限和依赖核验。
+                        var pinned = versions.requirePinnedForQuery(source, binding);
+                        var fragment = verifiedChunks(pinned).stream()
+                                .filter(chunk -> chunk.ordinal() == ref.fragment())
+                                .findFirst()
+                                .orElseThrow(QueryFailure::knowledge);
+                        return basis(source, new Hit(ref.bindingId(), ref.fragment(), fragment.digest()));
+                    });
+            if (!Objects.equals(ref.buildId(), basis.binding().buildId())
+                    || !Ids.text(basis.binding().documentRevisionId()).equals(ref.documentRevisionId())) {
+                throw QueryFailure.knowledge();
+            }
+            selected.add(basis);
+        }
+        if (selected.size() > MAX_PLAN_EVIDENCE) {
+            throw QueryFailure.resource();
+        }
+        selected.addAll(recalled);
+        return List.copyOf(selected);
     }
 
     /**
@@ -499,6 +537,21 @@ public class QueryCorpus {
         /**
          * 模型上下文仅含已授权确认内容及逻辑表列。
          */
+        static QueryEvidenceSnippetDTO evidenceSnippet(Basis basis, Integer version) {
+            var result = basis.snippet();
+            if (QueryProtocol.structured(version)) {
+                result.setSemantic(com.dataocean.module.governance.service.SemanticCatalog.from(
+                        basis.facts().values()));
+                if (!basis.composed()) {
+                    result.setSection(basis.ordinal());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * 仅提供逻辑表列与当前已确认的事实。
+         */
         QueryEvidenceSnippetDTO snippet() {
             var columns = new LinkedHashMap<String, Map<String, String>>();
             tables.forEach((name, table) -> {
@@ -539,9 +592,8 @@ public class QueryCorpus {
                 // 证据不全时保留原指标正文，由编译器拒绝该执行口径。
                 return null;
             }
-            // 仅传送当前发布可执行的复合公式结构。取值和表达式仍由编译器从治理事实核对。
+            // 提供同版物理表达式和确切有序字段，Python 负责选定并绑定。
             var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
-            boolean composite = formula != null && formula.composite();
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,
@@ -556,8 +608,8 @@ public class QueryCorpus {
                             : rules.getRequiredFilterFieldIds().stream()
                                     .map(fields::get)
                                     .toList(),
-                    composite ? formula.operation() : null,
-                    composite ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
+                    formula != null ? formula.operation() : null,
+                    formula != null ? QuerySql.confirmedMetricFields(this, fact, formula) : List.of());
         }
 
         /**

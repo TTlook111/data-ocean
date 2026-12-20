@@ -39,6 +39,7 @@ import com.dataocean.module.query.service.QueryProtocol.Field;
 import com.dataocean.module.query.service.QueryProtocol.Hit;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -223,7 +224,11 @@ class QueryCorpusTest {
      */
     @Test
     void findsAndCompilesOnlyTheRequestedPublishedTable() {
-        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查biz_a.deliveries的线路", null);
+        var scope = corpus.targetedScope(
+                SOURCE,
+                List.of(BINDING),
+                List.of(),
+                java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries")));
         assertThat(scope.requiredObjects()).containsExactly("11");
         assertThat(scope.bases()).hasSize(1);
         var basis = scope.bases().get(0);
@@ -241,7 +246,7 @@ class QueryCorpusTest {
     @Test
     void preservesRecallWhenDottedTextIsNotATable() {
         var recalled = List.of(mock(QueryCorpus.Basis.class));
-        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, "版本 alpha.beta 的用量是多少", null);
+        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, java.util.Set.of());
         assertThat(scope.requiredObjects()).isEmpty();
         assertThat(scope.bases()).isEqualTo(recalled);
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -252,7 +257,11 @@ class QueryCorpusTest {
      */
     @Test
     void reportsKnowledgeGapAfterTheAuthorizedLookup() {
-        assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_c.deliveries", null))
+        assertThatThrownBy(() -> corpus.targetedScope(
+                        SOURCE,
+                        List.of(BINDING),
+                        List.of(),
+                        java.util.Set.of(new QueryTableSelection.Name("biz_c", "deliveries"))))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -264,7 +273,11 @@ class QueryCorpusTest {
     @Test
     void rechecksAuthorizationBeforeReadingSupplementaryEvidence() {
         when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
-        assertThatThrownBy(() -> corpus.targetedScope(SOURCE, List.of(BINDING), List.of(), "查 biz_a.deliveries", null))
+        assertThatThrownBy(() -> corpus.targetedScope(
+                        SOURCE,
+                        List.of(BINDING),
+                        List.of(),
+                        java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries"))))
                 .isInstanceOf(BizIllegalException.class);
         verify(builds, never()).chunks("verified-build");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -309,5 +322,37 @@ class QueryCorpusTest {
                 false,
                 observation,
                 List.of(new Column(id + 1, id + 1, "route", "character varying", false, "", 1)));
+    }
+
+    /**
+     * 历史原章节排在第九位时仍保留，其他修订或未授权绑定拒绝。
+     */
+    @Test
+    void pinsTheActualHistoricalFragmentBeforeWindowing() {
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(6L);
+        when(binding.buildId()).thenReturn("build");
+        when(binding.documentRevisionId()).thenReturn(8L);
+        var candidates = new ArrayList<QueryCorpus.Basis>();
+        for (int i = 0; i < 12; i++) {
+            var basis = mock(QueryCorpus.Basis.class);
+            when(basis.binding()).thenReturn(binding);
+            when(basis.ordinal()).thenReturn(i);
+            candidates.add(basis);
+        }
+        var usage = new QueryUsage(
+                2,
+                List.of(new QueryUsage.KnowledgeRef("6", "build", "8", 8, List.of("QUERY_BASIS"))),
+                List.of(),
+                List.of(),
+                List.of());
+        var ranked = corpus.retainHistory(1L, List.of(6L), candidates, usage);
+        assertThat(ranked).hasSize(12);
+        assertThat(ranked.get(0)).isSameAs(candidates.get(8));
+        assertThatThrownBy(() -> corpus.retainHistory(1L, List.of(7L), candidates, usage))
+                .isInstanceOf(QueryFailure.class);
+        when(binding.buildId()).thenReturn("new-build");
+        assertThatThrownBy(() -> corpus.retainHistory(1L, List.of(6L), candidates, usage))
+                .isInstanceOf(QueryFailure.class);
     }
 }

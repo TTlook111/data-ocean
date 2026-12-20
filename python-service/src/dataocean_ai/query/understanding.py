@@ -16,7 +16,9 @@ from dataocean_ai.adapters.chat import (
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
+from dataocean_ai.query.calendar_scope import calendar_literal, time_role
 from dataocean_ai.query.contracts import (
+    AnswerIntent,
     ContextJob,
     HistorySummary,
     Intent,
@@ -30,6 +32,8 @@ from dataocean_ai.query.contracts import (
     ShareOperand,
     SupplementIntent,
 )
+from dataocean_ai.query.roles import complete_subset, covers_all, verify_roles
+from dataocean_ai.query.turns import attach_link, choose_turn
 
 # 按原话句界定位引用，保留逗号及同句筛选的否定范围。
 QUESTION_BOUNDARY = re.compile(r"[。！？!?；;]")
@@ -186,6 +190,9 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
         async with asyncio.timeout(model.timeout):
             for attempt in range(2):
                 prompt = SUPPLEMENT_PROMPT + schema_prompt(SupplementIntent)
+                if not job.originalQuestion:
+                    # 单纯保留的槽位不构成删除命令。
+                    prompt += "保留或沿用原时间时，日期不是业务筛选项，禁止为其生成编辑和撤销。"
                 if attempt:
                     prompt += "上一次输出格式或定位有误。重读片段编号，逐项检查 action、值和方向。"
                 try:
@@ -206,7 +213,7 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             "resolvesClarification。只有本次答复明确解决实际所问的歧义，"
                             "且其他独立歧义都已明确时填 true。"
                             "含糊答复或只回答了另一条件时填 false。"
-                            "只在答复补齐或修改排行时额外给出 goal，结合原问保留完整目标。"
+                            "答复明确补齐或修改统计目标时给出 goal，引用原问和答复中的原词。"
                             "仅修改筛选时不返回 goal。" + RANKING_PROMPT
                         )
                     reply, _ = await generate(model, prompt, payload, SupplementIntent)
@@ -221,6 +228,9 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
                             else None
                         ),
                     )
+                    if job.originalQuestion and job.prior is not None:
+                        # 当次只抽取补充的变更；合并及合法性检查由工作流统一完成。
+                        return result.model_copy(update={"goal": reply.goal})
                     if job.originalQuestion and reply.goal and reply.goal.ranking:
                         # 只用用户的两段原话给补充目标定位，不把系统的澄清提示当作证据。
                         source = job.originalQuestion + "\n" + job.question
@@ -241,7 +251,7 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
 
 def repeats_natural_month(term: RequestedTerm, clause: str) -> bool:
     """
-    判断条件是否仅重复一个明确的自然月，日期窗口仍由 Java 的业务日期规则绑定。
+    判断条件是否仅重复一个明确的自然月，日期窗口由日历节点确认。
     """
     if term.mode != "INCLUDE" or term.action:
         # 排除月份或编辑动作必须保留。
@@ -280,7 +290,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
     def bounds(text: str) -> tuple[date, date] | None:
         """
-        对照 Java 的同月区间规则。只允许完整起始日后的结束日省略年月。
+        对照统一日历的同月区间规则。只允许完整起始日后的结束日省略年月。
         """
         ends = re.split("[至到]", text)
         if len(ends) != 2:
@@ -315,7 +325,7 @@ def repeats_date_range(term: RequestedTerm, clause: str) -> bool:
 
 def reference_value_echo(result: Intent, term: RequestedTerm, memory: dict | None) -> bool:
     """
-    识别模型误抄到原问筛选中的唯一旧等值参数，供 Java 重新绑定实际回指。
+    识别模型误抄到原问筛选中的唯一旧等值参数，供历史节点绑定实际回指。
     """
     dimension = result.scopeReference
     recent = (memory or {}).get("recent") or []
@@ -397,7 +407,7 @@ def restore_question_clauses(
             return result.model_copy(
                 update={"ambiguous": True, "ambiguity": result.ambiguity or "SCOPE"}
             )
-        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍由 Java 核验列与同名值。
+        # “所有对象的……合计”有时只提取出量词。补回紧邻的原文维度，仍须核验列与同名值。
         if (
             term.value in {"所有", "全部"}
             and not term.field
@@ -426,22 +436,6 @@ def restore_question_clauses(
     return result.model_copy(update={"conditions": terms})
 
 
-def complete_subset(text: str, state: str) -> bool:
-    """
-    只接受边界清楚的单一状态。模型漏掉否定、并列或排除关系时保留整段原文。
-    """
-    if not state or text.count(state) != 1:
-        # 多处出现的原词不能据此判断哪一处属于分子。
-        return False
-    before, _, after = text.partition(state)
-    return not (
-        re.search(
-            r"(?:未|非|不|无|没有|排除|除去|不含|不包括|不是|以外|之外|[和与及或、])\s*$", before
-        )
-        or re.match(r"\s*(?:的\s*)?(?:以及|或者|以外|之外|[和与及或、])", after)
-    )
-
-
 def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
     """
     只沿用可在本轮原话中逐字核对的目标。检索改写不能补造度量或维度。
@@ -457,7 +451,11 @@ def grounded_goal(goal: QueryGoal | None, question: str) -> QueryGoal | None:
         # 不可将截短的正向状态作为公式依据，也不退回只按指标名放行。
         parts["subset"] = question
     # 排序包含规范化方向和数字，只对原词字段做逐字核验。
-    return QueryGoal(**parts, ranking=goal.ranking) if parts or goal.ranking else None
+    return (
+        QueryGoal(**parts, ranking=goal.ranking, answer=goal.answer)
+        if parts or goal.ranking or goal.answer
+        else None
+    )
 
 
 def schema_prompt(
@@ -465,6 +463,7 @@ def schema_prompt(
     numbers: dict[str, int] | None = None,
     share: bool = False,
     history: bool = False,
+    output_count: int = 0,
 ) -> str:
     """
     首问与补充都给 JSON 模式提供完整结构，避免两份手写字段清单与契约漂移。
@@ -474,10 +473,27 @@ def schema_prompt(
         # 回指边界来自本地定位，不要求模型提供字符偏移或复制前缀。
         props = shape["$defs"]["QueryGoal"]["properties"]
         props.pop("referenceClause")
+        # 只有独立的角色校验步骤能填写已证实的需求。
+        shape["$defs"]["AnswerIntent"]["properties"].pop("requirement", None)
+        shape["$defs"].pop("Requirement", None)
         if not history:
             # 没有可回用的计划时不能声明只改条件。
             props.pop("filterOnly")
     if schema is QuestionIntent:
+        if output_count:
+            # 让服务端实际校验的必填项、分句数量和模型看到的协议一致。
+            shape["required"] = list(dict.fromkeys([*shape["required"], "goal", "conditions"]))
+            shape["$defs"]["QueryGoal"]["required"] = ["answer"]
+            if output_count > 1:
+                shape["required"].append("outputs")
+                shape["properties"]["outputs"] = {
+                    "type": "array",
+                    "minItems": output_count,
+                    "maxItems": output_count,
+                    "items": {"enum": ["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]},
+                }
+            else:
+                shape["properties"].pop("outputs", None)
         if share:
             # 已知占比的两个操作数时，模型只定位分子的状态，不能另行改写总体。
             shape["required"].append("numerator")
@@ -767,14 +783,14 @@ async def verify_coverage(job: ContextJob, result: Intent, clauses: list[str]) -
         and term.value
         and term.value in term.phrase
         and len(term.phrase) <= 120
-        and (term.value.startswith(("全部", "所有")) or "也" in term.phrase)
+        and (covers_all(term.value) or "也" in term.phrase)
         and job.question.count(term.phrase) == 1
     ]
     if len(candidates) != 1:
         return result
     term = candidates[0]
-    if term.value.startswith(("全部", "所有")):
-        # 仅提升原文的独立全量短语，保留同名业务值，交给 Java 核实。
+    if covers_all(term.value):
+        # 仅提升原文的独立全量短语，保留同名业务值，交给绑定节点核实。
         fragment = re.split(r"[,，]", term.phrase)[-1].strip()
         if fragment not in (term.value, "含" + term.value, "包含" + term.value):
             return result
@@ -906,7 +922,7 @@ async def confirm_operands(job: ContextJob, result: Intent) -> Intent:
             job.model, prompt + schema_prompt(ShareOperand), payload, ShareOperand
         )
     except ModelFailure:
-        # 保留原始依据，缺分子时 Java 按已确认公式门禁拒绝。
+        # 保留原始依据，缺分子时由指标绑定节点拒绝。
         return result
     if role.relation != "EQUAL":
         # 无法由单个肯定状态表达的计算仍缺少可执行依据。
@@ -943,13 +959,25 @@ def filter_change(
     )
     goal = result.goal
     if (
+        goal
+        and goal.filterOnly
+        and goal.dimension
+        and not goal.ranking
+        and any(
+            term.value == goal.dimension and term.action == "REPLACE"
+            for term in result.conditions or []
+        )
+    ):
+        # 同一位置的新取值不能同时作为分组列。
+        goal = goal.model_copy(update={"dimension": None})
+    if (
         not result.conditions
         or result.ambiguous
         or result.ambiguity
         or result.scopeReference
         or result.objectScope != "QUERY"
         or not goal
-        or set(goal.model_dump()) - {"ranking", "filterOnly", "measure"}
+        or set(goal.model_dump()) - {"ranking", "filterOnly", "measure", "answer"}
         or goal.measure
         and goal.measure != (previous or {}).get("metric")
         or goal.ranking
@@ -975,7 +1003,11 @@ def filter_change(
             term.model_copy(
                 update={
                     "phrase": matches[0],
-                    "action": "REMOVE" if clear else None,
+                    "action": "REMOVE"
+                    if clear
+                    else "REPLACE"
+                    if term.action == "REPLACE"
+                    else None,
                     "field": term.field if term.field and term.field in matches[0] else None,
                 }
             )
@@ -983,7 +1015,7 @@ def filter_change(
     return result.model_copy(
         update={
             "conditions": terms,
-            "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE")),
+            "goal": QueryGoal(filterOnly=True, ranking=Ranking(order="NONE"), answer=goal.answer),
         }
     )
 
@@ -1002,7 +1034,7 @@ async def verified_filter_change(
         result.objectScope != "QUERY"
         or result.goal.measure
         and result.goal.measure != previous.get("metric")
-        or set(result.goal.model_dump()) - {"filterOnly", "measure", "ranking"}
+        or set(result.goal.model_dump()) - {"filterOnly", "measure", "ranking", "answer"}
     ):
         # 其他口径变化不能由局部编辑的复核消除。
         return checked
@@ -1124,6 +1156,51 @@ async def verify_reference_ambiguity(
         # 无确认回执时暂停选路，避免放宽筛选。
         return unresolved
     return unresolved
+
+
+def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -> QuestionIntent:
+    """合并各句交付要求，日历、输出维度和业务条件只能各占自己的角色。"""
+    goal = result.goal
+    if not goal or not goal.answer:
+        raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
+    answer = goal.answer
+    if len(clauses) > 1:
+        # 多句标注必须完整才参与合并。缺失时保留受独立审核约束的整体答复类型。
+        kinds = (
+            set(result.outputs) - {"CONTEXT"}
+            if result.outputs and len(result.outputs) == len(clauses)
+            else set()
+        )
+        if kinds:
+            mode = "MIXED" if len(kinds) > 1 else next(iter(kinds))
+            answer = answer.model_copy(update={"mode": mode})
+    # 已知的时间轴取自用户原话，不能转成一个虚构的物理维度。
+    updates = {"answer": answer}
+    for name in ("dimension", "whole"):
+        value = getattr(goal, name)
+        if time_role(value) and value in question:
+            updates[name] = None
+            updates["axis"] = value
+    if goal.whole and calendar_literal(question, goal.whole):
+        # 日历不能占住全体范围的位置。
+        updates["whole"] = None
+    conditions = result.conditions
+    if conditions is not None:
+        # 排除项、带字段名的限制和修改动作仍须独立核实。
+        conditions = [
+            term
+            for term in conditions
+            if not (
+                term.mode == "INCLUDE"
+                and not term.field
+                and not term.action
+                and term.value
+                and calendar_literal(question, term.value)
+            )
+        ]
+    return result.model_copy(
+        update={"goal": goal.model_copy(update=updates), "conditions": conditions}
+    )
 
 
 async def understand_question(job: ContextJob, amendment: bool = False) -> Intent:
@@ -1256,12 +1333,34 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 if turn["plan"].get("time"):
                     turn["plan"]["time"].pop("field", None)
         prompt += (
-            "仅当用户只修改上一轮业务筛选、沿用其余范围和指标时，goal 只填 filterOnly=true。"
+            "仅改上轮筛选且沿用其它目标时，goal 除答复类型外只填 filterOnly=true。"
             "conditions 仅记录本轮改动，新增或换值填写当前原文值和字段，不提供历史值。"
             "撤销整列限制填写 action=REMOVE 和原文 field，value、mode 均为空。"
             "本轮修改的字段不填 scopeReference。日期、指标、分组或排名变化不能标为只改筛选。"
         )
-    prompt += schema_prompt(QuestionIntent, numbers, share, history)
+    if job.workflowVersion in (2, 3):
+        # 由独立理解节点先确定输出类型。用户问法只作为业务输入，不能跳过权限核验。
+        prompt += (
+            "必须给出 goal.answer，包含 mode 和 calculations 两个键。"
+            "仅解释定义、边界或计算方法为 KNOWLEDGE，需要实查为 DATA，同时要求数值和口径为 MIXED。"
+            "原话明确指定的运算逐项加入 calculations，未要求则为空数组。"
+            "成数 TENTHS、百分比 PERCENT、相除 DIVISION、平均 AVERAGE、乘积 PRODUCT、"
+            "并列输出多个量 PARALLEL。不能把多个筛选成员或维度当成多个量。"
+        )
+    if job.workflowVersion == 3:
+        prompt += (
+            "普通单指标查询即使有时间、单位、汇总或筛选，calculations 仍是空数组。"
+            "DIVISION 必须包含两个独立操作数。按时间展开只使用 axis。"
+        )
+        if len(clauses) > 1:
+            prompt += (
+                "必须按 clauses 的顺序逐句输出顶层 outputs 数组，每句一个值。"
+                "DATA 需要实查数值，KNOWLEDGE 要求解释定义、算法或口径，"
+                "MIXED 需要两者，CONTEXT 仅补充条件或限制。不得只处理第一句。"
+            )
+    prompt += schema_prompt(
+        QuestionIntent, numbers, share, history, len(clauses) if job.workflowVersion == 3 else 0
+    )
     if hint:
         # 运算类型只在本节点定位原文，字段的实际值由治理映射确认。
         user_input["calculationHint"] = hint
@@ -1279,8 +1378,16 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     try:
         # 初审和回指复核共用同一个节点时间窗。
         async with asyncio.timeout(job.model.timeout):
+            if history and job.workflowVersion == 3:
+                # 先理解当前原话，再对照可用历史判断哪些部分允许沿用。
+                user_input.pop("memory")
+                data = json.dumps(user_input, ensure_ascii=False)
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
+                if job.workflowVersion == 3:
+                    result = normalize_roles(result, clauses, job.question)
+                if job.workflowVersion in (2, 3) and not (result.goal and result.goal.answer):
+                    raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
                 if (
                     not result.scopeReference
                     and (not result.ambiguous or result.ambiguity == "SCOPE")
@@ -1312,7 +1419,23 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             except StructuredOutputError as error:
                 # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
                 fields = "、".join(error.issues) or "JSON 结构"
+                logging.getLogger(__name__).info("理解节点校正字段=%s", fields)
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
+                if "goal:literal_error" in error.issues:
+                    # 按当前协议给出准确的嵌套结构，禁止把其它节点的运算码或上下文角色抄入目标。
+                    spec = QuestionIntent.model_json_schema()["$defs"]
+                    answer = spec["AnswerIntent"]["properties"]
+                    rank = spec["Ranking"]["properties"]["order"]
+                    correction += (
+                        "goal.answer.mode 只能为 "
+                        + str(answer["mode"]["enum"])
+                        + "。goal.answer.calculations 数组成员只能来自 "
+                        + str(answer["calculations"]["items"]["enum"])
+                        + "，普通汇总或计数填空数组 []。goal.ranking.order 严格使用 "
+                        + str(rank["anyOf"][0]["enum"])
+                        + "。"
+                        "名单数量属于 goal.memberCount，不属于排序或运算枚举。\n"
+                    )
                 if "scopeReference" in error.issues:
                     # 回指和本轮新条件互斥，保留未修改条件由原有历史范围核验负责。
                     correction += (
@@ -1327,9 +1450,58 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                         "没有说出字段名则 field 为 null，日期范围不列为等值筛选。"
                     )
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
-            if result.conditions is None:
+                if job.workflowVersion == 3:
+                    result = normalize_roles(result, clauses, job.question)
+            if (
+                result.conditions is None
+                or job.workflowVersion in (2, 3)
+                and not (result.goal and result.goal.answer)
+            ):
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
+            if result.goal and result.goal.link is not None:
+                # 提供方无权填写内部审计字段。
+                raise ModelFailure("MODEL_INVALID_RESPONSE")
+            link = None
+            if history and job.workflowVersion == 3:
+                link = await choose_turn(job, numbers, result)
+                if isinstance(link, Intent):
+                    if link.goal.filterOnly and link.conditions:
+                        return link
+                    if link.goal.filterOnly:
+                        # 变更抽取不含旧参数。只有在本轮词句可定位的编辑才能改变旧计划。
+                        edited = await understand_supplement(
+                            job.model_copy(update={"memory": None}), job.model
+                        )
+                        terms = [
+                            t.model_copy(update={"through": None, "source": None})
+                            for t in edited.conditions or []
+                        ]
+                        if terms and not edited.ambiguous:
+                            return link.model_copy(update={"conditions": terms, "ambiguous": False})
+                    return link.model_copy(
+                        update={
+                            "ambiguous": True,
+                            "ambiguity": "SCOPE",
+                            "goal": link.goal.model_copy(update={"filterOnly": None}),
+                        }
+                    )
+                if link and link.repeat:
+                    # 用户只改变时间。其余字段来自重新核权的原执行。
+                    return Intent(
+                        retrievalQuery=job.question,
+                        goal=QueryGoal(
+                            answer=AnswerIntent(mode="DATA", calculations=[]), link=link
+                        ),
+                        conditions=[],
+                        ambiguous=False,
+                    )
+            if link:
+                # 历史引用和本轮原文分别校验。只从本轮采纳新的度量和取值。
+                linked = await attach_link(
+                    job, result, link, grounded_goal(result.goal, job.question), numbers
+                )
+                return await verify_roles(job, linked, hint)
             if history and result.goal and result.goal.filterOnly:
                 # 变更只能引用本轮原文，不与完整重述、日期和排名计划混用。
                 return await verified_filter_change(job, result, clauses)
@@ -1375,6 +1547,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 verified = verified.model_copy(
                     update={"ambiguous": True, "ambiguity": "SCOPE" if reference else "MEMBERS"}
                 )
+            verified = await verify_roles(job, verified, hint)
             return confirm_ranking(verified, numbers)
     except TimeoutError:
         # 超出本节点预算时保持待核查语义。

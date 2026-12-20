@@ -245,7 +245,17 @@ public class KnowledgePlans {
                     .body(new Request(Ids.text(id), model, snapshot))
                     .retrieve()
                     .body(Response.class);
-            actors.require(job.getRequestedBy(), job.getAuthenticationVersion(), "knowledge.view", GENERATE);
+            actors.asActor(
+                    job.getRequestedBy(),
+                    job.getAuthenticationVersion(),
+                    () -> {
+                        // 等待期间可能撤权、修改治理事实或停用模型，必须在落盘前重核原快照。
+                        verifySnapshot(eligibleSource(job.getSourceId()), snapshot);
+                        models.verifyActive(job.getModelRevisionId());
+                        return null;
+                    },
+                    "knowledge.view",
+                    GENERATE);
             if (!valid(result, snapshot)) {
                 // 模型不能补造确认身份或引用其他文档。
                 plans.fail(id, "INVALID_PLAN");
@@ -390,6 +400,9 @@ public class KnowledgePlans {
                 .allMatch(document -> document != null
                         && document.basis() != null
                         && !document.basis().isEmpty()
+                        && document.basis().size() <= 24
+                        && new HashSet<>(document.basis()).size()
+                                == document.basis().size()
                         && document.basis().stream()
                                 .allMatch(number -> number != null
                                         && number >= 1

@@ -2397,3 +2397,42 @@ it('先显示区间极值，切回趋势图时保留完整绘制', () => {
   fireEvent.click(result.getByText('趋势图'));
   expect(result.getByRole('img').querySelector('canvas[data-trend-entry]')).not.toBeInTheDocument();
 });
+
+it('知识答复只展示正式章节，不提供 SQL 和结果操作', () => {
+  // 原文按纯文本显示，章节从一开始编号。
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('quote'),
+        state: 'KNOWLEDGE_DELIVERED',
+        knowledge: '<b>完成日</b>',
+        evidence: { title: '时效定义', revision: 3, revisionId: '4', fragment: 0 },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const answer = screen.getByRole('article', { name: '知识答复' });
+  expect(within(answer).getByText('<b>完成日</b>')).toBeVisible();
+  expect(within(answer).getByText(/时效定义 · 第 3 版 · 第 1 节/)).toBeVisible();
+  expect(within(answer).queryByRole('button')).not.toBeInTheDocument();
+});
+
+it('混合问题同时展示实查数据和已核权的章节', () => {
+  // 合计与文档来自同一快照，不使用结果解释代替原文。
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('both'),
+        state: 'RESULT_DELIVERED',
+        result: { ...series, series: null },
+        executionState: 'SUCCEEDED',
+        knowledge: '完成日采用业务时区',
+        evidence: { title: '时效定义', revision: 3, revisionId: '4', fragment: 1 },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const answer = screen.getByRole('article', { name: '查询结果' });
+  expect(within(answer).getByText('完成日采用业务时区')).toBeVisible();
+  expect(within(answer).getByText(/时效定义 · 第 3 版 · 第 2 节/)).toBeVisible();
+});

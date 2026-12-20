@@ -138,6 +138,9 @@ export function KnowledgePlanPage() {
       : report?.state === 'RUNNING'
         ? '正在规划知识文档'
         : undefined;
+  // 只计算本次建议明确引用的确认修订，未引用不代表该定义有误。
+  const used = new Set(report?.documents.flatMap((document) => document.basis));
+  const uncovered = report?.facts.filter((fact) => !used.has(fact.number)) ?? [];
   const factNames = new Map(report?.facts.map((fact) => [fact.number, fact.label]));
   const documents = new Map(
     report?.existingDocuments.map((document) => [document.id, document.title]),
@@ -217,6 +220,26 @@ export function KnowledgePlanPage() {
               error={plan.error}
               retry={() => void plan.refetch()}
             >
+              {/* 对照本次授权快照，按原序号展示未纳入规划的条目。 */}
+              {report?.state === 'SUCCEEDED' && report.facts.length > 0 && (
+                <details className="knowledge-plan-suggestion">
+                  <summary>
+                    规划直接引用 {report.facts.length - uncovered.length} / {report.facts.length}{' '}
+                    项治理依据
+                  </summary>
+                  {uncovered.length > 0 ? (
+                    <ul>
+                      {uncovered.map((fact) => (
+                        <li key={fact.number}>
+                          未引用 · {fact.number} · {fact.label}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    '已覆盖全部所选依据'
+                  )}
+                </details>
+              )}
               {report?.state === 'FAILED' ? (
                 <Alert
                   type="error"

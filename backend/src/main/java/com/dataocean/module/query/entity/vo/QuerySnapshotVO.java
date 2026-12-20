@@ -137,4 +137,9 @@ public class QuerySnapshotVO {
      * 已通过核权的快照版本，工作台用它与下一次批量校验对照。
      */
     private String readVersion;
+
+    /**
+     * 纯知识答复从当前仍可读的正式章节回取，不能作为业务查询结果导出。
+     */
+    private String knowledge;
 }

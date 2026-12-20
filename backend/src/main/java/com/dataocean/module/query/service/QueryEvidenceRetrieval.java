@@ -5,13 +5,14 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryDispatch.Action;
+import com.dataocean.module.query.service.QueryDispatch.Stage;
 import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryTableSelection.Scope;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -76,18 +77,28 @@ class QueryEvidenceRetrieval {
             RunInput frozen,
             QueryModels.Run run,
             QueryProtocol.Memory memory,
-            boolean fixedDateFollowup) {
-        String search = retrievalText(question, memory);
+            boolean fixedDateFollowup,
+            QueryCalendar calendar,
+            QueryHistory reference) {
+        String search = reference.search();
         QueryProtocol.Intent intent = null;
         if (frozen.intentRevision() != null && !fixedDateFollowup) {
             // 问题和历史上下文仅在本轮申请人的规则仍有效时发给已分配的理解模型。
             verifyHistory(row, signature, memory);
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
-                intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen);
-                if (Boolean.TRUE.equals(intent.ambiguous())
-                        && "MEMBERS".equals(intent.ambiguity())
-                        && !canResolvePreviousValue(row.question(), row.supplement(), memory, intent)) {
+                intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen, calendar);
+                var flow = new QueryDispatch(models, run);
+                boolean missing = Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity());
+                boolean candidate = missing && reference.shortValue() != null;
+                if (flow.active()
+                        ? flow.next(
+                                        Stage.INTENT,
+                                        Set.of(Action.RECALL, Action.WAIT),
+                                        missing ? "MEMBERS_MISSING" : null,
+                                        candidate ? "VALUE_CANDIDATE" : null)
+                                == Action.WAIT
+                        : missing && !candidate) {
                     // 还缺少名单时不调用向量和重排，保留原问与已识别的部分成员继续等待。
                     return new RetrievedBasis(List.of(), null, intent);
                 }
@@ -127,7 +138,24 @@ class QueryEvidenceRetrieval {
             throw QueryFailure.technical();
         }
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
-        return new RetrievedBasis(ranked.bases(), ranked.modelRevision(), intent);
+        if (Integer.valueOf(3).equals(run.workflowVersion())
+                && row.supplement() == null
+                && memory.recent().isEmpty()) {
+            // 有界编码域用于核对原话中的范围和排除，不能更改发布候选或原问题。
+            runAccess.requireRules(row, signature);
+            intent = models.bindScope(run, row.question(), intent, ranked.bases());
+        }
+        var candidates = ranked.bases();
+        if (intent != null && candidates.size() > QueryCorpus.MAX_PLAN_EVIDENCE) {
+            // 只接受原列表的完整排列，任何越界、重复或丢失都禁止进入规划。
+            runAccess.requireRules(row, signature);
+            var order = models.prioritize(run, intent, candidates).order();
+            if (!QueryReranking.permutation(order, candidates.size())) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+            }
+            candidates = order.stream().map(ranked.bases()::get).toList();
+        }
+        return new RetrievedBasis(candidates, ranked.modelRevision(), intent);
     }
 
     /**
@@ -139,10 +167,9 @@ class QueryEvidenceRetrieval {
             QueryModels.Run run,
             QueryProtocol.Memory memory,
             String signature,
-            RunInput frozen) {
-        if (memory.recent().isEmpty()
-                && memory.earlier().isEmpty()
-                && QueryDates.restatesMonth(row.question(), row.supplement())) {
+            RunInput frozen,
+            QueryCalendar calendar) {
+        if (memory.recent().isEmpty() && memory.earlier().isEmpty() && calendar.restated()) {
             // 原问只有月份且没有可用前文，补充是首份完整问题，不能让模型对不存在的条件做替换。
             var stated = models.understand(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
             var conditions = stated.conditions() == null
@@ -161,14 +188,13 @@ class QueryEvidenceRetrieval {
                     stated.goal());
         }
         var original = models.understand(
-                new QueryModels.Run(run.id(), run.version(), 0),
+                new QueryModels.Run(run.id(), run.version(), 0, run.workflowVersion()),
                 revision,
                 QueryModels.MODEL_TIMEOUT_SECONDS,
                 row.question(),
                 memory);
-        var scopeReference = Boolean.TRUE.equals(frozen.scopedFollowups()) ? original.scopeReference() : null;
         if (row.supplement() == null) {
-            // 原问的条件和回指都保留原始来源。
+            // 原问的来源由请求记录提供，不读取其含义。
             return original.conditions() == null
                     ? original
                     : new QueryProtocol.Intent(
@@ -178,201 +204,66 @@ class QueryEvidenceRetrieval {
                                     .toList(),
                             original.ambiguous(),
                             original.ambiguity(),
-                            scopeReference,
+                            original.scopeReference(),
                             null,
-                            original.goal());
+                            original.goal(),
+                            original.prompt());
         }
         runAccess.requireRules(row, signature);
-        // 新版补充只解析最新答复，较早的条件从本轮已核权回执还原。
-        boolean structured = original.goal() != null && original.goal().ranking() != null;
-        boolean needsMembers = "MEMBERS".equals(original.ambiguity());
-        boolean includeContext = scopeReference != null || structured;
-        var terms = new ArrayList<QueryProtocol.RequestedTerm>();
-        if (original.conditions() != null) {
-            // 旧回执可只有检索文字，完整回执保留原问条件。
-            original.conditions().forEach(term -> terms.add(term.from("QUESTION")));
-        }
         var answers = frozen.clarifications();
-        var current = answers.isEmpty() ? null : answers.get(answers.size() - 1);
-        var prefix = new StringBuilder();
-        var goal = structured ? original.goal() : null;
-        for (int i = 0; i < answers.size() - 1; i++) {
-            // 原始位置按同一分隔符平移，不能用后一次回复重解释前一次的排除和覆盖。
-            var past = answers.get(i);
-            if (past.intent() != null) {
-                addTerms(terms, past.intent(), prefix.toString());
-                if (!needsMembers && past.intent().goal() != null) {
-                    goal = past.intent().goal();
-                }
-            }
-            prefix.append(past.answer()).append('；');
+        int count = answers.size();
+        var current = count == 0 ? null : answers.get(count - 1);
+        if (current != null && current.intent() != null) {
+            // 每次确认只存一份完整快照，接管时不再合并或外发。
+            return current.intent();
         }
-        var expected = needsMembers && goal != null ? goal.memberCount() : null;
-        int received = QueryProtocol.Intent.suppliedMembers(terms);
-        var amendment = current == null ? null : current.intent();
-        if (amendment == null) {
-            // 初次补充和接管共用步骤编号。已解析的名单人数只决定剩余槽位，不改变原始意图。
-            amendment = models.understandSupplement(
-                    run,
-                    revision,
-                    QueryModels.MODEL_TIMEOUT_SECONDS,
-                    current == null ? row.supplement() : current.answer(),
-                    memory,
-                    includeContext ? row.clarification() : null,
-                    includeContext ? row.question() : null,
-                    expected == null || expected <= received ? null : expected - received);
-            if (current != null
-                    && requests.freezeDecision(
-                                    row.id(), row.runVersion(), run.answerPath("intent"), json.write(amendment))
-                            != 1) {
-                // 旧代次不得覆盖已经冻结的补充。
-                throw QueryFailure.technical();
-            }
+        var prior = count < 2 ? original : answers.get(count - 2).intent();
+        if (prior == null) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
-        if (original.conditions() == null && amendment.conditions() == null && scopeReference == null) {
-            // 不改变旧检索回执的形状。
-            return amendment;
-        }
-        addTerms(terms, amendment, prefix.toString());
-        // 只有当前补充实际消解了原歧义，才用新判断取代原状态。
-        boolean resolved = Boolean.FALSE.equals(amendment.ambiguous())
-                && Boolean.TRUE.equals(amendment.resolvesClarification())
-                && ("METRIC".equals(original.ambiguity())
-                        || amendment.conditions() != null
-                                && !amendment.conditions().isEmpty());
-        if (resolved
-                && amendment.conditions() != null
-                && scopeReference == null
-                && !needsMembers
-                && answers.size() <= 1) {
-            // 已回答唯一缺项时只移走空占位，用户其他原始条件和补充的真实出处保持不变。
-            var missing = missingDimension(row.question(), original);
-            if (missing != null
-                    && amendment.conditions().size() == 1
-                    && QueryRequestedScope.answersReference(
-                            amendment.conditions().get(0).from("SUPPLEMENT"),
-                            row.supplement(),
-                            missing,
-                            dimensionPrompt(missing).equals(row.clarification()))) {
-                terms.removeIf(term ->
-                        "QUESTION".equals(term.source()) && term.value() == null && missing.equals(term.field()));
-                scopeReference = missing;
-            }
-        }
-        // 名单和回指都须得到有效补充，空回答不能把已限定的集合放宽到全体。
-        boolean originalAmbiguous =
-                (scopeReference != null || needsMembers) && Boolean.TRUE.equals(original.ambiguous()) && !resolved;
-        if (expected != null && QueryProtocol.Intent.suppliedMembers(terms) != expected) {
-            // 跨答复重复的同名成员不能抵扣数量。真实源列等价仍在范围核验时去重。
-            originalAmbiguous = true;
-        }
-        if (!needsMembers && amendment.goal() != null && amendment.goal().ranking() != null) {
-            // 只有补充节点给出的完整目标可以替换此前排行，不能从检索改写恢复。
-            goal = amendment.goal();
-        } else if ("RANKING".equals(original.ambiguity())) {
-            // 没有补齐目标时继续追问。
-            originalAmbiguous = true;
-        }
-        return new QueryProtocol.Intent(
-                amendment.retrievalQuery(),
-                terms,
-                originalAmbiguous ? Boolean.TRUE : amendment.ambiguous(),
-                originalAmbiguous ? original.ambiguity() : amendment.ambiguity(),
-                scopeReference,
+        var snapshot = new QueryProtocol.ClarificationContext(
+                prior.goal(),
+                answers.stream()
+                        .limit(Math.max(0, count - 1))
+                        .map(QueryProtocol.Clarification::answer)
+                        .toList(),
+                prior);
+        var result = models.understandSupplement(
+                run,
+                revision,
+                QueryModels.MODEL_TIMEOUT_SECONDS,
+                current == null ? row.supplement() : current.answer(),
+                memory,
+                row.clarification(),
+                row.question(),
                 null,
-                goal);
-    }
-
-    /**
-     * 上一轮已有实际筛选且当前没有名单数量时，允许先查发布映射再判定是否真的缺少成员。
-     */
-    static boolean canResolvePreviousValue(
-            String question, String supplement, QueryProtocol.Memory memory, QueryProtocol.Intent intent) {
-        if (supplement != null
-                || memory.recent().isEmpty()
-                || intent.goal() != null && intent.goal().memberCount() != null
-                || QueryRequestedScope.shortFollowupValue(question) == null) {
-            // 多成员与补答依旧需要按原请求逐一补齐。
-            return false;
+                snapshot);
+        if (current != null
+                && requests.freezeDecision(row.id(), row.runVersion(), run.answerPath("intent"), json.write(result))
+                        != 1) {
+            // 只有本代持有者可以保存答复。
+            throw QueryFailure.technical();
         }
-        var previous = memory.recent().get(memory.recent().size() - 1).plan();
-        return previous != null
-                && previous.filters() != null
-                && !previous.filters().isEmpty();
-    }
-
-    /**
-     * 只接受原话中明确、唯一且缺值的正向维度。分组、名单和否定条件不作单值补全。
-     */
-    static String missingDimension(String question, QueryProtocol.Intent intent) {
-        if (!"SCOPE".equals(intent.ambiguity()) || intent.scopeReference() != null || intent.conditions() == null) {
-            return null;
-        }
-        var missing = intent.conditions().stream()
-                .filter(term -> term.value() == null)
-                .toList();
-        if (missing.size() != 1) {
-            // 多个缺项不得自动分配同一个答复。
-            return null;
-        }
-        var term = missing.get(0);
-        var field = term.field();
-        return "INCLUDE".equals(term.mode())
-                        && term.action() == null
-                        && field != null
-                        && !field.isBlank()
-                        && field.length() <= 80
-                        && term.phrase() != null
-                        && term.phrase().contains(field)
-                        && question.contains(term.phrase())
-                        && (intent.goal() == null || !field.equals(intent.goal().dimension()))
-                ? field
-                : null;
-    }
-
-    /**
-     * 缺值提示与回执匹配共用同一原话维度，不让模型自拟的提问改变值的归属。
-     */
-    static String dimensionPrompt(String dimension) {
-        return "请补充要查询的" + dimension + "。";
-    }
-
-    /**
-     * 所有补充共用来源与原文位置核验，未提供条件的旧回执不产生筛选。
-     */
-    private static void addTerms(List<QueryProtocol.RequestedTerm> terms, QueryProtocol.Intent intent, String prefix) {
-        if (intent.conditions() != null) {
-            intent.conditions().forEach(term -> terms.add(term.after(prefix)));
-        }
-    }
-
-    /**
-     * 指标待确定时，只列出当前用户已获准的召回片段提供的确认指标。
-     */
-    String metricClarification(List<QueryCorpus.Basis> bases) {
-        var options = bases.stream()
-                .flatMap(basis -> basis.facts().values().stream())
-                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
-                .map(fact -> fact.getLabel())
-                .filter(label -> label != null && !label.isBlank() && label.length() <= 32)
-                .distinct()
-                .limit(3)
-                .toList();
-        return options.isEmpty() ? "你想看哪个指标？" : "你想看哪个指标？可查看" + String.join("、", options) + "。";
+        return result;
     }
 
     /**
      * 在调用规划模型前固定指定表的依据范围，首轮漏召回时定向补查。
      */
     Scope planningScope(
-            Request row, String signature, RunInput frozen, QueryProtocol.Memory memory, RetrievedBasis retrieval) {
+            Request row,
+            String signature,
+            RunInput frozen,
+            QueryProtocol.Memory memory,
+            RetrievedBasis retrieval,
+            List<QueryTableSelection.Name> requested) {
         var recalled = retrieval.bases();
-        if (!QueryTableSelection.mayMentionTable(row.question(), row.supplement())) {
-            // 未配置、超时或无效回包均未实际采用重排，恢复时沿用已冻结的判断。
-            return QueryTableSelection.metricScope(
-                    recalled, row.question(), row.supplement(), retrieval.modelRevision() == null);
+        var targets = Set.copyOf(requested);
+        if (targets.isEmpty()) {
+            // 采用 Python 返回的候选次序，容量受平台上限约束。
+            return new Scope(recalled, java.util.Set.of());
         }
-        var matching = QueryTableSelection.recalledScope(recalled, row.question(), row.supplement());
+        var matching = QueryTableSelection.matchingScope(recalled, targets);
         if (matching.isPresent()) {
             // 已有指定表的候选时，规划只使用这些候选。
             return matching.orElseThrow();
@@ -381,8 +272,7 @@ class QueryEvidenceRetrieval {
             // 补查仍受本轮发布、原发起者和当前权限约束。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            var scope =
-                    corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, row.question(), row.supplement());
+            var scope = corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, targets);
             runAccess.requireRules(row, signature);
             return scope;
         });
@@ -414,7 +304,20 @@ class QueryEvidenceRetrieval {
             List<QueryProtocol.Hit> hits) {
         var bases = verifiedBasis(row, signature, memory, hits);
         Long revision = frozen.rerankRevision();
-        if (revision == null || revision == 0L || hits.size() < 2) {
+        var flow = new QueryDispatch(models, run);
+        boolean available = revision != null && revision != 0L;
+        boolean rerank = flow.active()
+                ? flow.next(
+                                Stage.HITS,
+                                Set.of(Action.USE_HITS, Action.RERANK),
+                                available ? "RERANK_AVAILABLE" : null,
+                                hits.size() > 1 ? "MULTIPLE" : null)
+                        == Action.RERANK
+                : available && hits.size() > 1;
+        if (rerank && (!available || hits.size() < 2)) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        if (!rerank) {
             // 旧快照、单候选和未配置模型都沿用现有召回路径。
             return new RetrievedBasis(bases, null);
         }
@@ -475,18 +378,5 @@ class QueryEvidenceRetrieval {
             context.verify(row, signature, memory);
             return null;
         });
-    }
-
-    /**
-     * 检索使用有界同源上下文，步骤回执指纹同时绑定原提问和已确认条件。
-     */
-    private String retrievalText(String question, QueryProtocol.Memory memory) {
-        if (memory.recent().isEmpty()) {
-            // 没有可采用的前文时只使用当前用户原话。
-            return question;
-        }
-        var prior = memory.recent().get(memory.recent().size() - 1);
-        var metric = prior.plan() == null ? "" : Objects.toString(prior.plan().metric(), "");
-        return question + "\n同源上轮：" + prior.question() + "\n已确认指标：" + metric;
     }
 }

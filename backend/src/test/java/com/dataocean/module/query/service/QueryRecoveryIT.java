@@ -30,6 +30,7 @@ import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.datasource.source.SourceJdbc;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.datasource.source.SourceSecretCodec;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -362,7 +363,10 @@ class QueryRecoveryIT {
             policy.setPostgresRootCert(env("DO_QUERY_RECOVERY_PG_CERT"));
         }
         var jdbc = new SourceJdbc(policy);
-        return new QueryJdbc(new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher), jdbc);
+        return new QueryJdbc(
+                new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher),
+                jdbc,
+                org.mockito.Mockito.mock(DefinitionReview.class));
     }
 
     /**

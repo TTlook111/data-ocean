@@ -1,6 +1,7 @@
 package com.dataocean.module.governance.service;
 
 import java.util.List;
+import java.util.Map;
 
 import tools.jackson.databind.JsonNode;
 
@@ -88,6 +89,7 @@ public final class GovernanceGenerationWire {
      * @param usedNoteIds 本次实际取用的限定资料
      * @param call 实际模型的调用诊断
      * @param inputLimits 本次调用的受控裁剪原因
+     * @param issues 未形成建议的明确缺口或冲突，不写入正式定义
      * @param candidates 候选发现时实际返回的列表
      */
     public record Result(
@@ -96,7 +98,8 @@ public final class GovernanceGenerationWire {
             List<String> usedNoteIds,
             Call call,
             List<String> inputLimits,
-            List<GovernanceDiscoveryWire.Proposal> candidates) {}
+            List<GovernanceDiscoveryWire.Proposal> candidates,
+            Map<String, String> issues) {}
 
     /**
      * 模型适配器报告的诊断元数据，不包含提示词及响应原文。
