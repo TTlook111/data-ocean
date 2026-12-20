@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -405,6 +406,10 @@ record QueryRequestedScope(
                 // 真实字段和映射优先。指标前的来源简称不再冒充额外筛选。
                 continue;
             }
+            if (matches.isEmpty() && locatedTerm == term && supplement != null) {
+                // 原条件尚无法绑定时，给后续同列替换一次核实机会，不把占位传给业务库。
+                locateReplacedField(bases, ordered, term, supplement, matches);
+            }
             if (matches.size() != 1) {
                 // 只能修改已绑定到唯一本轮物理字段的范围。
                 return null;
@@ -428,6 +433,57 @@ record QueryRequestedScope(
             return null;
         }
         return new QueryRequestedScope(ordered, List.copyOf(verified), Set.copyOf(governed), Set.copyOf(edited));
+    }
+
+    /**
+     * 原问可能把数量和维度的说明误作值。只有后续单值明确替换同一已确认列，才允许暂存无值编辑。
+     * 真实值和已命名的筛选在常规匹配中处理，其他列、普通追加、排除及歧义不在此处消解。
+     */
+    private static void locateReplacedField(
+            List<Basis> bases,
+            List<RequestedTerm> ordered,
+            RequestedTerm original,
+            String supplement,
+            Map<PhysicalField, MatchedField> matches) {
+        if (!"QUESTION".equals(original.source())
+                || !"INCLUDE".equals(original.mode())
+                || original.action() != null
+                || original.field() != null
+                || original.value() == null
+                || NEGATIVE_SELECTION.matcher(original.phrase()).find()
+                || bases.stream().anyMatch(basis -> !governedValues(basis, original.value())
+                        .isEmpty())) {
+            return;
+        }
+        var replies = ordered.stream()
+                .filter(term -> "SUPPLEMENT".equals(term.source()))
+                .toList();
+        if (replies.size() != 1
+                || !"REPLACE".equals(replies.get(0).action())
+                || !"INCLUDE".equals(replies.get(0).mode())
+                || !supplement.equals(replies.get(0).value())) {
+            // 用户列举多个值或发起其他编辑时，不能将答复自动配给某项条件。
+            return;
+        }
+        for (var basis : bases) {
+            // 必须由答复本身的发布编码定位真实列，规划的字段提议不参与此处确认。
+            for (var confirmed : governedValues(basis, supplement)) {
+                var field = confirmed.field();
+                var column = QueryCorpus.confirmedColumn(basis, field);
+                var content = basis.fact("COLUMN", column.columnId()).getContent();
+                var names = Stream.concat(
+                        QueryAliases.names(content),
+                        Stream.of(
+                                field.column(),
+                                content.path("businessName").asText(""),
+                                basis.labels().get(field)));
+                if (names.anyMatch(name ->
+                        name != null && name.length() > 1 && original.value().endsWith(name))) {
+                    // 无值编辑仍须被后续同一物理列的 REPLACE 移除，否则 effectiveConditions 会拒绝。
+                    matches.putIfAbsent(physical(basis, field), new MatchedField(basis, new LinkedHashMap<>()));
+                }
+            }
+        }
     }
 
     /**

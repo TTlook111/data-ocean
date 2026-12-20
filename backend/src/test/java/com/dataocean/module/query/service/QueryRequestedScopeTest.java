@@ -169,6 +169,41 @@ class QueryRequestedScopeTest {
     }
 
     /**
+     * 只有同一维度上的明确替换才能消解首轮未绑定的占位，不能误删其他条件或排除项。
+     */
+    @Test
+    void appliesVerifiedReplacementToUnresolvedDimension() {
+        var basis = orderStatus();
+        var plan = new Plan("READY", null, "1", "SUM", "金额", "元", List.of(new Field("orders", "amount")), List.of());
+        var original = "查指定的一种支付状态";
+        var value = "一种支付状态";
+        var answer = "已退款";
+        var missing = new RequestedTerm(original, value, null, "INCLUDE").from("QUESTION");
+        var replacement = new RequestedTerm(answer, answer, null, "INCLUDE", "SUPPLEMENT", "REPLACE", answer);
+        ValueComparison exact = (b, f, left, right) -> left.equals(right);
+        var scope = QueryRequestedScope.resolve(
+                List.of(basis), plan, List.of(missing, replacement), original, answer, exact);
+        assertThat(scope).isNotNull();
+        assertThat(scope.terms()).containsExactly(missing, replacement);
+        assertThat(scope.conditions()).containsExactly(new Condition(PAY, "REFUNDED"));
+        // 未回答、普通追加、其他列和负向限制均不得被这条规则放宽。
+        assertThat(QueryRequestedScope.resolve(List.of(basis), plan, List.of(missing), original, null, exact))
+                .isNull();
+        var appended = new RequestedTerm(answer, answer, null, "INCLUDE", "SUPPLEMENT", "APPEND", answer);
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis), plan, List.of(missing, appended), original, answer, exact))
+                .isNull();
+        var different = new RequestedTerm("指定一个区域", "一个区域", null, "INCLUDE").from("QUESTION");
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis), plan, List.of(different, replacement), different.phrase(), answer, exact))
+                .isNull();
+        var exclusion = new RequestedTerm(original, value, null, "EXCLUDE").from("QUESTION");
+        assertThat(QueryRequestedScope.resolve(
+                        List.of(basis), plan, List.of(exclusion, replacement), original, answer, exact))
+                .isNull();
+    }
+
+    /**
      * 名单按已确认的列和值去重。原文重复的同一成员不能凭两个写法凑足要求数量。
      */
     @Test
