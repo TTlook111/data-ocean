@@ -810,7 +810,12 @@ public class QueryService {
     private String failureDetail(Request row) {
         if ("KNOWLEDGE_INSUFFICIENT".equals(row.state())) {
             // 只披露已知的运算限制，不直接透传内部原因。
-            return QueryCalculation.detail(row.failureCode());
+            return switch (Objects.toString(row.failureCode(), "")) {
+                case "QUERY_DOCUMENT_GAP" -> "当前发布内容不足以回答这个问题。";
+                case "QUERY_RETRIEVAL_MISS" -> "当前发布中没有检索到可用依据。";
+                case "NO_PUBLISHED_KNOWLEDGE" -> "当前数据源还没有可用的已发布知识。";
+                default -> QueryCalculation.detail(row.failureCode());
+            };
         }
         if (!"TECHNICAL_FAILURE".equals(row.state()) || row.failurePhase() == null) {
             // 历史记录可能没有诊断，其他终态由现有文案表达。
@@ -839,6 +844,9 @@ public class QueryService {
                     case "MODEL_AUTH" -> "模型服务拒绝了调用，请联系管理员检查模型配置。";
                     case "MODEL_RATE_LIMIT" -> "模型服务达到调用限额，请稍后重试。";
                     case "QUERY_BINDING_CONFLICT" -> "已收到你的补充，但没有匹配到一致的已发布口径。";
+                    case "QUERY_PROTOCOL_INVALID" -> "内部服务返回的数据未通过格式核验。";
+                    case "QUERY_SEMANTIC_MISMATCH" -> "复核发现查询计划与本次提问不一致，已停止执行。";
+                    case "MODEL_QUOTA" -> "模型服务额度不足，请联系管理员核对。";
                     case "QUERY_PLAN_INVALID" -> "查询计划引用了本轮依据之外的内容，已停止执行。";
                     case "MODEL_FORMAT" -> "模型返回格式不符合要求。";
                     case "MODEL_RESULT_UNKNOWN" -> "未能确认模型服务的返回结果，请联系管理员核对模型连接和调用记录。";

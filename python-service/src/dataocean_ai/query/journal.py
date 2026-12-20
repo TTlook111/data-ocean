@@ -42,6 +42,7 @@ _RECEIPT_DIAGNOSTICS = frozenset(
         "TIMEOUT",
         "MODEL_AUTH",
         "MODEL_RATE_LIMIT",
+        "MODEL_QUOTA",
         "MODEL_FORMAT",
         "MODEL_INVALID_RESPONSE",
         "MODEL_SEMANTIC_RESPONSE_INVALID",

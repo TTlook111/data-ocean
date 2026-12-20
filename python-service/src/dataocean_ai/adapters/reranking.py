@@ -8,7 +8,11 @@ import math
 import httpx
 
 from dataocean_ai.adapters.chat import ModelConfiguration, ModelFailure
-from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_receipts import (
+    ModelRecordingError,
+    model_call_hooks,
+    response_failure,
+)
 
 
 def _order(body: object, size: int, normalized_scores: bool) -> list[int] | None:
@@ -97,8 +101,7 @@ async def rerank(config: ModelConfiguration, query: str, documents: list[str]) -
         raise ModelFailure("MODEL_FORMAT") from None
     except httpx.HTTPStatusError as error:
         # HTTP 故障按现有模型分类记录，调用层不重发。
-        codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
-        raise ModelFailure(codes.get(error.response.status_code, "MODEL_RESULT_UNKNOWN")) from None
+        raise ModelFailure(response_failure(error.response)) from None
     except (httpx.RequestError, TimeoutError):
         # 无法核实外部响应时交由请求台账按原顺序恢复。
         raise ModelFailure("MODEL_RESULT_UNKNOWN") from None

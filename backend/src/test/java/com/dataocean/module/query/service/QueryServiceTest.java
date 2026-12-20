@@ -3948,7 +3948,14 @@ class QueryServiceTest {
                 .thenReturn(new Plan(decision, null, null, null, null, null, List.of(), List.of()));
         worker.work();
         verify(requests)
-                .stop(id, 2, state, "NOT_SUBMITTED", diagnostic(state), new QueryOutput().signature(List.of()), null);
+                .stop(
+                        id,
+                        2,
+                        state,
+                        "NOT_SUBMITTED",
+                        "NO_KNOWLEDGE".equals(decision) ? "QUERY_DOCUMENT_GAP" : diagnostic(state),
+                        new QueryOutput().signature(List.of()),
+                        null);
         verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
     }
 

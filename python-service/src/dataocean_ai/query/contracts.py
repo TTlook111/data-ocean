@@ -188,7 +188,8 @@ class Check(BaseModel):
     独立节点对提议或实际输出语义使用封闭状态。
     """
 
-    decision: Literal["ALLOW", "DENY", "INSUFFICIENT"]
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    decision: Literal["ALLOW", "DENY", "INSUFFICIENT", "MISMATCH"]
 
 
 class ContextRevisionReference(RevisionReference):

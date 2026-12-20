@@ -23,7 +23,11 @@ from langsmith import tracing_context
 from openai import APIError as OpenAIAPIError
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, ValidationError
 
-from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_receipts import (
+    ModelRecordingError,
+    model_call_hooks,
+    provider_failure,
+)
 from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
 
 logger = logging.getLogger(__name__)
@@ -219,8 +223,7 @@ async def model_session(config: ChatConfiguration) -> AsyncIterator[BaseChatMode
                 type(error.__cause__).__name__,
             )
         status = getattr(error, "status_code", None)
-        code = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
-        raise ModelFailure(code.get(status, "MODEL_RESULT_UNKNOWN")) from None
+        raise ModelFailure(provider_failure(status, getattr(error, "body", None))) from None
 
 
 async def generate[Answer: BaseModel](

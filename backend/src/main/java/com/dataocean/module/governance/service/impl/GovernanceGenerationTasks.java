@@ -129,6 +129,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             "MODEL_UNAVAILABLE",
             "MODEL_AUTH",
             "MODEL_RATE_LIMIT",
+            "MODEL_QUOTA",
             "MODEL_FORMAT",
             "MODEL_TIMEOUT",
             "MODEL_CALL_LIMIT",

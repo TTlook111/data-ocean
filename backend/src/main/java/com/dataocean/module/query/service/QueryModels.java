@@ -40,6 +40,12 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.json.JsonMapper;
+
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -48,6 +54,16 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 class QueryModels {
+
+    /**
+     * 机器回包使用独立严格解析器，不能因浏览器接口的宽松配置接受额外 SQL、重复键或隐式转换。
+     */
+    private static final JsonMapper RESPONSES = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .build();
 
     /**
      * 标准模型节点单次调用上限，实际时限还受固定模型配置约束。
@@ -738,6 +754,7 @@ class QueryModels {
             case "MODEL_INVALID_RESPONSE" -> "MODEL_FORMAT";
             case "MODEL_AUTH",
                     "MODEL_RATE_LIMIT",
+                    "MODEL_QUOTA",
                     "MODEL_FORMAT",
                     "MODEL_RESULT_UNKNOWN",
                     "MODEL_SEMANTIC_RESPONSE_INVALID",
@@ -771,7 +788,7 @@ class QueryModels {
      * 私有内容、凭据与响应正文不进入日志。
      */
     private <T> T send(String id, String step, boolean lookup, String path, Object input, Class<T> type) {
-        var result = worker.getObject()
+        var bytes = worker.getObject()
                 .mutate()
                 .requestFactory(HISTORY_PATH.equals(path) || RERANK_PATH.equals(path) ? optionalFactory : factory)
                 .build()
@@ -782,11 +799,20 @@ class QueryModels {
                 .header("X-Query-Lookup", Boolean.toString(lookup))
                 .body(input)
                 .retrieve()
-                .body(type);
-        if (result == null) {
+                .body(byte[].class);
+        if (bytes == null || bytes.length == 0) {
             // 空回包缺少节点结果，仍可尝试读原回执。
             throw new RestClientException("问数节点回包为空");
         }
-        return result;
+        try {
+            // 解析失败保留协议错误归属，不把响应原文写入日志或重新发起模型调用。
+            var result = RESPONSES.readValue(bytes, type);
+            if (result != null) {
+                return result;
+            }
+        } catch (JacksonException invalid) {
+            throw QueryFailure.step(phase(path), "QUERY_PROTOCOL_INVALID");
+        }
+        throw QueryFailure.step(phase(path), "QUERY_PROTOCOL_INVALID");
     }
 }

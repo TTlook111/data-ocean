@@ -126,6 +126,32 @@ async def _write(call: str, action: str, payload: dict) -> bool:
     return False
 
 
+def provider_failure(status: int | None, body: object = None) -> str:
+    """只使用 HTTP 状态和提供方的结构化错误码，不匹配异常文案或保存原文。"""
+    error = body.get("error", body) if isinstance(body, dict) else None
+    if status == 402:
+        return "MODEL_QUOTA"
+    if status in (400, 403, 429) and isinstance(error, dict):
+        # SDK 可能只保留内层错误对象，限流与额度不足必须可区分。
+        for key in ("code", "type"):
+            if error.get(key) in (
+                "insufficient_quota",
+                "billing_hard_limit_reached",
+                "insufficient_balance",
+            ):
+                return "MODEL_QUOTA"
+    codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
+    return codes.get(status, "MODEL_RESULT_UNKNOWN")
+
+
+def response_failure(response) -> str:
+    """只读取已缓存的错误响应，非 JSON 保留状态分类。"""
+    try:
+        return provider_failure(response.status_code, response.json())
+    except (ValueError, UnicodeError):
+        return provider_failure(response.status_code)
+
+
 def _counter(value: object) -> int | None:
     """
     只采纳提供方报告的合法用量计数。
@@ -210,10 +236,11 @@ async def model_call_hooks(
         """
         identity = response.request.extensions[_EXTENSION]
         started = pending[identity]
-        codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
-        failure = (
-            None if response.is_success else codes.get(response.status_code, "MODEL_RESULT_UNKNOWN")
-        )
+        failure = None
+        if not response.is_success:
+            # 一次读取后仍由 SDK 获取同一份响应，回执不保存正文。
+            await response.aread()
+            failure = response_failure(response)
         payload: dict = {}
         if response.is_success:
             # 读取并缓存已有响应供 SDK 继续解析，保持原模型业务返回与异常处理。

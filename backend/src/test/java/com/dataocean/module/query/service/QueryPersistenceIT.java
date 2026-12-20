@@ -213,6 +213,29 @@ class QueryPersistenceIT {
     }
 
     /**
+     * 实际台账交付知识答复后不能重写或创建业务执行事实。
+     */
+    @Test
+    void deliversKnowledgeOnceWithoutExecution() {
+        withSession(session -> {
+            var requests = session.getMapper(QueryRequestMapper.class);
+            var id = UUID.randomUUID().toString();
+            requests.insert(new Input(id, -77301, 1, seedSource(session), id, null, "口径", id, false, null, null, null));
+            assertThat(requests.claim(id, 0)).isOne();
+            assertThat(requests.stage(id, 1, "CHECKING")).isOne();
+            assertThat(requests.deliverKnowledge(id, 2, 6, "rules", "{}")).isZero();
+            assertThat(requests.deliverKnowledge(id, 1, 6, "rules", "{}")).isOne();
+            assertThat(requests.deliverKnowledge(id, 1, 6, "rules", "{}")).isZero();
+            var row = requests.get(id);
+            assertThat(row.state()).isEqualTo("KNOWLEDGE_DELIVERED");
+            assertThat(row.executionState()).isEqualTo("NOT_SUBMITTED");
+            assertThat(row.executedAt()).isNull();
+            assertThat(row.executionId()).isNull();
+            assertThat(row.result()).isNull();
+        });
+    }
+
+    /**
      * 实际平台库对不同原问复用开放事项，并按核实的缺口或独立原问保留证据。
      */
     @Test

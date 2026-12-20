@@ -28,7 +28,7 @@ public class ModelConnectionTestService {
      * 仅接收 Python 已约定的诊断分类。
      */
     private static final Set<String> FAILURES =
-            Set.of("MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN");
+            Set.of("MODEL_AUTH", "MODEL_RATE_LIMIT", "MODEL_QUOTA", "MODEL_FORMAT", "MODEL_RESULT_UNKNOWN");
 
     /**
      * 当前模型修订与受控凭据入口。

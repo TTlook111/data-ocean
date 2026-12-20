@@ -435,8 +435,8 @@ class QueryWorker {
         var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, retrieval);
         var bases = scope.bases();
         if (bases.isEmpty()) {
-            // 完成可用的定向核对之后，仍无正式依据才返回知识不足。
-            throw QueryFailure.knowledge();
+            // 定向核对也没有可用依据，不凭空断言治理事实缺失。
+            throw QueryFailure.evidence(false);
         }
         // 短答已经指向上轮同一物理筛选时，不再将它的一部分当作另一个待补回指。
         var dimension = replacement != null || retrieval.intent() == null
@@ -565,7 +565,7 @@ class QueryWorker {
             case "NO_KNOWLEDGE" -> {
                 // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
                 QueryCalculation.check(question, proposed, requestedComparison != null);
-                throw QueryFailure.knowledge();
+                throw QueryFailure.evidence(true);
             }
             case "OUT_OF_SCOPE" -> throw new QueryFailure("OUT_OF_SCOPE");
             default -> throw QueryFailure.technical();
@@ -788,8 +788,8 @@ class QueryWorker {
                                 scopeIntent);
                     }
                     if (!"ALLOW".equals(decision)) {
-                        // 语义复核无法证明适用时仍按知识不足处理。
-                        throw QueryFailure.knowledge();
+                        // 明确的语义冲突进入技术反馈，缺少证据保持知识不足。
+                        throw QueryFailure.review(decision);
                     }
                 },
                 outputReview);

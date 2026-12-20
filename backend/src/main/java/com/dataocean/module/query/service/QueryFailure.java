@@ -161,6 +161,21 @@ final class QueryFailure extends RuntimeException {
     }
 
     /**
+     * 按真实观察区分没有召回、召回后依据不足和计划语义矛盾。
+     */
+    static QueryFailure evidence(boolean retrieved) {
+        return new QueryFailure(
+                "KNOWLEDGE_INSUFFICIENT", false, retrieved ? "QUERY_DOCUMENT_GAP" : "QUERY_RETRIEVAL_MISS");
+    }
+
+    /**
+     * 仅在独立复核确实报告不一致时记入技术反馈。
+     */
+    static QueryFailure review(String decision) {
+        return "MISMATCH".equals(decision) ? technical("QUERY_SEMANTIC_MISMATCH") : knowledge();
+    }
+
+    /**
      * 所需运算没有可执行公式时保留知识缺口及具体限制，不伪造源库已执行。
      */
     static QueryFailure unsupported(QueryCalculation calculation) {

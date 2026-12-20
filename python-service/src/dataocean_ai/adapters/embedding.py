@@ -13,7 +13,11 @@ from langchain_openai import OpenAIEmbeddings
 from openai import APIError
 
 from dataocean_ai.adapters.chat import ModelConfiguration, ModelFailure
-from dataocean_ai.adapters.model_receipts import ModelRecordingError, model_call_hooks
+from dataocean_ai.adapters.model_receipts import (
+    ModelRecordingError,
+    model_call_hooks,
+    provider_failure,
+)
 from dataocean_ai.adapters.model_transport import model_ssl_context, model_transport
 
 logger = logging.getLogger(__name__)
@@ -78,9 +82,8 @@ async def embed(config: ModelConfiguration, texts: list[str]) -> list[list[float
             provider_code,
             type(error.__cause__).__name__,
         )
-        codes = {400: "MODEL_FORMAT", 401: "MODEL_AUTH", 403: "MODEL_AUTH", 429: "MODEL_RATE_LIMIT"}
         raise ModelFailure(
-            codes.get(getattr(error, "status_code", None), "MODEL_RESULT_UNKNOWN")
+            provider_failure(getattr(error, "status_code", None), getattr(error, "body", None))
         ) from None
     except (httpx.RequestError, TimeoutError):
         # 回包无法核实，不自动以另一模型或另一请求重发。

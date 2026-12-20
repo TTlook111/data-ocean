@@ -75,3 +75,14 @@ def test_knowledge_selection_is_bound_to_verified_section(monkeypatch, section):
     else:
         with pytest.raises(ModelFailure, match="QUERY_PLAN_INVALID"):
             asyncio.run(workflow.run("plan", job))
+
+
+def test_provider_failure_uses_structured_codes_only():
+    """余额、限流及格式异常分别记账，正文不能冒充状态码。"""
+    from dataocean_ai.adapters.model_receipts import provider_failure
+
+    assert provider_failure(400, {"error": {"code": "insufficient_quota"}}) == "MODEL_QUOTA"
+    assert provider_failure(429, {"type": "insufficient_quota"}) == "MODEL_QUOTA"
+    assert provider_failure(429, {"message": "insufficient_quota"}) == "MODEL_RATE_LIMIT"
+    assert provider_failure(402) == "MODEL_QUOTA"
+    assert provider_failure(400, {"error": []}) == "MODEL_FORMAT"

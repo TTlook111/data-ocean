@@ -65,6 +65,25 @@ class QueryModelsTest {
     private final Memory memory = new Memory("2026-11-22T00:00:00Z", List.of(), List.of());
 
     /**
+     * 机器协议拒绝任意 SQL、重复决定、尾随内容和字符串序号。
+     */
+    @Test
+    void rejectsNonCanonicalAnswers() {
+        when(steps.issue("query-a", 3, "plan")).thenReturn(1);
+        for (var body : List.of(
+                "{\"decision\":\"READY\",\"sql\":\"forbidden\"}",
+                "{\"decision\":\"READY\",\"decision\":\"DENIED\"}",
+                "{\"decision\":\"READY\"} {}",
+                "{\"decision\":\"KNOWLEDGE\",\"section\":\"0\"}")) {
+            // 仅检查受控诊断，无效内容不得回显。
+            var models = client((request, bytes, execution) -> response(HttpStatus.OK, body));
+            assertThatThrownBy(() -> models.plan(run, 31, 10, "定义", List.of(), List.of(), memory, null))
+                    .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.diagnostic())
+                            .isEqualTo("QUERY_PROTOCOL_INVALID"));
+        }
+    }
+
+    /**
      * 提交与检查点回读必须携带同一份目标与用户条件。
      */
     @Test

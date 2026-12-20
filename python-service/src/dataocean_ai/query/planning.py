@@ -119,9 +119,9 @@ order 为 NONE 时不得增加排行，普通逐组汇总的 grouping 只允许 
 
 CHECK_PROMPTS = {
     "semantic": """以独立审核员身份复核结构化查询计划。只返回 JSON，decision 为
-ALLOW、DENY 或 INSUFFICIENT。对照已发布内容核对日期、范围、指标、去重键、条件与所需关系。
+ALLOW、DENY、MISMATCH 或 INSUFFICIENT。对照已发布内容核对日期、范围、指标、去重键、条件与所需关系。
 判断查询能否按所问口径执行。发布示例中的实值、零值、空值或无记录都是结果示例，由本次数据库执行重新确定。
-核对输出量、计算依据、分母和最终单位。若只匹配输入项或误以总量代替均值，返回 INSUFFICIENT。
+核对输出量、计算依据、分母和最终单位。计划与原问冲突时返回 MISMATCH，缺少依据才返回 INSUFFICIENT。
 明确要求加权平均且权重与公式分母相符时，可用完整的已发布复合单位回答简写的分子单位。不得更换分母或换算量级。
 复合量逐项核对 metricRules.operation 和 fields。结果名称、计量尺度或输入粒度不符就拒绝。
 乘积先逐行计算，比值先汇总再除。COUNT_SHARE 分子条件不能限制总体，成数为百分数的十分之一。
@@ -441,7 +441,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         )
     if kind == "semantic":
         # 审核只需要固定键和枚举，明确结构而不示范某个默认决定。
-        system += "\nJSON 只能包含 decision 键。值取 ALLOW、DENY、INSUFFICIENT 之一，不附带正文。"
+        system += "\nJSON 只含 decision 键。值取 ALLOW、DENY、INSUFFICIENT、MISMATCH 之一。"
     if step == "semantic-retry":
         # 根据原输入重新复核，前一次的返回不参与业务判断。
         system += "\n上一次返回的结构无法使用。重新根据输入核对后，只输出完整的 JSON 对象。"

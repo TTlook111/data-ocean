@@ -94,6 +94,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
             "MODEL_FORMAT",
             "MODEL_AUTH",
             "MODEL_RATE_LIMIT",
+            "MODEL_QUOTA",
             "MODEL_RESULT_UNKNOWN",
             "INDEX_UNAVAILABLE",
             "INDEX_READBACK_MISMATCH",
