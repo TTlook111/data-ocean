@@ -1639,6 +1639,27 @@ def test_average_preserves_scoped_condition_without_inventing_share():
     assert understanding.separate_share_operands(ratio, hint).goal.subset == "已归档记录"
 
 
+def test_average_role_survives_month_cleanup(monkeypatch):
+    """
+    同一回执中的月份被去重后，平均值对象仍保留绑定所需的状态。
+    """
+    question = "2026年8月各区域平均每条已归档记录的耗时"
+    raw = contracts.QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=question,
+        ambiguous=False,
+        goal={"dimension": "区域", "subset": "已归档记录"},
+        conditions=[{"phrase": "2026年8月", "value": "2026年8月", "mode": "INCLUDE"}],
+    )
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    monkeypatch.setattr(understanding, "generate", AsyncMock(return_value=(raw, None)))
+    result = asyncio.run(understanding.understand_question(job))
+    assert result.goal.subset is None
+    assert result.conditions == [
+        contracts.RequestedTerm(phrase=question, value="已归档记录", mode="INCLUDE")
+    ]
+
+
 def test_role_bound_population_is_not_a_global_filter():
     """
     非固定句式也只能在分子使用状态，保留其他独立筛选。

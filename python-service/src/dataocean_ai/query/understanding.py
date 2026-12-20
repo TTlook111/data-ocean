@@ -639,32 +639,28 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
     if hint and hint["operation"] == "average" and result.goal and result.goal.subset:
-        # 平均值的统计对象可能自带状态。保留独立条目，否则将完整限定交给列映射核验。
+        # 平均值的统计对象可能自带状态。只把同位置的重复条件合并，月份等其他引用独立处理。
         subset = result.goal.subset
-        if (
-            not result.goal.population
-            and not result.conditions
-            and not result.ambiguous
-            and len(subset) <= 120
-        ):
-            # 只转换角色，不猜字段和编码。后续必须回到唯一原句，未命中治理值时不得变成无条件统计。
-            return result.model_copy(
-                update={
-                    "goal": result.goal.model_copy(update={"subset": None}),
-                    "conditions": [RequestedTerm(phrase=subset, value=subset, mode="INCLUDE")],
-                }
-            )
-        if not result.goal.population and any(
-            term.mode == "INCLUDE"
-            and term.value
-            and subset.startswith(term.value)
-            and subset in term.phrase
-            and term.value in term.phrase
-            for term in result.conditions or []
-        ):
-            return result.model_copy(
-                update={"goal": result.goal.model_copy(update={"subset": None})}
-            )
+        terms = result.conditions or []
+        if result.goal.population or result.ambiguous or len(subset) > 120:
+            return result
+        overlap = [term for term in terms if term.value and subset.startswith(term.value)]
+        if overlap:
+            # 含排除或覆盖时不把限定当作普通肯定条件。
+            if any(
+                term.mode != "INCLUDE" or term.action or term.value not in term.phrase
+                for term in overlap
+            ):
+                return result
+        elif len(terms) < 8:
+            # 只移交可回到原句的完整原词，不猜字段和编码。不能绑定时仍由范围校验阻断。
+            terms = [*terms, RequestedTerm(phrase=subset, value=subset, mode="INCLUDE")]
+        else:
+            # 不丢弃其他已提取的条件。
+            return result
+        return result.model_copy(
+            update={"goal": result.goal.model_copy(update={"subset": None}), "conditions": terms}
+        )
     if hint and hint["operation"] == "division" and result.goal:
         # 两个独立度量相除不产生条件计数。普通比值的有序输入沿用原来的公式校验。
         return result.model_copy(
