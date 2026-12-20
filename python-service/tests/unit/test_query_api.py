@@ -1625,7 +1625,18 @@ def test_average_preserves_scoped_condition_without_inventing_share():
     average = understanding.separate_share_operands(intent, hint)
     assert average.goal.subset is None and average.conditions == intent.conditions
     missing = intent.model_copy(update={"conditions": []})
-    assert understanding.separate_share_operands(missing, hint).goal.subset == "已归档记录"
+    located = understanding.separate_share_operands(missing, hint)
+    assert located.goal.subset is None
+    restored = understanding.restore_question_clauses(located, [phrase])
+    assert restored.conditions == [
+        contracts.RequestedTerm(phrase=phrase, value="已归档记录", mode="INCLUDE")
+    ]
+    assert understanding.restore_question_clauses(located, ["不相关的内容"]).ambiguous
+    # 存在独立分母时不能把分子提升为公共条件。
+    ratio = missing.model_copy(
+        update={"goal": contracts.QueryGoal(subset="已归档记录", population="全部记录")}
+    )
+    assert understanding.separate_share_operands(ratio, hint).goal.subset == "已归档记录"
 
 
 def test_role_bound_population_is_not_a_global_filter():

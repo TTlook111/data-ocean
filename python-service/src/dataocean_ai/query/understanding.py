@@ -639,8 +639,21 @@ def separate_share_operands(result: Intent, hint: dict[str, str] | None) -> Inte
     有独立维度、编辑动作、否定或只引用部分原话的条件仍须核对。
     """
     if hint and hint["operation"] == "average" and result.goal and result.goal.subset:
-        # 平均值的统计对象可能自带条件。只有该条件已独立提取时才可移除重复的分子标记。
+        # 平均值的统计对象可能自带状态。保留独立条目，否则将完整限定交给列映射核验。
         subset = result.goal.subset
+        if (
+            not result.goal.population
+            and not result.conditions
+            and not result.ambiguous
+            and len(subset) <= 120
+        ):
+            # 只转换角色，不猜字段和编码。后续必须回到唯一原句，未命中治理值时不得变成无条件统计。
+            return result.model_copy(
+                update={
+                    "goal": result.goal.model_copy(update={"subset": None}),
+                    "conditions": [RequestedTerm(phrase=subset, value=subset, mode="INCLUDE")],
+                }
+            )
         if not result.goal.population and any(
             term.mode == "INCLUDE"
             and term.value
