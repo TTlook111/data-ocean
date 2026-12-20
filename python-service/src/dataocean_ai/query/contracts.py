@@ -475,6 +475,10 @@ class QuestionIntent(Intent):
     首次理解必须说明对象集合如何确定。判断只用于核实筛选完备性，历史回执不增加键。
     """
 
+    # 多句任务分别记录是否要求交付数值或定义，仅在理解阶段汇总。
+    outputs: list[Literal["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]] | None = Field(
+        default=None, exclude=True
+    )
     # 按条件计算出的集合、逐一给定的对象、仍缺少身份的对象集合。
     objectScope: Literal["QUERY", "MEMBERS", "UNRESOLVED"] = Field(exclude=True)  # noqa: N815
     # 尚未落实为实际成员的指代原词，用于核对占位范围，不作为业务值传给规划。

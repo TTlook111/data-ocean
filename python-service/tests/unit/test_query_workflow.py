@@ -161,3 +161,66 @@ def test_v2_intent_bound_before_planning(monkeypatch):
     result = asyncio.run(workflow.run("intent", job))
     assert result.goal.answer.mode == "KNOWLEDGE"
     assert result.goal.measure == "合格率"
+
+
+def test_v3_output_roles_and_calendar_evidence():
+    """不同领域都不能把时间值当成业务过滤，排除条件必须保留。"""
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import normalize_roles
+
+    clauses = ["2024 年 2 月 29 日每天的故障数", "列出算法"]
+    term = {"phrase": clauses[0], "value": "2024 年 2 月 29 日", "mode": "INCLUDE"}
+    raw = QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=clauses[0],
+        ambiguous=False,
+        conditions=[term, term | {"mode": "EXCLUDE"}],
+        outputs=["DATA", "KNOWLEDGE"],
+        goal={
+            "measure": "故障数",
+            "dimension": "每天",
+            "whole": "每天",
+            "answer": {"mode": "DATA", "calculations": ["DIVISION"]},
+        },
+    )
+    fixed = normalize_roles(raw, clauses, "。".join(clauses))
+    assert fixed.goal.answer.mode == "MIXED"
+    assert fixed.goal.axis == "每天" and fixed.goal.dimension is None and fixed.goal.whole is None
+    assert [term.mode for term in fixed.conditions] == ["EXCLUDE"]
+    job = ContextJob.model_construct(question=clauses[0], workflowVersion=3)
+    from types import SimpleNamespace
+
+    answer = workflow.freeze_answer({"result": fixed}, SimpleNamespace(context={"job": job}))
+    assert answer["result"].goal.answer.calculations == []
+
+
+def test_v3_month_reply_is_not_reinterpreted_as_a_filter():
+    """已补齐明确月份后不重复申请模型凭据或产生第二个未绑定条件。"""
+    from dataocean_ai.query.contracts import ClarificationContext
+
+    prior = ClarificationContext(
+        answers=[], goal={"measure": "能耗", "answer": {"mode": "DATA", "calculations": []}}
+    )
+    job = ContextJob.model_construct(
+        question="2024年2月", originalQuestion="29号的能耗", workflowVersion=3, prior=prior
+    )
+    result = asyncio.run(workflow.run("amend", job))
+    assert result.resolvesClarification and not result.conditions and result.goal.measure == "能耗"
+
+
+def test_intent_contract_matches_multiple_clause_requirements():
+    """每个分句只分配一次答复角色，单句仍由完整目标决定。"""
+    import json
+
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import schema_prompt
+
+    prompt = schema_prompt(QuestionIntent, output_count=2)
+    shape = json.loads(prompt[prompt.index("{") :])
+    assert "outputs" in shape["required"]
+    assert (
+        shape["properties"]["outputs"]["minItems"]
+        == shape["properties"]["outputs"]["maxItems"]
+        == 2
+    )
+    assert "answer" in shape["$defs"]["QueryGoal"]["required"]

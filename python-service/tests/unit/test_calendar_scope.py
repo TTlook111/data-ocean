@@ -62,3 +62,10 @@ def test_reference_and_clarification():
     assert resolve("校准之前的能耗，2026年11月", qualifier="校准之前").kind == "MONTH"
     assert resolve("2026年11月之前的能耗", qualifier="月之前").kind == "MODEL"
     assert resolve("查SKU-2026-11-19").kind == "NONE"
+
+
+def test_month_completes_exact_day_only():
+    """不能把补充年份和月份解释为整月。完整日期的明确变更独立处理。"""
+    assert str(resolve("29号的读数", "2024年2月").start) == "2024-02-29"
+    assert resolve("29号的读数", "2025年2月").kind == "INVALID"
+    assert resolve("2026年10月20日的读数", "2026年11月").kind == "MONTH"

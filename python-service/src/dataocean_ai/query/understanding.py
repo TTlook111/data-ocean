@@ -16,6 +16,7 @@ from dataocean_ai.adapters.chat import (
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
+from dataocean_ai.query.calendar_scope import calendar_literal, time_role
 from dataocean_ai.query.contracts import (
     ContextJob,
     HistorySummary,
@@ -472,6 +473,7 @@ def schema_prompt(
     numbers: dict[str, int] | None = None,
     share: bool = False,
     history: bool = False,
+    output_count: int = 0,
 ) -> str:
     """
     首问与补充都给 JSON 模式提供完整结构，避免两份手写字段清单与契约漂移。
@@ -485,6 +487,20 @@ def schema_prompt(
             # 没有可回用的计划时不能声明只改条件。
             props.pop("filterOnly")
     if schema is QuestionIntent:
+        if output_count:
+            # 让服务端实际校验的必填项、分句数量和模型看到的协议一致。
+            shape["required"] = list(dict.fromkeys([*shape["required"], "goal", "conditions"]))
+            shape["$defs"]["QueryGoal"]["required"] = ["answer"]
+            if output_count > 1:
+                shape["required"].append("outputs")
+                shape["properties"]["outputs"] = {
+                    "type": "array",
+                    "minItems": output_count,
+                    "maxItems": output_count,
+                    "items": {"enum": ["DATA", "KNOWLEDGE", "MIXED", "CONTEXT"]},
+                }
+            else:
+                shape["properties"].pop("outputs", None)
         if share:
             # 已知占比的两个操作数时，模型只定位分子的状态，不能另行改写总体。
             shape["required"].append("numerator")
@@ -1133,6 +1149,48 @@ async def verify_reference_ambiguity(
     return unresolved
 
 
+def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -> QuestionIntent:
+    """合并各句交付要求，日历、输出维度和业务条件只能各占自己的角色。"""
+    goal = result.goal
+    if not goal or not goal.answer:
+        raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
+    answer = goal.answer
+    if len(clauses) > 1:
+        # 多句标注必须完整才参与合并。缺失时保留受独立审核约束的整体答复类型。
+        kinds = (
+            set(result.outputs) - {"CONTEXT"}
+            if result.outputs and len(result.outputs) == len(clauses)
+            else set()
+        )
+        if kinds:
+            mode = "MIXED" if len(kinds) > 1 else next(iter(kinds))
+            answer = answer.model_copy(update={"mode": mode})
+    # 已知的时间轴取自用户原话，不能转成一个虚构的物理维度。
+    updates = {"answer": answer}
+    for name in ("dimension", "whole"):
+        value = getattr(goal, name)
+        if time_role(value) and value in question:
+            updates[name] = None
+            updates["axis"] = value
+    conditions = result.conditions
+    if conditions is not None:
+        # 排除项、带字段名的限制和修改动作仍须独立核实。
+        conditions = [
+            term
+            for term in conditions
+            if not (
+                term.mode == "INCLUDE"
+                and not term.field
+                and not term.action
+                and term.value
+                and calendar_literal(question, term.value)
+            )
+        ]
+    return result.model_copy(
+        update={"goal": goal.model_copy(update=updates), "conditions": conditions}
+    )
+
+
 async def understand_question(job: ContextJob, amendment: bool = False) -> Intent:
     """
     使用当前节点模型提取指标、对象、时间和用户的明确约束。
@@ -1277,7 +1335,20 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "成数 TENTHS、百分比 PERCENT、相除 DIVISION、平均 AVERAGE、乘积 PRODUCT、"
             "并列输出多个量 PARALLEL。不能把多个筛选成员或维度当成多个量。"
         )
-    prompt += schema_prompt(QuestionIntent, numbers, share, history)
+    if job.workflowVersion == 3:
+        prompt += (
+            "普通单指标查询即使有时间、单位、汇总或筛选，calculations 仍是空数组。"
+            "DIVISION 必须包含两个独立操作数。按时间展开只使用 axis。"
+        )
+        if len(clauses) > 1:
+            prompt += (
+                "必须按 clauses 的顺序逐句输出顶层 outputs 数组，每句一个值。"
+                "DATA 需要实查数值，KNOWLEDGE 要求解释定义、算法或口径，"
+                "MIXED 需要两者，CONTEXT 仅补充条件或限制。不得只处理第一句。"
+            )
+    prompt += schema_prompt(
+        QuestionIntent, numbers, share, history, len(clauses) if job.workflowVersion == 3 else 0
+    )
     if hint:
         # 运算类型只在本节点定位原文，字段的实际值由治理映射确认。
         user_input["calculationHint"] = hint
@@ -1297,6 +1368,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         async with asyncio.timeout(job.model.timeout):
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
+                if job.workflowVersion == 3:
+                    result = normalize_roles(result, clauses, job.question)
                 if job.workflowVersion in (2, 3) and not (result.goal and result.goal.answer):
                     raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
                 if (
@@ -1330,6 +1403,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             except StructuredOutputError as error:
                 # 仅已确认的格式错误允许在同一预算内修正一次，不重试未知状态或业务歧义。
                 fields = "、".join(error.issues) or "JSON 结构"
+                logging.getLogger(__name__).info("理解节点校正字段=%s", fields)
                 correction = f"上次返回的 {fields} 未通过结构校验。严格核对字段嵌套与类型。\n"
                 if "scopeReference" in error.issues:
                     # 回指和本轮新条件互斥，保留未修改条件由原有历史范围核验负责。
@@ -1345,6 +1419,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                         "没有说出字段名则 field 为 null，日期范围不列为等值筛选。"
                     )
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
+                if job.workflowVersion == 3:
+                    result = normalize_roles(result, clauses, job.question)
             if (
                 result.conditions is None
                 or job.workflowVersion in (2, 3)

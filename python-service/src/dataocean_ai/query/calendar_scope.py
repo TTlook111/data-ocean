@@ -144,6 +144,46 @@ def compare_months(text: str, months: list[re.Match], anchor: date) -> tuple[dat
     return base, next(d for d in points if d != base)
 
 
+def completes_month(question: str, answer: str) -> bool:
+    """只能用完整年月或相对月份补齐唯一日号，不能吞掉其它新增条件。"""
+    if _EXACT.search(question) or _MONTH.search(question) or _REL_MONTH.search(question):
+        return False
+    days = list(_ONLY.finditer(question))
+    supplied = answer.strip().rstrip("。！？!?")
+    month = _MONTH.fullmatch(supplied)
+    return (
+        len(days) == 1
+        and days[0][1].isdigit()
+        and bool((month and (month[1] or month[3])) or _REL_MONTH.fullmatch(supplied))
+    )
+
+
+def time_role(text: str | None) -> bool:
+    """独立时间轴不能再次被当作维度或全量对象。"""
+    return bool(text and _DAILY.fullmatch(text))
+
+
+def calendar_literal(text: str, value: str) -> bool:
+    """已从同一原话识别的完整日期或日号不重复绑定为普通订单、对象等筛选。"""
+    if not value or _BOUND.search(text):
+        return False
+
+    def normal(part: str) -> str:
+        """只忽略构成日历表达的空白。"""
+        return "".join(part.split())
+
+    for match in _EXACT.finditer(text):
+        try:
+            if normal(value) in (normal(match[0]), full_day(match).isoformat()):
+                return True
+        except ValueError:
+            return False
+    return any(
+        normal(value) == normal(day[0][day.start(1) - day.start() :])
+        for day in _ONLY.finditer(text)
+    )
+
+
 def has_date(text: str) -> bool:
     """只有用户给出了时间证据，才允许模型绑定未被日历解析的日期。"""
     return any(
@@ -242,8 +282,8 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
         return scope.model_copy(update={"kind": "DAY", "start": point, "end": point})
     if relative:
         return scope
-    if job.supplement and len(shifts) == 1 and not only:
-        # 对只问日号的请求，允许本次补充提供月份。
+    if job.supplement and completes_month(job.question, job.supplement) and not only:
+        # 补全原日号时只替换缺少的年月，不把上一完整日期混入新月份。
         only = list(_ONLY.finditer(job.question))
     if only and not (shifts or months):
         return scope.model_copy(update={"needsMonth": True})

@@ -1,14 +1,21 @@
 """问数工作流在每次需要新权限、模型或数据库工具时交还控制，恢复不重放模型。"""
 
 import json
+import logging
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langsmith import tracing_context
 
-from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
+from dataocean_ai.adapters.chat import (
+    ChatConfiguration,
+    ModelFailure,
+    StructuredOutputError,
+    generate,
+)
 from dataocean_ai.query.calculation import calculation_hint
+from dataocean_ai.query.calendar_scope import completes_month
 from dataocean_ai.query.contracts import (
     ChapterChoice,
     ContextJob,
@@ -47,7 +54,32 @@ class Context(TypedDict):
 
 async def understand(state: State, runtime: Runtime[Context]) -> State:
     """首问和补充单独记账，同一段原话仅理解一次。"""
-    return {"result": await understand_question(runtime.context["job"], state["phase"] == "amend")}
+    job = runtime.context["job"]
+    if (
+        state["phase"] == "amend"
+        and job.workflowVersion == 3
+        and job.prior
+        and job.originalQuestion
+        and not job.prior.answers
+        and completes_month(job.originalQuestion, job.question)
+    ):
+        # 该次答复只是日历槽位，不能作为筛选编辑再次送模型猜测。
+        return {
+            "result": Intent(
+                retrievalQuery=job.question,
+                conditions=[],
+                ambiguous=False,
+                resolvesClarification=True,
+            )
+        }
+    try:
+        return {"result": await understand_question(job, state["phase"] == "amend")}
+    except StructuredOutputError as failure:
+        # 只写协议字段名及验证类型，禁止记录原话、模型返回和配置。
+        logging.getLogger(__name__).warning(
+            "理解节点结构校验未通过，字段=%s", "、".join(failure.issues)
+        )
+        raise
 
 
 def merge_goal(job: ContextJob, amendment: Intent) -> Intent:
@@ -98,6 +130,14 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     # 沿用理解节点已经支持的算式定位，保留模型识别到的非模板化表达。
     required = list(dict.fromkeys(answer.calculations))
     hint = calculation_hint(job.originalQuestion or job.question)
+    if (
+        job.workflowVersion == 3
+        and "DIVISION" in required
+        and not hint
+        and not (goal.subset and goal.population)
+    ):
+        # 单一度量没有两端操作数时，不能接受无依据的相除标记。发布公式仍由独立复核核对。
+        required.remove("DIVISION")
     if hint and answer.mode != "KNOWLEDGE":
         kind = hint["operation"]
         if kind == "share":
