@@ -194,6 +194,17 @@ class QueryModels {
     }
 
     /**
+     * 日期归一不领取模型凭据。度量限定仅在确有歧义时追加一次核对。
+     */
+    QueryCalendar calendar(Run run, QueryCalendar.Input input) {
+        var step = run.key(input.qualifier() == null ? "calendar" : "qualified-calendar");
+        if (lookupIssuedStep(run, step)) {
+            return call(run.id(), step, true, "/calendar", input, QueryCalendar.class);
+        }
+        return callFirst(run, step, "/calendar", input, input, QueryCalendar.class);
+    }
+
+    /**
      * 异步执行前确认内部模型服务客户端仍可用。
      */
     void requireWorker() {

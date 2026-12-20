@@ -4310,6 +4310,18 @@ class QueryServiceTest {
     void checksAuthorizedTransitions(boolean crossed) throws SQLException {
         ready();
         when(models.workflowVersion()).thenReturn(3);
+        when(models.calendar(any(), any()))
+                .thenReturn(new QueryCalendar(
+                        time.toInstant(ZoneOffset.UTC)
+                                .atZone(ZoneId.of("Asia/Shanghai"))
+                                .toLocalDate(),
+                        QueryCalendar.Kind.NONE,
+                        null,
+                        null,
+                        false,
+                        false,
+                        false,
+                        false));
         var actions = new ArrayList<QueryDispatch.Stage>();
         when(models.dispatch(any(), any())).thenAnswer(call -> {
             var observation = call.<QueryDispatch.Observation>getArgument(1);

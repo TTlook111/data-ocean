@@ -352,6 +352,14 @@ class QueryWorker {
         var flow = new QueryDispatch(models, run);
         var recent = frozen.memory().recent();
         var previous = recent.isEmpty() ? null : recent.get(recent.size() - 1).plan();
+        // 在模型外发前完成确定性日历归一，原始接受日同时用于核验回包。
+        var calendar = flow.active()
+                ? models.calendar(
+                                run,
+                                new QueryCalendar.Input(
+                                        frozen.memory().timeAnchor(), row.question(), row.supplement(), null))
+                        .verify(businessDay(frozen.memory()))
+                : null;
         boolean asksAnotherMonth = row.supplement() == null && QueryDates.asksOnlyMonth(row.question());
         var followupMonth =
                 asksAnotherMonth && previous != null ? QueryDates.followupMonth(row.question(), previous.time()) : null;
@@ -361,16 +369,22 @@ class QueryWorker {
             waitForAnswer(row, previous == null ? "这个月你想查看哪个指标？" : "请确认要查询的完整年月。");
             return null;
         }
-        if (row.supplement() == null && previous == null && QueryDates.needsMonth(question)) {
+        if (row.supplement() == null
+                && previous == null
+                && (calendar == null ? QueryDates.needsMonth(question) : calendar.needsMonth())) {
             // 用户只给了日号，月份无法从当前对话唯一确定。
             updateStage(row, "GENERATING");
             waitForAnswer(row, "你说的是哪个月的这一天？");
             return null;
         }
         boolean scopedFollowups = Boolean.TRUE.equals(frozen.scopedFollowups());
-        var requestedDay = QueryDates.requestedDay(
-                row.question(), row.supplement(), businessDay(frozen.memory()), scopedFollowups);
-        var explicitRange = scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
+        var requestedDay = calendar != null
+                ? calendar.day()
+                : QueryDates.requestedDay(
+                        row.question(), row.supplement(), businessDay(frozen.memory()), scopedFollowups);
+        var explicitRange = calendar != null
+                ? calendar.range()
+                : scopedFollowups && requestedDay == null ? QueryDates.abbreviatedDayRange(question) : null;
         boolean keepsDateFollowup = row.supplement() == null || TABLE_CLARIFICATION.equals(row.clarification());
         boolean clarifiedAdjacentDate = row.supplement() != null
                 && (ADJACENT_DATE_CLARIFICATION.equals(row.clarification())
@@ -410,7 +424,14 @@ class QueryWorker {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         var retrieval = evidenceRetrieval.retrieveBasis(
-                row, signature, question, frozen, run, memory, flow.active() ? opening == Action.RECALL : fixedDate);
+                row,
+                signature,
+                question,
+                frozen,
+                run,
+                memory,
+                flow.active() ? opening == Action.RECALL : fixedDate,
+                calendar);
         if (!fixedDate && previous != null && row.supplement() == null) {
             // 带独立回指的纯换月仍须在下方核对上一轮真实筛选和执行血缘。
             followupMonth = QueryDates.referencedMonth(row.question(), retrieval.intent(), previous.time());
@@ -518,7 +539,22 @@ class QueryWorker {
             planningQuestion = withScopeValue(
                     planningQuestion, dimension, answered == null ? referenced.value() : answered.value());
         }
-        var requestedComparison = QueryDates.monthComparison(question, businessDay(memory));
+        if (calendar != null
+                && calendar.kind() == QueryCalendar.Kind.MODEL
+                && goal != null
+                && goal.qualifier() != null) {
+            // 只消解与已明确度量限定冲突的月份，不允许改动单日或已定区间。
+            var refined = models.calendar(
+                            run,
+                            new QueryCalendar.Input(
+                                    memory.timeAnchor(), row.question(), row.supplement(), goal.qualifier()))
+                    .verify(businessDay(memory));
+            if (refined.kind() == QueryCalendar.Kind.MONTH) {
+                calendar = refined;
+            }
+        }
+        var requestedComparison =
+                calendar != null ? calendar.comparison() : QueryDates.monthComparison(question, businessDay(memory));
         if (requestedComparison != null) {
             // 模型确定同一指标；实际两个月份、差额和涨跌由服务端绑定。
             planningQuestion = withBusinessDate(
@@ -530,8 +566,10 @@ class QueryWorker {
                         || goal != null && (goal.ranked() || goal.memberCount() != null)
                 ? intent
                 : null;
-        var month = QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
-        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month);
+        var month = calendar != null
+                ? calendar.month()
+                : QueryDates.requestedMonth(question, businessDay(memory), goal == null ? null : goal.qualifier());
+        var dates = new QueryDates.DateSelection(requestedDay, explicitRange, month, calendar);
         if (month != null) {
             // 规划使用相同请求锚点换算的年月，原话仍独立用于意图、参数和语义核对。
             planningQuestion += "\n已核对的统计月份：" + month + "。";
@@ -1472,11 +1510,11 @@ class QueryWorker {
                 if (requested != null && !hasHistory) {
                     // 先分离公式内部子集，再核验普通筛选。显式用户条件由 requested 单独重新施加。
                     var scoped = compiler.separateSubset(basis, plan, question, intent.goal());
-                    basisPlan = compiler.groundIndependentFilters(basis, scoped, question, day, intent.goal());
+                    basisPlan = compiler.groundWithMonth(basis, scoped, question, dates.month(), intent.goal());
                 }
                 if (followup == null) {
                     // 排除不会进入实际查询的模型日期，再以真实物理输入比较其他发布。
-                    var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, requestedDay);
+                    var dated = compiler.dateInputs(basis, basisPlan, question, hasHistory, dates);
                     var inputs = requested == null ? compiler.independentBindingFilters(basis, dated, question) : dated;
                     if (QueryCandidate.sameInputs(basis, basis, inputs)) {
                         // 后备发布从同一输入独立解析自己确认的默认日期和固定规则。

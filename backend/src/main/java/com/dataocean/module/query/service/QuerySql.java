@@ -369,8 +369,10 @@ final class QuerySql {
         }
         var requestedDay = dates.day();
         var businessDay = businessDate(basis, plan);
-        plan = dateInputs(basis, plan, question, hasHistory, requestedDay);
-        var comparison = requestedDay == null ? QueryDates.monthComparison(question, today) : null;
+        plan = dateInputs(basis, plan, question, hasHistory, dates);
+        var comparison = dates.calendar() != null
+                ? dates.calendar().comparison()
+                : requestedDay == null ? QueryDates.monthComparison(question, today) : null;
         if (comparison != null) {
             // 问题要求分别比较两个月，草案的连续区间不能变成一次合计。
             if (businessDay == null || !ARITY.containsKey(plan.operation())) {
@@ -389,9 +391,11 @@ final class QuerySql {
                     .toList();
             // 快照类指标默认不跨日累加；明确的累计要求或已核验的合计计划才输出单值。
             boolean total = plan.grouping() != null
-                    || WINDOW_TOTAL.matcher(question).find()
+                    || (dates.calendar() != null
+                            ? dates.calendar().total()
+                            : WINDOW_TOTAL.matcher(question).find())
                     || plan.time() != null && "RANGE".equals(plan.time().mode());
-            var mode = total && !requestsDailyBreakdown(question) ? "RANGE" : "TREND";
+            var mode = total && !dates.daily(question) ? "RANGE" : "TREND";
             return withTime(
                     plan,
                     filters,
@@ -415,8 +419,7 @@ final class QuerySql {
             var filters = plan.filters().stream()
                     .filter(filter -> !date.equals(filter.field()))
                     .toList();
-            var mode =
-                    requestsDailyBreakdown(question) || time != null && "TREND".equals(time.mode()) ? "TREND" : "RANGE";
+            var mode = dates.daily(question) || time != null && "TREND".equals(time.mode()) ? "TREND" : "RANGE";
             var selection = new TimeSelection(
                     date, mode, range.start().toString(), range.end().toString(), false);
             var resolved = withTime(plan, filters, selection);
@@ -462,7 +465,8 @@ final class QuerySql {
     /**
      * 仅保留实际提出的日期输入。候选各自的业务日默认值在此之后计算。
      */
-    Plan dateInputs(Basis basis, Plan plan, String question, boolean hasHistory, LocalDate requestedDay) {
+    Plan dateInputs(Basis basis, Plan plan, String question, boolean hasHistory, QueryDates.DateSelection dates) {
+        var requestedDay = dates.day();
         if (requestedDay != null) {
             // 原话明确点出日期列时，以该列替换模型猜测的列。
             var namedDates = basis.labels().keySet().stream()
@@ -480,8 +484,11 @@ final class QuerySql {
                                 false));
             }
         } else if (plan.filters() != null
-                && !hasDateSelection(question)
-                && !(hasHistory && REFERENCED_DATE.matcher(question).find())) {
+                && (dates.calendar() == null
+                        ? !hasDateSelection(question)
+                                && !(hasHistory
+                                        && REFERENCED_DATE.matcher(question).find())
+                        : dates.calendar().kind() == QueryCalendar.Kind.NONE)) {
             // 没有实际日期要求时，清除猜测的筛选和单日列，趋势仍保留其分组列。
             var filters = plan.filters().stream()
                     .filter(filter -> filter == null || !QueryCorpus.isDateField(basis, filter.field()))
@@ -738,6 +745,13 @@ final class QuerySql {
      * 同一分组原词不能被规划再次用作同列的筛选。用户条件与固定规则仍在候选核验中分别绑定。
      */
     Plan groundIndependentFilters(Basis basis, Plan plan, String question, LocalDate today, QueryGoal goal) {
+        return groundWithMonth(basis, plan, question, QueryDates.requestedMonth(question, today), goal);
+    }
+
+    /**
+     * 文本月份与业务日期采用同一份时间证据，不能再从模型改写中解析。
+     */
+    Plan groundWithMonth(Basis basis, Plan plan, String question, YearMonth month, QueryGoal goal) {
         if (plan.filters() == null || plan.fields() == null) {
             // 无效形状仍交由原编译校验拒绝。
             return plan;
@@ -763,7 +777,7 @@ final class QuerySql {
                         || requestedFilter(basis, filter, filterSource)
                         || mentionsMappedValue(basis, filter, filterSource))
                 .toList());
-        var monthFilter = confirmedMonthFilter(basis, plan, QueryDates.requestedMonth(question, today));
+        var monthFilter = confirmedMonthFilter(basis, plan, month);
         var time = plan.time();
         if (monthFilter != null) {
             // 明细月份已绑定确认编码，未被原话指定的日期草案不能附加另一个时间范围。

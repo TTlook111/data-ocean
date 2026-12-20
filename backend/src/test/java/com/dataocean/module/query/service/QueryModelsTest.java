@@ -22,6 +22,7 @@ import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -104,6 +105,27 @@ class QueryModelsTest {
         var total = new QueryProtocol.Plan("READY", null, "6", "SUM", "产量", "件", List.of(), List.of());
         assertThatThrownBy(() -> QueryCalculation.verify(intent.goal().answer().calculations(), total, false))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 真实 Jackson 读取日期，拒绝错误时钟和跨月冒充整月。
+     */
+    @Test
+    void checksCalendarEvidence() {
+        when(steps.issue("query-a", 3, "calendar")).thenReturn(1);
+        var models = client(
+                (request, bytes, execution) -> response(
+                        HttpStatus.OK,
+                        """
+                {"anchor":"2026-11-22","kind":"MONTH","start":"2026-10-01","end":"2026-10-31",
+                 "daily":false,"total":true,"needsMonth":false,"restated":false}
+                """));
+        var day = LocalDate.parse("2026-11-22");
+        var result = models.calendar(run, new QueryCalendar.Input(memory.timeAnchor(), "上月合计", null, null));
+        assertThat(result.verify(day).month().toString()).isEqualTo("2026-10");
+        assertThatThrownBy(() -> result.verify(day.plusDays(1))).isInstanceOf(QueryFailure.class);
+        var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false);
+        assertThatThrownBy(() -> wrong.verify(day)).isInstanceOf(QueryFailure.class);
     }
 
     /**

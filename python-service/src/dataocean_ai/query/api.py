@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute
 
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.governance.security import verify_java
+from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 from dataocean_ai.query.contracts import (
     Check,
     ContextJob,
@@ -63,6 +64,12 @@ class QueryRoute(APIRoute):
 router = APIRouter(
     prefix="/internal/v1/query", dependencies=[Depends(verify_java)], route_class=QueryRoute
 )
+
+
+@router.post("/calendar")
+async def calendar(job: CalendarInput, request: Request) -> CalendarScope:
+    """同一时钟、原话和补答固定同一个日历决定。"""
+    return await journal(request, job, lambda: calendar_scope(job))
 
 
 @router.post("/dispatch")

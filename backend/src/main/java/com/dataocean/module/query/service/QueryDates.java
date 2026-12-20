@@ -557,8 +557,23 @@ final class QueryDates {
      * @param day 原话指定的单日
      * @param range 原话指定且可唯一绑定的区间
      * @param month 按原话和意图角色共同核实的自然月
+     * @param calendar 版本三的冻结日历证据
      */
-    record DateSelection(LocalDate day, DayRange range, YearMonth month) {
+    record DateSelection(LocalDate day, DayRange range, YearMonth month, QueryCalendar calendar) {
+        /**
+         * 旧输入仍然由原有解析路径生成。
+         */
+        DateSelection(LocalDate day, DayRange range, YearMonth month) {
+            this(day, range, month, null);
+        }
+
+        /**
+         * 新协议使用同一份已核实的展开粒度。
+         */
+        boolean daily(String question) {
+            return calendar == null ? QuerySql.requestsDailyBreakdown(question) : calendar.daily();
+        }
+
         /**
          * 只移除完全复述已核日历范围的词条。额外对象、排除词和其他日期仍要单独核验。
          */

@@ -79,7 +79,8 @@ class QueryEvidenceRetrieval {
             RunInput frozen,
             QueryModels.Run run,
             QueryProtocol.Memory memory,
-            boolean fixedDateFollowup) {
+            boolean fixedDateFollowup,
+            QueryCalendar calendar) {
         String search = retrievalText(question, memory);
         QueryProtocol.Intent intent = null;
         if (frozen.intentRevision() != null && !fixedDateFollowup) {
@@ -87,7 +88,7 @@ class QueryEvidenceRetrieval {
             verifyHistory(row, signature, memory);
             try {
                 // 保留原问题与已核验的上轮检索上下文，再补充理解节点整理的表达。
-                intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen);
+                intent = readIntent(row, frozen.intentRevision(), run, memory, signature, frozen, calendar);
                 var flow = new QueryDispatch(models, run);
                 boolean missing = Boolean.TRUE.equals(intent.ambiguous()) && "MEMBERS".equals(intent.ambiguity());
                 boolean candidate =
@@ -151,10 +152,13 @@ class QueryEvidenceRetrieval {
             QueryModels.Run run,
             QueryProtocol.Memory memory,
             String signature,
-            RunInput frozen) {
+            RunInput frozen,
+            QueryCalendar calendar) {
         if (memory.recent().isEmpty()
                 && memory.earlier().isEmpty()
-                && QueryDates.restatesMonth(row.question(), row.supplement())) {
+                && (calendar != null
+                        ? calendar.restated()
+                        : QueryDates.restatesMonth(row.question(), row.supplement()))) {
             // 原问只有月份且没有可用前文，补充是首份完整问题，不能让模型对不存在的条件做替换。
             var stated = models.understand(run, revision, QueryModels.MODEL_TIMEOUT_SECONDS, row.supplement(), memory);
             var conditions = stated.conditions() == null
