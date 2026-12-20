@@ -143,7 +143,9 @@ class Plan(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE"]
+    decision: Literal["READY", "CLARIFY", "DENIED", "NO_KNOWLEDGE", "OUT_OF_SCOPE", "KNOWLEDGE"]
+    # 知识答复只选择发布章节，模型不得返回自拟正文。
+    section: StrictInt | None = Field(default=None, ge=0, le=11)
     clarification: str | None = Field(default=None, max_length=180)
     binding: Identity | None = None
     operation: (
@@ -173,6 +175,8 @@ class Plan(BaseModel):
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
         data = handler(self)
+        if self.section is None:
+            data.pop("section", None)
         if self.grouping is None:
             # 无业务维度分组时序列化和历史计划一致。
             data.pop("grouping", None)

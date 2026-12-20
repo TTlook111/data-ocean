@@ -58,3 +58,20 @@ def test_resolved_slot_cannot_be_asked_again(monkeypatch):
         asyncio.run(workflow.run("plan", job))
     old = job.model_copy(update={"resolvedClarification": None})
     assert asyncio.run(workflow.run("plan", old)).decision == "CLARIFY"
+
+
+@pytest.mark.parametrize("section", [0, 1])
+def test_knowledge_selection_is_bound_to_verified_section(monkeypatch, section):
+    """引用必须来自本轮同版片段，序号零是合法章节。"""
+
+    async def select(phase, job):
+        """模型只能选择身份。"""
+        return Plan(decision="KNOWLEDGE", binding="8", section=section)
+
+    monkeypatch.setattr(workflow, "decide", select)
+    job = ModelJob.model_construct(evidence=[{"binding": "8", "section": 0, "text": "业务日定义"}])
+    if section == 0:
+        assert asyncio.run(workflow.run("plan", job)).decision == "KNOWLEDGE"
+    else:
+        with pytest.raises(ModelFailure, match="QUERY_PLAN_INVALID"):
+            asyncio.run(workflow.run("plan", job))

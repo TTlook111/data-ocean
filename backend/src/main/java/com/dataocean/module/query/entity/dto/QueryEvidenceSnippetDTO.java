@@ -53,11 +53,17 @@ public class QueryEvidenceSnippetDTO {
     private SemanticCatalog semantic;
 
     /**
+     * 正式发布内部的原始章节序号，拼接依据不可整段披露。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer section;
+
+    /**
      * 未定位到具体分组时保持原有证据形状。
      */
     public QueryEvidenceSnippetDTO(
             String binding, String text, Map<String, Map<String, String>> tables, List<Metric> metrics) {
-        this(binding, text, tables, metrics, null, null);
+        this(binding, text, tables, metrics, null, null, null);
     }
 
     /**

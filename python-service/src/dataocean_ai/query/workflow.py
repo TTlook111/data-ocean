@@ -102,6 +102,32 @@ def validate_plan(state: State, runtime: Runtime[Context]) -> State:
     """已消解的澄清经一次受限校正后仍未能绑定，不能让用户重复作答。"""
     job = runtime.context["job"]
     result = state["result"]
+    if result.decision == "KNOWLEDGE":
+        # 知识选择不携带 SQL 运算、模型正文、筛选或合成的跨章引用。
+        selected = [
+            item
+            for item in job.evidence
+            if item.get("binding") == result.binding
+            and item.get("section") == result.section
+            and item.get("text")
+        ]
+        if (
+            state["phase"] != "plan"
+            or result.section is None
+            or not result.binding
+            or len(selected) != 1
+            or result.fields
+            or result.filters
+            or result.operation
+            or result.metric
+            or result.clarification
+            or result.grouping
+            or result.time
+            or result.unit
+        ):
+            raise ModelFailure("QUERY_PLAN_INVALID")
+    elif result.section is not None:
+        raise ModelFailure("QUERY_PLAN_INVALID")
     if result.decision == "CLARIFY" and job.resolvedClarification:
         raise ModelFailure("QUERY_BINDING_CONFLICT")
     if result.decision == "READY" and any("semantic" in item for item in job.evidence):

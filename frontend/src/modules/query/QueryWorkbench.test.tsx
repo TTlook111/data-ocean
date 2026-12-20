@@ -2397,3 +2397,22 @@ it('先显示区间极值，切回趋势图时保留完整绘制', () => {
   fireEvent.click(result.getByText('趋势图'));
   expect(result.getByRole('img').querySelector('canvas[data-trend-entry]')).not.toBeInTheDocument();
 });
+
+it('知识答复只展示正式章节，不提供 SQL 和结果操作', () => {
+  // 原文按纯文本显示，章节从一开始编号。
+  render(
+    <QueryAnswer
+      row={{
+        ...ended('quote'),
+        state: 'KNOWLEDGE_DELIVERED',
+        knowledge: '<b>完成日</b>',
+        evidence: { title: '时效定义', revision: 3, revisionId: '4', fragment: 0 },
+      }}
+      onDownload={vi.fn()}
+    />,
+  );
+  const answer = screen.getByRole('article', { name: '知识答复' });
+  expect(within(answer).getByText('<b>完成日</b>')).toBeVisible();
+  expect(within(answer).getByText(/时效定义 · 第 3 版 · 第 1 节/)).toBeVisible();
+  expect(within(answer).queryByRole('button')).not.toBeInTheDocument();
+});

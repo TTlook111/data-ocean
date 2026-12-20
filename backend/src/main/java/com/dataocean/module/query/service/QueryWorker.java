@@ -553,6 +553,14 @@ class QueryWorker {
                 waitForAnswer(row, output.readableClarification(rules, proposed.clarification()));
                 return null;
             }
+            case "KNOWLEDGE" -> {
+                // 只从已核验的正式依据取原文，这条分支不会创建业务库连接。
+                if (!Integer.valueOf(2).equals(frozen.workflowVersion()) || !generated) {
+                    throw QueryFailure.planTargetMismatch();
+                }
+                deliverKnowledge(row, run, frozen, question, bases, proposed, memory, scopeIntent);
+                return null;
+            }
             case "DENIED" -> throw QueryFailure.denied();
             case "NO_KNOWLEDGE" -> {
                 // 已知的运算限制提供独立说明，其他情况保留原知识缺口。
@@ -835,6 +843,98 @@ class QueryWorker {
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
         return new PreparedPlan(basis, compiled, reasoning, usage, referenced == null ? null : referenced.previous());
+    }
+
+    /**
+     * 只允许模型定位唯一正式章节。语义和输出审核读取相同原文，持久化仅保存版本和章节定位。
+     */
+    private void deliverKnowledge(
+            Request row,
+            QueryModels.Run run,
+            RunInput frozen,
+            String question,
+            List<Basis> bases,
+            QueryProtocol.Plan plan,
+            QueryProtocol.Memory memory,
+            QueryProtocol.Intent intent) {
+        if (plan.section() == null
+                || plan.section() < 0
+                || plan.operation() != null
+                || plan.time() != null
+                || plan.grouping() != null
+                || plan.metric() != null
+                || plan.unit() != null
+                || plan.clarification() != null
+                || plan.fields() == null
+                || !plan.fields().isEmpty()
+                || plan.filters() == null
+                || !plan.filters().isEmpty()) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        var matches = bases.stream()
+                .filter(item -> !item.composed()
+                        && item.ordinal() == plan.section()
+                        && Ids.text(item.binding().id()).equals(plan.binding()))
+                .toList();
+        if (matches.size() != 1
+                || !frozen.bindings().contains(matches.get(0).binding().id())) {
+            throw QueryFailure.planTargetMismatch();
+        }
+        var basis = matches.get(0);
+        if (basis.text() == null || basis.text().isBlank()) {
+            throw QueryFailure.knowledge();
+        }
+        updateStage(row, "CHECKING");
+        long binding = basis.binding().id();
+        var configuration = basis.source().configurationId();
+        var rules = runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+        // 整节披露涉及全部引用字段，不能沿用只检查一列的投影。
+        output.checkProjection(rules, basis, List.copyOf(basis.fields().values()));
+        output.checkDisclosure(rules, basis.binding().title(), basis.text());
+        var snippet = QueryRequestedScope.snippet(basis, null, frozen.workflowVersion());
+        var review = new QueryModels.Review(question, List.of(snippet), rules, plan, memory);
+        var revisions = new ArrayList<String>();
+        revisions.add(Ids.text(frozen.generationRevision()));
+        revisions.add(Ids.text(frozen.semanticRevision()));
+        verifyEarlier(row, frozen.signature(), memory);
+        if (!"ALLOW"
+                .equals(models.check(
+                        run,
+                        "semantic",
+                        frozen.semanticRevision(),
+                        QueryModels.MODEL_TIMEOUT_SECONDS,
+                        review,
+                        null,
+                        intent))) {
+            throw QueryFailure.knowledge();
+        }
+        if (frozen.outputRevision() != null) {
+            // 自由文本规则必须针对拟披露正文重新审核。
+            runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+            if (!"ALLOW"
+                    .equals(models.check(
+                            run,
+                            "output",
+                            frozen.outputRevision(),
+                            QueryModels.MODEL_TIMEOUT_SECONDS,
+                            review,
+                            null,
+                            null))) {
+                throw QueryFailure.denied();
+            }
+            revisions.add(Ids.text(frozen.outputRevision()));
+        }
+        tx.executeWithoutResult(status -> {
+            guard.lockShared();
+            runAccess.verifyBinding(row, binding, frozen.signature(), configuration);
+            var reasoning = new Reasoning(basis.evidence(), null, List.of(), revisions, plan, configuration);
+            if (requests.deliverKnowledge(
+                            row.id(), row.runVersion(), binding, frozen.signature(), json.write(reasoning))
+                    != 1) {
+                // 取消、租约过期或状态变化均不能交付。
+                throw QueryFailure.technical();
+            }
+        });
     }
 
     /**

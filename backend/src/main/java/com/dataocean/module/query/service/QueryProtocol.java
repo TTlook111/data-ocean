@@ -18,6 +18,7 @@ public final class QueryProtocol {
      */
     static final Set<String> TERMINAL = Set.of(
             "RESULT_DELIVERED",
+            "KNOWLEDGE_DELIVERED",
             "PERMISSION_DENIED",
             "OUT_OF_SCOPE",
             "KNOWLEDGE_INSUFFICIENT",
@@ -569,7 +570,25 @@ public final class QueryProtocol {
             List<Field> fields,
             List<Condition> filters,
             TimeSelection time,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer section) {
+        /**
+         * 数据计划不携带知识答复的章节定位。
+         */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping) {
+            this(decision, clarification, binding, operation, metric, unit, fields, filters, time, grouping, null);
+        }
+
         /**
          * 保留已落盘的单值、明细及时间分组计划的形状。
          */

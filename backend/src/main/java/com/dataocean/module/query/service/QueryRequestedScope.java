@@ -901,6 +901,10 @@ record QueryRequestedScope(
         if (Integer.valueOf(2).equals(version)) {
             // 在同一授权片段上派生，不能外查缺项。
             snippet.setSemantic(SemanticCatalog.from(basis.facts().values()));
+            if (!basis.composed()) {
+                // 章节号只对固定的单篇正式知识有意义。
+                snippet.setSection(basis.ordinal());
+            }
         }
         if (goal != null && goal.dimension() != null) {
             // 仅使用本片段已经核验的目录与别名。

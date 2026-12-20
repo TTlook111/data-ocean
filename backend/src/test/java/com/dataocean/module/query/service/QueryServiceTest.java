@@ -46,6 +46,7 @@ import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
@@ -262,6 +263,11 @@ class QueryServiceTest {
     private QueryWorker worker;
 
     /**
+     * 问答回看只读取同版知识原文。
+     */
+    private final KnowledgeQueryIndex publishedIndex = mock(KnowledgeQueryIndex.class);
+
+    /**
      * 各用例按执行阶段设置的请求记录。
      */
     private Request row;
@@ -308,6 +314,7 @@ class QueryServiceTest {
                 permissions,
                 catalog,
                 versions,
+                publishedIndex,
                 tx,
                 json,
                 fingerprints);
@@ -4222,6 +4229,51 @@ class QueryServiceTest {
             case "TECHNICAL_FAILURE" -> "QUERY_RUNTIME_FAILURE";
             default -> null;
         };
+    }
+
+    /**
+     * 纯知识答复只交付确切审核章节，错误章节不能进入 JDBC 或正式交付。
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void knowledgeAnswerUsesPublishedTextWithoutJdbc(int section) throws SQLException {
+        ready();
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "digest"));
+        var excerpt = "按实际完成时间归属业务日";
+        when(basis.text()).thenReturn(excerpt);
+        when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", excerpt, Map.of(), List.of()));
+        when(models.revision("sql-generate")).thenReturn(32L);
+        when(models.revision("sql-semantic-check")).thenReturn(33L);
+        when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(
+                        new Plan("KNOWLEDGE", null, "6", null, null, null, List.of(), List.of(), null, null, section));
+        when(requests.deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), anyString()))
+                .thenReturn(1);
+        worker.work();
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        if (section != 0) {
+            verify(requests, never()).deliverKnowledge(anyString(), anyInt(), anyLong(), anyString(), anyString());
+            return;
+        }
+        var captured = ArgumentCaptor.forClass(String.class);
+        verify(requests).deliverKnowledge(eq(id), eq(2), eq(BINDING), anyString(), captured.capture());
+        assertThat(captured.getValue()).doesNotContain(basis.text());
+        var binding = basis.binding();
+        when(binding.documentRevisionId()).thenReturn(4L);
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenReturn(binding);
+        when(publishedIndex.verifiedChunks(binding))
+                .thenReturn(List.of(new KnowledgeQueryIndex.Chunk(0, excerpt, "[]", "digest")));
+        when(row.state()).thenReturn("KNOWLEDGE_DELIVERED");
+        when(row.reasoning()).thenReturn(captured.getValue());
+        when(row.bindingId()).thenReturn(BINDING);
+        when(row.ruleSignature()).thenReturn(new QueryOutput().signature(List.of()));
+        var answer = service.read(id);
+        assertThat(answer.getKnowledge()).isEqualTo(basis.text());
+        assertThat(answer.getSql()).isNull();
+        assertThat(answer.getResult()).isNull();
+        when(versions.requirePinnedForQuery(SOURCE, BINDING)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> service.read(id)).isInstanceOf(BizIllegalException.class);
     }
 
     /**

@@ -19,6 +19,7 @@ import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.query.entity.dto.AskQueryDTO;
 import com.dataocean.module.query.entity.po.QueryConversationPO;
@@ -133,6 +134,11 @@ public class QueryService {
      * 固定版本当前是否可用。
      */
     private final KnowledgeVersionService versions;
+
+    /**
+     * 回看纯知识答复时按固定版本取正式原文。
+     */
+    private final KnowledgeQueryIndex publishedIndex;
     /**
      * 平台事务与业务源读分开。
      */
@@ -231,7 +237,7 @@ public class QueryService {
             for (var head : requests.readHeads(user, source, conversationId, requestsInView)) {
                 // 同一次事务中，同一固定绑定的治理、暂停和依赖只核对一次。
                 boolean live = liveResult(head.state(), head.hasResult(), head.executedAt(), cutoff);
-                if (live
+                if ((live || "KNOWLEDGE_DELIVERED".equals(head.state()))
                         && (!mayAsk
                                 || !signature.equals(head.ruleSignature())
                                 || head.bindingId() == null
@@ -733,6 +739,27 @@ public class QueryService {
             QueryDataVO data = null;
             Reasoning reasoning = null;
             String state = row.state();
+            String knowledge = null;
+            if ("KNOWLEDGE_DELIVERED".equals(state)) {
+                // 发布被暂停、权限或规则变化后不交付历史正文。
+                permissions.require("query.ask");
+                if (row.bindingId() == null
+                        || !output.signature(scope.getRules()).equals(row.ruleSignature())) {
+                    throw BizIllegalException.denied();
+                }
+                reasoning = json.read(row.reasoning(), Reasoning.class);
+                var pinned = versions.requirePinnedForQuery(row.sourceId(), row.bindingId());
+                var proof = reasoning.evidence();
+                if (!Ids.text(pinned.documentRevisionId()).equals(proof.getRevisionId())) {
+                    throw BizIllegalException.denied();
+                }
+                knowledge = publishedIndex.verifiedChunks(pinned).stream()
+                        .filter(chunk -> chunk.ordinal() == proof.getFragment())
+                        .map(KnowledgeQueryIndex.Chunk::body)
+                        .findFirst()
+                        .orElseThrow(BizIllegalException::denied);
+                output.checkDisclosure(scope.getRules(), proof.getTitle(), knowledge);
+            }
             if (hasLiveResult(row)) {
                 // 读结果和依据时使用实际当前规则及固定正式版本。
                 data = requireReadableResult(row, scope);
@@ -772,7 +799,8 @@ public class QueryService {
                     row.runVersion(),
                     explanation,
                     data == null ? null : new QueryAnswerRefVO(row.id(), 1),
-                    readVersion(readHead(row, latest), data != null, sql));
+                    readVersion(readHead(row, latest), data != null, sql),
+                    knowledge);
         });
     }
 

@@ -246,6 +246,11 @@ public interface QueryRequestMapper {
     int waitForAnswer(String id, int run, String text);
 
     /**
+     * 原子交付发布依据，不登记任何 JDBC 执行或数据结果。
+     */
+    int deliverKnowledge(String id, int run, long binding, String signature, String reasoning);
+
+    /**
      * 等待有效期内原轮次恢复并保留当次补充防重键。
      */
     int answer(String id, String command, String answer, String clarifications);
