@@ -72,7 +72,7 @@ function Test-Java {
         } else {
             Write-Host "Java 格式检查范围 $BaseRef 下无变更文件"
         }
-        # 保持提交检查的单元测试边界，并在同一次构建里检查问数行覆盖率。
+        # 保持提交检查的单元测试边界，并在同一次构建里检查问数行和分支覆盖率。
         Invoke-Checked $program ($options + @('-Pquery-coverage', '-DskipITs', 'verify'))
     } finally {
         Pop-Location
