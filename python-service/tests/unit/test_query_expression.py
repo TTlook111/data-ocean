@@ -351,3 +351,32 @@ def test_approved_display_options_are_not_implicit_join_columns():
     metric["dimensions"] = []
     assert group_options(job, candidate) == []
     assert group_options(job, dict(candidate, binding="4")) == []
+
+
+def test_multiplicity_is_not_a_filter_when_model_quotes_the_whole_sentence():
+    """
+    唯一的重复计量说明只属于计算方式，句中另一项实际筛选必须保留。
+    """
+    from dataocean_ai.query.contracts import Intent, RequestedTerm
+    from dataocean_ai.query.roles import RoleProof, apply_proof
+
+    question = "按站点汇总甲区的运费，每个运单号只计一次"
+    terms = [
+        RequestedTerm(phrase=question, field=field, value=value, mode="INCLUDE")
+        for field, value in (("运单号", "一次"), ("区域", "甲区"))
+    ]
+    target = Intent(
+        retrievalQuery=question,
+        goal={
+            "dimension": "站点",
+            "measure": "运费",
+            "answer": {"mode": "DATA", "calculations": []},
+        },
+        conditions=terms,
+    )
+    proof = RoleProof(
+        kind="SUM_ONCE", expression="运费", multiplicity="每个运单号只计一次", role="NONE", value=""
+    )
+    assert apply_proof(target, question, proof, None).conditions == [terms[1]]
+    # 另一个独立位置存在同一原词时，不能仅凭子串删除待核实项。
+    assert apply_proof(target, question + "，一次", proof, None).conditions == terms

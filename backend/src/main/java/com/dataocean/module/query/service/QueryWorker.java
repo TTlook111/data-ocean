@@ -349,8 +349,8 @@ class QueryWorker {
                     List.of());
         }
         var recent = sourceMemory.recent();
-        var prior = recent.isEmpty() ? null : recent.get(recent.size() - 1);
-        frame.history().verify(prior == null ? null : prior.requestId(), frame.calendar());
+        var latest = recent.isEmpty() ? null : recent.get(recent.size() - 1);
+        frame.history().verify(latest == null ? null : latest.requestId(), frame.calendar());
         if (frame.action() != Action.UNDERSTAND && frame.action() != Action.RECALL) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
@@ -376,8 +376,15 @@ class QueryWorker {
         var retrieval = evidenceRetrieval.retrieveBasis(
                 row, signature, question, frozen, run, memory, fixedDate, frame.calendar(), frame.history());
         var intent = retrieval.intent();
+        // 引用只能指向本次获准的同会话轮次，编译和派发锁内仍按原执行血缘复验。
+        var link =
+                intent == null || intent.goal() == null ? null : intent.goal().link();
+        var prior = link == null ? latest : memory.requireRecent(link.requestId());
         var evidenceOrder = retrieval;
-        if (prior != null && (frame.history().continuation() || intent != null && intent.scopeReference() != null)) {
+        if (prior != null
+                && (link != null
+                        || frame.history().continuation()
+                        || intent != null && intent.scopeReference() != null)) {
             // 血缘来自本人的原始执行，模型不能添加其他轮次。
             var retained = runAccess.asActor(row, () -> {
                 runAccess.requireRules(row, signature);

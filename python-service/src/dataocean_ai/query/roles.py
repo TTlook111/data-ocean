@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.chat import generate
+from dataocean_ai.query.calendar_scope import has_date
 from dataocean_ai.query.contracts import (
     ContextJob,
     Intent,
@@ -75,6 +76,8 @@ class RoleProof(BaseModel):
     numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"] = "UNKNOWN"
     # 只有用户指定了分母状态时才提供，普通时间和组织筛选不属于此项。
     denominator: str = Field(default="", max_length=120)
+    # 仅表示日期窗口的连续原词，不能包含其他限制。
+    period: str = Field(default="", max_length=120)
     # 指定权重或输出单位时逐字引用。
     weight: str = Field(default="", max_length=80)
     unit: str = Field(default="", max_length=32)
@@ -96,9 +99,11 @@ _SCOPE_PROMPT = (
     "未指定额外筛选的全量条件 role=ALL，value 留空。"
     "multiplicity 仅抄录说明同一对象重复出现时如何处理的原话。若没有重复处理要求，"
     "必须留空且不得选择 COUNT_ROWS 或 SUM_ONCE。普通的对象数量一律 COUNT_KEYS。"
+    "分子是排除某个集合后余下的全部对象时用 EXCLUDE，不能把补集标为单一等值。"
     "并列多个不同状态作为占比分子是 UNION，不能简化为 EQUAL。"
     "numerator 填 EQUAL、EXCLUDE、UNION 或 UNKNOWN。denominator 只填分母限定的状态原词。"
     "weight 仅填明示的权重原词。unit 只填用户明确指定的结果单位，不填推测的单位。"
+    "period 逐字复制完整的统计日期短语，保留时间范围修饰，不包含组织、状态、名称或其它条件。"
     "没有对应证据的字符串都用空字符串。"
 )
 
@@ -128,6 +133,15 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         kind = "COUNT_KEYS" if kind == "COUNT_ROWS" else "MEASURE"
     fields = {}
     terms = list(result.conditions or [])
+    if proof.period and statement.count(proof.period) == 1 and has_date(proof.period):
+        # 独立核实的完整时间段由日历处理，不能重复绑定为等值筛选。
+        terms = [
+            t
+            for t in terms
+            if not (
+                t.value == proof.period and not t.field and t.mode == "INCLUDE" and not t.action
+            )
+        ]
     resolved = False
     if (
         not terms
@@ -147,6 +161,45 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
             if proof.value and proof.value in goal.subset and complete_subset(phrase, proof.value):
                 value = proof.value
             terms = [RequestedTerm(phrase=phrase, value=value, mode="INCLUDE")]
+    if (
+        kind in ("COUNT_KEYS", "COUNT_ROWS", "SUM_ONCE")
+        and proof.multiplicity
+        and statement.count(proof.multiplicity) == 1
+    ):
+        # 明确重复计数方式的整条原话不作为记录取值，独立的输入限制必须保留。
+        terms = [
+            t
+            for t in terms
+            if not (
+                t.value
+                and t.value in proof.multiplicity
+                and (
+                    t.value == proof.multiplicity
+                    or (
+                        proof.multiplicity in t.phrase
+                        and t.phrase in statement
+                        and statement.count(t.value) == 1
+                        and proof.multiplicity != statement
+                    )
+                )
+                and (not t.field or t.field in proof.multiplicity)
+                and not t.action
+                and t.mode == "INCLUDE"
+            )
+        ]
+    if proof.role == "ALL" and proof.operator and proof.operator in statement and not share:
+        # 全量说明中没有已定位取值，不产生新的等值约束。带字段、编辑或反向条件继续核验。
+        terms = [
+            t
+            for t in terms
+            if not (
+                not t.value
+                and not t.field
+                and not t.action
+                and t.mode != "EXCLUDE"
+                and proof.operator in t.phrase
+            )
+        ]
     if len(terms) == 1 and not share and not goal.memberCount and not result.scopeReference:
         # 真实同名值的最终判定仍由已发布的映射负责。
         term = terms[0]
@@ -205,7 +258,7 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
     need = Requirement(
         kind=kind,
         expression=proof.expression if kind != "UNKNOWN" and proof.expression in statement else "",
-        numerator=proof.numerator if share else "UNKNOWN",
+        numerator=proof.numerator if kind == "SHARE" else "UNKNOWN",
         denominator=proof.denominator
         if share and proof.denominator in (goal.population or "")
         else "",
@@ -239,7 +292,8 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
         or goal.memberCount
         or result.scopeReference
         or (result.ambiguous and (result.ambiguity != "SCOPE" or len(result.conditions or []) != 1))
-        or (job.memory or {}).get("recent")
+        or goal.link
+        and goal.link.repeat
         or not (
             hint or result.conditions or goal.subset or goal.whole or goal.dimension or goal.weight
         )

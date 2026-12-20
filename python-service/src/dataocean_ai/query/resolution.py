@@ -21,8 +21,13 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
-from dataocean_ai.query.history import HistoricalField, ReferenceInput, select_reference
-from dataocean_ai.query.roles import names, object_tail
+from dataocean_ai.query.history import (
+    HistoricalField,
+    HistoryDecision,
+    ReferenceInput,
+    select_reference,
+)
+from dataocean_ai.query.roles import covers_all, names, object_tail
 from dataocean_ai.semantics import Expression
 
 
@@ -251,13 +256,36 @@ def duplicates_operand(
     if (
         not operands
         or not value
-        or term.field
         or term.action
         or term.replyDimension
         or term.source != "QUESTION"
         or value not in term.phrase
         or source.count(value) != 1
     ):
+        return False
+    if term.field:
+        # 已明确的维度只允许消除同一正式条件列上的完整取值，不跨维度吞掉限制。
+        matches = {
+            f"{field.table}.{field.column}"
+            for field, fact in fields(evidence)
+            if any(n.endswith(term.field) for n in names(fact))
+        }
+        if len(matches) != 1:
+            return False
+        for phrase, tests in operands.items():
+            if phrase in source and value in phrase and term.field in phrase:
+                return any(
+                    key in matches
+                    and op == ("WHEN_NOT_EQUAL" if term.mode == "EXCLUDE" else "WHEN_EQUAL")
+                    and any(
+                        f"{field.table}.{field.column}" == key
+                        and value in names(m)
+                        and m["code"] == code
+                        for field, fact in fields(evidence)
+                        for m in fact.get("mappings", [])
+                    )
+                    for key, code, op in tests
+                )
         return False
     if value in operands:
         # 复述完整短语时也要保留与正式条件方向相反的排除项。
@@ -305,9 +333,32 @@ def apply_terms(
             # 内部条件已在对应聚合中生效，不能扩大到公共筛选。
             continue
         if not term.action and not term.field and term.mode == "INCLUDE" and value:
+            if (
+                goal
+                and goal.answer
+                and goal.answer.requirement
+                and goal.answer.requirement.kind == "COUNT_KEYS"
+                and value == goal.answer.requirement.expression
+            ):
+                # 已经核实的完整计数目标不能同时成为查询值。
+                continue
             if calendar_literal(source, value) and job.frame.calendar.kind not in ("NONE", "MODEL"):
                 continue
-            structural = goal and value in (goal.whole, goal.dimension, goal.axis)
+            structural = goal and (
+                value in (goal.whole, goal.dimension, goal.axis)
+                or goal.whole
+                and value in goal.whole
+                and source.count(value) == 1
+            )
+            if not structural and term.mode == "INCLUDE":
+                # 已知字段的全量声明不能作为具体原值。任何同名正式取值优先。
+                structural = (
+                    covers_all(value)
+                    and len(value) > 2
+                    and any(
+                        n.endswith(value[2:]) for _, fact in fields(evidence) for n in names(fact)
+                    )
+                )
             if structural and not any(
                 value in names(mapping)
                 for _, fact in fields(evidence)
@@ -317,6 +368,25 @@ def apply_terms(
             if goal and value == goal.subset and plan.operation == "COUNT_SHARE":
                 continue
         bound = locate(term, evidence, plan)
+        if (
+            not bound
+            and plan.operation == "EXPRESSION"
+            and len(fixed) == 1
+            and plan.filters == fixed
+            and len(job.intent.conditions) == 1
+            and term.mode == "INCLUDE"
+            and term.value
+            and term.value in term.phrase
+            and not term.action
+            and not term.field
+        ):
+            # 选择节点只可确认原话复述唯一固定条件，不能覆盖真实编码或给其它维度加值。
+            if not any(
+                term.value in names(m)
+                for _, fact in fields(evidence)
+                for m in fact.get("mappings", [])
+            ):
+                continue
         if not bound:
             return None
         if term.action == "REMOVE":
@@ -449,6 +519,40 @@ def bind_period(
     )
 
 
+def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
+    """
+    时间位移只能作用于单日。完整日期由日历优先裁定，缺少年份的月份取历史窗口唯一年份。
+    """
+    link = job.intent.goal.link
+    calendar = job.frame.calendar
+    old = previous.time
+    change = {
+        "previousId": link.requestId,
+        "shortValue": None,
+        "offset": None,
+        "continuation": True,
+        "kind": "NEW",
+    }
+    if link.period in ("NEXT", "PREVIOUS"):
+        if not link.repeat or not old or not old.start or old.start != old.end or calendar.start:
+            return None
+        change.update(kind="ADJACENT", offset=1 if link.period == "NEXT" else -1)
+    elif link.month and not calendar.start:
+        if not old or not old.start or not old.end or old.start[:4] != old.end[:4]:
+            return None
+        start = date.fromisoformat(old.start).replace(month=link.month, day=1)
+        change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
+    elif link.period == "SAME" and not calendar.start:
+        if not old:
+            return None
+        change["kind"] = "KEEP_SCOPE" if link.repeat else "KEEP_DATE"
+    elif link.repeat:
+        if not calendar.start:
+            return None
+        change["kind"] = "CHANGE_DATE"
+    return job.frame.history.model_copy(update=change)
+
+
 async def resolve(job: Input) -> Resolution:
     """首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。"""
     history = job.frame.history
@@ -458,9 +562,24 @@ async def resolve(job: Input) -> Resolution:
     previous = prior.plan if prior and history.previousId == prior.requestId else None
     intent = job.intent
     goal = intent.goal if intent else None
-    edit = bool(goal and goal.filterOnly)
-    reuse = history.kind in ("ADJACENT", "MONTH", "WEEK", "CHANGE_DATE", "KEEP_SCOPE") or edit
+    link = goal.link if goal else None
     gap = Resolution(action="GAP")
+    if link:
+        # 只从有权访问的冻结记录取回条件，永远不信任模型重述的旧值。
+        turn = next((t for t in job.context.memory.recent if t.requestId == link.requestId), None)
+        if not turn:
+            return gap
+        previous = turn.plan
+        changed = linked_history(job, previous)
+        if not changed:
+            return gap
+        history = changed
+    edit = bool(goal and goal.filterOnly)
+    reuse = (
+        link.repeat
+        if link
+        else history.kind in ("ADJACENT", "MONTH", "WEEK", "CHANGE_DATE", "KEEP_SCOPE") or edit
+    )
     if reuse and not previous:
         return gap
     if history.shortValue and previous:
@@ -521,6 +640,15 @@ async def resolve(job: Input) -> Resolution:
     ):
         return gap
     rules = definitions[0] if definitions else {}
+    if link and link.grouping and not reuse:
+        # 新统计量可以换发布，只复用旧展示列；必须在新版本重新核对物理身份。
+        if not previous.grouping or previous.grouping.field not in [
+            field for field, _ in fields(evidence)
+        ]:
+            return gap
+        plan = plan.model_copy(
+            update={"grouping": previous.grouping.model_copy(update={"order": None, "limit": None})}
+        )
     if not reuse and goal:
         # 只约束确有同版身份的分组。其它口语映射交给独立的语义复核。
         groups = identities(evidence, goal.dimension)
@@ -590,8 +718,8 @@ async def resolve(job: Input) -> Resolution:
         if reuse
         else []
     )
-    reference = intent.scopeReference if intent else None
-    referenced = False
+    reference = link.scope if link and not reuse else intent.scopeReference if intent else None
+    referenced = bool(link)
     if reference and not any(
         term.source == "SUPPLEMENT" and reference in (term.field, term.replyDimension)
         for term in intent.conditions or []
@@ -609,6 +737,11 @@ async def resolve(job: Input) -> Resolution:
             if field == item.field
         ]
         selected = await select_reference(ReferenceInput(dimension=reference, fields=options))
+        if selected.index is None and link:
+            # 简称只能在原筛选中唯一定位，不从相似度猜测，排除和多值不作肯定引用。
+            hits = {item.index for item in options if any(reference in name for name in item.names)}
+            if len(hits) == 1 and not prior_filters[next(iter(hits))].exclude:
+                selected = selected.model_copy(update={"index": next(iter(hits))})
         if selected.index is None:
             return wait(f"请补充要查询的{reference}。")
         chosen = prior_filters[selected.index]
@@ -617,10 +750,15 @@ async def resolve(job: Input) -> Resolution:
         referenced = True
     conditions = apply_terms(job, plan, evidence, fixed, base)
     if conditions is None:
+        if plan.operation == "EXPRESSION" and internal_roles(job, plan, evidence) is None:
+            # 口径的操作数不满足时，不能要求用户再说明已给出的条件。
+            return gap
         if intent and intent.resolvesClarification:
             return gap
         return wait("你想包含或排除哪些业务范围？")
-    for item in plan.filters if not reuse else []:
+    # 显式承接时只有已核验的用户条件、所引用的筛选和新指标的固定条件可以生效。
+    # 规划复述的旧固定条件不能再次加入。旧协议仍只接受原来的范围。
+    for item in plan.filters if not reuse and not link else []:
         if item.field in dates or item in fixed or any(c.field == item.field for c in conditions):
             continue
         if (

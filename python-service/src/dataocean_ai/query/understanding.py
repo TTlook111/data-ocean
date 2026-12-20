@@ -18,6 +18,7 @@ from dataocean_ai.adapters.chat import (
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.calendar_scope import calendar_literal, time_role
 from dataocean_ai.query.contracts import (
+    AnswerIntent,
     ContextJob,
     HistorySummary,
     Intent,
@@ -32,6 +33,7 @@ from dataocean_ai.query.contracts import (
     SupplementIntent,
 )
 from dataocean_ai.query.roles import complete_subset, covers_all, verify_roles
+from dataocean_ai.query.turns import attach_link, choose_turn
 
 # 按原话句界定位引用，保留逗号及同句筛选的否定范围。
 QUESTION_BOUNDARY = re.compile(r"[。！？!?；;]")
@@ -188,6 +190,9 @@ async def understand_supplement(job: ContextJob, model: ChatConfiguration) -> In
         async with asyncio.timeout(model.timeout):
             for attempt in range(2):
                 prompt = SUPPLEMENT_PROMPT + schema_prompt(SupplementIntent)
+                if not job.originalQuestion:
+                    # 单纯保留的槽位不构成删除命令。
+                    prompt += "保留或沿用原时间时，日期不是业务筛选项，禁止为其生成编辑和撤销。"
                 if attempt:
                     prompt += "上一次输出格式或定位有误。重读片段编号，逐项检查 action、值和方向。"
                 try:
@@ -954,6 +959,18 @@ def filter_change(
     )
     goal = result.goal
     if (
+        goal
+        and goal.filterOnly
+        and goal.dimension
+        and not goal.ranking
+        and any(
+            term.value == goal.dimension and term.action == "REPLACE"
+            for term in result.conditions or []
+        )
+    ):
+        # 同一位置的新取值不能同时作为分组列。
+        goal = goal.model_copy(update={"dimension": None})
+    if (
         not result.conditions
         or result.ambiguous
         or result.ambiguity
@@ -986,7 +1003,11 @@ def filter_change(
             term.model_copy(
                 update={
                     "phrase": matches[0],
-                    "action": "REMOVE" if clear else None,
+                    "action": "REMOVE"
+                    if clear
+                    else "REPLACE"
+                    if term.action == "REPLACE"
+                    else None,
                     "field": term.field if term.field and term.field in matches[0] else None,
                 }
             )
@@ -1357,6 +1378,10 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     try:
         # 初审和回指复核共用同一个节点时间窗。
         async with asyncio.timeout(job.model.timeout):
+            if history and job.workflowVersion == 3:
+                # 先理解当前原话，再对照可用历史判断哪些部分允许沿用。
+                user_input.pop("memory")
+                data = json.dumps(user_input, ensure_ascii=False)
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
                 if job.workflowVersion == 3:
@@ -1434,6 +1459,49 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             ):
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
+            if result.goal and result.goal.link is not None:
+                # 提供方无权填写内部审计字段。
+                raise ModelFailure("MODEL_INVALID_RESPONSE")
+            link = None
+            if history and job.workflowVersion == 3:
+                link = await choose_turn(job, numbers, result)
+                if isinstance(link, Intent):
+                    if link.goal.filterOnly and link.conditions:
+                        return link
+                    if link.goal.filterOnly:
+                        # 变更抽取不含旧参数。只有在本轮词句可定位的编辑才能改变旧计划。
+                        edited = await understand_supplement(
+                            job.model_copy(update={"memory": None}), job.model
+                        )
+                        terms = [
+                            t.model_copy(update={"through": None, "source": None})
+                            for t in edited.conditions or []
+                        ]
+                        if terms and not edited.ambiguous:
+                            return link.model_copy(update={"conditions": terms, "ambiguous": False})
+                    return link.model_copy(
+                        update={
+                            "ambiguous": True,
+                            "ambiguity": "SCOPE",
+                            "goal": link.goal.model_copy(update={"filterOnly": None}),
+                        }
+                    )
+                if link and link.repeat:
+                    # 用户只改变时间。其余字段来自重新核权的原执行。
+                    return Intent(
+                        retrievalQuery=job.question,
+                        goal=QueryGoal(
+                            answer=AnswerIntent(mode="DATA", calculations=[]), link=link
+                        ),
+                        conditions=[],
+                        ambiguous=False,
+                    )
+            if link:
+                # 历史引用和本轮原文分别校验。只从本轮采纳新的度量和取值。
+                linked = await attach_link(
+                    job, result, link, grounded_goal(result.goal, job.question), numbers
+                )
+                return await verify_roles(job, linked, hint)
             if history and result.goal and result.goal.filterOnly:
                 # 变更只能引用本轮原文，不与完整重述、日期和排名计划混用。
                 return await verified_filter_change(job, result, clauses)

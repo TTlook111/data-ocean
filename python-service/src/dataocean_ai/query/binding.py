@@ -308,6 +308,14 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
             return gap
         if not fields or not rule.get("unit"):
             return gap
+        if (
+            goal.answer.requirement
+            and (unit := goal.answer.requirement.unit)
+            and unit in job.question
+            and unit != rule["unit"]
+            and unit_key(unit) != unit_key(rule["unit"])
+        ):
+            return Plan(decision="MISSING_UNIT_SCALE")
         return plan.model_copy(update={"unit": rule["unit"], "fields": fields})
     if any(True for _ in programs(job)) and (reason := unavailable(job)):
         return reason

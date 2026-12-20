@@ -46,6 +46,21 @@ import org.springframework.web.client.RestClient;
 class QueryModelsTest {
 
     /**
+     * 显式引用可越过相邻轮次，但不能从摘要或其它会话自行恢复原始条件。
+     */
+    @Test
+    void onlyCurrentAuthorizedTurnsCanBeReferenced() {
+        var first = new QueryProtocol.MemoryTurn("first", null, null, null);
+        var recent = new QueryProtocol.MemoryTurn("last", null, null, null);
+        var older = new QueryProtocol.MemoryTurn("summary", null, null, null);
+        var memory = new Memory(null, List.of(first, recent), List.of(older));
+
+        assertThat(memory.requireRecent("first")).isSameAs(first);
+        assertThatThrownBy(() -> memory.requireRecent("summary")).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> memory.requireRecent("unknown")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 当前节点分配与外发登记由测试明确给出。
      */
     private final ModelRegistry registry = mock(ModelRegistry.class);

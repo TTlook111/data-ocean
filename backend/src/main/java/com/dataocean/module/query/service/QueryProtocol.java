@@ -50,7 +50,31 @@ public final class QueryProtocol {
     /**
      * 原查询接受时间和可披露的近期对话及更早摘要。
      */
-    public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {}
+    public record Memory(String timeAnchor, List<MemoryTurn> recent, List<MemoryTurn> earlier) {
+        /**
+         * 只接受本次已经裁剪、冻结且仍可披露的轮次。外部编号不能触发新的历史查询。
+         */
+        MemoryTurn requireRecent(String requestId) {
+            return recent.stream()
+                    .filter(turn -> turn.requestId().equals(requestId))
+                    .findFirst()
+                    .orElseThrow(QueryFailure::knowledge);
+        }
+    }
+
+    /**
+     * Python 在理解阶段固定的上下文引用。平台只校验来源，变更内容交回 Python 绑定。
+     *
+     * @param requestId 本次授权记忆中的请求标识
+     * @param repeat 是否复用原计划
+     * @param period 已确认的时间承接方式
+     * @param month 原问题中指定的自然月
+     * @param grouping 是否沿用原分组
+     * @param scope 本轮指代的筛选原话
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TurnLink(
+            String requestId, boolean repeat, String period, Integer month, boolean grouping, String scope) {}
 
     /**
      * 原轮次内一次已接受的澄清。按数组位置确定补充序号，接管不增加序号。
@@ -241,6 +265,7 @@ public final class QueryProtocol {
      * @param referenceClause 已在本轮原话定位的独立回指前缀
      * @param answer 已核实的答复类型和运算约束，旧任务没有此字段
      * @param filterOnly 只编辑已核验的上轮范围，保留原公式、日期和分组
+     * @param link 由 Python 解析的已授权历史引用
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryGoal(
@@ -256,7 +281,8 @@ public final class QueryProtocol {
             String whole,
             String referenceClause,
             Boolean filterOnly,
-            AnswerIntent answer) {
+            AnswerIntent answer,
+            TurnLink link) {
         /**
          * 尚未固定答复类型的历史意图。
          */
@@ -286,6 +312,7 @@ public final class QueryProtocol {
                     whole,
                     referenceClause,
                     filterOnly,
+                    null,
                     null);
         }
 

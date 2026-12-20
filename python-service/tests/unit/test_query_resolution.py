@@ -377,3 +377,132 @@ def test_filter_edit_preserves_the_bound_period():
     result = decide("改成西站", plan=None, intent=edit, previous=prior)
     assert result.plan.time == prior.time
     assert {item.value for item in result.plan.filters} == {"B", "F"}
+
+
+def test_reference_selects_the_frozen_source_without_copying_its_other_conditions():
+    """
+    只回指第一轮的站点。原日期、状态和最后一轮的站点都不能影响结果。
+    """
+    older = decide("上个月东站完成运费", intent=intent(term("东站"), term("完成"))).plan
+    latest = decide("昨天西站运费", intent=intent(term("西站"))).plan
+    current = context("沿用第一轮的站点，今天的运费是多少", latest)
+    current.memory.recent.insert(
+        0, current.memory.recent[0].model_copy(update={"requestId": "first", "plan": older})
+    )
+    link = dict(requestId="first", repeat=False, period="QUESTION", grouping=False, scope="站点")
+    body = Input(
+        frame=asyncio.run(frame(current)),
+        context=current,
+        evidence=[evidence()],
+        draft=BASE,
+        intent=intent(link=link),
+    )
+    result = asyncio.run(resolve(Input.model_validate(jsonable_encoder(body))))
+    assert result.previousId == "first" and not result.retain
+    assert result.plan.filters == [Condition(field=SITE, value="A")]
+    assert result.plan.time.start == "2026-11-22"
+    # 无权访问的编号不能回退到最后一笔。
+    body.intent = intent(link=link | {"requestId": "absent"})
+    assert asyncio.run(resolve(body)).action == "GAP"
+
+
+def test_period_link_preserves_members_and_rejects_ambiguous_shifts():
+    """
+    只改时间沿用原名单。跨年相邻日、月份切换、区间歧义分别核对。
+    """
+    older = decide(
+        "2025年12月31日东站和西站的运费",
+        intent=intent(term("东站", "东站和西站"), term("西站", "东站和西站"), memberCount=2),
+    ).plan
+    link = dict(requestId="old", repeat=True, period="NEXT", grouping=False)
+    result = decide("紧邻的后一日", plan=None, previous=older, intent=intent(link=link))
+    assert result.retain and result.plan.time.start == "2026-01-01"
+    assert result.plan.filters == older.filters and len(result.plan.filters) == 2
+    month = decide(
+        "二月仍用这两个地点",
+        plan=None,
+        previous=older,
+        intent=intent(link=link | {"period": "QUESTION", "month": 2}),
+    ).plan
+    assert month.time.end == "2025-02-28" and month.filters == older.filters
+    assert (
+        decide("紧邻的后一日", plan=None, previous=month, intent=intent(link=link)).action == "GAP"
+    )
+
+
+def test_partial_link_keeps_new_operation_and_original_group():
+    """
+    原先按站点求和，改为按站点计数。两种运算即使在某些样本上同值也不允许互换。
+    """
+    from dataocean_ai.query.contracts import Grouping
+
+    source = decide("上月运费").plan.model_copy(update={"grouping": Grouping(field=SITE)})
+    updated = BASE.model_copy(update={"metric": "批次", "operation": "COUNT_DISTINCT"})
+    proof = evidence()
+    proof.snippet["metrics"].append({"name": "批次", "metricRules": {"dateField": DAY}})
+    link = dict(requestId="old", repeat=False, period="SAME", grouping=True)
+    result = decide(
+        "沿用日期及分组，改算批次",
+        previous=source,
+        intent=intent(link=link),
+        plan=updated,
+        proof=proof,
+    )
+    assert result.plan.operation == "COUNT_DISTINCT"
+    assert result.plan.grouping == source.grouping and result.plan.time == source.time
+    assert result.previousId == "old" and not result.retain
+
+
+def test_scope_link_cannot_choose_one_member_or_an_exclusion():
+    """
+    原计划有多个候选或只排除了一个取值时，不能用作本轮的唯一肯定条件。
+    """
+    link = dict(requestId="old", repeat=False, period="QUESTION", grouping=False, scope="站点")
+    for prior in (
+        decide(
+            "东站和西站运费",
+            intent=intent(term("东站", "东站和西站"), term("西站", "东站和西站"), memberCount=2),
+        ).plan,
+        decide("不要东站运费", intent=intent(term("东站", mode="EXCLUDE"))).plan,
+    ):
+        # 唯一肯定值不存在时应由用户决定，不能替用户选取。
+        result = decide("这个站点今天的运费", previous=prior, intent=intent(link=link))
+        assert result.action == "WAIT" and result.plan is None
+
+
+def test_filter_replacement_does_not_inherit_fixed_predicates_as_user_input():
+    """
+    用户修改限制时不允许穿透已经发布的固定范围。
+    """
+    source = evidence()
+    source.snippet["metrics"][0]["metricRules"]["fixedFilters"] = [{"field": STATE, "value": "F"}]
+    previous = decide("本月运费", proof=source).plan
+    changed = intent(term("退回", action="REPLACE"), filterOnly=True)
+    result = decide("换成退回", plan=None, previous=previous, proof=source, intent=changed)
+    assert result.action != "READY" and not result.plan
+
+
+def test_partial_scope_does_not_inherit_old_metric_filters_from_draft():
+    """
+    计划复述历史固定范围，不能覆盖本轮只引用站点的决定。
+    新口径与旧口径共享物理列时仍需分开审查筛选来源。
+    """
+    old = decide("上月东站完成运费", intent=intent(term("东站"), term("完成"))).plan
+    link = dict(requestId="old", repeat=False, period="QUESTION", scope="站点", grouping=False)
+    draft = BASE.model_copy(update={"filters": old.filters})
+    chosen = decide(
+        "沿用这个站点，昨天不限状态的运费", previous=old, plan=draft, intent=intent(link=link)
+    )
+    assert chosen.previousId == "old" and not chosen.retain
+    assert chosen.conditions == chosen.plan.filters == [Condition(field=SITE, value="A")]
+    # 若用户真的明确提供额外条件，同一范围仍保留用户的要求。
+    explicit = decide(
+        "沿用这个站点，昨天退回运费",
+        previous=old,
+        plan=draft,
+        intent=intent(term("退回"), link=link),
+    )
+    assert explicit.plan.filters == [
+        Condition(field=SITE, value="A"),
+        Condition(field=STATE, value="V"),
+    ]

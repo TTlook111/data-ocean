@@ -178,7 +178,14 @@ def calendar_literal(text: str, value: str) -> bool:
         ref = months[0]
         year = ref[1] or ref[3]
         month = int(ref[2] or ref[4])
-        if year and 1 <= month <= 12 and normal(value) in (normal(ref[0]), f"{year}-{month:02d}"):
+        if (
+            year
+            and 1 <= month <= 12
+            and (
+                normal(value) in (normal(ref[0]), f"{year}-{month:02d}")
+                or (_MONTH_ONLY.fullmatch(value) and ref[0] in value)
+            )
+        ):
             return True
     for match in _EXACT.finditer(text):
         try:

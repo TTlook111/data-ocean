@@ -168,6 +168,8 @@ class ExpressionSelection(BaseModel):
     index: StrictInt | None = Field(default=None, ge=0)
     # 用户真正需要补充的内容，不含内部推理。
     clarification: str | None = Field(default=None, min_length=1, max_length=180)
+    # 只允许复述当前定义中唯一的固定限制，不传入任意值。
+    covered: bool = False
     # 只引用已授权的输出维度序号，方向和组数从原始意图绑定。
     groupIndex: StrictInt | None = Field(default=None, ge=0)  # noqa: N815
 
@@ -244,13 +246,45 @@ class Plan(BaseModel):
         return data
 
 
+# 独立复核和各项局部复核共用一组封闭状态。
+CheckDecision = Literal["ALLOW", "DENY", "INSUFFICIENT", "MISMATCH"]
+
+
 class Check(BaseModel):
     """
     独立节点对提议或实际输出语义使用封闭状态。
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    decision: Literal["ALLOW", "DENY", "INSUFFICIENT", "MISMATCH"]
+    decision: CheckDecision
+
+
+class ReferenceAudit(BaseModel):
+    """
+    局部引用时分别复核每项证据，不能用某一维度的全量结论替代其他维度的检查。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 原问是否指向被选中的历史轮次和维度。
+    reference: CheckDecision
+    # 新日期或原日期窗口是否与原话相符。
+    period: CheckDecision
+    # 用户限制、指标固定条件与全量说明是否全部落实。
+    filters: CheckDecision
+    # 本轮指标、单位、运算和结果粒度。
+    metric: CheckDecision
+    # 发布选取、实际物理关系、证据和其他复核项。
+    evidence: CheckDecision
+
+    def verdict(self) -> Check:
+        """
+        外部模型的任意一项否决都要保留，只有完整的正向证据可以放行。
+        """
+        states = set(self.model_dump().values())
+        for state in ("DENY", "MISMATCH", "INSUFFICIENT"):
+            if state in states:
+                return Check(decision=state)
+        return Check(decision="ALLOW")
 
 
 class ContextRevisionReference(RevisionReference):
@@ -402,6 +436,26 @@ class ChapterChoice(BaseModel):
     index: StrictInt | None = Field(ge=0)
 
 
+class TurnLink(BaseModel):
+    """
+    历史引用落在已授权的实际轮次。模型不能直接生成请求标识。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 由本次冻结的记忆定位，不能从其他会话查询。
+    requestId: str = Field(min_length=1, max_length=36)  # noqa: N815
+    # 仅更换日期时复用整体计划，其余情形独立规划。
+    repeat: bool
+    # 日期由日历、原执行窗口或相邻日确定。
+    period: Literal["QUESTION", "SAME", "NEXT", "PREVIOUS"]
+    # 省略年份的月份只从被引用的单一年份补齐。
+    month: int | None = Field(default=None, ge=1, le=12)
+    # 只继承展示维度，不携带旧度量。
+    grouping: bool
+    # 仅引用一项明确的历史等值筛选。
+    scope: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class QueryGoal(BaseModel):
     """
     用户要求的统计目标。只能引用用户原话，不包含模型猜测的物理字段或 SQL。
@@ -426,6 +480,8 @@ class QueryGoal(BaseModel):
     whole: str | None = Field(default=None, min_length=1, max_length=120)
     # 由理解节点按原文边界确认的独立回指前缀，模型不能填写。
     referenceClause: str | None = Field(default=None, min_length=1, max_length=120)  # noqa: N815
+    # 由理解流程核实原句和候选序号后生成。
+    link: SkipJsonSchema[TurnLink | None] = None
     # 本轮只编辑历史筛选，保留其余已核实计划，旧回执没有此标志。
     filterOnly: bool | None = None  # noqa: N815
     # 明确加权平均时才提供权重名词，物理分母须从同版发布核实。
