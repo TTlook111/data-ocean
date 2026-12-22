@@ -57,7 +57,8 @@ class Resolution(BaseModel):
     """明确返回调用规划、等待、拒绝或已完成的计划。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["PLAN", "WAIT", "READY", "GAP"]
+    # 不能表达完整时间范围时返回明确的能力缺口编码。
+    action: Literal["PLAN", "WAIT", "READY", "GAP", "UNSUPPORTED_TIME_WINDOWS"]
     plan: Plan | None = None
     prompt: str | None = Field(default=None, max_length=180)
     previousId: str | None = None  # noqa: N815
@@ -755,6 +756,21 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
 
 async def resolve(job: Input) -> Resolution:
     """首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。"""
+    calendar = job.frame.calendar
+    if calendar.timeIntent is None:
+        # 升级前的冻结回执可能仅含局部日期。核对完整性，不改写原窗口或重新申请模型。
+        checked = await calendar_scope(
+            CalendarInput(
+                anchor=job.context.memory.timeAnchor,
+                question=job.context.question,
+                supplement=job.context.supplement,
+            )
+        )
+        if checked.multiple_windows:
+            return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
+    if calendar.multiple_windows:
+        # 即使模型已返回合法单区间或历史可以复用，也不能把它当作整题计划。
+        return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
     history = job.frame.history
     prior = (
         job.context.memory.recent[-1] if history.previousId and job.context.memory.recent else None
@@ -890,7 +906,6 @@ async def resolve(job: Input) -> Resolution:
             if field not in dates:
                 dates.append(field)
     fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
-    calendar = job.frame.calendar
     requirement = goal.answer.requirement if goal and goal.answer else None
     if calendar.kind == "MODEL" and goal:
         # 日期边界词可能位于分子或计次约束内。仅用已经逐字核实的业务短语消歧。
@@ -910,6 +925,9 @@ async def resolve(job: Input) -> Resolution:
             )
             if calendar.kind != "MODEL":
                 break
+    if calendar.multiple_windows:
+        # 口径限定消歧也必须建立在完整时间意图之上。
+        return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
     try:
         # 仅替换或编辑历史筛选时，沿用上次实际执行的时间窗。
         # 明确变更日期仍交给日历节点，不能因本轮没有新日期而退回今天。

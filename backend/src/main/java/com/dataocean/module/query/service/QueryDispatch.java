@@ -15,7 +15,7 @@ import java.util.Set;
 record QueryDispatch(QueryModels models, Run run) {
 
     /**
-     * 每一项都是工具请求，不含执行或交付授权。
+     * Python 上下文和调度的封闭动作，不含执行或交付授权。
      */
     enum Action {
         SUMMARY,
@@ -28,6 +28,7 @@ record QueryDispatch(QueryModels models, Run run) {
         REUSE,
         REPAIR,
         STOP,
+        UNSUPPORTED_TIME_WINDOWS,
         REVIEW,
         DUAL_REVIEW,
         RETRY_REVIEW

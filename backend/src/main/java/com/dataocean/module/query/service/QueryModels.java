@@ -223,7 +223,8 @@ class QueryModels {
         PLAN,
         WAIT,
         READY,
-        GAP
+        GAP,
+        UNSUPPORTED_TIME_WINDOWS
     }
 
     /** 本轮实际可用的发布字段和日期列。 */
@@ -249,13 +250,20 @@ class QueryModels {
      */
     Frame frame(Run run, FrameInput input) {
         var result = observe(run, "frame", "/frame", input, Frame.class);
-        if (result.calendar() == null
-                || result.calendar().restated()
+        var calendar = result.calendar();
+        if (calendar == null
+                || calendar.restated()
                         && (input.supplement() == null || input.supplement().isBlank())
                 || result.history() == null
                 || result.targets() == null
                 || result.earlier() == null
                 || result.action() == null
+                || !Set.of(
+                                QueryDispatch.Action.UNDERSTAND,
+                                QueryDispatch.Action.RECALL,
+                                QueryDispatch.Action.WAIT,
+                                QueryDispatch.Action.UNSUPPORTED_TIME_WINDOWS)
+                        .contains(result.action())
                 || (result.action() == QueryDispatch.Action.WAIT) != (result.clarification() != null)
                 || result.clarification() != null
                         && (result.clarification().isBlank()

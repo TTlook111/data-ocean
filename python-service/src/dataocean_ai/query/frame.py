@@ -1,9 +1,9 @@
 """执行前由 Python 统一确定话题、日历、表限定和历史承接，禁止通过模型扩展范围。"""
 
 import re
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dataocean_ai.query.calendar_scope import (
     CalendarInput,
@@ -74,8 +74,19 @@ class Frame(BaseModel):
     # 只有明确的换题边界才截断上下文。
     first: int | None = None
     earlier: list[str] = Field(max_length=10)
-    action: Literal["UNDERSTAND", "RECALL", "WAIT"]
+    # 能力缺口使用明确的动作编码，将停止原因随 JSON 一并交给平台。
+    action: Literal["UNDERSTAND", "RECALL", "WAIT", "UNSUPPORTED_TIME_WINDOWS"]
     clarification: str | None = None
+
+    @model_validator(mode="after")
+    def check_time_action(self) -> Self:
+        """
+        Python 核验时间能力决定与完整意图一致，避免平台复刻业务判断。
+        """
+        if (self.action == "UNSUPPORTED_TIME_WINDOWS") != self.calendar.multiple_windows:
+            # 不允许将尚未确认的多窗口当作可继续执行的上下文。
+            raise ValueError("时间意图与执行决定不一致")
+        return self
 
 
 def tables(text: str | None) -> list[TableName]:
@@ -194,12 +205,19 @@ async def frame(job: FrameInput) -> Frame:
         and date_only_question(job.question)
         else "UNDERSTAND"
     )
+    if calendar.multiple_windows:
+        # 完整时间要求超过当前执行能力，结束本轮而不申请规划工具。
+        action = "UNSUPPORTED_TIME_WINDOWS"
+        clarification = None
+    elif clarification:
+        # 保留原有日期和历史缺项的澄清路径。
+        action = "WAIT"
     return Frame(
         calendar=calendar,
         history=history,
         targets=tables(job.supplement) or tables(job.question),
         first=first,
         earlier=compact(job.memory) if first is None else [],
-        action="WAIT" if clarification else action,
+        action=action,
         clarification=clarification,
     )

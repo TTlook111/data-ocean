@@ -331,8 +331,29 @@ class QueryModelsTest {
                 .calendar();
         assertThat(result.verify(day).start().toString()).isEqualTo("2026-10-01");
         assertThatThrownBy(() -> result.verify(day.plusDays(1))).isInstanceOf(QueryFailure.class);
-        var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false);
+        var wrong = new QueryCalendar(day, QueryCalendar.Kind.MONTH, day, day, false, false, false, false, null);
         assertThatThrownBy(() -> wrong.verify(day)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 完整时间片段作为类型化 Python 回执读取，平台按既定动作停止。
+     */
+    @Test
+    void readsUnresolvedTimeIntent() {
+        when(steps.issue("query-a", 3, "frame")).thenReturn(1);
+        var models = client(
+                (request, bytes, execution) -> response(
+                        HttpStatus.OK,
+                        """
+                {"calendar":{"anchor":"2026-11-22","kind":"MODEL","start":null,"end":null,
+                  "daily":false,"total":false,"needsMonth":false,"restated":false,
+                  "timeIntent":{"windows":["2025年3月12日至15日","2025年4月"],"output":"SEPARATE"}},
+                 "history":{"kind":"NEW","search":"运费","continuation":false},"targets":[],"earlier":[],"action":"UNSUPPORTED_TIME_WINDOWS"}
+                """));
+        var result = models.frame(run, new QueryModels.FrameInput("分别统计运费", null, null, memory));
+        var calendar = result.calendar().verify(LocalDate.parse("2026-11-22"));
+        assertThat(calendar.timeIntent().windows()).containsExactly("2025年3月12日至15日", "2025年4月");
+        assertThat(result.action()).isEqualTo(QueryDispatch.Action.UNSUPPORTED_TIME_WINDOWS);
     }
 
     /**
@@ -1100,6 +1121,9 @@ class QueryModelsTest {
         assertInvalidFrame(restated, input);
         assertInvalidFrame(restated, new QueryModels.FrameInput("能耗", " ", null, memory));
         assertInvalidFrame(valid.deepCopy().put("action", "UNDERSTAND"), input);
+        var unsupported = valid.deepCopy().put("action", "STOP");
+        unsupported.remove("clarification");
+        assertInvalidFrame(unsupported, input);
         assertInvalidFrame(valid.deepCopy().put("clarification", " "), input);
         assertInvalidFrame(valid.deepCopy().put("clarification", "字".repeat(181)), input);
     }

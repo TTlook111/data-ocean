@@ -2655,6 +2655,46 @@ def test_frame_and_resolution_round_trip_without_model_access(http):
     assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
 
 
+def test_multiple_windows_stay_blocked_across_actual_http_contract(http):
+    """
+    两个真实 HTTP 端点回读同一原话证据，合法的部分日期计划也只能停止。
+    """
+    context = {
+        "question": "分别统计2025年3月12日至15日，以及2025年4月的运费",
+        "supplement": None,
+        "prompt": None,
+        "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
+    }
+    first = http.post("/internal/v1/query/frame", json=context)
+    assert first.status_code == 200
+    receipt = first.json()
+    assert receipt["action"] == "UNSUPPORTED_TIME_WINDOWS"
+    assert receipt["calendar"]["timeIntent"] == {
+        "windows": ["2025年3月12日至15日", "2025年4月"],
+        "output": "SEPARATE",
+    }
+    field = {"table": "deliveries", "column": "day"}
+    body = {
+        "context": context,
+        "frame": receipt,
+        "evidence": [{"snippet": {"binding": "1"}, "fields": {"1": field}, "dates": [field]}],
+        "draft": {
+            "decision": "READY",
+            "binding": "1",
+            "operation": "VALUES",
+            "fields": [field],
+            "filters": [],
+            "time": {"field": field, "mode": "RANGE", "start": "2025-03-12", "end": "2025-03-15"},
+        },
+    }
+    result = http.post("/internal/v1/query/resolve", json=body)
+    assert result.status_code == 200
+    assert result.json()["action"] == "UNSUPPORTED_TIME_WINDOWS" and result.json()["plan"] is None
+    # Python 自己拒绝时间意图与继续动作相冲突的回执。
+    body["frame"]["action"] = "UNDERSTAND"
+    assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
+
+
 def test_only_approved_expression_fields_enter_a_repaired_selection(monkeypatch):
     """
     让模型选择真实候选序号，计算列和单位只能来自获准定义。

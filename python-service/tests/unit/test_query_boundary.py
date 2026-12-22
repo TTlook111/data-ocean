@@ -66,6 +66,8 @@ def test_execution_classes_do_not_read_business_text():
     for name in (
         "QuerySql",
         "QueryWorker",
+        "QueryModels",
+        "QueryCalendar",
         "QueryTableSelection",
         "QueryContext",
         "QueryHistory",
@@ -79,6 +81,10 @@ def test_execution_classes_do_not_read_business_text():
         ), name
     compiler = (JAVA / "QuerySql.java").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:question|supplement|QueryGoal|RequestedTerm|Intent)\b", compiler)
+    # 日期证据的业务关系只由 Python 核验，平台动作分派不得反向计算窗口数量。
+    for name in ("QueryModels", "QueryWorker"):
+        code = (JAVA / f"{name}.java").read_text(encoding="utf-8")
+        assert "timeIntent()" not in code, name
 
 
 def test_no_free_text_recognition_in_approval_or_execution():

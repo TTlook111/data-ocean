@@ -674,12 +674,84 @@ def test_conflicting_evidence_and_unavailable_draft_never_execute():
 
 def test_date_requires_a_unique_column_and_concrete_window():
     """多日期不能默认今天，单日期缺少指定列时只接受唯一获准列。"""
-    assert decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action == "GAP"
+    assert (
+        decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action
+        == "UNSUPPORTED_TIME_WINDOWS"
+    )
     proof = evidence()
     proof.snippet["metrics"][0]["metricRules"].pop("dateField")
     assert decide("昨天运费", proof=proof).plan.time.field.model_dump() == DAY
     proof.dates = []
     assert decide("昨天运费", proof=proof).action == "GAP"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    "draft_window", [None, ("2025-03-12", "2025-03-15"), ("2025-03-12", "2025-04-30")]
+)
+def test_multiple_windows_never_become_a_single_executable_plan(legacy, draft_window):
+    """
+    首次路由、合法的局部计划、拼接连续区间以及升级前局部日历回执均不能派发。
+    """
+    current = context("分别统计2025年3月12日至15日，以及2025年4月的运费")
+    route = asyncio.run(frame(current))
+    assert route.action == "UNSUPPORTED_TIME_WINDOWS" and route.clarification is None
+    if legacy:
+        # 模拟升级前已经保存的合法局部日历回执，保留原回执字段形状。
+        route = route.model_copy(
+            update={
+                "action": "UNDERSTAND",
+                "calendar": route.calendar.model_copy(
+                    update={
+                        "kind": "RANGE",
+                        "start": date(2025, 3, 12),
+                        "end": date(2025, 3, 15),
+                        "timeIntent": None,
+                    }
+                ),
+            }
+        )
+        assert "timeIntent" not in jsonable_encoder(route)["calendar"]
+    draft = None
+    if draft_window:
+        # 模型提议格式正确，仍然缺少完整的用户范围。
+        draft = Plan.model_validate(
+            BASE.model_dump()
+            | {
+                "time": {
+                    "field": DAY,
+                    "mode": "RANGE",
+                    "start": draft_window[0],
+                    "end": draft_window[1],
+                }
+            }
+        )
+    payload = Input(frame=route, context=current, evidence=[evidence()], draft=draft)
+    result = asyncio.run(resolve(Input.model_validate(jsonable_encoder(payload))))
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None and not result.retain
+
+
+def test_multiple_windows_cannot_inherit_a_previous_execution_scope():
+    """
+    用户本轮明确给出独立窗口时，历史引用及只改日期的提议都不能覆盖它。
+    """
+    previous = decide("2025年3月12日至15日运费合计").plan
+    link = dict(requestId="old", repeat=True, period="SAME", grouping=False)
+    result = decide(
+        "沿用刚才的运费统计口径，2025年3月12日至15日和2025年4月分别查",
+        previous=previous,
+        intent=intent(link=link),
+        plan=None,
+    )
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None
+
+
+def test_relative_day_cannot_cover_an_independent_shorthand_day():
+    """
+    已归一的相对日期和简写日号仍是独立窗口，不能形成部分执行计划。
+    """
+    result = decide("昨天和15号的运费")
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None
 
 
 @pytest.mark.parametrize(

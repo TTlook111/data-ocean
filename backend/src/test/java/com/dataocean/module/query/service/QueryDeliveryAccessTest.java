@@ -297,6 +297,7 @@ class QueryDeliveryAccessTest extends QueryServiceFixture {
     @ParameterizedTest
     @CsvSource({
         "MISSING_SHARE_EXCLUSION,排除",
+        "UNSUPPORTED_TIME_WINDOWS,多个独立时间范围",
         "MISSING_SHARE_UNION,合并",
         "MISSING_SHARE_BASE,总体",
         "MISSING_ROW_GRAIN,明细行",
