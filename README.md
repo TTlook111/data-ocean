@@ -49,7 +49,7 @@
 <details>
 <summary>查看问数流程与权限检查</summary>
 
-[![问数流程，涵盖权限核验、已发布知识检索、条件澄清、SQL 校验、只读执行和结果交付。](docs/assets/query-workflow.svg)](docs/assets/query-workflow.svg)
+[![问数流程，涵盖权限核验、已发布知识检索、业务口径核验、条件澄清、SQL 编译与校验、Python 语义复核通过后的只读执行和结果交付。](docs/assets/query-workflow.svg)](docs/assets/query-workflow.svg)
 
 [问数设计与验收](docs/backend/query/设计与验收.md) · [安全执行与审计](docs/architecture/安全执行与审计.md)
 
@@ -81,9 +81,9 @@
 
 ## 系统结构
 
-浏览器统一访问 Java 后端。Python 检索已发布知识，选择并核验业务口径，返回结构化 JSON 计划。Java 校验协议、授权、版本、物理引用与输出限制，编译参数化 SQL，通过只读 JDBC 查询。业务库凭据只由 Java 持有。
+浏览器统一访问 Java 后端。单源问数的问题理解、业务口径选择与核验及语义复核均由 Python 负责。Python 检索已发布知识并返回结构化 JSON 计划。Java 校验协议、授权、版本、物理引用与输出限制，编译参数化 SQL，待 Python 语义复核通过后使用只读 JDBC 查询。业务库凭据只由 Java 持有。
 
-[![React 工作台通过 Java 后端访问业务数据，Python API 和 Worker 负责模型调用、知识检索和后台任务。](docs/assets/system-architecture.svg)](docs/assets/system-architecture.svg)
+[![React 工作台通过 Java 后端访问业务数据，Python API 和 Worker 负责知识检索、业务规划、语义复核及模型调用。](docs/assets/system-architecture.svg)](docs/assets/system-architecture.svg)
 
 [服务职责与数据流](docs/architecture/服务职责与数据流.md) · [当前实现与验收范围](docs/README.md#当前阶段)
 
