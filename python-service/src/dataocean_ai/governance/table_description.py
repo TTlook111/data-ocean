@@ -23,9 +23,7 @@ from dataocean_ai.governance.discovery import (
     Candidate,
     DiscoveryAnswer,
     DiscoveryScope,
-    ExistingMetric,
     metric_fields,
-    metric_signature,
 )
 from dataocean_ai.governance.security import worker_token
 from dataocean_ai.governance.suggestion_agent import (
@@ -950,19 +948,11 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         candidates = []
         scope = json.loads(state["prompt"])["scope"]
         visible = {field["id"] for table in scope["tables"] for field in table["fields"]}
-        confirmed = {
-            metric_signature(ExistingMetric.model_validate(metric))
-            for metric in scope.get("existingMetrics", [])
-        } - {None}
         for candidate in state["discovered"].candidates:
             # Java 再查原始目录，Python 还要核实候选确实看到了这些字段。
             if not candidate_fields(candidate).issubset(visible):
                 raise ModelFailure("MODEL_FORMAT")
-            # 对执行口径完全相同的确认指标保留原版本；不同约束继续作为待人工确认的候选。
-            if (signature := metric_signature(candidate)) and any(
-                signature.equivalent(formal) for formal in confirmed
-            ):
-                continue
+            # 模型参考可能不完整，保留候选交给入库时的正式指标核对。
             # 在每个候选内保存实际采用的证据集合。
             evidence = [
                 state["locators"][marker].model_copy(update={"contentPath": "meaning"})

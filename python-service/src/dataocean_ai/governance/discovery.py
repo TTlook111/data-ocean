@@ -2,9 +2,6 @@
 依据同源目录和资料生成关联或指标候选。
 """
 
-import json
-import re
-from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
@@ -24,8 +21,8 @@ DISCOVERY_PROMPT = (
     "并将 relationWindow 留 null 供人工核对。日期无法确定时也留 null。"
     "METRIC 的 relationWindow 留 null。\n"
     "METRIC：优先提取资料明确定义且能用当前表字段计算的指标。"
-    "scope.existingMetrics 是已有的已确认指标。只有名称不同、公式和业务范围相同的指标直接复用，"
-    "不生成新候选。只有原文明确提供不同口径时才提出新指标。"
+    "scope.existingMetrics 是用于生成参考的有界确认指标样本，可减少重复建议。"
+    "只有原文明确提供不同口径时才提出新指标；样本缺席不能证明正式口径不存在，入库前会独立核对。"
     "可根据当前表真实的主键、数量或金额字段提出有据的计算线索。"
     "pairs 为空数组，fields 填写公式和筛选所用的全部字段 ID。"
     "meaning 写统计含义，rule 只写计算公式。"
@@ -116,7 +113,7 @@ class DiscoveryScope(BaseModel):
 
     # 当前确切同源范围。
     tables: list[TableSummary]
-    # 有权读取的现行确认指标，只用于识别重复定义。
+    # 有权读取的现行确认指标样本，只提供生成参考。
     existingMetrics: list["ExistingMetric"] = Field(default_factory=list)  # noqa: N815
 
 
@@ -237,49 +234,6 @@ def metric_fields(metric: Candidate | ExistingMetric) -> set[str]:
         fields.update(rules.requiredFilterFieldIds or [])
         fields.update(rules.dimensionFieldIds or [])
     return fields
-
-
-@dataclass(frozen=True)
-class MetricSignature:
-    """计算口径和支持该口径的同源字段身份。"""
-
-    # 公式及完整结构化业务范围。
-    calculation: str
-    # 实际字段和规则引用的稳定标识集合。
-    dependencies: frozenset[str]
-
-    def equivalent(self, other: "MetricSignature") -> bool:
-        """同一计算可以复用更完整的依赖，互不包含的字段范围仍须分别核对。"""
-        return self.calculation == other.calculation and (
-            self.dependencies <= other.dependencies or other.dependencies <= self.dependencies
-        )
-
-
-def metric_signature(metric: Candidate | ExistingMetric) -> MetricSignature | None:
-    """
-    仅同一公式、依赖和完整结构化执行约束才构成可确定复用的候选。
-    不对含义不同、缺少证据或不同粒度的指标做近似合并。
-    """
-    if not metric.metricRules or not metric.fields:
-        return None
-    rules = metric.metricRules.model_dump()
-    if any(rules.get(key) is None for key in ("dateMode", "fixedFilters", "unitMode")):
-        return None
-    # 保持字符串常量及物理标识原样，仅忽略公式空白和集合顺序。
-    pieces = re.split(r"('(?:''|[^'])*')", metric.rule)
-    formula = "".join(
-        part if index % 2 else re.sub(r"\s+", "", part) for index, part in enumerate(pieces)
-    )
-    rules["fixedFilters"] = sorted(
-        rules["fixedFilters"], key=lambda item: (item["fieldId"], item["value"])
-    )
-    for key in ("requiredFilterFieldIds", "dimensionFieldIds"):
-        if rules.get(key) is not None:
-            rules[key] = sorted(rules[key])
-    return MetricSignature(
-        json.dumps([formula, rules], ensure_ascii=False, sort_keys=True),
-        frozenset(metric_fields(metric)),
-    )
 
 
 DiscoveryScope.model_rebuild()

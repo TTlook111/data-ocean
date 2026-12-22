@@ -493,7 +493,12 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                 : new GovernanceGenerationWire.Column(field.name(), field.nativeType(), field.sourceComment());
         var discoveryScope = task.getDiscoveryKind() == null
                 ? null
-                : discovery.promptScope(source, current.entry(), task.getDiscoveryKind());
+                : actors.asActor(
+                        task.getRequestedBy(),
+                        task.getAuthenticationVersion(),
+                        () -> discovery.promptScope(source, current.entry(), task.getDiscoveryKind()),
+                        "governance.view",
+                        "governance.suggest");
         return new GovernanceGenerationWire.Context(
                 (Objects.toString(origin.schema(), "").isBlank() ? "" : origin.schema() + ".") + origin.name(),
                 origin.comment(),
@@ -609,7 +614,16 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 完整权限和事实再次在源锁事务内核对，模型结果不会覆盖人工定义。
             try {
                 var entry = eligible(current, source);
-                results.finish(current, source, entry, inputs(current), status.result());
+                actors.asActor(
+                        current.getRequestedBy(),
+                        current.getAuthenticationVersion(),
+                        () -> {
+                            // 正式指标判重须按发起人当前资格读取候选，机身份不能代替业务身份。
+                            results.finish(current, source, entry, inputs(current), status.result());
+                            return null;
+                        },
+                        "governance.view",
+                        "governance.suggest");
                 advanceState(current, "SUCCEEDED", null, 0);
             } catch (BizIllegalException error) {
                 // 资格变化使旧结果不得进入业务建议。

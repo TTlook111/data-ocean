@@ -23,11 +23,12 @@ vi.mock('../../shared/session', () => ({
  * 分开核对两个页签的真实表单行为，运行只使用合成响应。
  */
 it.each([
-  ['RELATION', '关联'],
-  ['METRIC', '指标'],
+  ['RELATION', '关联', undefined],
+  ['METRIC', '指标', 'DISTINCT'],
+  ['METRIC', '指标', 'UNVERIFIED'],
 ] as const)(
   '在%s页签回读依据并明确提交人工确认',
-  async (kind, label) => {
+  async (kind, label, metricCheck) => {
     const path = '/governance/sources/2/objects/1/candidates';
     let exists = false;
     let reviewed = false;
@@ -100,6 +101,7 @@ it.each([
                 definition: reviewed ? { ...definition, name: '人工核对候选' } : definition,
                 basis: {
                   foreignKey: kind === 'RELATION',
+                  metricCheck,
                   structures: [
                     {
                       fieldId: '2',
@@ -144,6 +146,12 @@ it.each([
     );
     fireEvent.click(await screen.findByRole('button', { name: '发现 AI ' + label }));
     expect(await screen.findByText('待确认')).toBeVisible();
+    if (metricCheck) {
+      // 核对完整判重与待核实的明确状态，均保留原有人工确认流程。
+      expect(
+        screen.getByText(metricCheck === 'DISTINCT' ? '发现时无重复' : '发现时判重待核实'),
+      ).toBeVisible();
+    }
     const evidence = within(screen.getByRole('region', { name: '候选依据' }));
     const summary = within(evidence.getByRole('table', { name: '结构依据字段' }));
     expect(summary.getByRole('rowheader', { name: 'products.product_id' })).toBeVisible();

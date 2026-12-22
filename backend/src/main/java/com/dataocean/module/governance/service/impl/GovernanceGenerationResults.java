@@ -102,7 +102,11 @@ class GovernanceGenerationResults {
             saveSuggestion(task, entry, notes, result);
         } else {
             discovery.finish(
-                    task, discovery.input(source, entry.entry(), task.getDiscoveryKind()), inputs, result.candidates());
+                    task,
+                    source,
+                    discovery.input(source, entry.entry(), task.getDiscoveryKind()),
+                    inputs,
+                    result.candidates());
             recordCall(task, "SUCCEEDED", null, reported, result.inputLimits());
         }
 

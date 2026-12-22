@@ -2,8 +2,11 @@ package com.dataocean.module.governance.service;
 
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
+import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
+import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricDefinition;
 
 import java.util.List;
+import java.util.Objects;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -30,6 +33,7 @@ public class DefinitionReview {
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
             .build();
 
     /** 只使用平台配置的内部服务身份。 */
@@ -84,6 +88,61 @@ public class DefinitionReview {
     /** 按类型和确认事实返回尚缺的字段。 */
     public ContentDecision content(Content input) {
         return call("content-review", input, ContentDecision.class);
+    }
+
+    /**
+     * 同一源锁内的一页正式指标和前一页已确认的比较回执。
+     *
+     * @param proposals 本次固定候选顺序
+     * @param confirmed 当前页获准读取且仍有效的正式定义
+     * @param previous 前页累计决定，首批为空
+     * @param complete 当前批次是否可完整核对
+     */
+    public record MetricReview(
+            List<MetricDefinition> proposals,
+            List<MetricDefinition> confirmed,
+            List<MetricCheck> previous,
+            boolean complete) {}
+
+    /**
+     * 按原候选顺序返回的 Python 判重回执。
+     *
+     * @param decisions 累计的正式判重决定
+     * @param matches 各候选本页新增命中的正式定义位置，前页已确认重复时为空
+     */
+    public record MetricReviewResult(List<MetricCheck> decisions, List<List<Integer>> matches) {}
+
+    /**
+     * 只核对回执数量与类型，公式、字段及业务约束的比较由 Python 完成。
+     */
+    public MetricReviewResult compareMetrics(MetricReview input) {
+        var result = call("metric-review", input, MetricReviewResult.class);
+        if (result.decisions().size() != input.proposals().size()
+                || result.matches().size() != input.proposals().size()
+                || result.decisions().stream().anyMatch(Objects::isNull)) {
+            throw BizIllegalException.state("指标判重返回了无效结果");
+        }
+        for (int index = 0; index < result.decisions().size(); index++) {
+            // 只核对证据引用的授权位置，以及前页已核实回执的连续性。
+            var decision = result.decisions().get(index);
+            var matches = result.matches().get(index);
+            boolean prior = !input.previous().isEmpty() && input.previous().get(index) == MetricCheck.DUPLICATE;
+            boolean duplicate = decision == MetricCheck.DUPLICATE;
+            // 已知授权范围不完整或前页未核全，只能维持待核实，或由 Python 提供真实命中引用。
+            boolean incomplete = !input.complete()
+                    || !input.previous().isEmpty() && input.previous().get(index) == MetricCheck.UNVERIFIED;
+            if (matches == null
+                    || prior && !duplicate
+                    || incomplete && decision == MetricCheck.DISTINCT
+                    || matches.size() != (duplicate && !prior ? 1 : 0)
+                    || matches.stream()
+                            .anyMatch(value -> value == null
+                                    || value < 0
+                                    || value >= input.confirmed().size())) {
+                throw BizIllegalException.state("指标判重返回了无效引用");
+            }
+        }
+        return result;
     }
 
     /** 严格按照约定的回包解析，不接受调用端提供的服务地址。 */

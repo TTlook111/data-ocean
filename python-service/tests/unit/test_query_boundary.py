@@ -106,3 +106,27 @@ def test_no_free_text_recognition_in_approval_or_execution():
         ), path
         assert not re.search(r"Pattern\.compile\(\s*\"[^\"\n]*[一-龥]", code), path
         assert not re.search(r"\b(?:QueryGoal|RequestedTerm|Intent)\b", code), path
+
+
+def test_formal_metric_review_does_not_recompute_business_signatures_in_java():
+    """
+    平台只提供经核权的正式指标及核查范围，正式判重入口不得重新解释公式或描述。
+    """
+    if not (ROOT / "backend").is_dir():
+        return
+    governance = JAVA.parents[1] / "governance/service"
+    discovery = (governance / "impl/GovernanceDiscovery.java").read_text(encoding="utf-8")
+    review = (governance / "DefinitionReview.java").read_text(encoding="utf-8")
+    paging = discovery.split("private List<MetricCheck> metricChecks(", 1)[1].split(
+        "private MetricDefinition metricDefinition(", 1
+    )[0]
+    protocol = review.split("public MetricReviewResult compareMetrics(", 1)[1].split(
+        "private <T> T call(", 1
+    )[0]
+    assert "review.compareMetrics(" in paging and 'call("metric-review"' in protocol
+    for block in (paging, protocol):
+        # 精确提交内容的幂等键与公式编译均位于独立入口，不能进入正式口径判断。
+        assert not re.search(
+            r"\b(?:MetricFormula|MetricRules|Pattern\.compile|metricSignature)\b|\.get(?:Meaning|Usage|Rule)\(",
+            block,
+        )

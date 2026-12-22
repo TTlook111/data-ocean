@@ -10,7 +10,9 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -41,6 +43,7 @@ import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
+import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Proposal;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Scope;
@@ -50,11 +53,15 @@ import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -72,6 +79,17 @@ class GovernanceDiscoveryTest {
         org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
                         com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
                 .thenReturn(new DefinitionReview.Decision(true, java.util.List.of()));
+        when(discoverySource.id()).thenReturn(2L);
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"))).thenReturn(new Page<>());
+        doAnswer(call -> {
+                    // 默认没有正式指标重复，专门的判重测试指定逐批回执。
+                    var input = call.<DefinitionReview.MetricReview>getArgument(0);
+                    return new DefinitionReview.MetricReviewResult(
+                            Collections.nCopies(input.proposals().size(), MetricCheck.DISTINCT),
+                            Collections.nCopies(input.proposals().size(), List.of()));
+                })
+                .when(review)
+                .compareMetrics(any());
     }
 
     /**
@@ -88,6 +106,11 @@ class GovernanceDiscoveryTest {
      * 以当前同源目录回读候选时提供源上下文。
      */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 已持有锁的实际发现来源。
+     */
+    private final Source discoverySource = mock(Source.class);
 
     /**
      * 提供已确认的表说明和字段定义。
@@ -125,7 +148,7 @@ class GovernanceDiscoveryTest {
      */
     @Test
     void rejectsSameNameWithoutActualEvidence() {
-        discovery.finish(task(), directory(List.of()), List.of(), List.of(relation()));
+        discovery.finish(task(), discoverySource, directory(List.of()), List.of(), List.of(relation()));
         verifyNoInteractions(mapper);
     }
 
@@ -134,7 +157,7 @@ class GovernanceDiscoveryTest {
      */
     @Test
     void recordsOneCandidateForBothSidesOfCollectedKey() {
-        discovery.finish(task(), directory(List.of(List.of(KEY))), List.of(), List.of(relation()));
+        discovery.finish(task(), discoverySource, directory(List.of(List.of(KEY))), List.of(), List.of(relation()));
         verify(mapper)
                 .add(anyLong(), eq("fixture-task"), eq(2L), eq(1L), eq("RELATION"), anyString(), eq(4L), anyString());
         verify(mapper).attach(anyLong(), eq(1L));
@@ -166,7 +189,12 @@ class GovernanceDiscoveryTest {
                 "订单金额", "已支付订单", "SUM(orders.amount)", "按日和币种核对", List.of(), List.of("11"), List.of(), rules, null);
         var task = task();
         task.setDiscoveryKind("METRIC");
-        discovery.finish(task, new GovernanceDiscovery.DiscoveryInput(scope, refs), List.of(), List.of(proposal));
+        discovery.finish(
+                task,
+                discoverySource,
+                new GovernanceDiscovery.DiscoveryInput(scope, refs),
+                List.of(),
+                List.of(proposal));
 
         verify(mapper)
                 .add(
@@ -178,7 +206,8 @@ class GovernanceDiscoveryTest {
                         anyString(),
                         eq(4L),
                         argThat(evidence ->
-                                json.read(evidence, Basis.class).structures().size() == 4));
+                                json.read(evidence, Basis.class).structures().size() == 4
+                                        && json.read(evidence, Basis.class).metricCheck() == MetricCheck.DISTINCT));
         verify(mapper)
                 .revise(
                         anyLong(),
@@ -190,6 +219,195 @@ class GovernanceDiscoveryTest {
                         eq("[]"),
                         eq(7L),
                         isNull());
+    }
+
+    /**
+     * 第四十和第四十一项的已确认正式指标都能在入库前取得 Python 的重复决定。
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {40, 41})
+    void checksConfirmedMetricsAcrossReferenceSampleLimit(int rank) {
+        metricDependencies();
+        var rows = new ArrayList<Candidate>();
+        for (int index = 1; index <= 41; index++) {
+            // 同一对象内构造固定的当前候选顺序，目标位于模型样本最后一项或下一页。
+            rows.add(formalMetric(
+                    index, index == rank ? "SUM(products.amount)" : "COUNT(DISTINCT products.amount)", false, false));
+        }
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"))).thenAnswer(call -> {
+            Page<Candidate> page = call.getArgument(0);
+            int start = Math.toIntExact((page.getCurrent() - 1) * page.getSize());
+            int end = Math.min(rows.size(), start + Math.toIntExact(page.getSize()));
+            return page.setRecords(rows.subList(start, end));
+        });
+        doAnswer(call -> {
+                    // Java 仅传入当前获准的真实定义并根据 Python 回执决定是否入库。
+                    var input = call.<DefinitionReview.MetricReview>getArgument(0);
+                    assertEquals(1, input.proposals().size());
+                    assertEquals(
+                            "SUM(products.amount)", input.proposals().get(0).rule());
+                    for (int index = 0; index < input.confirmed().size(); index++) {
+                        // 正式判重回执引用本页实际获准的定义位置。
+                        if ("SUM(products.amount)"
+                                .equals(input.confirmed().get(index).rule())) {
+                            return new DefinitionReview.MetricReviewResult(
+                                    List.of(MetricCheck.DUPLICATE), List.of(List.of(index)));
+                        }
+                    }
+                    return new DefinitionReview.MetricReviewResult(List.of(MetricCheck.DISTINCT), List.of(List.of()));
+                })
+                .when(review)
+                .compareMetrics(any());
+        discovery.finish(metricTask(), discoverySource, metricDirectory(), List.of(), List.of(metricProposal()));
+        int pages = rank == 40 ? 1 : 2;
+        verify(mapper, times(pages)).list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"));
+        verify(review, times(pages)).compareMetrics(any());
+        verify(mapper, never())
+                .add(anyLong(), anyString(), anyLong(), anyLong(), anyString(), anyString(), anyLong(), anyString());
+    }
+
+    /**
+     * 失效与受限定义都不能被当作正式复用依据，受限范围则明确留下待核实状态。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void excludesStaleAndRestrictedDefinitions(boolean hidden) {
+        metricDependencies();
+        var rows = new ArrayList<Candidate>();
+        rows.add(formalMetric(1, "SUM(products.amount)", false, true));
+        if (hidden) {
+            // 确认定义确实仍有效，但没有业务资料查看资格。
+            rows.add(formalMetric(2, "SUM(products.amount)", true, false));
+        }
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED")))
+                .thenReturn(new Page<Candidate>().setRecords(rows));
+        var check = hidden ? MetricCheck.UNVERIFIED : MetricCheck.DISTINCT;
+        doAnswer(call -> {
+                    // 只发送可见且仍有效的正式口径，不将受限正文或旧结构提供给 Python。
+                    var input = call.<DefinitionReview.MetricReview>getArgument(0);
+                    assertEquals(List.of(), input.confirmed());
+                    assertEquals(!hidden, input.complete());
+                    return new DefinitionReview.MetricReviewResult(List.of(check), List.of(List.of()));
+                })
+                .when(review)
+                .compareMetrics(any());
+        discovery.finish(metricTask(), discoverySource, metricDirectory(), List.of(), List.of(metricProposal()));
+        verify(mapper)
+                .add(
+                        anyLong(),
+                        anyString(),
+                        eq(2L),
+                        eq(1L),
+                        eq("METRIC"),
+                        anyString(),
+                        anyLong(),
+                        argThat(evidence -> json.read(evidence, Basis.class).metricCheck() == check));
+    }
+
+    /**
+     * 正式判重服务中断时，已有模型结果仍保存为待人工核实候选。
+     */
+    @Test
+    void keepsUnverifiedMetricOnReviewFailure() {
+        doThrow(BizIllegalException.state("指标判重暂不可用")).when(review).compareMetrics(any());
+        discovery.finish(metricTask(), discoverySource, metricDirectory(), List.of(), List.of(metricProposal()));
+        verify(mapper)
+                .add(
+                        anyLong(),
+                        anyString(),
+                        eq(2L),
+                        eq(1L),
+                        eq("METRIC"),
+                        anyString(),
+                        anyLong(),
+                        argThat(evidence -> json.read(evidence, Basis.class).metricCheck() == MetricCheck.UNVERIFIED));
+    }
+
+    /**
+     * 构造只有已确认数字列的固定目录，以单项指标比较核验落库边界。
+     */
+    private GovernanceDiscovery.DiscoveryInput metricDirectory() {
+        var field = new Field("11", "amount", "decimal", null, false);
+        return new GovernanceDiscovery.DiscoveryInput(
+                new Scope("METRIC", "1", List.of(new Table("1", "products", List.of(field), List.of())), List.of()),
+                Map.of("11", new StructureRef("1", "8", "11", "9", "products.amount", "decimal")));
+    }
+
+    /**
+     * 指标任务与已确认目录使用同一来源和固定快照。
+     */
+    private GovernanceGenerationPO metricTask() {
+        var metric = task();
+        metric.setDiscoveryKind("METRIC");
+        return metric;
+    }
+
+    /**
+     * 模拟固定回执提供同公式、不同名称和解释的候选。
+     */
+    private Proposal metricProposal() {
+        return new Proposal(
+                "新指标建议",
+                "金额的新描述",
+                "SUM(products.amount)",
+                "汇总",
+                List.of(),
+                List.of("11"),
+                List.of(),
+                new MetricRulesDTO("NONE", null, List.of(), "NONE", null, null),
+                null);
+    }
+
+    /**
+     * 确认指针、当前结构及表字段依赖以同一视图回读。
+     */
+    private void metricDependencies() {
+        var entry = new Entry(1L, 1, false, new Observation(3L, 4L, 1L, 8L, null, null, null, null, null), List.of());
+        var item = new GovernanceItemPO();
+        item.setHeadRevisionId(12L);
+        item.setLastConfirmedRevisionId(12L);
+        var context = mock(GovernanceEntries.Context.class);
+        when(context.availability()).thenReturn("AVAILABLE");
+        when(context.entry()).thenReturn(entry);
+        when(context.columnRevision()).thenReturn(9L);
+        when(context.item()).thenReturn(item);
+        when(entries.reader(discoverySource)).thenReturn(target -> context);
+    }
+
+    /**
+     * 已确认的正式指标保留实际技术依据和固定确认版本。
+     */
+    private Candidate formalMetric(long id, String rule, boolean hidden, boolean stale) {
+        var definition = new Definition(
+                "已有指标",
+                "正式描述",
+                rule,
+                "适用说明",
+                List.of(),
+                List.of("11"),
+                false,
+                new MetricRulesDTO("NONE", null, List.of(), "NONE", null, null),
+                null);
+        var dependencies =
+                """
+                [{"object":1,"kind":"TABLE","target":1,"revision":12},
+                 {"object":1,"kind":"COLUMN","target":11,"revision":%d}]
+                """
+                        .formatted(stale ? 11 : 12);
+        return new Candidate(
+                id,
+                null,
+                2,
+                1,
+                "METRIC",
+                4,
+                json.write(new Basis(List.copyOf(metricDirectory().refs().values()), List.of(), false)),
+                2,
+                "CONFIRMED",
+                json.write(definition),
+                dependencies,
+                hidden,
+                false);
     }
 
     /**
@@ -288,9 +506,9 @@ class GovernanceDiscoveryTest {
         var updatedRefs = new HashMap<>(original.refs());
         updatedRefs.put("11", new StructureRef("1", "18", "11", "19", "products.product_id", "bigint"));
         var updated = new GovernanceDiscovery.DiscoveryInput(original.scope(), updatedRefs);
-        discovery.finish(task(), original, List.of(), List.of(relation()));
-        discovery.finish(task(), updated, List.of(), List.of(relation()));
-        discovery.finish(task(), updated, List.of(), List.of(relation()));
+        discovery.finish(task(), discoverySource, original, List.of(), List.of(relation()));
+        discovery.finish(task(), discoverySource, updated, List.of(), List.of(relation()));
+        discovery.finish(task(), discoverySource, updated, List.of(), List.of(relation()));
         // 同一结构和连接键的新日期窗口仍是独立草稿，重复生成保持幂等。
         var originalDefinition = relation();
         var window = new RelationWindowDTO();
@@ -306,8 +524,8 @@ class GovernanceDiscoveryTest {
                 originalDefinition.evidence(),
                 null,
                 window);
-        discovery.finish(task(), updated, List.of(), List.of(dated));
-        discovery.finish(task(), updated, List.of(), List.of(dated));
+        discovery.finish(task(), discoverySource, updated, List.of(), List.of(dated));
+        discovery.finish(task(), discoverySource, updated, List.of(), List.of(dated));
         assertEquals(3, persisted.size());
         verify(mapper, times(3))
                 .add(anyLong(), anyString(), anyLong(), anyLong(), anyString(), anyString(), anyLong(), anyString());
