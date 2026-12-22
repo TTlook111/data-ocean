@@ -245,7 +245,8 @@ abstract class QueryServiceFixture {
                             false,
                             false,
                             false,
-                            restated);
+                            restated,
+                            null);
                     return new QueryModels.Frame(
                             calendar,
                             new QueryHistory(

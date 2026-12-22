@@ -674,12 +674,88 @@ def test_conflicting_evidence_and_unavailable_draft_never_execute():
 
 def test_date_requires_a_unique_column_and_concrete_window():
     """多日期不能默认今天，单日期缺少指定列时只接受唯一获准列。"""
-    assert decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action == "GAP"
+    assert (
+        decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action
+        == "UNSUPPORTED_TIME_WINDOWS"
+    )
     proof = evidence()
     proof.snippet["metrics"][0]["metricRules"].pop("dateField")
     assert decide("昨天运费", proof=proof).plan.time.field.model_dump() == DAY
     proof.dates = []
     assert decide("昨天运费", proof=proof).action == "GAP"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    "question",
+    ["分别统计2025年3月12日至15日，以及2025年4月的运费", "查15号和2025年3月12日的运费"],
+)
+@pytest.mark.parametrize(
+    "draft_window", [None, ("2025-03-12", "2025-03-15"), ("2025-03-12", "2025-04-30")]
+)
+def test_multiple_windows_never_become_a_single_executable_plan(legacy, question, draft_window):
+    """
+    首次路由、合法的局部计划、拼接连续区间以及升级前局部日历回执均不能派发。
+    """
+    current = context(question)
+    route = asyncio.run(frame(current))
+    assert route.action == "UNSUPPORTED_TIME_WINDOWS" and route.clarification is None
+    if legacy:
+        # 模拟升级前已经保存的合法局部日历回执，保留原回执字段形状。
+        route = route.model_copy(
+            update={
+                "action": "UNDERSTAND",
+                "calendar": route.calendar.model_copy(
+                    update={
+                        "kind": "RANGE",
+                        "start": date(2025, 3, 12),
+                        "end": date(2025, 3, 15),
+                        "timeIntent": None,
+                    }
+                ),
+            }
+        )
+        assert "timeIntent" not in jsonable_encoder(route)["calendar"]
+    draft = None
+    if draft_window:
+        # 模型提议格式正确，仍然缺少完整的用户范围。
+        draft = Plan.model_validate(
+            BASE.model_dump()
+            | {
+                "time": {
+                    "field": DAY,
+                    "mode": "RANGE",
+                    "start": draft_window[0],
+                    "end": draft_window[1],
+                }
+            }
+        )
+    payload = Input(frame=route, context=current, evidence=[evidence()], draft=draft)
+    result = asyncio.run(resolve(Input.model_validate(jsonable_encoder(payload))))
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None and not result.retain
+
+
+def test_multiple_windows_cannot_inherit_a_previous_execution_scope():
+    """
+    用户本轮明确给出独立窗口时，历史引用及只改日期的提议都不能覆盖它。
+    """
+    previous = decide("2025年3月12日至15日运费合计").plan
+    link = dict(requestId="old", repeat=True, period="SAME", grouping=False)
+    result = decide(
+        "沿用刚才的运费统计口径，2025年3月12日至15日和2025年4月分别查",
+        previous=previous,
+        intent=intent(link=link),
+        plan=None,
+    )
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None
+
+
+def test_relative_day_cannot_cover_an_independent_shorthand_day():
+    """
+    已归一的相对日期和简写日号仍是独立窗口，不能形成部分执行计划。
+    """
+    result = decide("昨天和15号的运费")
+    assert result.action == "UNSUPPORTED_TIME_WINDOWS" and result.plan is None
 
 
 @pytest.mark.parametrize(
@@ -725,6 +801,49 @@ def test_unmapped_or_missing_literal_cannot_bind_another_dimension():
     """指定未授权维度、取值未出现在原片段时均不执行。"""
     for item in [term("东站", field="线路"), term("西站", phrase="东站")]:
         assert decide("线路东站运费", intent=intent(item)).action == "WAIT"
+
+
+@pytest.mark.parametrize("question", ["那3月12日呢？", "那3月12号呢？", "2025年3月12日呢？"])
+def test_date_only_followup_keeps_day_and_filters(question):
+    """同源已执行的单日短问复用业务条件，不能扩大为自然月。"""
+    original = decide("2025年3月11日的运费").plan
+    original.filters = [Condition(field=SITE, value="A")]
+    result = decide(question, previous=original, plan=None)
+    assert result.action == "READY" and result.retain
+    assert result.plan.time.start == result.plan.time.end == "2025-03-12"
+    assert result.plan.filters == original.filters
+
+
+def test_cross_year_history_cannot_guess_partial_date_year():
+    """已执行范围跨年时，没有本轮年份证据必须等待澄清。"""
+    previous = decide("2025-12-28至2026-01-04的运费").plan
+    result = asyncio.run(frame(context("那1月3日呢？", previous)))
+    assert result.action == "WAIT" and result.calendar.needsMonth
+
+
+def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
+    """口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。"""
+    plan = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    spoken = intent(term("东站", phrase="负责网点等于东站", field="负责网点"))
+    assert decide("负责网点等于东站", intent=spoken, plan=plan).plan.filters == plan.filters
+    assert decide("负责网点等于东站", intent=spoken).action == "WAIT"
+    # 同名取值不能证明一个未知的业务维度。
+    mismatched = intent(term("东站", phrase="配送线路等于东站", field="配送线路"))
+    assert decide("配送线路等于东站", intent=mismatched, plan=plan).action == "WAIT"
+    compound = intent(term("东站站点", phrase="东站站点运费"))
+    assert decide("东站站点运费", intent=compound, plan=plan).plan.filters == plan.filters
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["mappings"].append({"code": "D", "meaning": "东站"})
+    assert decide("负责网点等于东站", intent=spoken, plan=plan, proof=proof).action == "WAIT"
+
+
+def test_scope_name_screening_keeps_independent_language_evidence():
+    """短编号与一个中文字不构成等价字段名的依据。"""
+    from dataocean_ai.query.resolution import scope_name_matches
+
+    assert scope_name_matches("distribution region", {"region name"})
+    assert not scope_name_matches("id", {"id"})
+    assert not scope_name_matches("配送区域", {"商品品类"})
 
 
 def test_business_date_literal_is_not_an_additional_filter():

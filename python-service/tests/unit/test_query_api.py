@@ -2332,7 +2332,7 @@ def test_model_and_explanation_error_contracts(monkeypatch, http, caplog):
     assert "妥投量多少" not in caplog.text
     generate = AsyncMock(return_value=(contracts.ExplanationSelection(factIds=[1]), None))
     monkeypatch.setattr(explanation, "generate", generate)
-    facts = ["本次查询的妥投量为 7 单。"]
+    facts = ["本次查询的妥投量为 7 单。", "另一个授权结果为 3 单。"]
     response = http.post(
         "/internal/v1/query/explanation",
         json={"model": config, "scope": "末轮确认范围", "facts": facts},
@@ -2352,7 +2352,7 @@ def test_explanation_selection_rejects_model_authored_facts(wrong_text):
         contracts.ExplanationSelection.model_validate({"factIds": [1], "text": wrong_text})
 
 
-@pytest.mark.parametrize("fact_ids", [[0], [2], [1, 1]])
+@pytest.mark.parametrize("fact_ids", [[0], [3], [1, 1]])
 def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids):
     """
     只接受当前快照中的唯一合法引用。
@@ -2365,11 +2365,22 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
     job = contracts.ExplanationJob.model_validate(
         {
             "model": model_config("ANTHROPIC_MESSAGES"),
-            "facts": ["本次查询的订单金额为 40.00 元。"],
+            "facts": ["本次查询的订单金额为 40.00 元。", "本次第二条订单金额为 50.00 元。"],
         }
     )
     with pytest.raises(ModelFailure, match="MODEL_FORMAT"):
         asyncio.run(explanation.explain_result(job))
+
+
+def test_single_authorized_explanation_fact_does_not_call_model(monkeypatch):
+    """唯一事实直接使用原快照，不让提供方故障影响已有结果的说明。"""
+    generate = AsyncMock()
+    monkeypatch.setattr(explanation, "generate", generate)
+    job = contracts.ExplanationJob.model_validate(
+        {"model": model_config("ANTHROPIC_MESSAGES"), "facts": ["本次查询数量为 7。"]}
+    )
+    assert asyncio.run(explanation.explain_result(job)).factIds == [1]
+    generate.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -2641,6 +2652,62 @@ def test_frame_and_resolution_round_trip_without_model_access(http):
     result = http.post("/internal/v1/query/resolve", json=body)
     assert result.status_code == 200 and result.json()["action"] == "READY"
     body["draft"]["sql"] = "select unsafe"
+    assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("question", "windows", "output"),
+    [
+        (
+            "分别统计2025年3月12日至15日，以及2025年4月的运费",
+            ["2025年3月12日至15日", "2025年4月"],
+            "SEPARATE",
+        ),
+        ("查15号和2025年3月12日的运费", ["15号", "2025年3月12日"], "UNCONFIRMED"),
+        (
+            "分别统计2025年3月12日至15号以及2025年4月的运费",
+            ["2025年3月12日至15号", "2025年4月"],
+            "SEPARATE",
+        ),
+    ],
+)
+def test_multiple_windows_stay_blocked_across_actual_http_contract(http, question, windows, output):
+    """
+    两个真实 HTTP 端点回读同一原话证据，合法的部分日期计划也只能停止。
+    """
+    context = {
+        "question": question,
+        "supplement": None,
+        "prompt": None,
+        "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
+    }
+    first = http.post("/internal/v1/query/frame", json=context)
+    assert first.status_code == 200
+    receipt = first.json()
+    assert receipt["action"] == "UNSUPPORTED_TIME_WINDOWS"
+    assert receipt["calendar"]["timeIntent"] == {
+        "windows": windows,
+        "output": output,
+    }
+    field = {"table": "deliveries", "column": "day"}
+    body = {
+        "context": context,
+        "frame": receipt,
+        "evidence": [{"snippet": {"binding": "1"}, "fields": {"1": field}, "dates": [field]}],
+        "draft": {
+            "decision": "READY",
+            "binding": "1",
+            "operation": "VALUES",
+            "fields": [field],
+            "filters": [],
+            "time": {"field": field, "mode": "RANGE", "start": "2025-03-12", "end": "2025-03-15"},
+        },
+    }
+    result = http.post("/internal/v1/query/resolve", json=body)
+    assert result.status_code == 200
+    assert result.json()["action"] == "UNSUPPORTED_TIME_WINDOWS" and result.json()["plan"] is None
+    # Python 自己拒绝时间意图与继续动作相冲突的回执。
+    body["frame"]["action"] = "UNDERSTAND"
     assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
 
 

@@ -326,6 +326,10 @@ class QueryWorker {
         var input = new QueryModels.FrameInput(row.question(), row.supplement(), row.clarification(), frozen.memory());
         var frame = models.frame(run, input);
         frame.calendar().verify(businessDay(frozen.memory()));
+        if (frame.action() == Action.UNSUPPORTED_TIME_WINDOWS) {
+            // Python 已报告当前协议无法表达完整时间意图，禁止申请后续工具。
+            throw QueryFailure.unsupportedDefinition(frame.action().name());
+        }
         if (frame.calendar().restated()
                 && row.previousId() != null
                 && frozen.standaloneRound() == null
@@ -412,6 +416,10 @@ class QueryWorker {
                 .toList();
         var payload = new QueryModels.FrameInput(row.question(), row.supplement(), row.clarification(), memory);
         var initial = models.resolve(run, "route", frame, payload, bases, evidence, intent, null);
+        if (initial.action() == QueryModels.Next.UNSUPPORTED_TIME_WINDOWS) {
+            // 旧回执在 Python 完整性核对中被阻止，不申请规划或复用工具。
+            throw QueryFailure.unsupportedDefinition(initial.action().name());
+        }
         boolean generated = initial.action() == QueryModels.Next.PLAN;
         if (flow.active()) {
             var next = flow.next(
@@ -1037,6 +1045,10 @@ class QueryWorker {
         }
         if (result.action() == QueryModels.Next.GAP) {
             throw QueryFailure.evidence(true);
+        }
+        if (result.action() == QueryModels.Next.UNSUPPORTED_TIME_WINDOWS) {
+            // 规划或参数修正后仍不能表达全部时间窗口，不得编译业务 SQL。
+            throw QueryFailure.unsupportedDefinition(result.action().name());
         }
         var plan = result.plan();
         if (result.action() != QueryModels.Next.READY

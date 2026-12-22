@@ -33,6 +33,12 @@ public interface GovernanceCatalogMapper {
     Long lastObservation(@Param("source") long source, @Param("object") long object, @Param("column") Long column);
 
     /**
+     * 只从同源、同一稳定对象的成功快照定位指定的不可变结构修订。
+     */
+    Long revisionObservation(
+            @Param("source") long source, @Param("object") long object, @Param("revision") long revision);
+
+    /**
      * 写入所属模块可回读的稳定影响编号。
      */
     int addImpact(@Param("change") long change, @Param("kind") String kind, @Param("ref") long ref);

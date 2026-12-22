@@ -1,6 +1,6 @@
 """澄清只处理本次增量，原问及已回答的目标和条件均来自冻结回执。"""
 
-from dataocean_ai.query.contracts import ContextJob, Intent
+from dataocean_ai.query.contracts import ContextJob, Intent, QueryGoal
 
 
 def missing_dimension(question: str, intent: Intent) -> str | None:
@@ -64,6 +64,46 @@ def annotate(intent: Intent, question: str) -> Intent:
     return intent.model_copy(update={"prompt": prompt})
 
 
+def merge_goal(job: ContextJob, previous: QueryGoal | None, reply: Intent) -> QueryGoal | None:
+    """
+    澄清答复只修改本次原话明确给出的目标成分，已核实的运算不由复述覆盖。
+    """
+    delta = reply.goal
+    if not delta:
+        return previous
+    if not previous:
+        # 原问题没有目标时，新的目标仍要求本次答复给出可定位的证据。
+        return delta if delta.measure and delta.measure in job.question else None
+    # 已归为筛选的原文不能同时提供新度量或运算操作数。
+    conditions = [term.phrase for term in reply.conditions or []]
+    changes = {
+        name: value
+        for name, value in delta.model_dump(exclude_none=True).items()
+        if isinstance(value, str)
+        and value in job.question
+        and not any(value in condition for condition in conditions)
+    }
+    # 排行的结构化方向是独立变更；仅在缺少排行或本轮出现新度量时接纳。
+    if delta.ranking and (
+        not previous.ranking
+        or "measure" in changes
+        or job.prior
+        and job.prior.snapshot
+        and job.prior.snapshot.ambiguity == "RANKING"
+    ):
+        changes["ranking"] = delta.ranking
+    requirement = delta.answer.requirement if delta.answer else None
+    if (
+        requirement
+        and requirement.expression
+        and requirement.expression in job.question
+        and not any(requirement.expression in condition for condition in conditions)
+        and ("measure" in changes or "weight" in changes)
+    ):
+        changes["answer"] = delta.answer
+    return previous.model_copy(update=changes)
+
+
 def accumulate(job: ContextJob, delta: Intent) -> Intent:
     """只追加最新回执。短答必须对应实际提问，后续改指标不能复活已回答的空占位。"""
     if not job.prior or not job.prior.snapshot:
@@ -113,7 +153,7 @@ def accumulate(job: ContextJob, delta: Intent) -> Intent:
             )
         )
     members = previous.ambiguity == "MEMBERS"
-    goal = previous.goal if members else delta.goal or previous.goal
+    goal = previous.goal if members else merge_goal(job, previous.goal, delta)
     result = delta.model_copy(
         update={
             "goal": goal,

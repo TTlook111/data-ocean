@@ -4,9 +4,314 @@
 
 import json
 
+import pytest
+
 from dataocean_ai.adapters.chat import CallReceipt
-from dataocean_ai.governance.discovery import DiscoveryAnswer
+from dataocean_ai.governance.discovery import (
+    Candidate,
+    DiscoveryAnswer,
+    ExistingMetric,
+)
+from dataocean_ai.governance.metric_review import (
+    MetricDefinition,
+    MetricReviewInput,
+    metric_signature,
+    review_metrics,
+)
 from dataocean_ai.governance.table_description import SourceContext, prepare, validate_answer
+
+
+def review_definition(metric: Candidate | ExistingMetric) -> MetricDefinition:
+    """按平台已核验的固定台账投影，只提交真实依赖及执行规则。"""
+    labels = {
+        "11": "ledger.amount",
+        "12": "ledger.day",
+        "13": "ledger.state",
+        "14": "ledger.entry_type",
+    }
+    return MetricDefinition(
+        rule=metric.rule,
+        fields=metric.fields,
+        metricRules=metric.metricRules,
+        structures=[
+            {
+                "objectId": "1",
+                "objectRevision": "8",
+                "fieldId": field,
+                "fieldRevision": "9",
+                "label": labels[field],
+                "type": {"11": "decimal", "12": "date"}.get(field, "varchar"),
+            }
+            for field in metric.fields
+        ],
+    )
+
+
+def test_confirmed_metric_reuse_preserves_scope_differences():
+    """
+    重新命名的相同计算应复用正式定义，改变业务范围、粒度或编码时仍需人工确认。
+    """
+    rules = {
+        "dateMode": "BUSINESS_DAY",
+        "dateFieldId": "12",
+        "fixedFilters": [{"fieldId": "13", "value": "SETTLED"}],
+        "unitMode": "FIXED",
+        "unit": "元",
+    }
+    confirmed = ExistingMetric(
+        name="实收金额",
+        meaning="已经结算的金额",
+        usage="按业务日统计",
+        rule="SUM(ledger.amount)",
+        fields=["11", "12", "13"],
+        metricRules=rules,
+    )
+    proposal = Candidate(
+        name="已结算金额",
+        meaning="已结算流水金额",
+        usage="按业务日统计",
+        rule="SUM( ledger.amount )",
+        fields=["13", "11", "12"],
+        pairs=[],
+        citations=[],
+        metricRules=rules,
+    )
+    signature = metric_signature(review_definition(confirmed))
+    assert signature == metric_signature(review_definition(proposal))
+    # 补充未参与计算或业务约束的依赖字段不构成新的可执行口径。
+    proposal.fields.append("14")
+    assert signature.equivalent(metric_signature(review_definition(proposal)))
+    # 不同目录身份即使公式名称相同，也不能凭文字裁定为同一指标。
+    proposal.fields.remove("11")
+    assert metric_signature(review_definition(proposal)) is None
+    proposal.fields.append("11")
+    proposal.metricRules.requiredFilterFieldIds = ["12"]
+    assert metric_signature(review_definition(proposal)) is None
+    proposal.metricRules.requiredFilterFieldIds = ["14"]
+    assert not signature.equivalent(metric_signature(review_definition(proposal)))
+    proposal.metricRules.requiredFilterFieldIds = None
+    proposal.metricRules.fixedFilters[0].value = "UNSETTLED"
+    assert not signature.equivalent(metric_signature(review_definition(proposal)))
+
+
+@pytest.mark.parametrize(
+    ("field", "before", "after", "expected"),
+    [
+        ("11", "1", "1.0", "DUPLICATE"),
+        ("11", "12", "1.20e1", "DUPLICATE"),
+        ("11", "0", "-0.00", "DUPLICATE"),
+        (
+            "11",
+            "123456789012345678901234567890123456789",
+            "123456789012345678901234567890123456789.0",
+            "DUPLICATE",
+        ),
+        ("13", "01", "1", "DISTINCT"),
+        ("13", "1", "1.0", "DISTINCT"),
+        ("11", "1", "未知", "UNVERIFIED"),
+        ("11", "1", "1e9999", "UNVERIFIED"),
+    ],
+)
+def test_metric_review_uses_actual_fixed_condition_parameter_identity(
+    field, before, after, expected
+):
+    """
+    根据实际列类型比较固定条件，十进制精度保持准确，字符编码保持原始值。
+    """
+    formal = ExistingMetric(
+        name="金额",
+        meaning="",
+        usage="",
+        rule="SUM(ledger.amount)",
+        fields=list(dict.fromkeys(["11", field])),
+        metricRules={
+            "dateMode": "NONE",
+            "unitMode": "NONE",
+            "fixedFilters": [{"fieldId": field, "value": before}],
+        },
+    )
+    candidate = formal.model_copy(deep=True)
+    candidate.metricRules.fixedFilters[0].value = after
+    result = review_metrics(
+        MetricReviewInput(
+            proposals=[review_definition(candidate)],
+            confirmed=[review_definition(formal)],
+            previous=[],
+            complete=True,
+        )
+    )
+    assert result.decisions == [expected]
+
+
+def test_metric_review_normalizes_numeric_formula_constants_and_absent_modes():
+    """
+    明确无日期和单位约束的空值具有相同语义，数值常量保留精确的实际参数身份。
+    """
+    rule = {
+        "operator": "MULTIPLY",
+        "arguments": [
+            {"operator": "SUM", "arguments": [{"operator": "COLUMN", "value": "ledger.amount"}]},
+            {"operator": "NUMBER", "value": "1.0"},
+        ],
+    }
+    formal = ExistingMetric(
+        name="金额",
+        meaning="",
+        usage="",
+        rule=json.dumps(rule),
+        fields=["11"],
+        metricRules={"dateMode": "NONE", "unitMode": "FIXED", "unit": "元", "fixedFilters": []},
+    )
+    candidate = formal.model_copy(deep=True)
+    candidate.metricRules.dateFieldId = " "
+    candidate.metricRules.unitFieldId = " "
+    rule["arguments"][1]["value"] = "1"
+    candidate.rule = json.dumps(rule)
+    result = review_metrics(
+        MetricReviewInput(
+            proposals=[review_definition(candidate)],
+            confirmed=[review_definition(formal)],
+            previous=[],
+            complete=True,
+        )
+    )
+    assert result.decisions == ["DUPLICATE"]
+    # 简单旧公式明确无单位时，历史空白附属字段不构成不同口径。
+    formal.rule = candidate.rule = "SUM(ledger.amount)"
+    formal.metricRules.unitMode = candidate.metricRules.unitMode = "NONE"
+    formal.metricRules.unit = None
+    candidate.metricRules.unit = " "
+    assert metric_signature(review_definition(formal)) == metric_signature(
+        review_definition(candidate)
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "first", "second", "expected"),
+    [("11", "1.0", "1", "DUPLICATE"), ("13", "01", "1", "DISTINCT")],
+)
+def test_metric_review_uses_typed_conditional_formula_literals(field, first, second, expected):
+    """
+    条件聚合中的字面量同样按实际条件字段类型判重，禁止改写原始文本编码。
+    """
+    label = "ledger.amount" if field == "11" else "ledger.state"
+    tree = {
+        "operator": "COUNT_DISTINCT",
+        "arguments": [
+            {
+                "operator": "WHEN_EQUAL",
+                "arguments": [
+                    {"operator": "COLUMN", "value": label},
+                    {"operator": "LITERAL", "value": first},
+                    {"operator": "COLUMN", "value": "ledger.entry_type"},
+                ],
+            }
+        ],
+    }
+    formal = ExistingMetric(
+        name="条件记录数",
+        meaning="",
+        usage="",
+        rule=json.dumps(tree),
+        fields=[field, "14"],
+        metricRules={"dateMode": "NONE", "unitMode": "FIXED", "unit": "件", "fixedFilters": []},
+    )
+    candidate = formal.model_copy(deep=True)
+    tree["arguments"][0]["arguments"][1]["value"] = second
+    candidate.rule = json.dumps(tree)
+    result = review_metrics(
+        MetricReviewInput(
+            proposals=[review_definition(candidate)],
+            confirmed=[review_definition(formal)],
+            previous=[],
+            complete=True,
+        )
+    )
+    assert result.decisions == [expected]
+
+
+@pytest.mark.parametrize("cropped", [False, True])
+def test_discovery_reuses_same_calculation_with_additional_evidence(cropped):
+    """模型参考存在或被预算裁剪时均保留候选，由落库前的正式核对裁定是否复用。"""
+    rules = {
+        "dateMode": "BUSINESS_DAY",
+        "dateFieldId": "12",
+        "fixedFilters": [{"fieldId": "13", "value": "SETTLED"}],
+        "unitMode": "FIXED",
+        "unit": "元",
+    }
+    formal = {
+        "name": "实收金额",
+        "meaning": "已结算金额",
+        "usage": "按日",
+        "rule": "SUM(ledger.amount)",
+        "fields": ["11", "12", "13"],
+        "metricRules": rules,
+    }
+    columns = [
+        {"id": number, "name": name, "type": native, "comment": None, "primary": False}
+        for number, name, native in [
+            ("11", "amount", "decimal"),
+            ("12", "day", "date"),
+            ("13", "state", "varchar"),
+            ("14", "entry_type", "varchar"),
+        ]
+    ]
+    context = SourceContext.model_validate(
+        {
+            "objectName": "ledger",
+            "sourceComment": None,
+            "columns": [],
+            "contentPaths": [],
+            "notes": [],
+            "discovery": {
+                "kind": "METRIC",
+                "anchor": "1",
+                "tables": [{"id": "1", "name": "ledger", "fields": columns, "foreignKeys": []}],
+                "existingMetrics": [formal | {"meaning": "长说明" * 10000}]
+                if cropped
+                else [formal],
+            },
+        }
+    )
+    state = prepare({"context": context})
+    assert bool(json.loads(state["prompt"])["scope"]["existingMetrics"]) is not cropped
+    proposal = {
+        **formal,
+        "name": "已结算净额",
+        "fields": ["11", "12", "13", "14"],
+        "pairs": [],
+        "citations": [],
+    }
+    distinct = {
+        **proposal,
+        "name": "未结算金额",
+        "metricRules": {**rules, "fixedFilters": [{"fieldId": "13", "value": "OPEN"}]},
+    }
+    state["discovered"] = DiscoveryAnswer.model_validate({"candidates": [proposal, distinct]})
+    state["call"] = CallReceipt(
+        revision_id="2",
+        model_name=None,
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    assert [candidate.name for candidate in validate_answer(state)["result"].candidates] == [
+        "已结算净额",
+        "未结算金额",
+    ]
+    receipt = review_metrics(
+        MetricReviewInput(
+            proposals=[
+                review_definition(Candidate.model_validate(item)) for item in (proposal, distinct)
+            ],
+            confirmed=[review_definition(ExistingMetric.model_validate(formal))],
+            previous=[],
+            complete=True,
+        )
+    )
+    assert receipt.decisions == ["DUPLICATE", "DISTINCT"]
 
 
 def test_discovery_returns_located_evidence_without_transient_identifiers() -> None:
@@ -153,3 +458,192 @@ def test_discovery_fits_anchor_and_rejects_unseen_columns():
         metricRules={"dimensionFieldIds": ["4"], "requiredFilterFieldIds": ["6"]},
     )
     assert candidate_fields(candidate) == {"2", "4", "6"}
+
+
+@pytest.mark.parametrize("rank", [40, 41])
+def test_formal_metric_review_across_reference_sample_boundary(rank):
+    """
+    确认指标处于第 40、41 项时，正式逐批回执仍能识别完全相同的口径。
+    """
+    metric = ExistingMetric(
+        name="合成指标",
+        meaning="",
+        usage="",
+        rule="SUM(ledger.amount)",
+        fields=["11"],
+        metricRules={"dateMode": "NONE", "fixedFilters": [], "unitMode": "FIXED", "unit": "元"},
+    )
+    proposal = review_definition(metric)
+    different = proposal.model_copy(update={"rule": "COUNT(DISTINCT ledger.amount)"})
+    confirmed = [different] * 41
+    confirmed[rank - 1] = proposal
+    decisions = []
+    for start in (0, 40):
+        # 上一页结果由 Python 累积，不能将首批无匹配当作全范围唯一。
+        decisions = review_metrics(
+            MetricReviewInput(
+                proposals=[proposal, different],
+                confirmed=confirmed[start : start + 40],
+                previous=decisions,
+                complete=True,
+            )
+        ).decisions
+    assert decisions == ["DUPLICATE", "DUPLICATE"]
+
+
+def test_formal_metric_review_binds_qualified_names_and_structured_formula():
+    """
+    同一稳定字段上的旧公式与结构化公式可复用，同名不同字段以及不同计算保持独立。
+    """
+    formal = review_definition(
+        ExistingMetric(
+            name="合成指标",
+            meaning="",
+            usage="",
+            rule="SUM(ledger.amount)",
+            fields=["11"],
+            metricRules={"dateMode": "NONE", "fixedFilters": [], "unitMode": "FIXED", "unit": "元"},
+        )
+    )
+    qualified = formal.model_copy(
+        update={
+            "structures": [
+                formal.structures[0].model_copy(update={"label": "finance.ledger.amount"})
+            ]
+        }
+    )
+    tree = qualified.model_copy(
+        update={
+            "rule": json.dumps(
+                {
+                    "operator": "SUM",
+                    "arguments": [{"operator": "COLUMN", "value": "finance.ledger.amount"}],
+                }
+            )
+        }
+    )
+    distinct = qualified.model_copy(
+        update={
+            "fields": ["21"],
+            "structures": [qualified.structures[0].model_copy(update={"fieldId": "21"})],
+        }
+    )
+    assert review_metrics(
+        MetricReviewInput(
+            proposals=[tree, distinct], confirmed=[qualified], previous=[], complete=True
+        )
+    ).decisions == ["DUPLICATE", "DISTINCT"]
+
+
+def test_legacy_ratio_does_not_merge_with_different_execution_semantics():
+    """
+    旧公式的聚合除法有固定舍入规则，不能用任意未声明舍入的运算树冒充相同口径。
+    """
+    formal = review_definition(
+        ExistingMetric(
+            name="比值",
+            meaning="",
+            usage="",
+            rule="SUM(ledger.amount)/COUNT(DISTINCT ledger.entry_type)",
+            fields=["11", "14"],
+            metricRules={
+                "dateMode": "NONE",
+                "fixedFilters": [],
+                "unitMode": "FIXED",
+                "unit": "元/项",
+            },
+        )
+    )
+    structured = formal.model_copy(
+        update={
+            "rule": json.dumps(
+                {
+                    "operator": "DIVIDE",
+                    "arguments": [
+                        {
+                            "operator": "SUM",
+                            "arguments": [{"operator": "COLUMN", "value": "ledger.amount"}],
+                        },
+                        {
+                            "operator": "COUNT_DISTINCT",
+                            "arguments": [{"operator": "COLUMN", "value": "ledger.entry_type"}],
+                        },
+                    ],
+                }
+            )
+        }
+    )
+    assert review_metrics(
+        MetricReviewInput(proposals=[structured], confirmed=[formal], previous=[], complete=True)
+    ).decisions == ["DISTINCT"]
+
+
+def test_metric_review_incomplete_scope_and_later_match():
+    """
+    无法核全授权范围及候选自身缺少核心约束均保留待核实，后续实际命中可以证明重复。
+    """
+    formal = review_definition(
+        ExistingMetric(
+            name="合成指标",
+            meaning="",
+            usage="",
+            rule="SUM(ledger.amount)",
+            fields=["11"],
+            metricRules={"dateMode": "NONE", "fixedFilters": [], "unitMode": "NONE"},
+        )
+    )
+    incomplete = formal.model_copy(update={"metricRules": None})
+    distinct = review_metrics(
+        MetricReviewInput(proposals=[formal, incomplete], confirmed=[], previous=[], complete=True)
+    )
+    assert distinct.decisions == ["DISTINCT", "UNVERIFIED"]
+    missing = review_metrics(
+        MetricReviewInput(proposals=[formal, incomplete], confirmed=[], previous=[], complete=False)
+    )
+    assert missing.decisions == ["UNVERIFIED", "UNVERIFIED"]
+    found = review_metrics(
+        MetricReviewInput(
+            proposals=[formal, incomplete],
+            confirmed=[formal],
+            previous=missing.decisions,
+            complete=True,
+        )
+    )
+    assert found.decisions == ["DUPLICATE", "UNVERIFIED"]
+
+
+def test_metric_review_http_contract_is_independent_of_model_queue():
+    """
+    实际认证入口使用同一类型化判重接口，非法前页回执不能成为业务结论。
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from dataocean_ai.governance import queue
+
+    app = FastAPI()
+    app.include_router(queue.router)
+    app.dependency_overrides[queue.verify_java] = lambda: None
+    formal = review_definition(
+        ExistingMetric(
+            name="合成指标",
+            meaning="",
+            usage="",
+            rule="SUM(ledger.amount)",
+            fields=["11"],
+            metricRules={"dateMode": "NONE", "fixedFilters": [], "unitMode": "NONE"},
+        )
+    )
+    body = MetricReviewInput(
+        proposals=[formal], confirmed=[formal], previous=[], complete=True
+    ).model_dump(mode="json")
+    with TestClient(app) as client:
+        result = client.post("/internal/v1/tasks/governance/metric-review", json=body)
+        assert result.status_code == 200 and result.json() == {
+            "decisions": ["DUPLICATE"],
+            "matches": [[0]],
+        }
+        body["previous"] = ["DISTINCT", "DISTINCT"]
+        assert (
+            client.post("/internal/v1/tasks/governance/metric-review", json=body).status_code == 422
+        )

@@ -1,6 +1,7 @@
 """组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。"""
 
 import re
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
@@ -12,6 +13,7 @@ from dataocean_ai.query.calendar_scope import (
     calendar_literal,
     calendar_scope,
     month_offset,
+    partial_days,
 )
 from dataocean_ai.query.contracts import (
     Column,
@@ -55,7 +57,8 @@ class Resolution(BaseModel):
     """明确返回调用规划、等待、拒绝或已完成的计划。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["PLAN", "WAIT", "READY", "GAP"]
+    # 不能表达完整时间范围时返回明确的能力缺口编码。
+    action: Literal["PLAN", "WAIT", "READY", "GAP", "UNSUPPORTED_TIME_WINDOWS"]
     plan: Plan | None = None
     prompt: str | None = Field(default=None, max_length=180)
     previousId: str | None = None  # noqa: N815
@@ -88,15 +91,125 @@ def identities(evidence: list[Evidence], dimension: str | None) -> list[Column]:
     ]
 
 
-def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condition | None:
+def scope_name_matches(phrase: str, labels: set[str]) -> bool:
+    """
+    口语字段至少需要与真实字段名共享可辨认的词片段。
+    此检查只缩小待复核范围，最终语义等价仍须独立确认。
+    """
+
+    def tokens(text: str) -> set[str]:
+        """中文按连续双字、其他文字按完整词形提取，不使用行业词表。"""
+        result = set()
+        for part in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold()):
+            if "\u3400" <= part[0] <= "\u9fff":
+                result.update(part[i : i + 2] for i in range(len(part) - 1))
+            elif len(part) >= 3:
+                result.add(part)
+        return result
+
+    return bool(tokens(phrase) & {word for label in labels for word in tokens(label)})
+
+
+def proposed_scope_name(term: RequestedTerm, alias: str) -> str:
+    """将值域词与字段表达分开，不能用取值自身证明字段含义。"""
+    if term.field:
+        return term.field
+    value = term.value or ""
+    if value.startswith(alias):
+        return object_tail(value, alias)
+    if value.endswith(alias):
+        return value[: -len(alias)].strip()
+    return ""
+
+
+@dataclass(frozen=True)
+class ScopeProposal:
+    """口语维度绑定及同一候选对应的独立复核输入。"""
+
+    # 只保留已定位的真实列、编码和方向。
+    condition: Condition
+    # 原字段词或脱去实际取值的修饰短语。
+    requested_names: tuple[str, ...]
+    # 同一字段的获准名称与别名。
+    confirmed_names: tuple[str, ...]
+
+
+def proposed_enum(
+    term: RequestedTerm, evidence: list[Evidence], draft: Plan
+) -> ScopeProposal | None:
+    """
+    对未登记的口语字段表达，只接受规划已选择且值域唯一的正式编码。
+    最终语义复核仍须独立确认原词与字段含义的对应关系。
+    """
+    if term.action or term.replyDimension or not term.value or term.value not in term.phrase:
+        return None
+    exact = set()
+    composed = set()
+    requested = {}
+    confirmed = {}
+    for field, fact in fields(evidence):
+        # 同列全部编码共享正式字段名，显式维度的词片段只需核对一次。
+        labels = names(fact) | {field.column, fact["label"]}
+        name_matches = not term.field or scope_name_matches(term.field, labels)
+        # 不从示例、任意自由文本或近似编码推断源库取值。
+        for mapping in fact.get("mappings", []):
+            identity = (field.table, field.column, mapping["code"])
+            for alias in names(mapping):
+                label = proposed_scope_name(term, alias)
+                if term.value == alias:
+                    exact.add(identity)
+                elif object_tail(term.value, alias) or (
+                    term.value.endswith(alias) and term.value[: -len(alias)].strip()
+                ):
+                    composed.add(identity)
+                else:
+                    # 不匹配原取值的别名不能作为该候选的字段语言证据。
+                    continue
+                # 无正式同义关系时至少要有字段自身的语言证据，并独立复核。
+                # 同值多列的冲突仍由完整值域检查发现，不能先裁剪后声称唯一。
+                if label and name_matches:
+                    # 同一份绑定证据交给独立复核，避免复核重新猜测对应的原话和别名。
+                    phrase = label if term.field else term.value.replace(alias, "[取值]", 1)
+                    requested.setdefault(identity, set()).add(phrase)
+                    confirmed.setdefault(identity, set()).update(labels)
+    matches = exact or composed
+    if len(matches) != 1 or not matches <= requested.keys():
+        return None
+    identity = next(iter(matches))
+    table, column, code = identity
+    condition = Condition(
+        field=Column(table=table, column=column),
+        value=code,
+        exclude=True if term.mode == "EXCLUDE" else None,
+    )
+    # 这里只核实提议引用的编码和物理列，不替模型发明一个新筛选。
+    if any(
+        candidate.field == condition.field
+        and candidate.value == condition.value
+        and bool(candidate.exclude) == bool(condition.exclude)
+        for candidate in draft.filters
+    ):
+        # 成员集合标志由本地绑定添加，不影响同一字段、值及方向的语义复核身份。
+        return ScopeProposal(
+            condition,
+            tuple(sorted(requested[identity])),
+            tuple(sorted(confirmed[identity])),
+        )
+    return None
+
+
+def locate(
+    term: RequestedTerm, evidence: list[Evidence], draft: Plan, allow_proposed: bool = True
+) -> Condition | None:
     """编码只使用已批准的值域，字面参数须原样绑定到模型指定的获准列。"""
     value = term.value
     if not value or value not in term.phrase:
         return None
     candidates = identities(evidence, term.replyDimension or term.field)
     if (term.field or term.replyDimension) and not candidates:
-        # 明确给出的维度没有同版身份时，不能将其值绑定到任意其他列。
-        return None
+        # 未登记的口语维度只能核实模型已选择的唯一正式值域。
+        proposal = proposed_enum(term, evidence, draft) if allow_proposed else None
+        return proposal.condition if proposal else None
     # 正式原值优先于组合解释。同列的字段名与成员名必须完整覆盖原词，
     # 不允许跨列拼接，也不按相似度挑选不同的编码。
     choices = set()
@@ -151,6 +264,9 @@ def locate(term: RequestedTerm, evidence: list[Evidence], draft: Plan) -> Condit
         }
         if not choices:
             choices = {(c.table, c.column, value) for c in candidates}
+    if not choices and not candidates and allow_proposed:
+        proposal = proposed_enum(term, evidence, draft)
+        return proposal.condition if proposal else None
     if len(choices) != 1:
         return None
     table, column, code = choices.pop()
@@ -580,6 +696,13 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
         "continuation": True,
         "kind": "NEW",
     }
+    if link.repeat and calendar.kind == "DAY":
+        # 明确日期由日历唯一裁定，历史承接只能保留其他业务条件。
+        change["kind"] = "CHANGE_DATE"
+        return job.frame.history.model_copy(update=change)
+    if calendar.kind == "MODEL" and partial_days(job.context.question):
+        # 尚未解析的具体日号也不能降级为模型选中的整月。
+        return None
     if (
         calendar.kind == "MONTH"
         and link.repeat
@@ -633,6 +756,21 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
 
 async def resolve(job: Input) -> Resolution:
     """首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。"""
+    calendar = job.frame.calendar
+    if calendar.timeIntent is None:
+        # 升级前的冻结回执可能仅含局部日期。核对完整性，不改写原窗口或重新申请模型。
+        checked = await calendar_scope(
+            CalendarInput(
+                anchor=job.context.memory.timeAnchor,
+                question=job.context.question,
+                supplement=job.context.supplement,
+            )
+        )
+        if checked.multiple_windows:
+            return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
+    if calendar.multiple_windows:
+        # 即使模型已返回合法单区间或历史可以复用，也不能把它当作整题计划。
+        return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
     history = job.frame.history
     prior = (
         job.context.memory.recent[-1] if history.previousId and job.context.memory.recent else None
@@ -768,7 +906,6 @@ async def resolve(job: Input) -> Resolution:
             if field not in dates:
                 dates.append(field)
     fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
-    calendar = job.frame.calendar
     requirement = goal.answer.requirement if goal and goal.answer else None
     if calendar.kind == "MODEL" and goal:
         # 日期边界词可能位于分子或计次约束内。仅用已经逐字核实的业务短语消歧。
@@ -788,6 +925,9 @@ async def resolve(job: Input) -> Resolution:
             )
             if calendar.kind != "MODEL":
                 break
+    if calendar.multiple_windows:
+        # 口径限定消歧也必须建立在完整时间意图之上。
+        return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
     try:
         # 仅替换或编辑历史筛选时，沿用上次实际执行的时间窗。
         # 明确变更日期仍交给日历节点，不能因本轮没有新日期而退回今天。

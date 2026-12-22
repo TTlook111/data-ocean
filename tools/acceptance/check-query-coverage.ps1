@@ -26,20 +26,79 @@ function Measure-QueryCoverage {
     }
 }
 
+# JaCoCo 顶层计数必须存在。没有该类覆盖项的单个包可以省略其计数。
+function Read-JavaCoverageCounter {
+    param([System.Xml.XmlNode]$Node, [ValidateSet('LINE', 'BRANCH')][string]$Type, [switch]$AllowMissing)
+    $counters = $Node.SelectNodes("counter[@type='$Type']")
+    if ($AllowMissing -and $counters.Count -eq 0) {
+        # JaCoCo 不输出没有可统计行或分支的包级计数，顶层累计仍须完整对账。
+        return [pscustomobject]@{ covered = 0; total = 0 }
+    }
+    if ($counters.Count -ne 1) {
+        throw "Java 问数覆盖率报告缺少唯一的 $Type 计数"
+    }
+    $coveredText = $counters[0].GetAttribute('covered')
+    $missedText = $counters[0].GetAttribute('missed')
+    [int]$covered = 0
+    [int]$missed = 0
+    if ($coveredText -notmatch '\A[0-9]+\z' -or $missedText -notmatch '\A[0-9]+\z' -or
+        ![int]::TryParse($coveredText, [ref]$covered) -or
+        ![int]::TryParse($missedText, [ref]$missed) -or
+        ([long]$covered + [long]$missed) -gt [int]::MaxValue) {
+        throw "Java 问数覆盖率报告的 $Type 计数无效"
+    }
+    return [pscustomobject]@{
+        covered = $covered
+        total = $covered + $missed
+    }
+}
+
 # 单端提交检查可独立验收，三端联查仍沿用相同的输入核对与结果格式。
 if (!$JavaReport -and !$PythonReport -and !$FrontendReport) {
     throw '需要至少一份实际问数覆盖率报告'
 }
 $results = @(
     if ($JavaReport) {
-        [xml]$java = Get-Content -LiteralPath $JavaReport -Raw
-        $packages = @($java.report.package)
-        if (!$packages.Count -or ($packages | Where-Object { $_.name -notlike 'com/dataocean/module/query/*' -and $_.name -ne 'com/dataocean/module/query' })) {
+        # 只接受本次实际报告文件，明确区分报告无效与覆盖率低于门槛。
+        if (!(Test-Path -LiteralPath $JavaReport -PathType Leaf)) {
+            throw "Java 问数覆盖率报告缺失或不是文件 ($JavaReport)"
+        }
+        try {
+            [xml]$java = Get-Content -LiteralPath $JavaReport -Raw
+        } catch {
+            throw "Java 问数覆盖率报告无法读取或解析 ($JavaReport)"
+        }
+        $report = if ($null -ne $java) { $java.SelectSingleNode('/report') }
+        if ($null -eq $report) {
+            throw 'Java 问数覆盖率报告缺少 report 根节点'
+        }
+        $packages = $report.SelectNodes('package')
+        # 当前 Maven profile 生成单项目报告，防止混入组或嵌套包的覆盖率被累计到问数门槛。
+        if (!$packages.Count -or $report.SelectNodes('.//group').Count -gt 0 -or
+            $report.SelectNodes('.//package').Count -ne $packages.Count -or
+            ($packages | Where-Object { $_.GetAttribute('name') -cnotlike 'com/dataocean/module/query/*' -and $_.GetAttribute('name') -cne 'com/dataocean/module/query' })) {
             throw 'Java 报告必须限定在 com.dataocean.module.query'
         }
-        $lines = $java.report.counter | Where-Object type -eq 'LINE'
-        $branches = $java.report.counter | Where-Object type -eq 'BRANCH'
-        Measure-QueryCoverage 'Java' ([int]$lines.covered) ([int]$lines.covered + [int]$lines.missed) ([int]$branches.covered) ([int]$branches.covered + [int]$branches.missed)
+        if ($packages | Group-Object -CaseSensitive { $_.GetAttribute('name') } | Where-Object Count -gt 1) {
+            throw 'Java 问数覆盖率报告包含重复的包'
+        }
+        $counters = @{}
+        foreach ($type in @('LINE', 'BRANCH')) {
+            # 对账包级原始计数和顶层汇总，避免只读到损坏的汇总比例就通过验收。
+            $summary = Read-JavaCoverageCounter $report $type
+            [long]$packageCovered = 0
+            [long]$packageTotal = 0
+            foreach ($package in $packages) {
+                $counter = Read-JavaCoverageCounter $package $type -AllowMissing
+                $packageCovered += $counter.covered
+                $packageTotal += $counter.total
+            }
+            if ($summary.covered -ne $packageCovered -or $summary.total -ne $packageTotal) {
+                throw "Java 问数覆盖率报告的 $type 汇总与包计数不一致"
+            }
+            $counters[$type] = $summary
+        }
+        Measure-QueryCoverage 'Java' $counters['LINE'].covered $counters['LINE'].total $counters['BRANCH'].covered $counters['BRANCH'].total
     }
     if ($PythonReport) {
         $python = Get-Content -LiteralPath $PythonReport -Raw | ConvertFrom-Json -AsHashtable

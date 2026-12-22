@@ -4,8 +4,9 @@ import asyncio
 from datetime import date
 
 import pytest
+from pydantic import ValidationError
 
-from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope
+from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 
 
 def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:00Z"):
@@ -27,6 +28,7 @@ def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:
         ("上周五", "2026-11-13", "2026-11-13", "DAY"),
         ("2026 年 11 月，按金额从高到低", "2026-11-01", "2026-11-30", "MONTH"),
         ("2026年11月17日至20日逐日", "2026-11-17", "2026-11-20", "RANGE"),
+        ("2025年3月12日至15号运费合计", "2025-03-12", "2025-03-15", "RANGE"),
         ("2024-02-27 到 2024-02-29", "2024-02-27", "2024-02-29", "RANGE"),
         ("2026/11/19", "2026-11-19", "2026-11-19", "DAY"),
         ("10 月比 11 月少了多少钱？", "2026-11-01", "2026-10-01", "COMPARE"),
@@ -85,6 +87,21 @@ def test_full_day_stays_atomic_when_followed_by_a_dimension():
     assert resolve("不要查2024年2月，按设备分组", qualifier="按设备分组").kind == "MODEL"
 
 
+def test_partial_date_never_collapses_into_month():
+    """
+    具体日号可以等待年份，也可以用明确补充的年月恢复为单日。
+    """
+    unclear = resolve("那3月12日呢？")
+    assert unclear.kind == "MODEL" and unclear.needsMonth
+    assert resolve("3月12日的工时", "2025年3月").start == date(2025, 3, 12)
+    assert resolve("3月12日的工时", "2025年4月").start == date(2025, 4, 12)
+    assert resolve("2月29日的工时", "2025年2月").kind == "INVALID"
+    assert resolve("3月12日的工时", "4月").needsMonth
+    assert resolve("3月12日、3月13日的工时").kind == "MODEL"
+    assert resolve("3月12日和13日的工时").kind == "MODEL"
+    assert resolve("3月12日至15日的工时", "2025年3月").end == date(2025, 3, 15)
+
+
 def test_calendar_axis_does_not_consume_an_explicit_unit():
     """
     日期后缀和时间轴不等于独立的单位要求。
@@ -118,6 +135,111 @@ def test_distinct_time_roles_never_flatten_multiple_dates(text, kind):
     assert resolve(text).kind == kind
 
 
+@pytest.mark.parametrize(
+    ("question", "windows", "output"),
+    [
+        (
+            "分别统计2025年3月12日至15日，以及2025年4月的运费",
+            ["2025年3月12日至15日", "2025年4月"],
+            "SEPARATE",
+        ),
+        (
+            "2025年4月的运费也查一下，另算2025年3月12日到15日",
+            ["2025年4月", "2025年3月12日到15日"],
+            "UNCONFIRMED",
+        ),
+        (
+            "2025-03-12到2025-03-15和上个月合并统计",
+            ["2025-03-12到2025-03-15", "上个月"],
+            "COMBINED",
+        ),
+        ("2025年3月12日和15日的运费", ["2025年3月12日", "15日"], "UNCONFIRMED"),
+        ("2025年3月12日和15号的运费", ["2025年3月12日", "15号"], "UNCONFIRMED"),
+        ("查15号和2025年3月12日的运费", ["15号", "2025年3月12日"], "UNCONFIRMED"),
+        ("分别统计15号和昨天的运费", ["15号", "昨天"], "SEPARATE"),
+        (
+            "分别统计2025年3月12日至15号以及2025年4月的运费",
+            ["2025年3月12日至15号", "2025年4月"],
+            "SEPARATE",
+        ),
+        ("昨天与15号的运费", ["昨天", "15号"], "UNCONFIRMED"),
+        ("昨天以及15号的运费", ["昨天", "15号"], "UNCONFIRMED"),
+        ("昨天、2025年4月的运费", ["昨天", "2025年4月"], "UNCONFIRMED"),
+        ("比较2025年3月和4月，还有上周的运费", ["2025年3月", "4月", "上周"], "SEPARATE"),
+    ],
+)
+def test_multiple_windows_preserve_every_time_fragment(question, windows, output):
+    """
+    独立日期片段不因首段可换算或提示词中未出现过的连接方式而丢失。
+    """
+    receipt = resolve(question)
+    assert receipt.multiple_windows and receipt.kind == "MODEL"
+    assert receipt.start is None and receipt.end is None
+    assert receipt.timeIntent.windows == windows
+    assert receipt.timeIntent.output == output
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "RANGE", "start": "2025-03-12", "end": "2025-03-15"},
+        {"timeIntent": {"windows": ["昨天", "15号"], "output": "SINGLE"}},
+    ],
+)
+def test_python_rejects_inconsistent_time_intent(changes):
+    """
+    由 Python 校验完整时间能力与回执关系，不能由局部日期或错误交付关系替代。
+    """
+    receipt = resolve("2025年3月12日至15日以及2025年4月的运费")
+    with pytest.raises(ValidationError):
+        CalendarScope.model_validate(receipt.model_dump(mode="json") | changes)
+
+
+def test_continuous_range_and_complete_month_comparison_are_still_supported():
+    """
+    连续区间只登记一个窗口，两月比较保留用户指定的比较关系和基准月。
+    """
+    single = resolve("统计2025年3月12日至15日的运费合计")
+    assert single.timeIntent.windows == ["2025年3月12日至15日"]
+    assert not single.multiple_windows and single.timeIntent.output == "SINGLE"
+    assert (single.start, single.end) == (date(2025, 3, 12), date(2025, 3, 15))
+    comparison = resolve("2025年3月和4月分别是多少？以4月为基准")
+    assert comparison.timeIntent.output == "MONTH_COMPARE" and not comparison.multiple_windows
+    assert comparison.timeIntent.windows == ["2025年3月", "4月", "4月"]
+    assert (comparison.start, comparison.end) == (date(2025, 4, 1), date(2025, 3, 1))
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["设备12号，统计2025年4月的工时", "统计2025年4月持续3天的异常", "2025年4月按季度汇总"],
+)
+def test_non_window_time_units_and_business_numbers_are_preserved(question):
+    """
+    设备编号、持续时长和分组单位不是独立的查询起止范围。
+    """
+    result = resolve(question)
+    assert result.kind == "MONTH" and result.timeIntent.windows == ["2025年4月"]
+
+
+def test_business_number_before_a_date_is_not_a_shorthand_window():
+    """
+    只有具备日期角色的裸日号才能承接相邻窗口，保留前置设备编号的业务含义。
+    """
+    result = resolve("查设备15号和2025年3月12日的工时")
+    assert result.kind == "DAY" and result.timeIntent.windows == ["2025年3月12日"]
+
+
+def test_unrelated_supplement_does_not_reduce_original_windows():
+    """
+    升级前等待中的补答不能将原有多个独立窗口覆盖成单日或单月。
+    """
+    question = "2025年3月12日至15日以及2025年4月的运费"
+    original = resolve(question)
+    for supplement in ("东站", "2025年4月", "昨天"):
+        # 不存在多窗口选择的受支持协议时，整题仍然属于能力缺口。
+        assert resolve(question, supplement).timeIntent == original.timeIntent
+
+
 def test_calendar_values_require_exact_proof():
     """
     日历冲突、空字面值和无效日期均不能移除条件。
@@ -131,3 +253,4 @@ def test_calendar_values_require_exact_proof():
     assert not calendar_literal("排除昨天", "昨天")
     assert calendar_literal("the day before yesterday", "the day before yesterday")
     assert calendar_literal("2026年9月份数据", "2026年9月份")
+    assert calendar_literal("那11月21日呢？", "11月21日")

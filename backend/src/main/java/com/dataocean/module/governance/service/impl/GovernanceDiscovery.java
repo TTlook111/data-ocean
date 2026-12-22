@@ -1,6 +1,7 @@
 package com.dataocean.module.governance.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.Ids;
 import com.dataocean.common.PageQuery;
 import com.dataocean.common.PageVO;
@@ -28,6 +29,8 @@ import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
+import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
+import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricDefinition;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.NoteRef;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Pair;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Proposal;
@@ -72,6 +75,11 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class GovernanceDiscovery {
+
+    /**
+     * 正式判重逐页读取，每批只向 Python 发送有权读取的当前定义。
+     */
+    private static final int METRIC_REVIEW_PAGE_SIZE = 40;
 
     /**
      * 平台候选及版本操作。
@@ -208,13 +216,46 @@ public class GovernanceDiscovery {
             }
             tables.add(new Table(Long.toString(entry.id()), qualified(entry), fields, keys));
         }
-        return new DiscoveryInput(new Scope(kind, Long.toString(anchor.id()), tables), refs);
+        return new DiscoveryInput(new Scope(kind, Long.toString(anchor.id()), tables, List.of()), refs);
+    }
+
+    /**
+     * 仅为模型输入补充已确认、仍可用且可见的指标；回执核对无须重复读取该批定义。
+     */
+    public Scope promptScope(Source source, Entry anchor, String kind) {
+        var input = input(source, anchor, kind);
+        var scope = input.scope();
+        if (!"METRIC".equals(kind)) {
+            return scope;
+        }
+        // 给 Python 提供有界正式指标，查询不统计总量，也不让未确认候选占用输入空间。
+        var existing = new ArrayList<Definition>();
+        var contexts = new LinkedHashMap<GovernanceTarget, GovernanceEntries.Context>();
+        for (var row : candidates
+                .list(new Page<>(1, 40, false), source.id(), anchor.id(), kind, "CONFIRMED")
+                .getRecords()) {
+            // 同批指标可能共用表和列的确认依据，复用当前目录视图。
+            var current =
+                    view(row, source, target -> contexts.computeIfAbsent(target, key -> entries.get(source, key)));
+            var definition = current.getDefinition();
+            if ("CONFIRMED".equals(current.getState())
+                    && definition != null
+                    && input.refs().keySet().containsAll(definition.getFields())) {
+                existing.add(definition);
+            }
+        }
+        return new Scope(kind, scope.anchor(), scope.tables(), existing);
     }
 
     /**
      * 校验完整结果后持久化可审查的候选，重复发现不会改写旧记录。
      */
-    public void finish(GovernanceGenerationPO task, DiscoveryInput input, List<Note> notes, List<Proposal> proposals) {
+    public void finish(
+            GovernanceGenerationPO task,
+            Source source,
+            DiscoveryInput input,
+            List<Note> notes,
+            List<Proposal> proposals) {
         if (proposals == null || proposals.size() > 6) {
             // 仅处理明确有限的发现结果。
             throw BizIllegalException.invalid("模型返回的候选格式不正确");
@@ -227,8 +268,25 @@ public class GovernanceDiscovery {
                 prepared.add(value);
             }
         }
-        for (Prepared value : prepared) {
-            // 同一口径换用新依据时保留旧记录，生成可办理的新候选。
+        boolean metric = "METRIC".equals(task.getDiscoveryKind());
+        var checks = metric && !prepared.isEmpty()
+                ? metricChecks(source, task.getObjectId(), prepared)
+                : List.<MetricCheck>of();
+        for (int index = 0; index < prepared.size(); index++) {
+            var value = prepared.get(index);
+            var check = metric ? checks.get(index) : null;
+            if (check == MetricCheck.DUPLICATE) {
+                // Python 已核实当前正式口径，直接保留其已有审核记录。
+                continue;
+            }
+            var basis = check == null
+                    ? value.basis()
+                    : new Basis(
+                            value.basis().structures(),
+                            value.basis().notes(),
+                            value.basis().foreignKey(),
+                            check);
+            // 精确提交内容与固定依据构成原有持久化幂等键，业务口径已经由 Python 核对。
             var content = new ArrayList<Object>(List.of(
                     value.definition().getPairs(),
                     value.definition().getFields(),
@@ -236,16 +294,16 @@ public class GovernanceDiscovery {
                     value.definition().getRule(),
                     value.definition().getUsage()));
             if (value.definition().getMetricRules() != null) {
-                // 结构化条件不同的指标候选不能按文字描述去重。
+                // 结构化条件变化属于不同的提交内容。
                 content.add(value.definition().getMetricRules());
             }
             if (value.definition().getRelationWindow() != null) {
                 // 同一组关联键可能在不同日期适用，候选身份必须包含窗口。
                 content.add(value.definition().getRelationWindow());
             }
-            String definitionKey = digest(json.write(content));
-            String identity = identity(definitionKey, value.basis(), notes);
-            if (alreadyDiscovered(task, definitionKey, identity, value.basis(), notes)) {
+            String contentKey = digest(json.write(content));
+            String identity = identity(contentKey, basis, notes);
+            if (alreadyRecorded(task, contentKey, identity, basis, notes)) {
                 // 同一有效依据继续沿用原有草稿与审核。
                 continue;
             }
@@ -258,8 +316,8 @@ public class GovernanceDiscovery {
                     task.getDiscoveryKind(),
                     identity,
                     task.getSnapshotId(),
-                    json.write(value.basis()));
-            value.basis().structures().stream()
+                    json.write(basis));
+            basis.structures().stream()
                     .map(StructureRef::objectId)
                     .distinct()
                     .forEach(object -> candidates.attach(id, Ids.parse(object)));
@@ -276,9 +334,68 @@ public class GovernanceDiscovery {
     }
 
     /**
+     * 源锁事务内完整读取同一适用对象的确认定义。平台只负责授权、版本及分页，累积业务决定由 Python 完成。
+     */
+    private List<MetricCheck> metricChecks(Source source, long object, List<Prepared> prepared) {
+        var proposals = prepared.stream()
+                .map(value -> metricDefinition(value.definition(), value.basis()))
+                .toList();
+        List<MetricCheck> decisions = List.of();
+        var read = entries.reader(source);
+        for (long page = 1; ; page++) {
+            // 同一源锁保护当前确认指针，完整翻页不受模型参考样本及提示预算影响。
+            var rows = candidates
+                    .list(new Page<>(page, METRIC_REVIEW_PAGE_SIZE, false), source.id(), object, "METRIC", "CONFIRMED")
+                    .getRecords();
+            var confirmed = new ArrayList<MetricDefinition>();
+            boolean complete = true;
+            for (var row : rows) {
+                // 封装现行确认有效性及发起人权限，失效项不参与判重，受限正文不进入 Python。
+                var current = view(row, source, read);
+                if (!"CONFIRMED".equals(current.getState())) {
+                    continue;
+                }
+                if (current.getDefinition() == null) {
+                    complete = false;
+                } else {
+                    confirmed.add(metricDefinition(current.getDefinition(), current.getBasis()));
+                }
+            }
+            try {
+                decisions = review.compareMetrics(
+                                new DefinitionReview.MetricReview(proposals, confirmed, decisions, complete))
+                        .decisions();
+            } catch (BizIllegalException unavailable) {
+                // 核验服务不可用时保留已证实的重复，其余候选标记待核实，不能宣称已核全。
+                var pending = new ArrayList<MetricCheck>();
+                for (int index = 0; index < proposals.size(); index++) {
+                    pending.add(
+                            !decisions.isEmpty() && decisions.get(index) == MetricCheck.DUPLICATE
+                                    ? MetricCheck.DUPLICATE
+                                    : MetricCheck.UNVERIFIED);
+                }
+                return pending;
+            }
+            if (rows.size() < METRIC_REVIEW_PAGE_SIZE
+                    || decisions.stream().allMatch(check -> check == MetricCheck.DUPLICATE)) {
+                // 只有完整读取范围或每项均已证实重复才结束。
+                return decisions;
+            }
+        }
+    }
+
+    /**
+     * 判重不向 Python 传递人工说明、资料正文或任何连接信息。
+     */
+    private MetricDefinition metricDefinition(Definition definition, Basis basis) {
+        return new MetricDefinition(
+                definition.getRule(), definition.getFields(), definition.getMetricRules(), basis.structures());
+    }
+
+    /**
      * 依据身份固定结构修订和所引资料的实质内容，标题变化不会产生重复候选。
      */
-    private String identity(String definitionKey, Basis basis, List<Note> inputs) {
+    private String identity(String contentKey, Basis basis, List<Note> inputs) {
         var referencedIds = basis.notes().stream().map(NoteRef::noteId).collect(Collectors.toSet());
         var documents = inputs.stream()
                 .filter(note -> referencedIds.contains(Long.toString(note.noteId())))
@@ -291,23 +408,23 @@ public class GovernanceDiscovery {
                                 .sorted()
                                 .toList()))
                 .toList();
-        return digest(json.write(List.of(definitionKey, basis.structures(), basis.foreignKey(), documents)));
+        return digest(json.write(List.of(contentKey, basis.structures(), basis.foreignKey(), documents)));
     }
 
     /**
-     * 已按口径入库的旧候选也可复用，以固定依据的实质内容为准。
+     * 兼容旧版精确内容键，防止相同内容及固定依据被重复持久化。
      */
-    private boolean alreadyDiscovered(
-            GovernanceGenerationPO task, String definitionKey, String identity, Basis current, List<Note> inputs) {
+    private boolean alreadyRecorded(
+            GovernanceGenerationPO task, String contentKey, String identity, Basis current, List<Note> inputs) {
         long source = task.getSourceId();
         String kind = task.getDiscoveryKind();
         if (candidates.evidenceForIdentity(source, kind, identity) != null) {
             // 已按完整依据去重。
             return true;
         }
-        String evidence = candidates.evidenceForIdentity(source, kind, definitionKey);
+        String evidence = candidates.evidenceForIdentity(source, kind, contentKey);
         if (evidence == null) {
-            // 没有需比较依据的旧口径。
+            // 没有需核对固定依据的旧提交记录。
             return false;
         }
         Basis previous = json.read(evidence, Basis.class);
@@ -330,7 +447,8 @@ public class GovernanceDiscovery {
     public PageVO<GovernanceCandidateVO> list(long source, long object, String kind, PageQuery page) {
         node(kind);
         var origin = catalog.source(source, false);
-        return PageVO.from(candidates.list(page.toFixedOrderMpPage(), source, object, kind), row -> view(row, origin));
+        return PageVO.from(
+                candidates.list(page.toFixedOrderMpPage(), source, object, kind, null), row -> view(row, origin));
     }
 
     /**
@@ -865,6 +983,8 @@ public class GovernanceDiscovery {
             Source origin, Basis basis, Function<GovernanceTarget, GovernanceEntries.Context> read) {
         var targets = new LinkedHashSet<GovernanceTarget>();
         var checkedFields = new LinkedHashMap<GovernanceTarget, GovernanceEntries.Context>();
+        // 以对象、原修订、现修订为键，一次审核中同一结构推进只读取一次历史观察。
+        var additiveRevisions = new LinkedHashMap<List<Long>, Boolean>();
         for (StructureRef ref : basis.structures()) {
             // 优先检查发现时的技术依赖仍有效。
             var object = Ids.parse(ref.objectId());
@@ -873,7 +993,15 @@ public class GovernanceDiscovery {
             if (!"AVAILABLE".equals(field.availability())
                     || !ref.fieldRevision().equals(Ids.text(field.columnRevision()))
                     || !ref.objectRevision()
-                            .equals(Ids.text(field.entry().observation().revisionId()))) {
+                                    .equals(Ids.text(field.entry().observation().revisionId()))
+                            && !additiveRevisions.computeIfAbsent(
+                                    List.of(
+                                            object,
+                                            Ids.parse(ref.objectRevision()),
+                                            field.entry().observation().revisionId()),
+                                    key -> catalog.additiveRevision(
+                                            origin, field.entry(), Ids.parse(ref.objectRevision())))) {
+                // 只在原列和对象键完整保持不变的新增列采集中允许沿用确认。
                 throw BizIllegalException.state("来源结构已变化，请重新发现：" + ref.label());
             }
             targets.add(GovernanceTarget.table(origin.id(), object));

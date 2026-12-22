@@ -45,7 +45,7 @@ class QueryHistoryTest {
         "COMPARE,-32,-2,false"
     })
     void validatesCalendarEnvelopes(QueryCalendar.Kind kind, Integer start, Integer end, boolean valid) {
-        var input = new QueryCalendar(ANCHOR, kind, day(start), day(end), false, false, false, false);
+        var input = new QueryCalendar(ANCHOR, kind, day(start), day(end), false, false, false, false, null);
         if (valid) {
             assertThat(input.verify(ANCHOR)).isSameAs(input);
         } else {
@@ -60,13 +60,40 @@ class QueryHistoryTest {
      */
     @Test
     void separatesInvalidParametersFromResourceLimits() {
-        var invalid = new QueryCalendar(ANCHOR, QueryCalendar.Kind.INVALID, null, null, false, false, false, false);
-        var excessive =
-                new QueryCalendar(ANCHOR, QueryCalendar.Kind.RANGE, day(-366), ANCHOR, false, false, false, false);
+        var invalid =
+                new QueryCalendar(ANCHOR, QueryCalendar.Kind.INVALID, null, null, false, false, false, false, null);
+        var excessive = new QueryCalendar(
+                ANCHOR, QueryCalendar.Kind.RANGE, day(-366), ANCHOR, false, false, false, false, null);
         assertThatThrownBy(() -> invalid.verify(ANCHOR))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> assertThat(failure.parameterMismatch())
                         .isTrue());
         assertThatThrownBy(() -> excessive.verify(ANCHOR)).hasMessage("RESOURCE_EXCEEDED");
+    }
+
+    /**
+     * 平台只核对时间证据的协议结构，窗口关系及完整性由 Python 核验。
+     */
+    @Test
+    void validatesTimeEvidenceStructure() {
+        var windows = List.of("2024年2月12日至15日", "2024年3月");
+        var unconfirmed = new QueryCalendar.TimeIntent(windows, QueryCalendar.TimeOutput.UNCONFIRMED);
+        var partial = new QueryCalendar(
+                ANCHOR, QueryCalendar.Kind.RANGE, day(-21), day(-18), false, false, false, false, unconfirmed);
+        assertThat(partial.verify(ANCHOR)).isSameAs(partial);
+
+        var missing = new QueryCalendar.TimeIntent(List.of(), QueryCalendar.TimeOutput.UNCONFIRMED);
+        var blank = new QueryCalendar.TimeIntent(List.of(" "), QueryCalendar.TimeOutput.UNCONFIRMED);
+        var unknown = new QueryCalendar.TimeIntent(windows, null);
+        for (var invalid : List.of(missing, blank, unknown)) {
+            // 证据集合及枚举仍须符合协议，不能接受空字段。
+            var envelope = new QueryCalendar(
+                    ANCHOR, QueryCalendar.Kind.MODEL, null, null, false, false, false, false, invalid);
+            assertThatThrownBy(() -> envelope.verify(ANCHOR)).isInstanceOf(QueryFailure.class);
+        }
+
+        var waiting = new QueryCalendar(
+                ANCHOR, QueryCalendar.Kind.MODEL, null, null, false, false, false, false, unconfirmed);
+        assertThat(waiting.verify(ANCHOR)).isSameAs(waiting);
     }
 
     /**
@@ -82,7 +109,7 @@ class QueryHistoryTest {
     })
     void validatesHistoryEnvelopes(QueryHistory.Kind kind, Integer start, Integer end, Integer offset, boolean valid) {
         var input = new QueryHistory("prior", kind, day(start), day(end), offset, null, true, "摘要");
-        var calendar = new QueryCalendar(ANCHOR, QueryCalendar.Kind.NONE, null, null, false, false, false, false);
+        var calendar = new QueryCalendar(ANCHOR, QueryCalendar.Kind.NONE, null, null, false, false, false, false, null);
         if (valid) {
             assertThat(input.verify("prior", calendar)).isSameAs(input);
         } else {
@@ -95,7 +122,7 @@ class QueryHistoryTest {
      */
     @Test
     void refusesUnboundOrOversizedHistory() {
-        var calendar = new QueryCalendar(ANCHOR, QueryCalendar.Kind.NONE, null, null, false, false, false, false);
+        var calendar = new QueryCalendar(ANCHOR, QueryCalendar.Kind.NONE, null, null, false, false, false, false, null);
         var accepted = new QueryHistory(
                 "prior", QueryHistory.Kind.NEW, null, null, null, "甲".repeat(120), false, "查".repeat(2000));
         assertThat(accepted.verify("prior", calendar)).isSameAs(accepted);

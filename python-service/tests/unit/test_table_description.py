@@ -247,6 +247,15 @@ def test_note_sections_do_not_leak_between_sibling_columns():
     assert field_sections(body, "state", fields) == []
 
 
+def test_inline_note_sentences_preserve_field_specific_evidence():
+    """一段连续业务说明中有多个字段时，仍应取得目标列所在的完整句子和后续说明。"""
+    from dataocean_ai.governance.table_description import field_sections
+
+    body = "invoice_id 是唯一编号。stage 编码 A 入库、B 出库；仅 A 纳入库存。amount 单位元。"
+    parts = field_sections(body, "stage", {"invoice_id", "stage", "amount"})
+    assert parts == [(body.index("stage"), "stage 编码 A 入库、B 出库；仅 A 纳入库存。")]
+
+
 def test_derived_description_uses_only_approved_codes_and_never_overrides_conflicts():
     """
     授权的编码说明可由有出处的明细形成，冲突项必须保留，不能对未请求的路径补值。

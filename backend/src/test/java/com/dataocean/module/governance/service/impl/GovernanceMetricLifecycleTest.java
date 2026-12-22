@@ -10,9 +10,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.JsonCodec;
@@ -255,7 +257,14 @@ class GovernanceMetricLifecycleTest {
      */
     @Test
     void upgradesDraftAndBlocksKnowledgeAfterDependencyDrift() {
-        var input = discovery.input(source, directory(), "METRIC");
+        // 新来源尚无已确认指标，发现仍可读取当前结构。
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"))).thenReturn(new Page<>());
+        var anchor = directory();
+        var input = discovery.input(source, anchor, "METRIC");
+        assertThat(discovery.promptScope(source, anchor, "METRIC").existingMetrics())
+                .isEmpty();
+        // 回执核对构造目录时无需再次分页读取已确认指标。
+        verify(mapper, times(1)).list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"));
         assertThat(input.scope().tables().get(0).foreignKeys()).containsExactly(List.of(new Pair("12", "21")));
         assertThat(input.scope().tables().get(1).fields().get(0).primary()).isTrue();
         assertThat(input.refs().get("11").label()).isEqualTo("ops.readings.energy");
@@ -298,7 +307,13 @@ class GovernanceMetricLifecycleTest {
         assertThat(fact.getDependencies())
                 .extracting(GovernanceTargetVO::getTargetId)
                 .containsExactly("1", "11", "2", "21");
+        when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED")))
+                .thenReturn(new Page<Candidate>().setRecords(List.of(saved)));
+        assertThat(discovery.promptScope(source, anchor, "METRIC").existingMetrics())
+                .hasSize(1);
         entries.get(source, GovernanceTarget.column(2, 2, 21)).item().setHeadRevisionId(999L);
+        assertThat(discovery.promptScope(source, anchor, "METRIC").existingMetrics())
+                .isEmpty();
         assertThatThrownBy(() -> discovery.confirmedForKnowledge(source, target, ref -> entries.get(source, ref)))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("复核");

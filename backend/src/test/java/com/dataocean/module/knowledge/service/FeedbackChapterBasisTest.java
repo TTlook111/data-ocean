@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -17,7 +18,9 @@ import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.common.security.IamPrincipal;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.audit.service.AuditService;
+import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess.Scope;
@@ -87,14 +90,14 @@ class FeedbackChapterBasisTest {
     private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
 
     /**
-     * 按实际引用规则核对草稿与已确认的治理依据。
-     */
-    private final KnowledgeReferences references = new KnowledgeReferences(governance, json);
-
-    /**
      * 除依据解析和章节写入协调外，其他模块替换成明确的输入边界。
      */
     private final GovernanceCatalog catalog = mock(GovernanceCatalog.class);
+
+    /**
+     * 按实际引用规则核对草稿与已确认的治理依据，共用同一目录身份。
+     */
+    private final KnowledgeReferences references = new KnowledgeReferences(governance, json, catalog);
 
     /**
      * 模拟原章节所属的数据源。
@@ -174,6 +177,26 @@ class FeedbackChapterBasisTest {
     @AfterEach
     void logout() {
         SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 两章引用同一原对象时只核对一次新增字段推进，列修订仍严格比较。
+     */
+    @Test
+    void reusesVerifiedAdditiveStructureAcrossChapters() {
+        var entry = new Entry(7, 1, false, new Observation(10, 11, 7L, 7L, null, null, null, null, null), List.of());
+        when(catalog.current(source, 7)).thenReturn(entry);
+        when(catalog.additiveRevision(source, entry, 6)).thenReturn(true);
+        var first = new KnowledgeReferences.Reference(0, 2, 7, 1, "METRIC", 90, 91, 6, true, "净能耗");
+        var second = new KnowledgeReferences.Reference(1, 2, 7, 1, "METRIC", 90, 91, 6, true, "净能耗");
+        references.verify(source, List.of(first, second));
+        verify(catalog, times(1)).current(source, 7);
+        verify(catalog, times(1)).additiveRevision(source, entry, 6);
+        var column = new KnowledgeReferences.Reference(1, 2, 7, 1, "COLUMN", 39, 74, 6, true, "能耗记录值");
+        assertThatThrownBy(() -> references.verify(source, List.of(first, column)))
+                .isInstanceOf(BizIllegalException.class);
+        // 同一数值的列修订不能借用已通过的对象修订核对结果。
+        verify(catalog, times(2)).additiveRevision(source, entry, 6);
     }
 
     /**

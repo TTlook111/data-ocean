@@ -162,7 +162,7 @@ public class FeedbackService {
         }
         if (!retentionConfigured()) {
             // 启用采集前由本机配置提供已批准的原因期限。
-            throw new BizIllegalException(ErrorCode.DEPENDENCY_UNAVAILABLE, "评价暂不可提交");
+            throw new BizIllegalException(ErrorCode.DEPENDENCY_UNAVAILABLE, "评价服务尚未配置原因保留期限，请联系管理员");
         }
         var current = feedback.current(user, ref);
         Integer version = current == null ? null : current.version();

@@ -963,10 +963,10 @@ been cleared for every commercial, promotional, or redistributive use.</metadata
         <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / Workbench</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="804" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / Knowledge and models</text>
+        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / Python · Semantics</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="300" width="804" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="322" class="t-muted" font-size="10" font-weight="600">03 / Access and execution</text>
+        <text x="54" y="322" class="t-muted" font-size="10" font-weight="600">03 / Java · Execution</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="424" width="804" height="104" rx="10" class="c-lane" stroke-width="1"/>
         <rect data-graph-role="structural-frame" data-composition-frame-kind="exception-lane" data-composition-frame-id="lane-3-exception" x="46" y="430" width="792" height="92" rx="8" class="c-security-group" stroke-width="1"/>
@@ -1032,19 +1032,19 @@ been cleared for every commercial, promotional, or redistributive use.</metadata
           <text x="767.2" y="137.3" class="t-muted" font-size="8" text-anchor="middle">Data and calculation basis</text>
         </g>
 
-        <g id="node-understand" data-node-id="understand" data-node-label="Interpret and retrieve" tabindex="0" role="button" aria-label="Focus Interpret and retrieve, Use published knowledge, Knowledge and models" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Use published knowledge" data-node-context="Knowledge and models">
-          <title>Interpret and retrieve · Use published knowledge · Knowledge and models</title>
+        <g id="node-understand" data-node-id="understand" data-node-label="Interpret and plan" tabindex="0" role="button" aria-label="Focus Interpret and plan, Retrieve, verify definitions, Python · Semantics" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Retrieve, verify definitions" data-node-context="Python · Semantics">
+          <title>Interpret and plan · Retrieve, verify definitions · Python · Semantics</title>
           <rect x="262" y="217" width="144" height="52" rx="8" class="c-mask"/>
           <rect x="262" y="217" width="144" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(268 223) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="334" y="248.3" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Interpret and retrieve</text>
-          <text x="334" y="260.4" class="t-muted" font-size="8" text-anchor="middle">Use published knowledge</text>
+          <text data-node-label="" x="334" y="248.3" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Interpret and plan</text>
+          <text x="334" y="260.4" class="t-muted" font-size="8" text-anchor="middle">Retrieve, verify definitions</text>
         </g>
 
-        <g id="node-authorize" data-node-id="authorize" data-node-label="Check access" tabindex="0" role="button" aria-label="Focus Check access, Verify user permission, Access and execution" aria-pressed="false" data-node-kind="security" data-node-sublabel="Verify user permission" data-node-context="Access and execution">
-          <title>Check access · Verify user permission · Access and execution</title>
+        <g id="node-authorize" data-node-id="authorize" data-node-label="Check access" tabindex="0" role="button" aria-label="Focus Check access, Verify user permission, Java · Execution" aria-pressed="false" data-node-kind="security" data-node-sublabel="Verify user permission" data-node-context="Java · Execution">
+          <title>Check access · Verify user permission · Java · Execution</title>
           <rect x="168" y="341" width="92" height="52" rx="8" class="c-mask"/>
           <rect x="168" y="341" width="92" height="52" rx="8" class="c-security" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(174 347) scale(0.6875)">
@@ -1054,26 +1054,26 @@ been cleared for every commercial, promotional, or redistributive use.</metadata
           <text x="214" y="388.1" class="t-muted" font-size="6.3" text-anchor="middle">Verify user permission</text>
         </g>
 
-        <g id="node-validate" data-node-id="validate" data-node-label="Plan and validate SQL" tabindex="0" role="button" aria-label="Focus Plan and validate SQL, Check meaning and output, Access and execution" aria-pressed="false" data-node-kind="security" data-node-sublabel="Check meaning and output" data-node-context="Access and execution">
-          <title>Plan and validate SQL · Check meaning and output · Access and execution</title>
+        <g id="node-validate" data-node-id="validate" data-node-label="Compile and check SQL" tabindex="0" role="button" aria-label="Focus Compile and check SQL, Protocol and output limits, Java · Execution" aria-pressed="false" data-node-kind="security" data-node-sublabel="Protocol and output limits" data-node-context="Java · Execution">
+          <title>Compile and check SQL · Protocol and output limits · Java · Execution</title>
           <rect x="384" y="341" width="140" height="52" rx="8" class="c-mask"/>
           <rect x="384" y="341" width="140" height="52" rx="8" class="c-security" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(390 347) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="454" y="372.4" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Plan and validate SQL</text>
-          <text x="454" y="384.6" class="t-muted" font-size="8" text-anchor="middle">Check meaning and output</text>
+          <text data-node-label="" x="454" y="372.4" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Compile and check SQL</text>
+          <text x="454" y="384.6" class="t-muted" font-size="8" text-anchor="middle">Protocol and output limits</text>
         </g>
 
-        <g id="node-execute" data-node-id="execute" data-node-label="Read-only execution" tabindex="0" role="button" aria-label="Focus Read-only execution, Check access and results, Access and execution" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Check access and results" data-node-context="Access and execution">
-          <title>Read-only execution · Check access and results · Access and execution</title>
+        <g id="node-execute" data-node-id="execute" data-node-label="Read-only execution" tabindex="0" role="button" aria-label="Focus Read-only execution, Python review passed, Java · Execution" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Python review passed" data-node-context="Java · Execution">
+          <title>Read-only execution · Python review passed · Java · Execution</title>
           <rect x="585.2" y="341" width="124" height="52" rx="8" class="c-mask"/>
           <rect x="585.2" y="341" width="124" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(591.2 347) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="647.2" y="372.1" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Read-only execution</text>
-          <text x="647.2" y="384.2" class="t-muted" font-size="8" text-anchor="middle">Check access and results</text>
+          <text x="647.2" y="384.2" class="t-muted" font-size="8" text-anchor="middle">Python review passed</text>
         </g>
 
         <g id="node-denied" data-node-id="denied" data-node-label="Reject request" tabindex="0" role="button" aria-label="Focus Reject request, No source access, Stop paths" aria-pressed="false" data-node-kind="security" data-node-sublabel="No source access" data-node-context="Stop paths">
@@ -1138,7 +1138,7 @@ been cleared for every commercial, promotional, or redistributive use.</metadata
           </g>
           <g data-legend-semantic-kind="backend" data-legend-x="103" data-legend-baseline="572" data-legend-width="95">
             <rect x="103" y="564" width="14" height="9" rx="2" class="c-backend" stroke-width="1"/>
-            <text x="125" y="572" class="t-muted" font-size="7.5" font-weight="500">Agent logic</text>
+            <text x="125" y="572" class="t-muted" font-size="7.5" font-weight="500">Service logic</text>
           </g>
           <g data-legend-semantic-kind="security" data-legend-x="205" data-legend-baseline="572" data-legend-width="71">
             <rect x="205" y="564" width="14" height="9" rx="2" class="c-security" stroke-width="1"/>

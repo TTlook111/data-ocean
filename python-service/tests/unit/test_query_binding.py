@@ -367,6 +367,24 @@ def test_approved_weight_and_unit_are_independent_constraints():
     assert unavailable(current) is None
 
 
+def test_result_unit_cannot_become_weight_during_role_review():
+    """唯一出现的结果单位不能追加一个用户未提出的加权计算。"""
+    question = "实收运费是多少元"
+    target = Intent(
+        retrievalQuery=question,
+        goal={
+            "measure": "实收运费",
+            "weight": "元",
+            "answer": {"mode": "DATA", "calculations": []},
+        },
+    )
+    proof = RoleProof(
+        kind="WEIGHTED", expression="实收运费", role="NONE", value="", weight="元", unit="元"
+    )
+    checked = apply_proof(target, question, proof, None)
+    assert checked.goal.weight is None and checked.goal.answer.requirement.kind == "MEASURE"
+
+
 @pytest.mark.parametrize(
     "invalid", ["missing", "product", "sum", "predicate", "key", "column", "unit"]
 )

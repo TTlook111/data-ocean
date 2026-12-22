@@ -331,8 +331,9 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     catalog = [
         c for snippet in selected for c in (snippet.get("semantic") or {}).get("concepts", [])
     ]
+    # 新意图的运算角色以独立原话核验为准，旧回执没有该结构时才读取历史权重。
     weighted = goal.answer.mode != "KNOWLEDGE" and (
-        goal.weight or required and required.kind == "WEIGHTED"
+        required.kind == "WEIGHTED" if required else bool(goal.weight)
     )
     if weighted:
         # 简写的汇总比值由有序输入核实，完整表达式另核对行内乘积和分母。

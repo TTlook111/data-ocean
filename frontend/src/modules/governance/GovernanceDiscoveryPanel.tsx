@@ -229,6 +229,8 @@ export type Candidate = {
     }[];
     /** 是否来自采集外键。 */
     foreignKey: boolean;
+    /** 自动发现时的正式指标判重结果，手工新增或历史候选可缺省。 */
+    metricCheck?: 'DISTINCT' | 'UNVERIFIED';
   };
 };
 
@@ -684,6 +686,12 @@ function CandidateEditor({
         <div className="gov-entry-title">
           <h2>{creating ? '新增' + label : definition.name || label + '候选'}</h2>
           <Tag>{status[candidate.state] ?? candidate.state}</Tag>
+          {/* 判重表示发现时的核查结果，待核实仍可人工办理。 */}
+          {kind === 'METRIC' && candidate.basis.metricCheck && (
+            <Tag color={candidate.basis.metricCheck === 'UNVERIFIED' ? 'warning' : 'default'}>
+              {candidate.basis.metricCheck === 'UNVERIFIED' ? '发现时判重待核实' : '发现时无重复'}
+            </Tag>
+          )}
           {definition.defaultMetric && candidate.state === 'CONFIRMED' && (
             <Tag color="blue">默认口径</Tag>
           )}

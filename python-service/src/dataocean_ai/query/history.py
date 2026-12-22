@@ -6,7 +6,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dataocean_ai.query.calendar_scope import _MONTH_ONLY, CalendarScope, has_date, month_offset
+from dataocean_ai.query.calendar_scope import (
+    _MONTH_ONLY,
+    CalendarScope,
+    date_only_question,
+    has_date,
+    month_offset,
+)
 from dataocean_ai.query.contracts import TimeSelection
 
 
@@ -132,6 +138,9 @@ async def resolve_history(job: HistoryInput) -> HistoryDecision:
             )
     if not prior:
         return result
+    if date_only_question(text) and job.calendar.kind == "DAY":
+        # 已解析的单日短问直接沿用同源执行，不能再把月份交给模型选择。
+        return result.model_copy(update={"kind": "CHANGE_DATE", "continuation": True})
     keep = bool(_KEEP.search(combined))
     dated = job.calendar.kind != "NONE" or bool(
         re.search(r"今天|今日|当天|本日|现在|当前|实时", combined)
@@ -148,7 +157,7 @@ async def resolve_history(job: HistoryInput) -> HistoryDecision:
         return result.model_copy(
             update={"kind": "KEEP_SCOPE" if keep else "KEEP_DATE", "continuation": True}
         )
-    if not job.supplement and prior.filtered and (short := _SHORT.fullmatch(text)):
+    if not dated and not job.supplement and prior.filtered and (short := _SHORT.fullmatch(text)):
         # 仅提供原话候选值，必须命中原物理维度的确认映射。
         result.shortValue = short[1].strip() or None
     result.continuation = bool(result.shortValue or _CONTINUE.search(combined))

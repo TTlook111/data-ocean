@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.chat import StructuredOutputError, generate
-from dataocean_ai.query.calendar_scope import has_date
+from dataocean_ai.query.calendar_scope import has_date, partial_days
 from dataocean_ai.query.contracts import (
     AnswerIntent,
     ContextJob,
@@ -54,6 +54,9 @@ def stated_month(question: str, numbers: dict[str, int]) -> int | None:
     """
     中文和数字日期复用原话中的完整数字，不能把序数或名单规模当作月份。
     """
+    # 完整月日不是月度请求，月份不能覆盖日号。
+    if partial_days(question):
+        return None
     matches = [
         value
         for token, value in numbers.items()

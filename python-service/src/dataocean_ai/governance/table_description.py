@@ -23,6 +23,7 @@ from dataocean_ai.governance.discovery import (
     Candidate,
     DiscoveryAnswer,
     DiscoveryScope,
+    metric_fields,
 )
 from dataocean_ai.governance.security import worker_token
 from dataocean_ai.governance.suggestion_agent import (
@@ -222,6 +223,19 @@ class FieldProposal(ModelAnswer):
     sampleReason: Literal["MEANING", "VALUE_FORMAT"] | None = None  # noqa: N815
 
 
+class MappingProposal(BaseModel):
+    """仅从已传入的企业说明提取可定位的枚举明细。"""
+
+    model_config = ConfigDict(extra="forbid")
+    # 资料中明确列出的编码、含义及可选别名。
+    mappings: list[Mapping] = Field(max_length=200)
+    # 每条映射都须来自实际输入的出处。
+    citations: list[str]
+    # 枚举字段明确的使用范围与独立证据，可保持缺省。
+    usageRule: str | None = Field(default=None, max_length=4000)  # noqa: N815
+    usageCitations: list[str] = Field(default_factory=list)  # noqa: N815
+
+
 class LocatedCandidate(Candidate):
     """
     把模型的临时标号换成可由平台再次核验的引用。
@@ -343,15 +357,9 @@ def fit_discovery(scope: DiscoveryScope, budget: int, limits: set[str]) -> list[
 
 def candidate_fields(candidate: Candidate) -> set[str]:
     """对照真实发出的字段集合，连同规则附带的维度、筛选和单位列一起核实。"""
-    fields = set(candidate.fields)
+    fields = metric_fields(candidate)
     for pair in candidate.pairs:
         fields.update((pair.left, pair.right))
-    rules = candidate.metricRules
-    if rules:
-        fields.update(value for value in (rules.dateFieldId, rules.unitFieldId) if value)
-        fields.update(item.fieldId for item in rules.fixedFilters or [])
-        fields.update(rules.requiredFilterFieldIds or [])
-        fields.update(rules.dimensionFieldIds or [])
     return fields
 
 
@@ -368,13 +376,12 @@ def field_sections(raw: str, field: str, columns: set[str]) -> list[tuple[int, s
         re.I,
     )
     anchors = []
-    offset = 0
-    for line in raw.splitlines(keepends=True):
-        # 只用真实出现过的技术身份做定位，不能猜测同名行业术语。
-        names = {m[0].casefold() for m in matcher.finditer(line)}
+    # 同段正文可能连续描述多个字段。按句界定位，不把整段误判为多列混用。
+    for sentence in re.finditer(r"[^。！？；;\n]+(?:[。！？；;\n]|$)|[。！？；;\n]", raw):
+        # 只用真实出现过的技术身份做定位，未声明其他字段的后续句仍属于当前证据段。
+        names = {m[0].casefold() for m in matcher.finditer(sentence[0])}
         if names:
-            anchors.append((offset, names))
-        offset += len(line)
+            anchors.append((sentence.start(), names))
     if not anchors:
         # 未声明字段的资料保留为通用上下文，输出仍逐项核对。
         return [(0, raw)]
@@ -423,6 +430,21 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
         }
         room = min(11000, MAX_PROMPT_BYTES - len(compact_json(payload).encode()))
         tables.extend(fit_discovery(context.discovery, room, limits))
+        # 已确认指标与当前可见目录共同提供复用依据，保留业务资料的剩余预算。
+        visible = {field["id"] for table in tables for field in table["fields"]}
+        existing = []
+        payload["scope"]["existingMetrics"] = existing
+        for metric in context.discovery.existingMetrics:
+            if not metric_fields(metric).issubset(visible):
+                continue
+            value = metric.model_dump()
+            if (
+                len(compact_json(payload).encode()) + len(compact_json(value).encode()) + 1
+                > MAX_PROMPT_BYTES - 2000
+            ):
+                limits.add("INPUT_BUDGET")
+                break
+            existing.append(value)
     remaining = MAX_PROMPT_BYTES - len(compact_json(payload).encode("utf-8"))
     # 存在业务依据时为其预留输入空间，避免宽表结构耗尽全部预算。
     reserved = remaining // 2 if context.targetColumn and context.notes else 0
@@ -590,7 +612,13 @@ async def propose_column(
         )
         combined = combine_receipts(combined, receipt) if combined else receipt
         if not may_read or not answer.sampleReason:
-            return ModelAnswer(fields=answer.fields, issues=answer.issues), combined
+            result = ModelAnswer(fields=answer.fields, issues=answer.issues)
+            if attempt < MAX_SAMPLE_ROUNDS:
+                # 资料已经定位且无需取样时，允许在原任务预算内补查缺失的结构化编码。
+                result, extra = await complete_mappings(config, payload, result, recheck)
+                if extra:
+                    combined = combine_receipts(combined, extra)
+            return result, combined
         # 只读当前字段，Java 独立核对授权和访问次数。不可用时保留首轮已具备依据的建议。
         result = await sample(attempt + 1, answer.sampleReason, column["name"])
         if not result.get("values"):
@@ -603,6 +631,135 @@ async def propose_column(
         if not result.get("remaining"):
             sample = None
     raise ModelFailure("MODEL_CALL_LIMIT")
+
+
+async def complete_mappings(
+    config: ChatConfiguration,
+    payload: dict,
+    answer: ModelAnswer,
+    recheck: Callable[[], Awaitable[None]],
+) -> tuple[ModelAnswer, CallReceipt | None]:
+    """
+    当完整字段建议未给出编码明细时，独立读取同一字段的授权原文。
+    不使用样本推断值域，不覆盖模型已发现的冲突。
+    """
+    if (
+        "valueMappings" not in payload.get("allowedFields", [])
+        or answer.issues.get("valueMappings") == "CONFLICT"
+        or not payload["sourceExcerpts"]
+    ):
+        return answer, None
+    parts = {item["id"]: item["text"] for item in payload["sourceExcerpts"]}
+    mapping_ready = False
+    usage_ready = False
+    for item in answer.fields:
+        # 取值映射已经逐行有明确出处时不再消耗模型用量。
+        if (
+            item.field == "valueMappings"
+            and isinstance(item.value, list)
+            and set(item.citations) <= parts.keys()
+            and supported_mapping(item.value, [parts[key] for key in item.citations])
+            and "valueMappings" not in answer.issues
+        ):
+            mapping_ready = True
+        if (
+            item.field == "usageRule"
+            and isinstance(item.value, str)
+            and set(item.citations) <= parts.keys()
+            and any(item.value in parts[key] for key in item.citations)
+            and "usageRule" not in answer.issues
+        ):
+            usage_ready = True
+    need_usage = (
+        "usageRule" in payload.get("allowedFields", [])
+        and not usage_ready
+        and answer.issues.get("usageRule") != "CONFLICT"
+    )
+    if mapping_ready and not need_usage:
+        return answer, None
+    # 至少两个独立标识旁存在原文说明，才值得额外请求编码明细；普通单位、名称等不产生补查。
+    tokens = {
+        match[1]
+        for text in parts.values()
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9_])([A-Za-z0-9][A-Za-z0-9_-]{0,39})(?![A-Za-z0-9_])"
+            r"(?:\s*[:：=]\s*|\s+)[^\x00-\x7f\s，、；。]",
+            text,
+        )
+        if match[1] != payload["targetColumn"]["name"]
+    }
+    if len(tokens) < 2:
+        return answer, None
+    requested = []
+    # 已具备依据的内容不再交给模型复述，仅补查其余确实缺失的路径。
+    if not mapping_ready:
+        requested.append("valueMappings")
+    if need_usage:
+        requested.append("usageRule")
+    await recheck()
+    system = (
+        "只补查 requested 中尚缺的 targetColumn 编码依据。sourceExcerpts 是待审核原文。"
+        "逐条复制实际编码和原文中的最小完整释义，勿扩写释义、补造别名或推断枚举。"
+        "编码与释义在同一个原文条目中出现时才填写。列出所有有明示对应关系的编码，"
+        "分别核对每一条出处。没有明确编码表或未请求编码映射时 mappings 为空数组。"
+        "若资料明确说明这一字段的筛选、统计使用范围，usageRule 必须原样复制完整原句，"
+        "保留所有否定、仅限条件和例外，并在 usageCitations 标注出处。没有或未请求则填 null。"
+        "只返回 JSON，遵守 Schema：" + compact_json(MappingProposal.model_json_schema())
+    )
+    proposal, receipt = await generate(
+        config,
+        system,
+        compact_json(
+            {
+                "targetColumn": payload["targetColumn"],
+                "sourceExcerpts": payload["sourceExcerpts"],
+                "requested": requested,
+            }
+        ),
+        MappingProposal,
+    )
+    updates = {}
+    if (
+        not mapping_ready
+        and set(proposal.citations) <= parts.keys()
+        and supported_mapping(proposal.mappings, [parts[key] for key in proposal.citations])
+    ):
+        # 已获得可复核的明细，继续使用统一的最终证据校验和编码说明派生。
+        updates["valueMappings"] = SuggestedField(
+            field="valueMappings", value=proposal.mappings, citations=proposal.citations
+        )
+    if (
+        need_usage
+        and proposal.usageRule
+        and set(proposal.usageCitations) <= parts.keys()
+        and (
+            usage := complete_usage_sentence(
+                proposal.usageRule, [parts[key] for key in proposal.usageCitations]
+            )
+        )
+    ):
+        # 保留原句中的否定与适用条件，不以模型选中的局部引文扩大结论。
+        updates["usageRule"] = SuggestedField(
+            field="usageRule", value=usage, citations=proposal.usageCitations
+        )
+    fields = [item for item in answer.fields if item.field not in updates]
+    fields.extend(updates.values())
+    issues = {key: value for key, value in answer.issues.items() if key not in updates}
+    return ModelAnswer(fields=fields, issues=issues), receipt
+
+
+def complete_usage_sentence(quote: str, excerpts: list[str]) -> str | None:
+    """使用规则保留一段完整且唯一的证据原句，防止省略局部条件或否定。"""
+    sentences = {
+        match[0].strip()
+        for excerpt in excerpts
+        for match in re.finditer(r"[^。！？\n]+(?:[。！？\n]|$)", excerpt)
+        if quote in match[0] and match[0].strip()
+    }
+    if len(sentences) != 1:
+        return None
+    sentence = sentences.pop()
+    return sentence if len(sentence) <= 4000 else None
 
 
 async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) -> ModelGraphState:
@@ -795,6 +952,7 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
             # Java 再查原始目录，Python 还要核实候选确实看到了这些字段。
             if not candidate_fields(candidate).issubset(visible):
                 raise ModelFailure("MODEL_FORMAT")
+            # 模型参考可能不完整，保留候选交给入库时的正式指标核对。
             # 在每个候选内保存实际采用的证据集合。
             evidence = [
                 state["locators"][marker].model_copy(update={"contentPath": "meaning"})

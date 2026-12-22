@@ -978,26 +978,26 @@ been cleared for every commercial, promotional, or redistributive use.</metadata
         <text x="120" y="224" class="t-muted" font-size="9" text-anchor="middle">Workbench and administration</text>
         </g>
 
-        <g id="node-backend" data-node-id="backend" data-node-label="Java backend" tabindex="0" role="button" aria-label="Focus Java backend, Business rules, access and SQL, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Business rules, access and SQL" data-node-context="Architecture component">
-          <title>Java backend · Business rules, access and SQL · Architecture component</title>
+        <g id="node-backend" data-node-id="backend" data-node-label="Java backend" tabindex="0" role="button" aria-label="Focus Java backend, Access, records, read-only SQL, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Access, records, read-only SQL" data-node-context="Architecture component">
+          <title>Java backend · Access, records, read-only SQL · Architecture component</title>
           <rect x="302" y="175" width="188" height="70" rx="8" class="c-mask"/>
           <rect x="302" y="175" width="188" height="70" rx="8" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(308 181) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="396" y="208" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Java backend</text>
-        <text x="396" y="224" class="t-muted" font-size="9" text-anchor="middle">Business rules, access and SQL</text>
+        <text x="396" y="224" class="t-muted" font-size="9" text-anchor="middle">Access, records, read-only SQL</text>
         </g>
 
-        <g id="node-ai" data-node-id="ai" data-node-label="Python AI service" tabindex="0" role="button" aria-label="Focus Python AI service, FastAPI, retrieval and model calls, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="FastAPI, retrieval and model calls" data-node-context="Architecture component">
-          <title>Python AI service · FastAPI, retrieval and model calls · Architecture component</title>
+        <g id="node-ai" data-node-id="ai" data-node-label="Python AI service" tabindex="0" role="button" aria-label="Focus Python AI service, Retrieval, plans, semantic review, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Retrieval, plans, semantic review" data-node-context="Architecture component">
+          <title>Python AI service · Retrieval, plans, semantic review · Architecture component</title>
           <rect x="604" y="175" width="183" height="70" rx="8" class="c-mask"/>
           <rect x="604" y="175" width="183" height="70" rx="8" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(610 181) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="695.5" y="208" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Python AI service</text>
-        <text x="695.5" y="224" class="t-muted" font-size="8.5" text-anchor="middle">FastAPI, retrieval and model calls</text>
+        <text x="695.5" y="224" class="t-muted" font-size="8.5" text-anchor="middle">Retrieval, plans, semantic review</text>
         </g>
 
         <g id="node-mysql" data-node-id="mysql" data-node-label="Platform MySQL" tabindex="0" role="button" aria-label="Focus Platform MySQL, Business records and history, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="Business records and history" data-node-context="Architecture component">

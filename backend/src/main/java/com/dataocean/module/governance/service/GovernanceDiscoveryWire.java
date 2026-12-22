@@ -2,6 +2,8 @@ package com.dataocean.module.governance.service;
 
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.dto.RelationWindowDTO;
+import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
 
@@ -19,8 +21,9 @@ public final class GovernanceDiscoveryWire {
      * @param kind 关联或指标
      * @param anchor 当前发起对象
      * @param tables 同源成功目录中的有界对象
+     * @param existingMetrics 当前已确认且获准阅读的有限指标参考样本
      */
-    public record Scope(String kind, String anchor, List<Table> tables) {}
+    public record Scope(String kind, String anchor, List<Table> tables, List<Definition> existingMetrics) {}
 
     /**
      * @param id 对象字符串标识
@@ -79,6 +82,26 @@ public final class GovernanceDiscoveryWire {
             String objectId, String objectRevision, String fieldId, String fieldRevision, String label, String type) {}
 
     /**
+     * 仅将已校验的公式、规则及确切依赖交给 Python 核对，不发送业务名称和描述。
+     *
+     * @param rule 原公式
+     * @param fields 定义引用的稳定字段身份
+     * @param metricRules 结构化执行约束
+     * @param structures 平台已核实的目录引用
+     */
+    public record MetricDefinition(
+            String rule, List<String> fields, MetricRulesDTO metricRules, List<StructureRef> structures) {}
+
+    /**
+     * Python 返回的正式指标判重决定。
+     */
+    public enum MetricCheck {
+        DUPLICATE,
+        DISTINCT,
+        UNVERIFIED
+    }
+
+    /**
      * @param noteId 资料身份
      * @param revisionId 不可变资料修订
      * @param revision 修订序号
@@ -100,6 +123,19 @@ public final class GovernanceDiscoveryWire {
      * @param structures 所有确切引用的字段和对象
      * @param notes 模型实际采用的资料
      * @param foreignKey 来自采集的完整外键
+     * @param metricCheck 自动发现时的正式指标判重结果，既有候选和关联可为空
      */
-    public record Basis(List<StructureRef> structures, List<NoteRef> notes, boolean foreignKey) {}
+    public record Basis(
+            List<StructureRef> structures,
+            List<NoteRef> notes,
+            boolean foreignKey,
+            @JsonInclude(JsonInclude.Include.NON_NULL) MetricCheck metricCheck) {
+
+        /**
+         * 沿用手工办理及历史关联证据的原有结构。
+         */
+        public Basis(List<StructureRef> structures, List<NoteRef> notes, boolean foreignKey) {
+            this(structures, notes, foreignKey, null);
+        }
+    }
 }

@@ -838,6 +838,7 @@ public class QueryService {
                 case "MISSING_WEIGHT_BASIS" -> "指定的权重与现有均值公式不一致，需要确认对应的加权公式。";
                 case "MISSING_UNIT_SCALE" -> "当前口径未确认所需的单位换算，不能直接更换单位。";
                 case "MISSING_SUM_GRAIN" -> "当前没有按组内唯一键去重后再求和的口径。直接关联汇总可能重复计入。";
+                case "UNSUPPORTED_TIME_WINDOWS" -> "当前一次查询无法处理多个独立时间范围，请分别发起查询。";
                 case "QUERY_DOCUMENT_GAP" -> "当前发布内容不足以回答这个问题。";
                 case "QUERY_RETRIEVAL_MISS" -> "当前发布中没有检索到可用依据。";
                 case "NO_PUBLISHED_KNOWLEDGE" -> "当前数据源还没有可用的已发布知识。";

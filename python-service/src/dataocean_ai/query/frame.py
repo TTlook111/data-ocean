@@ -1,11 +1,16 @@
 """执行前由 Python 统一确定话题、日历、表限定和历史承接，禁止通过模型扩展范围。"""
 
 import re
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
+from dataocean_ai.query.calendar_scope import (
+    CalendarInput,
+    CalendarScope,
+    calendar_scope,
+    date_only_question,
+)
 from dataocean_ai.query.contracts import Plan
 from dataocean_ai.query.history import HistoryDecision, HistoryInput, Prior, resolve_history
 
@@ -69,8 +74,19 @@ class Frame(BaseModel):
     # 只有明确的换题边界才截断上下文。
     first: int | None = None
     earlier: list[str] = Field(max_length=10)
-    action: Literal["UNDERSTAND", "RECALL", "WAIT"]
+    # 能力缺口使用明确的动作编码，将停止原因随 JSON 一并交给平台。
+    action: Literal["UNDERSTAND", "RECALL", "WAIT", "UNSUPPORTED_TIME_WINDOWS"]
     clarification: str | None = None
+
+    @model_validator(mode="after")
+    def check_time_action(self) -> Self:
+        """
+        Python 核验时间能力决定与完整意图一致，避免平台复刻业务判断。
+        """
+        if (self.action == "UNSUPPORTED_TIME_WINDOWS") != self.calendar.multiple_windows:
+            # 不允许将尚未确认的多窗口当作可继续执行的上下文。
+            raise ValueError("时间意图与执行决定不一致")
+        return self
 
 
 def tables(text: str | None) -> list[TableName]:
@@ -132,9 +148,18 @@ async def frame(job: FrameInput) -> Frame:
         )
     )
     previous = turns[-1] if turns and first != len(turns) else None
+    year = None
+    if previous and previous.plan.time and date_only_question(job.question):
+        # 日期短问只能继承同一已执行历史窗口的唯一年份。
+        time = previous.plan.time
+        if time.start and time.end and time.start[:4] == time.end[:4]:
+            year = int(time.start[:4])
     calendar = await calendar_scope(
         CalendarInput(
-            anchor=job.memory.timeAnchor, question=job.question, supplement=job.supplement
+            anchor=job.memory.timeAnchor,
+            question=job.question,
+            supplement=job.supplement,
+            reference_year=year,
         )
     )
     prior = (
@@ -173,13 +198,26 @@ async def frame(job: FrameInput) -> Frame:
         clarification = "上周你想查什么指标？请说明要统计的范围。"
     elif history.kind == "ADJACENT" and not prior:
         clarification = "你想查什么数据？请说明统计对象和时间范围。"
-    action = "RECALL" if history.kind in ("ADJACENT", "MONTH", "WEEK") else "UNDERSTAND"
+    action = (
+        "RECALL"
+        if history.kind in ("ADJACENT", "MONTH", "WEEK")
+        or history.kind == "CHANGE_DATE"
+        and date_only_question(job.question)
+        else "UNDERSTAND"
+    )
+    if calendar.multiple_windows:
+        # 完整时间要求超过当前执行能力，结束本轮而不申请规划工具。
+        action = "UNSUPPORTED_TIME_WINDOWS"
+        clarification = None
+    elif clarification:
+        # 保留原有日期和历史缺项的澄清路径。
+        action = "WAIT"
     return Frame(
         calendar=calendar,
         history=history,
         targets=tables(job.supplement) or tables(job.question),
         first=first,
         earlier=compact(job.memory) if first is None else [],
-        action="WAIT" if clarification else action,
+        action=action,
         clarification=clarification,
     )

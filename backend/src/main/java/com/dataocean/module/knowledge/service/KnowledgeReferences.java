@@ -4,6 +4,7 @@ import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
@@ -47,6 +48,11 @@ public class KnowledgeReferences {
      * 依据指纹覆盖当前确认的确切治理与结构版本。
      */
     private final JsonCodec json;
+
+    /**
+     * 由来源目录核对结构是否仅增加了与原已确认范围无关的列。
+     */
+    private final GovernanceCatalog catalog;
 
     /**
      * 保存草稿时展开实际依赖并拒绝冲突。
@@ -221,6 +227,8 @@ public class KnowledgeReferences {
             BiConsumer<Reference, GovernanceFactVO> verified) {
         var targets = references.stream().map(stored -> target(source, stored)).toList();
         var facts = rollback ? Map.<GovernanceTarget, GovernanceFactVO>of() : governance.requireAll(source, targets);
+        // 多章节或多个候选可能共用原对象修订，复用同一批次已核实的结构推进。
+        var additiveRevisions = new LinkedHashMap<List<Long>, Boolean>();
         for (Reference stored : references) {
             // 检查实际世代、治理修订和结构修订，旧内容继续保留以供追溯。
             var target = target(source, stored);
@@ -229,7 +237,14 @@ public class KnowledgeReferences {
                     || stored.sourceId() != source.id()
                     || stored.generation() != current.getGeneration()
                     || stored.factRevisionId() != Ids.parse(current.getRevisionId())
-                    || stored.structureRevisionId() != Ids.parse(current.getStructureRevisionId())) {
+                    || stored.structureRevisionId() != Ids.parse(current.getStructureRevisionId())
+                            && ("COLUMN".equals(stored.kind())
+                                    || !additiveRevisions.computeIfAbsent(
+                                            List.of(
+                                                    stored.objectId(),
+                                                    stored.structureRevisionId(),
+                                                    Ids.parse(current.getStructureRevisionId())),
+                                            key -> additiveObject(source, stored, current)))) {
                 throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "治理依据已变化，请重新核对：" + stored.label());
             }
             if (verified != null) {
@@ -237,6 +252,17 @@ public class KnowledgeReferences {
                 verified.accept(stored, current);
             }
         }
+    }
+
+    /**
+     * 字段版本仍须严格相同。表和候选只可接受原结构成员完全未改变的新增列。
+     */
+    private boolean additiveObject(Source source, Reference stored, GovernanceFactVO current) {
+        var entry = catalog.current(source, stored.objectId());
+        return entry != null
+                && entry.generation() == stored.generation()
+                && Objects.equals(entry.observation().revisionId(), Ids.parse(current.getStructureRevisionId()))
+                && catalog.additiveRevision(source, entry, stored.structureRevisionId());
     }
 
     /**

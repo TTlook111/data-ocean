@@ -91,3 +91,84 @@ def test_complete_only_missing_members_and_keep_offsets():
     assert final.resolvesClarification and not final.ambiguous
     assert final.conditions[-1].through == "甲；甲；乙"
     assert not final.prompt
+
+
+def test_filter_reply_cannot_reclassify_frozen_measure():
+    """补充筛选时模型复述的运算、分组及权重均不得覆盖之前已核验的目标。"""
+    original = Intent(
+        retrievalQuery="实收运费",
+        goal={"measure": "实收运费", "answer": {"mode": "DATA", "calculations": []}},
+        conditions=[],
+        ambiguous=True,
+        ambiguity="SCOPE",
+    )
+    reply = Intent(
+        retrievalQuery="东站实收运费",
+        goal={
+            "measure": "实收运费",
+            "dimension": "站点",
+            "weight": "元",
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["AVERAGE"],
+                "requirement": {
+                    "kind": "WEIGHTED",
+                    "expression": "实收运费",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                    "unit": "元",
+                },
+            },
+        },
+        conditions=[
+            {"phrase": "站点等于东站", "field": "站点", "value": "东站", "mode": "INCLUDE"}
+        ],
+        ambiguous=False,
+        resolvesClarification=True,
+    )
+    final = accumulate(context(original, [], "站点等于东站"), reply)
+    assert final.goal == original.goal
+    assert not final.ambiguous
+
+
+def test_new_measure_requires_actual_answer_evidence():
+    """首次补齐缺失的统计目标，与补充条件中的模型臆测分开处理。"""
+    original = Intent(retrievalQuery="查询", ambiguous=True, ambiguity="METRIC")
+    reply = Intent(
+        retrievalQuery="实收金额",
+        goal={"measure": "实收金额"},
+        ambiguous=False,
+        resolvesClarification=True,
+    )
+    assert accumulate(context(original, [], "实收金额"), reply).goal.measure == "实收金额"
+    assert accumulate(context(original, [], "东站"), reply).goal is None
+
+
+def test_clarification_accepts_explicit_new_operation_only():
+    """用户补充明确运算时才接纳新目标说明，单纯值域过滤不改运算。"""
+    original = Intent(
+        retrievalQuery="运费", goal={"measure": "运费"}, ambiguous=True, ambiguity="METRIC"
+    )
+    reply = Intent(
+        retrievalQuery="按件数加权的运费",
+        ambiguous=False,
+        resolvesClarification=True,
+        goal={
+            "measure": "运费",
+            "weight": "件数",
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["AVERAGE"],
+                "requirement": {
+                    "kind": "WEIGHTED",
+                    "expression": "按件数加权",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                    "unit": "元",
+                },
+            },
+        },
+    )
+    final = accumulate(context(original, [], "按件数加权的运费", "请明确统计方法。"), reply)
+    assert final.goal.weight == "件数"
+    assert final.goal.answer.requirement.kind == "WEIGHTED"

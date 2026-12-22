@@ -148,6 +148,17 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         # 只有独立的重复处理要求可以否决已发布的普通聚合。缺乏证据时交给绑定与复核。
         kind = "COUNT_KEYS" if kind == "COUNT_ROWS" else "MEASURE"
     fields = {}
+    # 权重必须作为独立运算角色被核实，不能由普通度量名或筛选值兼任。
+    if kind == "WEIGHTED" and not (
+        proof.weight
+        and statement.count(proof.weight) >= 1
+        and proof.expression != proof.weight
+        and (proof.expression != goal.measure or goal.weight == proof.weight)
+        and not (proof.weight == proof.unit and statement.count(proof.weight) == 1)
+    ):
+        kind = "MEASURE" if goal.measure else "UNKNOWN"
+    if kind != "WEIGHTED" and goal.weight:
+        fields["weight"] = None
     if kind in ("COUNT_ROWS", "SUM_ONCE") and not goal.qualifier:
         # 独立确认的重复处理说明只限定操作数，不能影响同句其它位置的日期。
         fields["qualifier"] = proof.multiplicity

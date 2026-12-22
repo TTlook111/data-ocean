@@ -333,6 +333,58 @@ def test_field_document_first_rechecks_before_any_additional_sample_call(monkeyp
     assert check.await_count == 2
 
 
+def test_explicit_mapping_evidence_can_complete_partial_field_answer(monkeypatch):
+    """有明确编码原文但首轮缺失时，补查仍沿用真实出处及权限复核。"""
+    from unittest.mock import AsyncMock
+
+    payload = {
+        "targetColumn": {"name": "stage"},
+        "allowedFields": ["meaning", "valueMappings", "usageRule"],
+        "sourceExcerpts": [{"id": "E1", "text": "stage 编码 A 到达、B 离开。仅 A 参与统计。"}],
+    }
+    answer = ModelAnswer(fields=[], issues={"valueMappings": "MISSING_EVIDENCE"})
+    proposal = table_description.MappingProposal(
+        mappings=[{"code": "A", "meaning": "到达"}, {"code": "B", "meaning": "离开"}],
+        citations=["E1"],
+        usageRule="仅 A 参与统计。",
+        usageCitations=["E1"],
+    )
+    receipt = CallReceipt(
+        revision_id="local",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=2,
+        input_tokens=3,
+        output_tokens=4,
+    )
+    provider = AsyncMock(return_value=(proposal, receipt))
+    check = AsyncMock()
+    monkeypatch.setattr(table_description, "generate", provider)
+    completed, used = asyncio.run(
+        table_description.complete_mappings(SimpleNamespace(), payload, answer, check)
+    )
+    assert completed.fields[0].value == proposal.mappings and not completed.issues
+    assert completed.fields[1].value == "仅 A 参与统计。"
+    assert used == receipt
+    check.assert_awaited_once()
+    proposal.mappings[0].meaning = "未发生的含义"
+    proposal.usageRule = "A、B 均参与统计。"
+    invalid, _ = asyncio.run(
+        table_description.complete_mappings(SimpleNamespace(), payload, answer, check)
+    )
+    assert invalid == answer
+
+
+def test_supplemented_usage_retains_the_complete_source_sentence():
+    """补查结果只可定位完整原句，局部词语不能抹掉前置使用条件。"""
+    from dataocean_ai.governance.table_description import complete_usage_sentence
+
+    text = "未完成不得计入，完成后才允许计入。"
+    assert complete_usage_sentence("允许计入", [text]) == text
+    # 多处不同原句中的同一局部短语不能被任意选作证据。
+    assert complete_usage_sentence("允许计入", [text, "仅经确认的记录允许计入。"]) is None
+
+
 @pytest.mark.parametrize(
     "node,status,body,reason",
     [

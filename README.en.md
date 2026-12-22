@@ -49,7 +49,7 @@ Administrators [assign models to tasks](docs/frontend/pages/models.md) and use [
 <details>
 <summary>Explore the query workflow and access checks</summary>
 
-[![Query workflow covering access checks, retrieval, clarification, SQL validation, read-only execution, and result delivery.](docs/assets/query-workflow.en.svg)](docs/assets/query-workflow.en.svg)
+[![Query workflow covering access checks, published knowledge retrieval, business definition verification, clarification, SQL compilation and validation, read-only execution after Python semantic review passes, and result delivery.](docs/assets/query-workflow.en.svg)](docs/assets/query-workflow.en.svg)
 
 [Query design and verification](docs/backend/query/设计与验收.md) · [Execution controls and auditing](docs/architecture/安全执行与审计.md)
 
@@ -81,9 +81,9 @@ Open the [local workbench](http://127.0.0.1:5173) in a desktop browser. Start th
 
 ## System architecture
 
-The browser connects to the Java backend. For a single-source query, Python retrieves published definitions and proposes a structured query plan. Java checks the business definitions, permissions, and output restrictions, compiles the plan into parameterized SQL, and executes it over a read-only connection. Only Java holds the business database credentials.
+The browser connects to the Java backend. For a single-source query, Python is solely responsible for interpreting the question, selecting and verifying business definitions, and semantic review. Python retrieves published knowledge and returns a structured JSON plan. Java validates the protocol, permissions, versions, physical references, and output restrictions, compiles the plan into parameterized SQL, and executes it through read-only JDBC after Python semantic review passes. Only Java holds the business database credentials.
 
-[![The React workbench connects through Java. The Python API and worker handle model calls, retrieval, and background tasks.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
+[![The React workbench connects through Java. The Python API and worker handle knowledge retrieval, business planning, semantic review, and model calls.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
 
 [Service responsibilities and data flow](docs/architecture/服务职责与数据流.md) · [Implementation and verification status](docs/README.md#当前阶段)
 

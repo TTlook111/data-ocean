@@ -171,6 +171,72 @@ class QueryWorkerTest extends QueryServiceFixture {
     }
 
     /**
+     * 新旧时间回执、规划绑定阶段返回能力缺口时均不得编译或派发业务 SQL。
+     */
+    @ParameterizedTest
+    @CsvSource({"frame,2", "route,2", "bind,2", "frame,3", "route,3", "bind,3"})
+    void stopsUnsupportedWindowsBeforeJdbc(String stage, int version) throws SQLException {
+        ready();
+        when(models.workflowVersion()).thenReturn(version);
+        if (version == 3 && !"frame".equals(stage)) {
+            // 版本三只能按已核验的调度阶段进入首次规划，停止回执不得申请后续审核。
+            when(models.dispatch(any(), any())).thenAnswer(call -> {
+                var observation = call.<QueryDispatch.Observation>getArgument(1);
+                var action =
+                        switch (observation.stage()) {
+                            case OPEN -> QueryDispatch.Action.UNDERSTAND;
+                            case INTENT -> QueryDispatch.Action.RECALL;
+                            case HITS -> QueryDispatch.Action.USE_HITS;
+                            case EVIDENCE -> QueryDispatch.Action.PLAN;
+                            default -> throw new AssertionError(observation.stage());
+                        };
+                return new QueryDispatch.Decision(observation.stage(), action);
+            });
+        }
+        if ("frame".equals(stage)) {
+            // 首次上下文节点已经记录未能表示的两个独立时间窗口。
+            var day = time.toInstant(ZoneOffset.UTC)
+                    .atZone(ZoneId.of("Asia/Shanghai"))
+                    .toLocalDate();
+            var intent = new QueryCalendar.TimeIntent(
+                    List.of("2025年3月12日至15日", "2025年4月"), QueryCalendar.TimeOutput.SEPARATE);
+            var calendar =
+                    new QueryCalendar(day, QueryCalendar.Kind.MODEL, null, null, false, false, false, false, intent);
+            var history = new QueryHistory(null, QueryHistory.Kind.NEW, null, null, null, null, false, "运费");
+            var frame = new QueryModels.Frame(
+                    calendar, history, List.of(), null, List.of(), QueryDispatch.Action.UNSUPPORTED_TIME_WINDOWS, null);
+            doReturn(frame).when(models).frame(any(), any());
+        } else {
+            // 兼容已有阶段回执，未获 Python 完整执行决定之前继续停止。
+            decision(
+                    stage,
+                    new QueryModels.Resolution(
+                            QueryModels.Next.UNSUPPORTED_TIME_WINDOWS, null, null, null, false, List.of()));
+        }
+        worker.work();
+        verify(requests)
+                .stop(
+                        eq(id),
+                        eq(2),
+                        eq("KNOWLEDGE_INSUFFICIENT"),
+                        anyString(),
+                        eq("UNSUPPORTED_TIME_WINDOWS"),
+                        any(),
+                        any());
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).compile(any(), any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+        if (!"bind".equals(stage)) {
+            // 早期能力缺口无需调用规划节点。
+            verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        }
+        if ("frame".equals(stage)) {
+            // 未能表达整题时，不调用任何跨阶段调度工具。
+            verify(models, never()).dispatch(any(), any());
+        }
+    }
+
+    /**
      * 历史裁剪只能在原列表内，不能用越界索引回读更多记录或跳过话题冻结。
      */
     @ParameterizedTest
@@ -188,7 +254,8 @@ class QueryWorkerTest extends QueryServiceFixture {
                 false,
                 false,
                 false,
-                Set.of("lost", "restated").contains(change));
+                Set.of("lost", "restated").contains(change),
+                null);
         var history = new QueryHistory(null, QueryHistory.Kind.NEW, null, null, null, null, false, "原问");
         var frame = new QueryModels.Frame(
                 calendar,

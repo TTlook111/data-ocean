@@ -16,6 +16,7 @@ from dataocean_ai.query.contracts import (
     Plan,
     QuestionIntent,
     ReferenceAudit,
+    RequestedTerm,
     ScopeEdit,
     TurnLink,
 )
@@ -210,6 +211,75 @@ def test_repair_cannot_switch_or_invent_metric(monkeypatch, missing):
     provider(monkeypatch, ExpressionSelection(decision="READY", index=0))
     item = job(goal={}, plan=Plan(decision="READY", metric="运费", binding="1"))
     assert asyncio.run(planning.select_expression(item, [entry])).decision == "NO_KNOWLEDGE"
+
+
+def test_unregistered_field_name_requires_independent_semantic_confirmation(monkeypatch):
+    """词片段相同仍需要独立字段核验，不能把不同的业务维度借同一取值强行绑定。"""
+    item = job()
+    item.plan = Plan(
+        decision="READY",
+        binding="1",
+        operation="SUM",
+        metric="运费",
+        fields=[{"table": "line", "column": "fee"}],
+        filters=[{"field": {"table": "line", "column": "site"}, "value": "A"}],
+    )
+    item.requestedTerms = [
+        RequestedTerm(phrase="负责网点等于东站", field="负责网点", value="东站", mode="INCLUDE")
+    ]
+    item.evidence = [
+        {
+            "binding": "1",
+            "semantic": {
+                "version": 1,
+                "concepts": [
+                    {
+                        "kind": "COLUMN",
+                        "objectId": "1",
+                        "id": "2",
+                        "revision": "3",
+                        "label": "line.site",
+                        "businessName": "网点名称",
+                        "mappings": [{"code": "A", "meaning": "东站"}],
+                    }
+                ],
+            },
+        }
+    ]
+    # 独立复核只能看到本次绑定中真实列，不能从其他片段借用同名字段。
+    item.evidence.append({"binding": "2"})
+    item.evidence[0]["semantic"]["concepts"].append(
+        {"kind": "TABLE", "objectId": "1", "id": "1", "revision": "1", "label": "line"}
+    )
+    item.evidence[0]["semantic"]["concepts"].append(
+        {
+            "kind": "COLUMN",
+            "objectId": "1",
+            "id": "4",
+            "revision": "4",
+            "label": "line.status",
+            "businessName": "运输状态",
+            "mappings": [{"code": "C", "meaning": "已完成"}],
+        }
+    )
+    provider = AsyncMock(return_value=(Check(decision="MISMATCH"), None))
+    monkeypatch.setattr(planning, "generate", provider)
+    assert asyncio.run(planning.decide("semantic", item)).decision == "MISMATCH"
+    provider.assert_awaited_once()
+    # 核验只接收字段词及正式字段名称，不发送筛选值或原计划。
+    _, _, payload, _ = provider.await_args.args
+    assert "负责网点" in payload and "网点名称" in payload
+    assert "东站" not in payload and "运费" not in payload
+    provider.reset_mock()
+    provider.return_value = (Check(decision="ALLOW"), None)
+    assert asyncio.run(planning.decide("semantic", item)).decision == "ALLOW"
+    assert provider.await_count == 2
+    # 绑定添加成员集合标志后，字段含义仍须经过同一独立复核。
+    item.plan.filters[0].member = True
+    provider.reset_mock()
+    provider.return_value = (Check(decision="MISMATCH"), None)
+    assert asyncio.run(planning.decide("semantic", item)).decision == "MISMATCH"
+    provider.assert_awaited_once()
 
 
 def followup(question):

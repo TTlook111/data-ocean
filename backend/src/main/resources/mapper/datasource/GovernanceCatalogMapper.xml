@@ -45,6 +45,16 @@
         ORDER BY s.committed_at DESC,s.id DESC LIMIT 1
     </select>
 
+    <!-- 由固定的对象和结构修订核对历史成功观察，不接受源外或尚未提交的候选。 -->
+    <select id="revisionObservation" resultType="java.lang.Long">
+        SELECT o.id FROM ds_snapshot_object o JOIN ds_snapshot s ON s.id=o.snapshot_id
+        LEFT JOIN ds_change_review r ON r.change_id=o.identity_change_id AND r.resolved_object_id IS NOT NULL
+        WHERE s.source_id=#{source} AND s.status='SUCCEEDED'
+          AND COALESCE(r.resolved_object_id,o.object_id)=#{object}
+          AND COALESCE(r.resolved_object_revision_id,o.object_revision_id)=#{revision}
+        ORDER BY s.committed_at DESC,s.id DESC LIMIT 1
+    </select>
+
     <!-- 写入所属模块可回读的稳定影响编号。 -->
     <insert id="addImpact">
         INSERT INTO ds_change_impact_ref(change_id,ref_kind,ref_id,linked_at)
