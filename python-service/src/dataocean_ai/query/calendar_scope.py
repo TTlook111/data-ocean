@@ -108,18 +108,20 @@ _EXACT = re.compile(
 _PARTIAL_DAY = re.compile(
     _LEFT + r"(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号" + _END + r")" + r"(?![A-Za-z0-9_/-]|\.\d)"
 )
-_TAIL = re.compile(r"\s*(?:至|到|—|–|~|～)\s*(\d{1,2})\s*(?:日|号" + _END + r")")
-_DAY_TOKEN = (
-    r"([1-9]|[12]\d|3[01]|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*(?:日|号"
-    + _END
-    + r")"
-)
+_RANGE_DAY = r"\s*(?:至|到|—|–|~|～)\s*(\d{1,2})\s*"
+_TAIL = re.compile(_RANGE_DAY + r"(?:日|号" + _END + r")")
+# 仅当完整月日已定位且有明确区间连接符时，允许简写结束日后直接承接文字。
+_CONTEXT_TAIL = re.compile(_RANGE_DAY + r"号(?![A-Za-z0-9_/-]|\.\d)")
+_DAY_NUMBER = r"([1-9]|[12]\d|3[01]|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*"
+_DAY_TOKEN = _DAY_NUMBER + r"(?:日|号" + _END + r")"
 # 仅在已有完整日期时检查省略年月的其他日，避免把并列日期截断成单日。
 _ADDITIONAL_DAY = re.compile(_LEFT + _DAY_TOKEN)
-_ONLY = re.compile(
+_ONLY_PREFIX = (
     r"(?:^|[，。！？、,;；:：.!?（(]|查|查询|看|统计|截至|从|至|到|在|是|按|改为|那|月|月的)\s*"
-    + _DAY_TOKEN
 )
+_ONLY = re.compile(_ONLY_PREFIX + _DAY_TOKEN)
+# 前置简写日号缺少常规结束边界时，仍须有日期角色和随后相邻的已识别时间证据。
+_LEADING_DAY = re.compile(_ONLY_PREFIX + _DAY_NUMBER + r"号(?![A-Za-z0-9_/-]|\.\d)")
 _NUMBER = _LEFT + r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?!奶)"
 _MONTH = re.compile(_NUMBER + "|" + _LEFT + r"(\d{4})[-/](\d{1,2})(?![\d/-])")
 _MONTH_ONLY = re.compile(
@@ -174,6 +176,13 @@ _DAY_LIST_LINK = re.compile(r"\s*(?:[、，,；;和与或]|(?:以|并)?及|还�
 _COMBINE_WINDOWS = re.compile(r"合并(?:统计|计算|汇总)|一起(?:统计|计算|汇总)|合在一起")
 
 
+def range_tail(text: str, end: int) -> re.Match | None:
+    """
+    已定位月日之后的明确区间终点可以使用简写日号，不能因后续文字而丢失终点。
+    """
+    return _TAIL.match(text, end) or _CONTEXT_TAIL.match(text, end)
+
+
 def time_intent(text: str) -> TimeIntent | None:
     """
     先完整收集独立时间证据，再允许日历将每个窗口换算为日期。
@@ -189,8 +198,15 @@ def time_intent(text: str) -> TimeIntent | None:
     for pattern in (_EXACT, _PARTIAL_DAY):
         # 明确的简写结束日属于当前区间，保留原文，包括使用「号」的日号。
         for match in pattern.finditer(text):
-            if tail := _TAIL.match(text, match.end()):
+            if tail := range_tail(text, match.end()):
                 matches.append((tail.start(1), tail.end()))
+    for match in reversed(list(_LEADING_DAY.finditer(text))):
+        # 只在前置日号具有日期角色且与后续时间相连时承认该窗口，不扩展设备编号。
+        if any(
+            match.end() <= start and _DAY_LIST_LINK.fullmatch(text[match.end() : start])
+            for start, _ in matches
+        ):
+            matches.append((match.start(1), match.end()))
     for match in _ADDITIONAL_DAY.finditer(text):
         # 除已经明确定位的区间日号，允许日期序列中的简写日号承接相邻时间原词。
         if match[0].endswith("日") or any(
@@ -479,7 +495,7 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
         ):
             return scope
         part = partial[0]
-        tail = _TAIL.match(text, part.end())
+        tail = range_tail(text, part.end())
         if _ADDITIONAL_DAY.search(text[tail.end() if tail else part.end() :]):
             return scope
         if not year:
@@ -499,7 +515,7 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
         return scope
     if len(exact) == 1 and not relative:
         point = full_day(exact[0])
-        tail = _TAIL.match(text, exact[0].end())
+        tail = range_tail(text, exact[0].end())
         if _ADDITIONAL_DAY.search(text[: exact[0].start()]) or _ADDITIONAL_DAY.search(
             text[tail.end() if tail else exact[0].end() :]
         ):

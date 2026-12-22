@@ -28,6 +28,7 @@ def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:
         ("上周五", "2026-11-13", "2026-11-13", "DAY"),
         ("2026 年 11 月，按金额从高到低", "2026-11-01", "2026-11-30", "MONTH"),
         ("2026年11月17日至20日逐日", "2026-11-17", "2026-11-20", "RANGE"),
+        ("2025年3月12日至15号运费合计", "2025-03-12", "2025-03-15", "RANGE"),
         ("2024-02-27 到 2024-02-29", "2024-02-27", "2024-02-29", "RANGE"),
         ("2026/11/19", "2026-11-19", "2026-11-19", "DAY"),
         ("10 月比 11 月少了多少钱？", "2026-11-01", "2026-10-01", "COMPARE"),
@@ -154,6 +155,13 @@ def test_distinct_time_roles_never_flatten_multiple_dates(text, kind):
         ),
         ("2025年3月12日和15日的运费", ["2025年3月12日", "15日"], "UNCONFIRMED"),
         ("2025年3月12日和15号的运费", ["2025年3月12日", "15号"], "UNCONFIRMED"),
+        ("查15号和2025年3月12日的运费", ["15号", "2025年3月12日"], "UNCONFIRMED"),
+        ("分别统计15号和昨天的运费", ["15号", "昨天"], "SEPARATE"),
+        (
+            "分别统计2025年3月12日至15号以及2025年4月的运费",
+            ["2025年3月12日至15号", "2025年4月"],
+            "SEPARATE",
+        ),
         ("昨天与15号的运费", ["昨天", "15号"], "UNCONFIRMED"),
         ("昨天以及15号的运费", ["昨天", "15号"], "UNCONFIRMED"),
         ("昨天、2025年4月的运费", ["昨天", "2025年4月"], "UNCONFIRMED"),
@@ -211,6 +219,14 @@ def test_non_window_time_units_and_business_numbers_are_preserved(question):
     """
     result = resolve(question)
     assert result.kind == "MONTH" and result.timeIntent.windows == ["2025年4月"]
+
+
+def test_business_number_before_a_date_is_not_a_shorthand_window():
+    """
+    只有具备日期角色的裸日号才能承接相邻窗口，保留前置设备编号的业务含义。
+    """
+    result = resolve("查设备15号和2025年3月12日的工时")
+    assert result.kind == "DAY" and result.timeIntent.windows == ["2025年3月12日"]
 
 
 def test_unrelated_supplement_does_not_reduce_original_windows():

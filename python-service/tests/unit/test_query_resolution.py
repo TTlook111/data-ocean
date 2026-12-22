@@ -687,13 +687,17 @@ def test_date_requires_a_unique_column_and_concrete_window():
 
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize(
+    "question",
+    ["分别统计2025年3月12日至15日，以及2025年4月的运费", "查15号和2025年3月12日的运费"],
+)
+@pytest.mark.parametrize(
     "draft_window", [None, ("2025-03-12", "2025-03-15"), ("2025-03-12", "2025-04-30")]
 )
-def test_multiple_windows_never_become_a_single_executable_plan(legacy, draft_window):
+def test_multiple_windows_never_become_a_single_executable_plan(legacy, question, draft_window):
     """
     首次路由、合法的局部计划、拼接连续区间以及升级前局部日历回执均不能派发。
     """
-    current = context("分别统计2025年3月12日至15日，以及2025年4月的运费")
+    current = context(question)
     route = asyncio.run(frame(current))
     assert route.action == "UNSUPPORTED_TIME_WINDOWS" and route.clarification is None
     if legacy:

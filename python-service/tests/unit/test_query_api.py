@@ -2655,12 +2655,28 @@ def test_frame_and_resolution_round_trip_without_model_access(http):
     assert http.post("/internal/v1/query/resolve", json=body).status_code == 422
 
 
-def test_multiple_windows_stay_blocked_across_actual_http_contract(http):
+@pytest.mark.parametrize(
+    ("question", "windows", "output"),
+    [
+        (
+            "分别统计2025年3月12日至15日，以及2025年4月的运费",
+            ["2025年3月12日至15日", "2025年4月"],
+            "SEPARATE",
+        ),
+        ("查15号和2025年3月12日的运费", ["15号", "2025年3月12日"], "UNCONFIRMED"),
+        (
+            "分别统计2025年3月12日至15号以及2025年4月的运费",
+            ["2025年3月12日至15号", "2025年4月"],
+            "SEPARATE",
+        ),
+    ],
+)
+def test_multiple_windows_stay_blocked_across_actual_http_contract(http, question, windows, output):
     """
     两个真实 HTTP 端点回读同一原话证据，合法的部分日期计划也只能停止。
     """
     context = {
-        "question": "分别统计2025年3月12日至15日，以及2025年4月的运费",
+        "question": question,
         "supplement": None,
         "prompt": None,
         "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
@@ -2670,8 +2686,8 @@ def test_multiple_windows_stay_blocked_across_actual_http_contract(http):
     receipt = first.json()
     assert receipt["action"] == "UNSUPPORTED_TIME_WINDOWS"
     assert receipt["calendar"]["timeIntent"] == {
-        "windows": ["2025年3月12日至15日", "2025年4月"],
-        "output": "SEPARATE",
+        "windows": windows,
+        "output": output,
     }
     field = {"table": "deliveries", "column": "day"}
     body = {
