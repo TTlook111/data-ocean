@@ -14,7 +14,7 @@ $inspectionId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().T
 $inspection = (New-Item -ItemType Directory -Path (Join-Path $repository "output/check/$inspectionId") -Force).FullName
 Write-Host "检查产物 $inspection"
 
-# 原生工具仍负责校验结果，入口只传递原命令退出状态。
+# 执行原生工具并保留其退出状态。
 function Invoke-Checked {
     param([string] $Program, [string[]] $Arguments)
 
@@ -72,8 +72,29 @@ function Test-Java {
         } else {
             Write-Host "Java 格式检查范围 $BaseRef 下无变更文件"
         }
-        # 保持提交检查的单元测试边界，并在同一次构建里检查问数行和分支覆盖率。
-        Invoke-Checked $program ($options + @('-Pquery-coverage', '-DskipITs', 'verify'))
+        # Maven 可能在缺少执行数据时正常结束，构建结果与覆盖率报告必须分别核对。
+        $buildFailure = ''
+        try {
+            Invoke-Checked $program ($options + @('-Pquery-coverage', '-DskipITs', 'verify'))
+        } catch {
+            # 覆盖率未达标时 Maven 也可能已生成报告，保留构建失败并继续核对实际计数。
+            $buildFailure = "$($_.Exception.Message)。"
+        }
+
+        $report = Join-Path $javaOutput 'query-coverage/jacoco.xml'
+        try {
+            & (Join-Path $PSScriptRoot 'acceptance/check-query-coverage.ps1') -JavaReport $report
+        } catch {
+            throw "${buildFailure}Java 问数覆盖率未测到有效报告。$($_.Exception.Message)"
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "${buildFailure}Java 问数覆盖率已测到但未达标，行和分支都须达到 90%。"
+        }
+        if ($buildFailure) {
+            # 报告达标不能覆盖同一次构建的原始失败。
+            throw "${buildFailure}Java 问数覆盖率已测到且达标，构建未通过。"
+        }
+        Write-Host 'Java 构建成功，问数行和分支覆盖率已测到且达标。'
     } finally {
         Pop-Location
     }
