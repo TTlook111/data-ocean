@@ -9,7 +9,7 @@
     "feedback_links": false,
     "repository": {
       "url": "git@github.com:TTlook111/data-ocean.git",
-      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "revision": "248b702022f2f8721c48ef9301a2c550465a43e7",
       "link_mode": "local-only"
     },
     "translations": {
@@ -322,13 +322,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
-          "line": 297,
-          "end_line": 316
+          "line": 298,
+          "end_line": 317
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
-          "line": 332,
-          "end_line": 375
+          "line": 333,
+          "end_line": 377
         }
       ]
     },
@@ -359,8 +359,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
-          "line": 378,
-          "end_line": 403
+          "line": 380,
+          "end_line": 405
         }
       ]
     },
@@ -449,7 +449,7 @@
       "id": "use",
       "type": "security",
       "label": "问数时重新核验",
-      "sublabel": "功能、来源与输出限制",
+      "sublabel": "身份、来源与输出规则",
       "icon": "security",
       "pos": [
         926,
@@ -462,26 +462,27 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
-          "line": 80,
-          "end_line": 92
+          "line": 83,
+          "end_line": 116
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 656,
-          "end_line": 683
+          "line": 504,
+          "end_line": 537
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 811,
-          "end_line": 824
+          "line": 780,
+          "end_line": 823
         }
-      ]
+      ],
+      "explanation": "查询按发起人当前授权和输出限制办理。知识答复也要核对发布绑定与整节涉及的字段，取得业务库执行许可只适用于取数。"
     },
     {
       "id": "result",
       "type": "backend",
       "label": "交付获准结果",
-      "sublabel": "交付前再次核权",
+      "sublabel": "章节和结果均再核权",
       "icon": "success",
       "pos": [
         1116,
@@ -494,13 +495,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 1848,
-          "end_line": 1877
+          "line": 710,
+          "end_line": 755
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 865,
-          "end_line": 874
+          "line": 844,
+          "end_line": 856
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1331,
+          "end_line": 1374
         }
       ]
     },
@@ -522,7 +528,7 @@
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryRunAccess.java",
           "line": 61,
-          "end_line": 92
+          "end_line": 96
         },
         {
           "path": "docs/backend/access/设计与接口.md",
@@ -531,8 +537,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/access/service/impl/AccessScopeServiceImpl.java",
-          "line": 297,
-          "end_line": 316
+          "line": 298,
+          "end_line": 317
         }
       ]
     },

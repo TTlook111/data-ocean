@@ -49,9 +49,11 @@
 <details>
 <summary>查看问数流程与权限检查</summary>
 
-[![问数流程，涵盖权限核验、已发布知识检索、业务口径核验、条件澄清、SQL 编译与校验、Python 语义复核通过后的只读执行和结果交付。](docs/assets/query-workflow.svg)](docs/assets/query-workflow.svg)
+只问定义时，系统核验并返回已发布的章节原文，不执行 SQL。下图展示需要查询数据的路径。既问定义又要数值时，两者使用同一发布章节。
 
-[问数设计与验收](docs/backend/query/设计与验收.md) · [安全执行与审计](docs/architecture/安全执行与审计.md)
+[![数据查询流程。Java 先核权，Python 检索和规划，条件不明时回到原轮补答。Java 编译并校验 SQL，Python 独立复核通过后才由 Java 只读执行，交付前再次核权。](docs/assets/query-workflow.svg)](docs/assets/query-workflow.svg)
+
+[交互流程图](prototypes/项目运行图.html#query) · [问数设计与验收](docs/backend/query/设计与验收.md) · [安全执行与审计](docs/architecture/安全执行与审计.md)
 
 </details>
 
@@ -61,7 +63,7 @@
 
 下载仓库后，用桌面浏览器直接打开以下 HTML 文件。原型使用示例数据，无需启动服务。
 
-[七天库存示例](prototypes/inventory-story.html) &nbsp;·&nbsp; [问数工作台](prototypes/app/index.html) &nbsp;·&nbsp; [管理后台](prototypes/后台管理/index.html) &nbsp;·&nbsp; [原型覆盖范围](docs/frontend/原型状态.md)
+[项目运行图](prototypes/项目运行图.html#overview) &nbsp;·&nbsp; [七天库存示例](prototypes/inventory-story.html) &nbsp;·&nbsp; [问数工作台](prototypes/app/index.html) &nbsp;·&nbsp; [管理后台](prototypes/后台管理/index.html) &nbsp;·&nbsp; [原型覆盖范围](docs/frontend/原型状态.md)
 
 ### 本地运行（Windows）
 
@@ -81,9 +83,9 @@
 
 ## 系统结构
 
-浏览器统一访问 Java 后端。单源问数的问题理解、业务口径选择与核验及语义复核均由 Python 负责。Python 检索已发布知识并返回结构化 JSON 计划。Java 校验协议、授权、版本、物理引用与输出限制，编译参数化 SQL，待 Python 语义复核通过后使用只读 JDBC 查询。业务库凭据只由 Java 持有。
+浏览器统一访问 Java 后端。自动治理、知识文档和智能问数的业务口径均由 Python 解释、选择和核验。问数时，Python 理解问题，检索获准的已发布知识，以 JSON 返回章节引用或查询计划。Java 校验协议、授权、版本、物理引用与输出限制。需要取数时，Java 编译参数化 SQL，待 Python 语义复核及必要的输出复核通过后使用只读 JDBC 查询。业务库凭据只由 Java 持有。
 
-[![React 工作台通过 Java 后端访问业务数据，Python API 和 Worker 负责知识检索、业务规划、语义复核及模型调用。](docs/assets/system-architecture.svg)](docs/assets/system-architecture.svg)
+[![系统架构。React 访问 Java，Java 管理平台 MySQL、OSS 附件和只读业务库连接。Python 访问 Milvus 和模型服务，向 Java 回写调用回执。Redis 分别承载登录会话、任务队列和检查点。](docs/assets/system-architecture.svg)](docs/assets/system-architecture.svg)
 
 [服务职责与数据流](docs/architecture/服务职责与数据流.md) · [当前实现与验收范围](docs/README.md#当前阶段)
 

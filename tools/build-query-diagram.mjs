@@ -25,6 +25,10 @@ function validateQuery(graph, details) {
       // 执行失败、回执未知和说明失败均不能成为参数修正入口。
       throw new Error('执行后不能退回修正参数');
     }
+    if ((from === 'definition' || from === 'unsupported') && path.includes(to)) {
+      // 章节已交付或完整时间要求无法表达时，本轮不能回到 SQL 主线。
+      throw new Error('知识答复与时间能力缺口必须在各自分支结束');
+    }
     edges.add(from + '-' + to);
   }
   for (const [index, id] of path.entries()) {
@@ -39,6 +43,7 @@ function validateQuery(graph, details) {
     }
   }
   for (const edge of [
+    'enrich-definition', 'understand-unsupported', 'enrich-end', 'semantic-end',
     'understand-clarify', 'generate-clarify', 'clarify-understand', 'clarify-timeout',
     'generate-repair', 'repair-generate', 'generate-output', 'output-security',
     'security-defer', 'defer-security', 'execute-reconcile', 'reconcile-answer', 'reconcile-end',

@@ -9,11 +9,11 @@
     "feedback_links": false,
     "repository": {
       "url": "git@github.com:TTlook111/data-ocean.git",
-      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "revision": "248b702022f2f8721c48ef9301a2c550465a43e7",
       "link_mode": "local-only"
     },
     "translations": {
-      "diagram.description.architecture": "从接入、治理和发布到授权问数，再沿问题线索追踪复验、结案和回告。",
+      "diagram.description.architecture": "从同源采集到治理确认和知识发布。提问后，定义问题走章节核验，取数问题经规划、编译和复核后只读执行。反馈按归因办理、复验并回告。",
       "node.context.architecture": "运行总览",
       "legend.architecture.frontend": "人员操作",
       "viewer.kind.frontend": "人员操作",
@@ -44,7 +44,7 @@
       "id": "catalog",
       "type": "external",
       "label": "只读接入与采集",
-      "sublabel": "表、字段与结构",
+      "sublabel": "结构、字段与完整键",
       "icon": "database",
       "pos": [
         424,
@@ -59,14 +59,24 @@
           "path": "docs/product/modules/03-datasources.md",
           "line": 5,
           "end_line": 9
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/datasource/source/SourceMetadata.java",
+          "line": 60,
+          "end_line": 92
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/governance/service/impl/GovernanceDiscovery.java",
+          "line": 181,
+          "end_line": 239
         }
       ]
     },
     {
       "id": "govern",
       "type": "database",
-      "label": "确认治理成果",
-      "sublabel": "字段、关联与指标",
+      "label": "审核治理建议",
+      "sublabel": "表、字段、关联与指标",
       "icon": "person",
       "pos": [
         636,
@@ -78,22 +88,28 @@
       ],
       "sources": [
         {
-          "path": "docs/product/modules/04-governance.md",
-          "line": 5,
-          "end_line": 9
+          "path": "python-service/src/dataocean_ai/governance/discovery.py",
+          "line": 292,
+          "end_line": 337
         },
         {
-          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDocuments.java",
-          "line": 102,
-          "end_line": 123
+          "path": "python-service/src/dataocean_ai/governance/discovery.py",
+          "line": 344,
+          "end_line": 407
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/governance/service/impl/GovernanceDiscovery.java",
+          "line": 566,
+          "end_line": 607
         }
-      ]
+      ],
+      "explanation": "Python 用完整物理键和发出的资料发现候选，按实际引用核对日期。人工确认后形成可供引用的治理修订。"
     },
     {
       "id": "compose",
       "type": "database",
       "label": "修订知识文档",
-      "sublabel": "确认正文和引用",
+      "sublabel": "核对正文与确认依据",
       "icon": "active",
       "pos": [
         844,
@@ -105,11 +121,22 @@
       ],
       "sources": [
         {
+          "path": "python-service/src/dataocean_ai/knowledge/draft_generation.py",
+          "line": 266,
+          "end_line": 302
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java",
+          "line": 767,
+          "end_line": 825
+        },
+        {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDocuments.java",
           "line": 301,
           "end_line": 327
         }
-      ]
+      ],
+      "explanation": "可人工写作或采纳 AI 建议。Python 按本节引用的确认事实组织正文。采纳与确认是两个动作。"
     },
     {
       "id": "publish",
@@ -133,13 +160,13 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 140,
-          "end_line": 184
+          "line": 141,
+          "end_line": 185
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 391,
-          "end_line": 409
+          "line": 392,
+          "end_line": 410
         }
       ]
     },
@@ -209,13 +236,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
-          "line": 154,
-          "end_line": 182
+          "line": 162,
+          "end_line": 190
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 1818,
-          "end_line": 1839
+          "line": 1301,
+          "end_line": 1322
         }
       ]
     },
@@ -241,13 +268,13 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryService.java",
-          "line": 154,
-          "end_line": 184
+          "line": 162,
+          "end_line": 192
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 234,
-          "end_line": 243
+          "line": 208,
+          "end_line": 218
         }
       ]
     },
@@ -255,7 +282,7 @@
       "id": "retrieve",
       "type": "backend",
       "label": "理解并检索",
-      "sublabel": "同源上下文与知识",
+      "sublabel": "Python · 选择答复路径",
       "icon": "active",
       "pos": [
         424,
@@ -267,22 +294,27 @@
       ],
       "sources": [
         {
+          "path": "python-service/src/dataocean_ai/query/workflow.py",
+          "line": 218,
+          "end_line": 263
+        },
+        {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryEvidenceRetrieval.java",
-          "line": 77,
-          "end_line": 125
+          "line": 84,
+          "end_line": 150
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 403,
-          "end_line": 422
+          "line": 418,
+          "end_line": 453
         }
       ]
     },
     {
       "id": "plan",
       "type": "backend",
-      "label": "编译并复核 SQL",
-      "sublabel": "意图、权限与输出规则",
+      "label": "Java 编译 SQL",
+      "sublabel": "Python 复核口径",
       "icon": "decision",
       "pos": [
         632,
@@ -294,27 +326,28 @@
       ],
       "sources": [
         {
-          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 544,
-          "end_line": 587
+          "path": "python-service/src/dataocean_ai/query/resolution.py",
+          "line": 1234,
+          "end_line": 1277
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 656,
-          "end_line": 738
+          "line": 1042,
+          "end_line": 1096
         },
         {
-          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryReviews.java",
-          "line": 16,
-          "end_line": 44
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 518,
+          "end_line": 583
         }
-      ]
+      ],
+      "explanation": "数据查询和混合问题由 Python 绑定条件和指标。Java 核对引用并编译参数化 SQL，再由 Python 复核实际计划。混合答复的数值与定义须来自同一章节。"
     },
     {
       "id": "execute",
       "type": "backend",
       "label": "只读查询业务库",
-      "sublabel": "按当前授权取数",
+      "sublabel": "核对执行许可",
       "icon": "database",
       "pos": [
         844,
@@ -327,13 +360,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 805,
-          "end_line": 857
+          "line": 774,
+          "end_line": 852
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryJdbc.java",
-          "line": 123,
-          "end_line": 162
+          "line": 137,
+          "end_line": 178
         }
       ]
     },
@@ -341,7 +374,7 @@
       "id": "answer",
       "type": "backend",
       "label": "核对并交付",
-      "sublabel": "结果与说明分开",
+      "sublabel": "数据与依据可回看",
       "icon": "success",
       "pos": [
         1048,
@@ -354,13 +387,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 1848,
-          "end_line": 1876
+          "line": 504,
+          "end_line": 517
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 1331,
+          "end_line": 1374
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryExplanations.java",
-          "line": 242,
-          "end_line": 264
+          "line": 259,
+          "end_line": 280
         }
       ]
     },
@@ -386,13 +424,13 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
-          "line": 263,
-          "end_line": 296
+          "line": 237,
+          "end_line": 270
         },
         {
           "path": "backend/src/main/resources/mapper/query/QueryRequestMapper.xml",
-          "line": 224,
-          "end_line": 233
+          "line": 238,
+          "end_line": 247
         }
       ]
     },
@@ -413,8 +451,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
-          "line": 85,
-          "end_line": 128
+          "line": 108,
+          "end_line": 150
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
@@ -445,8 +483,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 162,
-          "end_line": 202
+          "line": 164,
+          "end_line": 204
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
@@ -455,8 +493,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 882,
-          "end_line": 951
+          "line": 890,
+          "end_line": 959
         }
       ]
     },
@@ -477,18 +515,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 1034,
-          "end_line": 1041
+          "line": 1042,
+          "end_line": 1049
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 657,
-          "end_line": 697
+          "line": 659,
+          "end_line": 699
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 977,
-          "end_line": 987
+          "line": 979,
+          "end_line": 989
         }
       ]
     },
@@ -509,13 +547,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 934,
-          "end_line": 943
+          "line": 942,
+          "end_line": 951
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 663,
-          "end_line": 696
+          "line": 665,
+          "end_line": 698
         }
       ]
     },
@@ -536,13 +574,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1059,
-          "end_line": 1095
+          "line": 1061,
+          "end_line": 1097
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1121,
-          "end_line": 1170
+          "line": 1123,
+          "end_line": 1172
         }
       ]
     },
@@ -568,8 +606,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1243,
-          "end_line": 1266
+          "line": 1245,
+          "end_line": 1268
         }
       ]
     },
@@ -617,20 +655,53 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
-          "line": 145,
-          "end_line": 176
+          "line": 187,
+          "end_line": 218
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
-          "line": 227,
-          "end_line": 245
+          "line": 269,
+          "end_line": 287
         },
         {
-          "path": "docs/frontend/pages/query.md",
-          "line": 40,
-          "end_line": 41
+          "path": "frontend/src/modules/query/FeedbackNotices.tsx",
+          "line": 27,
+          "end_line": 80
         }
       ]
+    },
+    {
+      "id": "definition",
+      "type": "backend",
+      "label": "核验并交付原文",
+      "sublabel": "不执行 SQL",
+      "icon": "success",
+      "pos": [
+        424,
+        280
+      ],
+      "size": [
+        160,
+        64
+      ],
+      "sources": [
+        {
+          "path": "python-service/src/dataocean_ai/query/workflow.py",
+          "line": 218,
+          "end_line": 263
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 670,
+          "end_line": 714
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/query/service/QueryWorker.java",
+          "line": 715,
+          "end_line": 756
+        }
+      ],
+      "explanation": "仅询问定义时，Python 选择获准的正式章节并复核，Java 检查绑定、字段披露和当前权限后交付。"
     }
   ],
   "connections": [
@@ -844,6 +915,13 @@
       "variant": "dashed",
       "fromSide": "top",
       "toSide": "bottom"
+    },
+    {
+      "id": "retrieve-definition",
+      "from": "retrieve",
+      "to": "definition",
+      "label": "仅问定义",
+      "variant": "emphasis"
     }
   ]
 }

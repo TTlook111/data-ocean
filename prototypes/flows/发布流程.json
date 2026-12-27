@@ -9,11 +9,11 @@
     "feedback_links": false,
     "repository": {
       "url": "git@github.com:TTlook111/data-ocean.git",
-      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "revision": "248b702022f2f8721c48ef9301a2c550465a43e7",
       "link_mode": "local-only"
     },
     "translations": {
-      "diagram.description.architecture": "确认文档和标准题后逐份构建验证，整批切换并核实。暂停后的显式恢复与整批回退各自办理。",
+      "diagram.description.architecture": "治理成果经确认后可人工编写或按章采纳有据的草稿。文档与标准题审核后逐份构建验证，整批切换并核实。",
       "node.context.architecture": "发布流程",
       "legend.architecture.frontend": "人工确认",
       "viewer.kind.frontend": "人工确认",
@@ -44,7 +44,7 @@
       "id": "confirm",
       "type": "database",
       "label": "确认治理成果",
-      "sublabel": "表字段、关联与指标",
+      "sublabel": "表、字段、关联与指标",
       "icon": "database",
       "pos": [
         36,
@@ -56,6 +56,11 @@
       ],
       "sources": [
         {
+          "path": "python-service/src/dataocean_ai/governance/discovery.py",
+          "line": 344,
+          "end_line": 407
+        },
+        {
           "path": "docs/product/modules/04-governance.md",
           "line": 5,
           "end_line": 9
@@ -65,7 +70,8 @@
           "line": 102,
           "end_line": 123
         }
-      ]
+      ],
+      "explanation": "Python 从同源完整键和实际资料形成候选，按引用核实日期。候选须由治理人员确认后才能用于文档。"
     },
     {
       "id": "compose",
@@ -82,6 +88,11 @@
         72
       ],
       "sources": [
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java",
+          "line": 767,
+          "end_line": 825
+        },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDocuments.java",
           "line": 254,
@@ -111,8 +122,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeTests.java",
-          "line": 185,
-          "end_line": 222
+          "line": 195,
+          "end_line": 232
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeReleasePreflight.java",
@@ -143,8 +154,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeBuilds.java",
-          "line": 312,
-          "end_line": 350
+          "line": 313,
+          "end_line": 351
         }
       ]
     },
@@ -165,13 +176,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeBuilds.java",
-          "line": 205,
-          "end_line": 233
+          "line": 206,
+          "end_line": 234
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeBuilds.java",
-          "line": 312,
-          "end_line": 352
+          "line": 313,
+          "end_line": 353
         },
         {
           "path": "docs/architecture/知识版本与索引一致性.md",
@@ -197,13 +208,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeValidations.java",
-          "line": 489,
-          "end_line": 555
+          "line": 490,
+          "end_line": 556
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeValidations.java",
-          "line": 639,
-          "end_line": 687
+          "line": 640,
+          "end_line": 688
         }
       ]
     },
@@ -224,8 +235,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeBuilds.java",
-          "line": 312,
-          "end_line": 326
+          "line": 313,
+          "end_line": 327
         },
         {
           "path": "docs/architecture/知识版本与索引一致性.md",
@@ -234,8 +245,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeValidations.java",
-          "line": 639,
-          "end_line": 687
+          "line": 640,
+          "end_line": 688
         }
       ]
     },
@@ -256,8 +267,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 129,
-          "end_line": 184
+          "line": 130,
+          "end_line": 185
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublications.java",
@@ -288,8 +299,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 140,
-          "end_line": 186
+          "line": 141,
+          "end_line": 187
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublications.java",
@@ -315,8 +326,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 391,
-          "end_line": 409
+          "line": 392,
+          "end_line": 410
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublications.java",
@@ -325,8 +336,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 204,
-          "end_line": 219
+          "line": 205,
+          "end_line": 220
         }
       ]
     },
@@ -347,8 +358,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublicationBatches.java",
-          "line": 204,
-          "end_line": 219
+          "line": 205,
+          "end_line": 220
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgePublications.java",
@@ -536,8 +547,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeRollbacks.java",
-          "line": 376,
-          "end_line": 407
+          "line": 375,
+          "end_line": 406
         },
         {
           "path": "docs/architecture/知识版本与索引一致性.md",
@@ -626,6 +637,39 @@
           "end_line": 66
         }
       ]
+    },
+    {
+      "id": "draft",
+      "type": "database",
+      "label": "生成正文建议",
+      "sublabel": "Python · 仅用确认事实",
+      "icon": "active",
+      "pos": [
+        30,
+        205
+      ],
+      "size": [
+        166,
+        74
+      ],
+      "sources": [
+        {
+          "path": "python-service/src/dataocean_ai/knowledge/draft_generation.py",
+          "line": 266,
+          "end_line": 302
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java",
+          "line": 705,
+          "end_line": 748
+        },
+        {
+          "path": "backend/src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java",
+          "line": 767,
+          "end_line": 825
+        }
+      ],
+      "explanation": "新建文档须覆盖全部主动依据。更新时可按章采纳，未选章节保留原文及引用。超长正文不能截断后提交。采纳只写入草稿。"
     }
   ],
   "connections": [
@@ -819,6 +863,22 @@
       "variant": "security",
       "fromSide": "top",
       "toSide": "right"
+    },
+    {
+      "id": "confirm-draft",
+      "from": "confirm",
+      "to": "draft",
+      "label": "AI 辅助",
+      "variant": "dashed"
+    },
+    {
+      "id": "draft-compose",
+      "from": "draft",
+      "to": "compose",
+      "label": "按章采纳",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
     }
   ]
 }

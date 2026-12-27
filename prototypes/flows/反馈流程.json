@@ -9,7 +9,7 @@
     "feedback_links": false,
     "repository": {
       "url": "git@github.com:TTlook111/data-ocean.git",
-      "revision": "e063a57539ac745de24a3b75b75d96d21884356e",
+      "revision": "248b702022f2f8721c48ef9301a2c550465a43e7",
       "link_mode": "local-only"
     },
     "translations": {
@@ -57,13 +57,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackService.java",
-          "line": 239,
-          "end_line": 250
+          "line": 281,
+          "end_line": 292
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
-          "line": 85,
-          "end_line": 94
+          "line": 108,
+          "end_line": 116
         }
       ]
     },
@@ -106,8 +106,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackIntake.java",
-          "line": 103,
-          "end_line": 134
+          "line": 125,
+          "end_line": 156
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackQueryIssueIntake.java",
@@ -138,8 +138,8 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 162,
-          "end_line": 202
+          "line": 164,
+          "end_line": 204
         }
       ]
     },
@@ -160,8 +160,8 @@
       "sources": [
         {
           "path": "frontend/src/modules/feedback/FeedbackKnowledgeWorkflow.tsx",
-          "line": 80,
-          "end_line": 102
+          "line": 103,
+          "end_line": 130
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
@@ -170,8 +170,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 882,
-          "end_line": 951
+          "line": 890,
+          "end_line": 959
         }
       ]
     },
@@ -230,12 +230,12 @@
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
           "line": 429,
-          "end_line": 451
+          "end_line": 455
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 1034,
-          "end_line": 1041
+          "line": 1042,
+          "end_line": 1049
         }
       ]
     },
@@ -243,7 +243,7 @@
       "id": "chapter",
       "type": "database",
       "label": "更新知识章节",
-      "sublabel": "逐章确认正文或依据",
+      "sublabel": "核对原文与确认依据",
       "icon": "active",
       "pos": [
         546,
@@ -256,15 +256,21 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 913,
-          "end_line": 933
+          "line": 921,
+          "end_line": 941
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 498,
-          "end_line": 531
+          "line": 502,
+          "end_line": 539
+        },
+        {
+          "path": "python-service/src/dataocean_ai/knowledge/draft_generation.py",
+          "line": 306,
+          "end_line": 345
         }
-      ]
+      ],
+      "explanation": "反馈修订只提交选定的一节。AI 建议沿用正文生成的已确认依据，办理人核对差异后再确认修订。"
     },
     {
       "id": "publish",
@@ -283,13 +289,13 @@
       "sources": [
         {
           "path": "frontend/src/modules/feedback/FeedbackPublication.tsx",
-          "line": 105,
-          "end_line": 153
+          "line": 137,
+          "end_line": 184
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 657,
-          "end_line": 696
+          "line": 659,
+          "end_line": 698
         }
       ]
     },
@@ -310,13 +316,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 934,
-          "end_line": 942
+          "line": 942,
+          "end_line": 950
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 663,
-          "end_line": 697
+          "line": 665,
+          "end_line": 699
         }
       ]
     },
@@ -337,18 +343,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 995,
-          "end_line": 1022
+          "line": 997,
+          "end_line": 1024
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1121,
-          "end_line": 1170
+          "line": 1123,
+          "end_line": 1172
         },
         {
           "path": "frontend/src/modules/feedback/FeedbackResolutionDialog.tsx",
-          "line": 562,
-          "end_line": 607
+          "line": 632,
+          "end_line": 677
         }
       ]
     },
@@ -374,8 +380,8 @@
         },
         {
           "path": "frontend/src/modules/feedback/FeedbackKnowledgeWorkflow.tsx",
-          "line": 1269,
-          "end_line": 1293
+          "line": 1320,
+          "end_line": 1344
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackVerificationPolicy.java",
@@ -401,13 +407,13 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 618,
-          "end_line": 649
+          "line": 626,
+          "end_line": 657
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 1034,
-          "end_line": 1041
+          "line": 1042,
+          "end_line": 1049
         }
       ]
     },
@@ -428,18 +434,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 571,
-          "end_line": 590
+          "line": 573,
+          "end_line": 592
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 875,
-          "end_line": 913
+          "line": 877,
+          "end_line": 915
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 977,
-          "end_line": 987
+          "line": 979,
+          "end_line": 989
         }
       ]
     },
@@ -460,18 +466,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1059,
-          "end_line": 1095
+          "line": 1061,
+          "end_line": 1097
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1121,
-          "end_line": 1151
+          "line": 1123,
+          "end_line": 1153
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 879,
-          "end_line": 886
+          "line": 881,
+          "end_line": 888
         }
       ]
     },
@@ -497,8 +503,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1243,
-          "end_line": 1266
+          "line": 1245,
+          "end_line": 1268
         }
       ]
     },
@@ -529,8 +535,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackKnowledgeWorkflowServiceImpl.java",
-          "line": 1034,
-          "end_line": 1041
+          "line": 1042,
+          "end_line": 1049
         }
       ]
     },
@@ -551,18 +557,18 @@
       "sources": [
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/impl/FeedbackWorkServiceImpl.java",
-          "line": 1243,
-          "end_line": 1266
+          "line": 1245,
+          "end_line": 1268
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
-          "line": 145,
-          "end_line": 176
+          "line": 187,
+          "end_line": 218
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
-          "line": 227,
-          "end_line": 245
+          "line": 269,
+          "end_line": 287
         }
       ]
     },
@@ -588,8 +594,8 @@
         },
         {
           "path": "backend/src/main/java/com/dataocean/module/feedback/service/FeedbackNoticeService.java",
-          "line": 282,
-          "end_line": 292
+          "line": 324,
+          "end_line": 334
         }
       ]
     }
