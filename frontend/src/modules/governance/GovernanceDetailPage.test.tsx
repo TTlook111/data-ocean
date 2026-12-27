@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
-import { api, mutation } from '../../shared/api';
+import { api, ApiError, mutation } from '../../shared/api';
 import { GovernanceDetailPage } from './GovernanceDetailPage';
 
 /**
@@ -29,6 +29,7 @@ function openColumns(
 ) {
   // 确认提交后模拟服务端刷新字段状态和下一项，列表与详情共享同一份事实。
   let confirmed = false;
+  let preview = 0;
   vi.mocked(mutation).mockImplementation(async (path) => {
     // 只有实际提交了目标字段的确认才更新模拟待办。
     expect(path).toBe(
@@ -52,7 +53,7 @@ function openColumns(
     if (url.pathname.endsWith('/columns')) {
       // 筛选范围独立于当前编辑目标。
       const term = url.searchParams.get('keyword') ?? '';
-      const status = url.searchParams.get('status');
+      const status = url.searchParams.get('status') ?? 'ALL';
       const items = rows.filter((row) => {
         // 已确认的字段从待处理移出。
         const done = isConfirmed(row.target.targetId);
@@ -69,6 +70,10 @@ function openColumns(
         pageSize,
       };
     }
+    if (path.endsWith('/generation-preview')) {
+      // 每次核对产生独立凭据，用以识别过期后误用旧预览的回归。
+      return { reviewToken: 'review-' + ++preview, notes: [] };
+    }
     if (path.includes('/items/')) {
       // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
       const row = rows.find((item) => path.endsWith('/' + item.target.targetId))!;
@@ -81,7 +86,7 @@ function openColumns(
         availability: 'AVAILABLE',
         impacts: [],
         gaps: [],
-        actions: { canEdit: true, canConfirm: true },
+        actions: { canEdit: true, canConfirm: true, canSuggest: true },
       };
     }
     // 移除待办来自表详情，关键字不匹配时不能把它误认为字段搜索的命中项。
@@ -93,9 +98,10 @@ function openColumns(
     };
     return {
       qualifiedName: 'inventory',
+      sourceName: '测试仓库',
       pendingImpacts: [removed],
       nextPendingTarget: rows.find((row) => !isConfirmed(row.target.targetId))?.target ?? null,
-      tableEntry: { actions: {} },
+      tableEntry: { actions: { canSuggest: true }, target: { objectId: '1' } },
     };
   });
   const router = createMemoryRouter(
@@ -115,6 +121,62 @@ function openColumns(
     </ConfigProvider>,
   );
 }
+
+/**
+ * 单列任务始终能回溯到确切来源与表，不能被误读成整表生成。
+ */
+it('单项生成展示数据源、表与当前字段', async () => {
+  openColumns();
+  fireEvent.click(await screen.findByRole('button', { name: '生成 AI 建议' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '生成字段解释建议' }));
+  expect(dialog.getByRole('list', { name: '治理对象' })).toHaveTextContent(
+    '数据源测试仓库表inventory字段sku_id',
+  );
+  expect(dialog.queryByRole('checkbox')).toBeNull();
+});
+
+/**
+ * 带筛选的跨页批次只提交用户选定的字段。核对失效必须由用户再次确认。
+ */
+it('批量生成在搜索、返回与重新核对后保留选项，不自动重发', async () => {
+  openColumns(
+    '1',
+    Array.from({ length: 13 }, (_, index) => 'sku_' + index),
+  );
+  const generate = vi.mocked(mutation).mockReset();
+  generate.mockRejectedValue(new ApiError(409002, '核对依据已变化或失效'));
+  fireEvent.click(await screen.findByRole('button', { name: '批量生成 AI 建议' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByRole('list', { name: '治理对象' })).toHaveTextContent(
+    '数据源测试仓库表inventory',
+  );
+  expect(dialog.getByRole('button', { name: '核对范围' })).toBeDisabled();
+  fireEvent.click(await dialog.findByRole('checkbox', { name: 'sku_0' }));
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索当前表字段' }), {
+    target: { value: 'sku_12' },
+  });
+  fireEvent.click(await dialog.findByRole('checkbox', { name: 'sku_12' }));
+  fireEvent.click(dialog.getByRole('button', { name: '核对范围' }));
+  expect(dialog.getByRole('list', { name: '选定字段' })).toHaveTextContent('sku_0sku_12');
+  fireEvent.click(dialog.getByRole('button', { name: '返回选择' }));
+  expect(await dialog.findByRole('checkbox', { name: 'sku_12' })).toBeChecked();
+  fireEvent.click(dialog.getByRole('button', { name: '核对范围' }));
+  await waitFor(() => expect(dialog.getByRole('button', { name: '生成建议' })).toBeEnabled());
+  fireEvent.click(dialog.getByRole('button', { name: '生成建议' }));
+  fireEvent.click(await dialog.findByRole('button', { name: '重新核对' }));
+  await waitFor(() => expect(dialog.getByRole('button', { name: '生成建议' })).toBeEnabled());
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(generate.mock.calls[0][2]).toMatchObject({
+    targets: [
+      { kind: 'COLUMN', targetId: '1' },
+      { kind: 'COLUMN', targetId: '13' },
+    ],
+    discoveryKinds: [],
+  });
+  fireEvent.click(dialog.getByRole('button', { name: '生成建议' }));
+  await waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+  expect(generate.mock.calls[1][2]).not.toEqual(generate.mock.calls[0][2]);
+});
 
 /**
  * 字段分组标题不能代替输入名称，逐项核对可见标签与实际表单控件的关联。

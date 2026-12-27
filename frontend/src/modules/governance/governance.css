@@ -498,38 +498,218 @@
   color: var(--do-muted);
 }
 
-/* 生成前先展示范围，再按资料标题与固定修订逐行核对。 */
+/* 对象路径置于任务内容之前，层级始终明确，名称可完整换行。 */
+.gov-ai-dialog .ant-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.gov-generation-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 图标与角色靠近名称，最具体的对象使用正文强调色。 */
+.gov-generation-location li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.gov-generation-location li > span {
+  flex: none;
+  font-size: var(--do-font-meta);
+  color: var(--do-muted);
+  font-weight: 400;
+}
+
+.gov-generation-location li .anticon {
+  color: var(--do-primary);
+  font-size: 15px;
+  align-self: center;
+}
+
+.gov-generation-location li + li {
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--do-line);
+}
+
+/* 生成任务组使用统一左轴，标题和内容的距离小于组间距。 */
 .gov-generation {
   display: grid;
-  gap: 16px;
+  gap: 20px;
+  min-width: 0;
 }
 
-/* 范围摘要只承载本次目标，使用与当前来源相同的轻量背景。 */
-.gov-generation-summary {
-  margin: 0;
-  padding: 12px 16px;
-  border: 1px solid var(--do-line);
-  border-radius: 6px;
-  background: var(--do-subtle);
+section.gov-generation {
+  gap: 8px;
 }
 
-/* 摘要标签、数量和修订均为次要信息。 */
-.gov-generation-summary dt,
+.gov-generation h3 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
 .gov-generation small {
   color: var(--do-muted);
   font-size: var(--do-font-meta);
   font-weight: 400;
 }
 
-/* 范围值与标签共用左轴。 */
-.gov-generation-summary dd {
-  margin: 0;
-  font-weight: 500;
+/* 表级任务是独立多选项，字段选择放在单独的列表中。 */
+.gov-table-tasks.ant-checkbox-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 
-/* 少量资料自然收缩，长清单使用弹窗正文的滚动。 */
+.gov-table-tasks .ant-checkbox-wrapper {
+  padding: 12px;
+  border: 1px solid var(--do-line);
+  border-radius: 6px;
+  transition:
+    background-color 150ms,
+    border-color 150ms;
+}
+
+.gov-table-tasks .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover,
+.gov-table-tasks .ant-checkbox-wrapper-checked {
+  border-color: var(--do-primary);
+  background: var(--do-selected);
+}
+
+/* 选中数量靠近分组名，选择和清空仅作用于字段。 */
+.gov-field-heading,
+.gov-batch-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gov-field-heading h3,
+.gov-batch-footer > span {
+  margin-inline-end: auto;
+}
+
+.gov-field-heading small {
+  margin-inline-start: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 搜索、字段和分页使用同一条外框，列名和数据类型保持双列对齐。 */
+.gov-field-picker {
+  min-width: 0;
+  border: 1px solid var(--do-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.gov-field-picker > .ant-input-affix-wrapper {
+  border-radius: 0;
+  border-block-end: 1px solid var(--do-line);
+  background: var(--do-subtle);
+}
+
+.gov-field-picker > .ant-input-affix-wrapper:focus-within {
+  box-shadow: inset 0 0 0 1px var(--do-primary);
+}
+
+.gov-field-picker .ant-input-prefix {
+  margin-inline-end: 8px;
+  color: var(--do-muted);
+}
+
+.gov-field-picker > .ant-spin,
+.gov-field-picker > .gov-empty {
+  display: block;
+  margin: 16px;
+  text-align: center;
+}
+
+.gov-field-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  padding: 8px;
+}
+
+.gov-field-options .ant-checkbox-wrapper {
+  align-items: center;
+  border-radius: 4px;
+  padding: 8px;
+}
+
+.gov-field-options .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover {
+  background: var(--do-hover);
+}
+
+.gov-field-options .ant-checkbox-wrapper-checked {
+  background: var(--do-selected);
+}
+
+/* 列名优先，长类型可另起一行，避免技术名称溢出。 */
+.gov-field-options .ant-checkbox-wrapper > span:last-child {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-inline-end: 0;
+}
+
+.gov-field-picker > .ant-pagination {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border-block-start: 1px solid var(--do-line);
+}
+
+/* 核对区按不同类型列明对象，复制技术列名时不混入任务名称。 */
+.gov-batch-targets {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+
+.gov-batch-targets > div {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+
+.gov-batch-targets ul {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.gov-batch-targets li {
+  padding: 2px 8px;
+  background: var(--do-selected);
+  color: var(--do-primary-hover);
+  border-radius: 4px;
+}
+
+/* 资料与修订分别对齐，长列表限高。 */
 .gov-generation-notes {
-  margin: 8px 0 0;
+  margin: 0;
   max-height: 280px;
   overflow-y: auto;
   padding: 0;
@@ -538,12 +718,32 @@
   border-radius: 6px;
 }
 
-/* 批量范围沿用生成摘要轴，标签只占用所需宽度。 */
-.gov-generation-summary.gov-batch-summary {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1.2fr) auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 8px 12px;
+.gov-generation-notes .anticon {
+  color: var(--do-muted);
+  margin-inline-end: 8px;
+}
+
+/* 保留完整缺证项目，但不把每个空白渲染为一整条警报。 */
+.gov-ai-missing,
+.gov-batch-footer > span {
+  color: var(--do-muted);
+}
+
+.gov-ai-missing strong {
+  margin-inline-end: 12px;
+  color: var(--do-ink);
+}
+
+.gov-batch-footer strong {
+  color: var(--do-primary);
+}
+
+/* 窄桌面继续保留全部选择，允许对话框正文独立纵向滚动。 */
+@media (max-width: 640px) {
+  .gov-field-options,
+  .gov-table-tasks.ant-checkbox-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* 选择范围和字段分开排列，在窄桌面仍可直接搜索。 */
@@ -556,12 +756,6 @@
 /* 字段标签靠近控件，避免占用额外高度。 */
 .gov-batch-selection label[for] {
   margin-bottom: -5px;
-}
-
-/* 核对阶段保留用户选定的真实条目，长名称在摘要下自然换行。 */
-.gov-batch-targets {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
 /* 等待和实测进度使用同一块空间，状态更新不推动底栏。 */
@@ -702,6 +896,7 @@
 /* 复选组占满可用宽度，比较列在所有行共享同一网格。 */
 .gov-ai-choices.ant-checkbox-group {
   display: block;
+  flex: none;
 }
 
 /* 建议按业务项与当前内容并排核对，两列都可独立断行。 */

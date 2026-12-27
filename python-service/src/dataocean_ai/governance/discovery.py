@@ -248,3 +248,88 @@ class DiscoveryAnswer(BaseModel):
 
     # 有界候选列表。
     candidates: list[Candidate] = Field(max_length=6)
+
+
+def relation_candidates(
+    scope: DiscoveryScope, proposals: list[Candidate], citations: set[str]
+) -> list[Candidate]:
+    """
+    以实际发出的目录核对关联。模型可以补充有资料支持的业务关联，但不能漏掉完整的结构候选。
+    """
+    # 同名表和同名列不能用于配对，身份以本批已获准的稳定字段编号为准。
+    columns = {field.id: (table, field) for table in scope.tables for field in table.fields}
+
+    def identity(pairs: list[Pair]) -> tuple[tuple[str, str], ...]:
+        """
+        同一个技术键从任一端查看时都可识别，保留每个字段对的对应关系。
+        """
+        forward = tuple(sorted((pair.left, pair.right) for pair in pairs))
+        reverse = tuple(sorted((pair.right, pair.left) for pair in pairs))
+        return min(forward, reverse)
+
+    keys = {}
+    for table in scope.tables:
+        # 复合键只能整组采用；字段缺失、异源、跨多个目标或自关联均不自动补建。
+        for pairs in table.foreignKeys:
+            if not 1 <= len(pairs) <= 12 or any(
+                p.left not in columns or p.right not in columns for p in pairs
+            ):
+                # 宽表裁剪不能产生残缺候选。
+                continue
+            other = columns[pairs[0].right][0]
+            if (
+                other.id == table.id
+                or scope.anchor not in (table.id, other.id)
+                or len({p.left for p in pairs}) != len(pairs)
+                or len({p.right for p in pairs}) != len(pairs)
+                or any(
+                    columns[p.left][0].id != table.id or columns[p.right][0].id != other.id
+                    for p in pairs
+                )
+            ):
+                # 未能证明两端身份时不猜测正确方向。
+                continue
+            keys.setdefault(identity(pairs), (table, other, pairs))
+
+    matches = {}
+    extra = []
+    for item in proposals:
+        # 有独立出处的业务条件仍可另成候选。字段相同不代表适用窗口或数量关系相同。
+        if (
+            not item.pairs
+            or not 0 < len(item.name.strip()) <= 80
+            or item.metricRules is not None
+            or item.fields
+        ):
+            continue
+        key = identity(item.pairs)
+        if key in keys and key not in matches:
+            # 优先保留模型对同一完整键已经给出的候选。
+            matches[key] = item
+        elif set(item.citations).intersection(citations):
+            # 不把无来源的同名字段或部分外键变成新的关联。
+            extra.append(item)
+
+    result = []
+    for key, (owner, target, pairs) in keys.items():
+        # 只补齐物理关联，基数、业务适用性和时间限制均留给审核。
+        if key in matches:
+            result.append(matches[key])
+        else:
+            name = f"{owner.name} → {target.name}"
+            rule = "、".join(
+                f"{columns[p.left][1].name} → {columns[p.right][1].name}" for p in pairs
+            )
+            result.append(
+                Candidate(
+                    name=name if len(name) <= 80 else f"外键 {owner.id} → {target.id}",
+                    meaning=f"{owner.name} 的外键引用 {target.name}。",
+                    rule=rule,
+                    usage="",
+                    pairs=pairs,
+                    fields=[],
+                    citations=[],
+                )
+            )
+    # 沿用发现协议的单次候选上限，不修改已确认版本。
+    return (result + extra)[:6]

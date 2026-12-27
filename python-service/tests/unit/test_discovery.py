@@ -392,6 +392,75 @@ def test_discovery_returns_located_evidence_without_transient_identifiers() -> N
     }
 
 
+@pytest.mark.parametrize("anchor", ["10", "20"])
+def test_complete_catalog_key_survives_an_empty_relation_response(anchor):
+    """
+    两端发起发现均能找回同一条复合外键；无关、残缺以及重名字段不能造出关联。
+    """
+
+    def table(identity, name, columns, keys):
+        """
+        两套业务对象故意共用列名，使按字段名猜关系的实现无法通过。
+        """
+        return {
+            "id": identity,
+            "name": name,
+            "fields": [
+                {"id": i, "name": label, "type": "int", "comment": None, "primary": False}
+                for i, label in columns
+            ],
+            "foreignKeys": keys,
+        }
+
+    pairs = [{"left": "1", "right": "3"}, {"left": "2", "right": "4"}]
+    scope = {
+        "kind": "RELATION",
+        "anchor": anchor,
+        "tables": [
+            table("10", "lab.visit", [("1", "region"), ("2", "site")], [pairs, pairs]),
+            table("20", "lab.station", [("3", "region"), ("4", "id")], []),
+            table("30", "hr.visit", [("5", "site")], [[{"left": "5", "right": "99"}]]),
+        ],
+    }
+    context = SourceContext(
+        objectName="lab.visit",
+        sourceComment=None,
+        columns=[],
+        contentPaths=[],
+        notes=[],
+        discovery=scope,
+    )
+    state = prepare({"context": context})
+    state["discovered"] = DiscoveryAnswer(candidates=[])
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=1,
+        output_tokens=1,
+    )
+    candidates = validate_answer(state)["result"].candidates
+    assert len(candidates) == 1
+    assert [pair.model_dump() for pair in candidates[0].pairs] == pairs
+    assert not candidates[0].evidence and candidates[0].relationWindow is None
+    # 方向反转的完整建议已具备全部字段，不再追加第二项。
+    state["discovered"] = DiscoveryAnswer(
+        candidates=[
+            Candidate(
+                name="已有建议",
+                meaning="站点记录",
+                rule="关联",
+                usage="",
+                pairs=[{"left": p["right"], "right": p["left"]} for p in pairs],
+                fields=[],
+                citations=[],
+            )
+        ]
+    )
+    assert [x.name for x in validate_answer(state)["result"].candidates] == ["已有建议"]
+
+
 def test_discovery_keeps_unknown_metric_rules_distinct_from_confirmed_none() -> None:
     """
     缺少支付值依据和已知币种列在候选中保持独立。

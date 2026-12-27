@@ -99,12 +99,16 @@ class StructuredOutputError(ModelFailure):
     提供方已经完成返回，但无法解析为本节点要求的业务结构。
     """
 
-    def __init__(self, code: str, issues: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self, code: str, issues: tuple[str, ...] = (), receipt: CallReceipt | None = None
+    ) -> None:
         """
         额外保留 Schema 字段名和错误类型，异常消息本身仍只有稳定代码。
         """
         super().__init__(code)
         self.issues = issues
+        # 即使结构不可用，已经完成的调用也须计入预算，异常不携带模型正文。
+        self.receipt = receipt
 
 
 def structured_issues(schema: type[BaseModel], error: object) -> tuple[str, ...]:
@@ -252,7 +256,9 @@ async def generate[Answer: BaseModel](
         ):
             # 业务节点可以决定是否给这次已确认回包一次纠正机会。
             raise StructuredOutputError(
-                "MODEL_FORMAT", structured_issues(schema, result.get("parsing_error"))
+                "MODEL_FORMAT",
+                structured_issues(schema, result.get("parsing_error")),
+                call_receipt(config, [raw], started),
             )
         raise ModelFailure("MODEL_FORMAT")
     return answer, call_receipt(config, [raw], started)

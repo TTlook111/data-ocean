@@ -13,7 +13,12 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from pydantic import Field
 
-from dataocean_ai.adapters.chat import CallReceipt, ChatConfiguration, ModelFailure
+from dataocean_ai.adapters.chat import (
+    CallReceipt,
+    ChatConfiguration,
+    ModelFailure,
+    StructuredOutputError,
+)
 from dataocean_ai.governance import suggestion_agent, table_description
 from dataocean_ai.governance.table_description import ModelAnswer
 
@@ -330,6 +335,40 @@ def test_field_document_first_rechecks_before_any_additional_sample_call(monkeyp
         assert answer == final and used.input_tokens == 6 and used.output_tokens == 8
         assert provider.await_args.args[-1] is ModelAnswer
     sample.assert_awaited_once_with(1, "VALUE_FORMAT", "stage")
+    assert check.await_count == 2
+
+
+def test_optional_evidence_format_error_preserves_first_pass_and_usage(monkeypatch):
+    """
+    可选补查的格式异常不得丢掉首轮有效建议，传输未核查等异常仍须阻断。
+    """
+    from unittest.mock import AsyncMock
+
+    payload = {
+        "targetColumn": {"name": "channel"},
+        "allowedFields": ["meaning", "valueMappings", "usageRule"],
+        "sourceExcerpts": [{"id": "E1", "text": "channel 编码 A 到达、B 离开。"}],
+    }
+    first = ModelAnswer(fields=[{"field": "meaning", "value": "通道", "citations": ["E1"]}])
+    bad = StructuredOutputError("MODEL_FORMAT")
+    bad.receipt = CallReceipt(
+        revision_id="local",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=10,
+        input_tokens=8,
+        output_tokens=4,
+    )
+    provider = AsyncMock(side_effect=[bad, ModelFailure("MODEL_RESULT_UNKNOWN")])
+    monkeypatch.setattr(table_description, "generate", provider)
+    check = AsyncMock()
+    result, cost = asyncio.run(
+        table_description.complete_mappings(SimpleNamespace(), payload, first, check)
+    )
+    assert result == first and cost == bad.receipt
+    with pytest.raises(ModelFailure, match="MODEL_RESULT_UNKNOWN"):
+        # 结果未知不能当作已知的结构错误处理。
+        asyncio.run(table_description.complete_mappings(SimpleNamespace(), payload, first, check))
     assert check.await_count == 2
 
 

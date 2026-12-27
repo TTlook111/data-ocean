@@ -52,6 +52,9 @@ const original: Item = {
   },
 };
 
+// 为对话框提供与当前表条目一致的目录信息。
+const object = { sourceName: '商品库', qualifiedName: 'products' };
+
 it.each([false, true])('重读并发版本时保护已有改动（同字段冲突：%s）', async (overlap) => {
   const path = '/fixture/item';
   const writing = vi.mocked(mutation);
@@ -66,7 +69,12 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
     },
   });
   const router = createMemoryRouter([
-    { path: '/', element: <GovernanceEditor item={original} source="7" path={path} name="商品" /> },
+    {
+      path: '/',
+      element: (
+        <GovernanceEditor object={object} item={original} source="7" path={path} name="商品" />
+      ),
+    },
   ]);
   render(
     <ConfigProvider theme={{ token: { motion: false } }}>
@@ -114,6 +122,7 @@ it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
       path: '/',
       element: (
         <GovernanceEditor
+          object={object}
           item={{ ...original, actions: { ...original.actions, canConfirm: true } }}
           source="7"
           path={path}
