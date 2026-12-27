@@ -197,6 +197,29 @@ def test_v3_output_roles_and_calendar_evidence():
     assert answer["result"].goal.answer.calculations == []
 
 
+def test_question_about_inclusion_requires_same_version_explanation():
+    """多句中询问计算边界要同时交付依据，明确要求筛选时仍只读数据。"""
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import normalize_roles
+
+    statement = "昨日各站点运行时长是多少"
+    raw = QuestionIntent(
+        objectScope="QUERY",
+        retrievalQuery=statement,
+        conditions=[],
+        ambiguous=False,
+        outputs=["DATA", "CONTEXT"],
+        goal={"answer": {"mode": "DATA", "calculations": []}},
+    )
+    for tail, expected in [
+        ("停机时间算进去吗", "MIXED"),
+        ("调试也计入了吗", "MIXED"),
+        ("只统计夜班", "DATA"),
+    ]:
+        result = normalize_roles(raw, [statement, tail], statement + "？" + tail + "？")
+        assert result.goal.answer.mode == expected and not result.conditions
+
+
 def test_v3_month_reply_is_not_reinterpreted_as_a_filter():
     """已补齐明确月份后不重复申请模型凭据或产生第二个未绑定条件。"""
     from dataocean_ai.query.contracts import ClarificationContext
@@ -209,6 +232,36 @@ def test_v3_month_reply_is_not_reinterpreted_as_a_filter():
     )
     result = asyncio.run(workflow.run("amend", job))
     assert result.resolvesClarification and not result.conditions and result.goal.measure == "能耗"
+
+
+@pytest.mark.parametrize(
+    "original,reply",
+    [
+        ("2月29日北站的读数是多少？", "2024年2月"),
+        ("北站3月12日至15日的读数", "2026-03"),
+    ],
+)
+def test_clarified_calendar_does_not_replace_a_business_member(original, reply):
+    """补齐年份后保留用户明示的站点，不再把年月送给模型当作替换筛选。"""
+    from dataocean_ai.query.contracts import ClarificationContext
+
+    previous = Intent(
+        retrievalQuery=original,
+        conditions=[{"phrase": original, "value": "北站", "mode": "INCLUDE"}],
+        goal=QueryGoal(measure="读数", answer={"mode": "DATA", "calculations": []}),
+        ambiguous=False,
+    )
+    prior = ClarificationContext(answers=[], goal=previous.goal, snapshot=previous)
+    job = ContextJob.model_construct(
+        question=reply,
+        originalQuestion=original,
+        workflowVersion=3,
+        prior=prior,
+        clarification="请确认要查询的完整年月。",
+    )
+    result = asyncio.run(workflow.run("amend", job))
+    assert result.resolvesClarification and not result.ambiguous
+    assert [(item.value, item.source) for item in result.conditions] == [("北站", "QUESTION")]
 
 
 def test_intent_contract_matches_multiple_clause_requirements():

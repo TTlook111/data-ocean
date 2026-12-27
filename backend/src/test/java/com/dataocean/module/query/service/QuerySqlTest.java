@@ -559,8 +559,14 @@ class QuerySqlTest {
                 .isEqualTo(
                         "SELECT SUM(t0.`on_hand` - t0.`locked`) FROM `warehouse`.`stock_snapshot` t0 WHERE t0.`business_date` = ?");
         assertThat(result.parameters()).containsExactly(LocalDate.of(2026, 11, 20));
-        assertThat(result.scope()).contains("2026-11-20", "不计在途");
+        assertThat(result.scope()).contains("2026-11-20", "实际在库扣除锁定。", "不计在途");
         assertThat(result.unit()).isEqualTo("箱");
+        // 同一段文字同时出现在定义与边界时只显示一次，不影响任何执行参数。
+        ((ObjectNode) metricBody).put("usage", metricBody.path("meaning").asText());
+        var repeated = new QuerySql().compile(basis("TABLE", stock, locked, date, metric), plan, true, "warehouse");
+        assertThat(repeated.scope()).containsOnlyOnce("实际在库扣除锁定。");
+        assertThat(repeated.sql()).isEqualTo(result.sql());
+        assertThat(repeated.parameters()).isEqualTo(result.parameters());
         // 使用证据应来自最终表达式和实际筛选，保留确切列修订。
         var usage = result.usage();
         assertThat(usage.objects())

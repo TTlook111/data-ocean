@@ -1,11 +1,13 @@
 """执行前由 Python 统一确定话题、日历、表限定和历史承接，禁止通过模型扩展范围。"""
 
 import re
+from datetime import date
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dataocean_ai.query.calendar_scope import (
+    DAY_SWITCH,
     CalendarInput,
     CalendarScope,
     calendar_scope,
@@ -162,6 +164,22 @@ async def frame(job: FrameInput) -> Frame:
             reference_year=year,
         )
     )
+    if previous and previous.plan.time and not job.supplement and calendar.needsMonth:
+        # 只承接最近已授权单月中的明确换日请求，跨月、非法日期仍走原澄清。
+        window = previous.plan.time
+        switch = DAY_SWITCH.fullmatch(job.question)
+        if switch and window.start and window.end and window.start[:7] == window.end[:7]:
+            # 不把缺年月的日号接到今天，也不把月底溢出折算成下月。
+            try:
+                day = date.fromisoformat(window.start).replace(day=int(switch[1]))
+            except ValueError:
+                # 保留原始待补年月的状态。
+                pass
+            else:
+                # 日历与历史共用唯一换日结论，后续仍需复核原绑定和权限。
+                calendar = calendar.model_copy(
+                    update={"kind": "DAY", "start": day, "end": day, "needsMonth": False}
+                )
     prior = (
         Prior(
             requestId=previous.requestId,
@@ -198,6 +216,14 @@ async def frame(job: FrameInput) -> Frame:
         clarification = "上周你想查什么指标？请说明要统计的范围。"
     elif history.kind == "ADJACENT" and not prior:
         clarification = "你想查什么数据？请说明统计对象和时间范围。"
+    elif (
+        not prior
+        and not job.supplement
+        and calendar.kind == "DAY"
+        and date_only_question(job.question)
+    ):
+        # 上轮未交付或跨主题时不能从检索排行中任选一个指标来回答日期短问。
+        clarification = "这一天你想查看哪个指标？"
     action = (
         "RECALL"
         if history.kind in ("ADJACENT", "MONTH", "WEEK")

@@ -67,7 +67,11 @@ class QueryContext {
             }
             previous = turn.inheritContext() ? turn.previousId() : null;
             if (!usable(turn, ruleSignature, checked)) {
-                // 过期或失权结果不进入记忆。
+                if (i == 0) {
+                    // 直接引用的请求不可用时断开继承，禁止用更早的请求编号替代链头。
+                    break;
+                }
+                // 已核实链头之后，仍按原授权规则过滤不可用的历史轮次。
                 continue;
             }
             var actual = json.read(turn.reasoning(), Reasoning.class);

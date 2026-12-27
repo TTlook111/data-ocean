@@ -305,6 +305,22 @@ def bind_choice(
         "沿用时间": "SAME",
         "沿用分组和时间": "SAME",
     }.get(choice.mode, "QUESTION")
+    if scope and target.get("plan", {}).get("time") and not has_date(current) and not month:
+        # 同时沿用时间和一个维度时，不能把时间用语当作维度名称的一部分。
+        keep = re.match(
+            r"^\s*(?:沿用)?(?P<pair>[^，,。！？；;\n]{3,80}?)(?:保持)?不变(?=[，,。！？；;\s]|$)",
+            current,
+        )
+        if keep:
+            # 只有原文明示的两项并列关系才可拆分，筛选仍须经同版历史唯一定位。
+            parts = re.split(r"\s*(?:和|与|及|、)\s*", keep["pair"])
+            time_words = {"日期", "时间", "时段", "时间范围", "日期范围", "时间段"}
+            if len(parts) == 2 and len(set(parts) & time_words) == 1:
+                # 不能改写其他维度、把复合条件缩减为单值或擅自重复原度量。
+                dimension = next(part for part in parts if part not in time_words)
+                if dimension and scope in (*parts, keep["pair"]):
+                    scope = dimension
+                    period = "SAME"
     return TurnLink(
         requestId=target["requestId"],
         repeat=choice.mode in ("只改日期", "向后一天", "向前一天", "后移一月", "前移一月"),
@@ -375,6 +391,7 @@ async def select_turn(
         "多项修改或删除用编辑筛选。明确提了新指标、口径、分子或计数粒度，不能选只改日期或编辑筛选。"
         "新统计量要沿用原时间、分组或两者时，选择相应动作。"
         "若借用上文某维度的具体值，同时给出新指标或新期间，选引用筛选，scope 只填维度名词。"
+        "同时声明日期和某维度保持不变时，日期由时间节点处理，scope 不含时间词和连接词。"
         "只有明确按对话序数回指，ordinal 才填序数原词。不能根据日期、数量或排名推断轮次。"
         "保留原时间、只替换一个值时，动作仍是替换取值。时间声明不产生删除条件。"
         "未用的属性一律省略。"

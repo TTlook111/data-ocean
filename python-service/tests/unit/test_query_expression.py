@@ -105,8 +105,12 @@ def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expec
 
 def bind_operands(job, plan, proof):
     """同一份证据先核对操作数，再应用独立的用户筛选。"""
+    from types import SimpleNamespace
+
     from dataocean_ai.query.resolution import apply_terms, internal_roles
 
+    # 与实际核验输入一致，操作数用例明确没有已解析的时间范围。
+    job.frame = SimpleNamespace(calendar=SimpleNamespace(kind="NONE"))
     roles = internal_roles(job, plan, [proof])
     assert roles is not None
     return apply_terms(job, plan, [proof], [], [], roles)

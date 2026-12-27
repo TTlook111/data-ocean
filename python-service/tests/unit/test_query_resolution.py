@@ -116,6 +116,28 @@ def test_date_selection(question, start, end, mode):
     assert (value.start, value.end, value.mode) == (start, end, mode)
 
 
+@pytest.mark.parametrize("months", ["10月和11月", "2026年10月和11月"])
+def test_month_compare_does_not_bind_the_month_pair_as_another_filter(months):
+    """
+    日历已核对的月份组合不能遮掉真实站点条件，也不能成为源库等值参数。
+    """
+    question = "请按2026年10月和11月分别统计东站的运费，以10月为基准"
+    chosen = intent(term(months, phrase=question), term("东站", field="站点"), measure="运费")
+    result = decide(question, intent=chosen)
+    assert result.action == "READY" and result.plan.time.mode == "MONTH_COMPARE"
+    assert [(c.field.column, c.value) for c in result.plan.filters] == [("site", "A")]
+
+
+@pytest.mark.parametrize("change", [{"mode": "EXCLUDE"}, {"field": "站点"}])
+def test_month_pair_as_explicit_filter_is_not_removed(change):
+    """
+    业务维度或排除条件仍须照常核对，不能借时间重复规则放宽范围。
+    """
+    question = "2026年10月和11月分别统计运费，以10月为基准"
+    proposed = intent(term("10月和11月", phrase=question, **change))
+    assert decide(question, intent=proposed).action != "READY"
+
+
 @pytest.mark.parametrize(
     "previous_wording,kind",
     [
@@ -523,6 +545,65 @@ def test_month_offset_uses_proven_full_window(direction, point):
     assert decide("移动统计月份", plan=None, intent=intent(link=link), previous=day).action == "GAP"
 
 
+@pytest.mark.parametrize(
+    "word,expected", [("向前移一个月", "2026-11-01"), ("往后挪一个自然月", "2027-01-01")]
+)
+def test_only_month_shift_is_resolved_before_another_semantic_vote(word, expected):
+    """短问只移动获准完整月。不能把附带修改的语句误作日期省略。"""
+    prior = decide("2026年12月运费合计").plan
+    text = "以上一轮为基准" + word + "。"
+    reply = decide(text, plan=None, previous=prior)
+    assert reply.retain and reply.plan.time.start == expected
+    assert asyncio.run(frame(context(text + "加上未完成的。", prior))).action == "UNDERSTAND"
+    partial = decide("2026年12月20日运费合计").plan
+    assert asyncio.run(frame(context(text, partial))).action == "WAIT"
+
+
+def test_single_filter_cannot_add_a_second_axis_to_month_comparison():
+    """已定位的单个站点限制结果范围，未要求按站点再次分组。"""
+    phrasing = "按2026年10月和11月分别统计东站运费，以10月为基准。"
+    proposed = Plan.model_validate(BASE.model_dump() | {"grouping": {"field": SITE}})
+    actual = decide(phrasing, plan=proposed, intent=intent(term("东站"), measure="运费"))
+    assert actual.plan.grouping is None and actual.plan.filters == [
+        Condition(field=SITE, value="A")
+    ]
+    by_site = decide(
+        phrasing, plan=proposed, intent=intent(term("东站"), measure="运费", dimension="站点")
+    )
+    assert by_site.plan.grouping is not None
+
+
+def test_combined_phrase_needs_every_mapped_value_and_no_extra_words():
+    """模型合写的两个字段值必须分别唯一命中原文与同版确认条件，保留编码内空格。"""
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0].update(
+        businessName="操作级别", mappings=[{"code": "P1", "meaning": "1 A"}]
+    )
+    plan = BASE.model_copy(
+        update={"filters": [Condition(field=SITE, value="A"), Condition(field=STATE, value="P1")]}
+    )
+    text = "东站 1 A 级别"
+    result = decide(text + "的运费", intent=intent(term(text)), plan=plan, proof=proof)
+    assert result.action == "READY" and result.plan.filters == plan.filters
+    for bad in ["东站 1 A 级别 其他", "东站 不含 1 A", "东站 2 A 级别"]:
+        assert decide(bad, intent=intent(term(bad)), plan=plan, proof=proof).action != "READY"
+
+
+def test_unique_approved_alias_does_not_become_an_unrelated_identifier():
+    """展示值不能按另一列的编号再次筛选，额外提议和相反条件仍须拒绝。"""
+    proof = evidence()
+    question = "东站的运费合计"
+    target = intent(term("东站"), measure="运费")
+    proposal = Condition(field={"table": "line", "column": "site_id"}, value="东站")
+    proof.fields["7"] = proposal.field
+    plan = BASE.model_copy(update={"filters": [proposal]})
+    actual = decide(question, plan=plan, intent=target, proof=proof)
+    assert actual.action == "READY" and actual.plan.filters == [Condition(field=SITE, value="A")]
+    for other in ({"value": "西站"}, {"exclude": True}):
+        bad = plan.model_copy(update={"filters": [proposal.model_copy(update=other)]})
+        assert decide(question, plan=bad, intent=target, proof=proof).action == "GAP"
+
+
 def test_explicit_calendar_always_wins_over_a_relative_proposal():
     """
     明确指定的新年月不能被相邻月提议覆盖。
@@ -546,6 +627,42 @@ def test_partial_name_is_unique_in_the_previously_bound_dimension():
     assert locate(request, [proof], prior).value == "B"
     assert locate(request, [proof], BASE) is None
     assert locate(term("西站其它", action="REPLACE"), [proof], prior) is None
+
+
+def test_table_role_does_not_turn_confirmed_alias_into_a_new_column():
+    """同码的短、长别名后跟表角色时，必须有同表度量与正式编码，不能猜其它表。"""
+    from dataocean_ai.query.resolution import locate
+
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["mappings"][0]["queryAliases"] = "已完成；已完成作业"
+    bound = Condition(field=STATE, value="F")
+    plan = BASE.model_copy(update={"filters": [bound]})
+    text = term("已完成作业主表")
+    assert locate(text, [proof], plan, allow_proposed=False) == bound
+    assert locate(text, [proof], BASE, allow_proposed=False) is None
+    other = Plan.model_validate(
+        plan.model_dump() | {"fields": [{"table": "other", "column": "fee"}]}
+    )
+    assert locate(text, [proof], other, allow_proposed=False) is None
+    assert locate(term("已完成作业主表以外"), [proof], plan, allow_proposed=False) is None
+
+
+def test_replace_member_can_shorten_the_single_previously_used_dimension():
+    """复用同一时间窗，仅限上轮已筛选的列、原词和唯一获批新值同时吻合。"""
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["businessName"] = "服务站点"
+    prior = decide("2026年10月和11月东站运费，以10月为基准", intent=intent(term("东站"))).plan
+    q = "把站点改成西站，月份和算法不动"
+    edits = intent(term("西站", phrase=q, field="站点", action="REPLACE"), filterOnly=True)
+    answer = decide(q, previous=prior, proof=proof, intent=edits, plan=None)
+    assert answer.action == "READY" and answer.plan.time == prior.time
+    assert answer.plan.filters == [Condition(field=SITE, value="B")]
+    # 字段名后缀在已有筛选中有两种可能时，不靠枚举值反推要修改哪个维度。
+    proof.snippet["semantic"]["concepts"][0].update(businessName="始发站点")
+    other = prior.model_copy(
+        update={"filters": [*prior.filters, Condition(field=STATE, value="F")]}
+    )
+    assert decide(q, previous=other, proof=proof, intent=edits, plan=None).action != "READY"
 
 
 def test_missing_governed_member_is_a_knowledge_gap_not_a_request_for_repetition():
@@ -803,7 +920,18 @@ def test_unmapped_or_missing_literal_cannot_bind_another_dimension():
         assert decide("线路东站运费", intent=intent(item)).action == "WAIT"
 
 
-@pytest.mark.parametrize("question", ["那3月12日呢？", "那3月12号呢？", "2025年3月12日呢？"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "那3月12日呢？",
+        "那3月12号呢？",
+        "2025年3月12日呢？",
+        "回到2025年3月12日，仍然按原口径查。",
+        "把日期改为2025年3月12日。",
+        "改到12日，其他条件不变。",
+        "换到12号，别的条件照旧。",
+    ],
+)
 def test_date_only_followup_keeps_day_and_filters(question):
     """同源已执行的单日短问复用业务条件，不能扩大为自然月。"""
     original = decide("2025年3月11日的运费").plan
@@ -812,6 +940,41 @@ def test_date_only_followup_keeps_day_and_filters(question):
     assert result.action == "READY" and result.retain
     assert result.plan.time.start == result.plan.time.end == "2025-03-12"
     assert result.plan.filters == original.filters
+
+
+def test_date_only_without_an_executable_parent_does_not_choose_a_metric():
+    """上轮无法执行时，日期不能凭召回顺序切到另一个指标。"""
+    assert asyncio.run(frame(context("2025年3月12日的呢？"))).action == "WAIT"
+    assert asyncio.run(frame(context("2025年3月12日的运费呢？"))).action == "UNDERSTAND"
+
+
+def test_shift_only_keeps_group_and_algorithm_or_requires_the_original_measure():
+    """只调整月份必须有已交付的上轮，不能从别的主题检索一个默认量。"""
+    message = "只把月份调到2026年9月，保留刚才的分组和算法。"
+    assert asyncio.run(frame(context(message))).action == "WAIT"
+    prior = Plan.model_validate(
+        decide("2026年10月运费合计").plan.model_dump() | {"grouping": {"field": SITE}}
+    )
+    answer = decide(message, previous=prior, plan=None)
+    assert answer.retain and answer.plan.grouping == prior.grouping
+    assert answer.plan.metric == prior.metric and answer.plan.time.start == "2026-09-01"
+    extra = "只把月份调到2026年9月，保留刚才的分组和算法，排除未完成。"
+    assert asyncio.run(frame(context(extra, prior))).action == "UNDERSTAND"
+
+
+def test_day_switch_requires_one_known_month_and_explicit_continuation():
+    """
+    不用跨月窗口、缺失上下文或对象编号推断年月。
+    """
+    question = "改到12号，其他条件不变。"
+    previous = decide("2025-03-28至2025-04-04的运费").plan
+    assert asyncio.run(frame(context(question, previous))).action == "WAIT"
+    assert asyncio.run(frame(context(question))).action == "WAIT"
+    day = decide("2025年3月11日的运费").plan
+    assert asyncio.run(frame(context("换到12号仓库，其他条件不变。", day))).action != "RECALL"
+    assert asyncio.run(frame(context("改到31日，其他条件不变。", day))).calendar.end.day == 31
+    april = decide("2025年4月11日的运费").plan
+    assert asyncio.run(frame(context("改到31日，其他条件不变。", april))).action == "WAIT"
 
 
 def test_cross_year_history_cannot_guess_partial_date_year():

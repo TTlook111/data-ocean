@@ -60,6 +60,10 @@ _ADJACENT = re.compile(
     r"\s*(?:那(?:么)?|再)?\s*([前后上下])(?:一|1)天\s*(?:呢|的呢)?[？?。.!！\s]*"
 )
 _WEEK = re.compile(r"\s*(?:那(?:么)?\s*)?上(?:周|个星期)(?:的)?(?:呢)?[？?。.!！\s]*")
+_MONTH_SHIFT = re.compile(
+    r"(?:以(?:上一轮|上轮|上次|刚才)(?:的(?:月份|时间范围|统计月份))?为基准[，,\s]*)?"
+    r"(?:再)?(?:向|往)?([前后])(?:移|挪)(?:动)?(?:一|1)个(?:自然)?月(?:呢)?[？?。.!！\s]*"
+)
 _SHORT = re.compile(r"\s*(?:那(?:么)?|换成)\s*([\w -]{1,40}?)\s*呢[？?。\s]*")
 _KEEP = re.compile(r"(?:其他|其余|剩下的)条件(?:照旧|沿用|一样|不变)")
 _DATE = re.compile(
@@ -87,6 +91,22 @@ def month_window(match: re.Match, prior: Prior | None) -> date | None:
     except ValueError:
         return None
     return None
+
+
+def shifted_month(window: TimeSelection | None, offset: int) -> tuple[date, date] | None:
+    """只移动完整的单个自然月。截断区间、按天趋势及越界日期都不能扩成整月。"""
+    if not window or window.mode != "RANGE" or not window.start or not window.end:
+        return None
+    try:
+        origin = date.fromisoformat(window.start)
+        if origin.day != 1 or date.fromisoformat(window.end) != month_offset(origin, 1) - timedelta(
+            days=1
+        ):
+            return None
+        start = month_offset(origin, offset)
+        return start, month_offset(start, 1) - timedelta(days=1)
+    except (ValueError, OverflowError):
+        return None
 
 
 async def resolve_history(job: HistoryInput) -> HistoryDecision:
@@ -120,6 +140,18 @@ async def resolve_history(job: HistoryInput) -> HistoryDecision:
     if job.referenceClause:
         return result
     if job.reply in ("NONE", "TABLE"):
+        if (
+            not job.supplement
+            and not job.calendar.start
+            and (shift := _MONTH_SHIFT.fullmatch(text))
+        ):
+            # 单纯的相邻月短问沿用已经核准的上轮，含新业务条件的长句仍走意图识别。
+            period = shifted_month(prior.time if prior else None, -1 if shift[1] == "前" else 1)
+            if not period:
+                return result.model_copy(update={"kind": "ASK_MONTH"})
+            return result.model_copy(
+                update={"kind": "MONTH", "start": period[0], "end": period[1], "continuation": True}
+            )
         if _WEEK.fullmatch(text):
             monday = job.calendar.anchor - timedelta(days=job.calendar.anchor.weekday() + 7)
             return result.model_copy(

@@ -14,6 +14,7 @@ from dataocean_ai.query.calendar_scope import (
     calendar_scope,
     month_offset,
     partial_days,
+    repeated_month_pair,
 )
 from dataocean_ai.query.contracts import (
     Column,
@@ -29,6 +30,7 @@ from dataocean_ai.query.history import (
     HistoryDecision,
     ReferenceInput,
     select_reference,
+    shifted_month,
 )
 from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail
 
@@ -206,6 +208,35 @@ def locate(
     if not value or value not in term.phrase:
         return None
     candidates = identities(evidence, term.replyDimension or term.field)
+    if (
+        not candidates
+        and term.action == "REPLACE"
+        and term.mode == "INCLUDE"
+        and not term.replyDimension
+        and term.field
+        and len(term.field) >= 2
+        and term.field in term.phrase
+    ):
+        # 有明确替换动作时先按旧条件定位维度。简称必须是已确认业务名的后缀，不能按新值猜列。
+        prior = {
+            (field.table, field.column)
+            for field, fact in fields(evidence)
+            if (fact.get("businessName") or "").endswith(term.field)
+            and any(item.field == field and not item.exclude for item in draft.filters)
+        }
+        if len(prior) != 1:
+            return None
+        table, column = next(iter(prior))
+        exact = {
+            mapping["code"]
+            for field, fact in fields(evidence)
+            if (field.table, field.column) == (table, column)
+            for mapping in fact.get("mappings", [])
+            if value in names(mapping)
+        }
+        if len(exact) != 1:
+            return None
+        return Condition(field=Column(table=table, column=column), value=exact.pop())
     if (term.field or term.replyDimension) and not candidates:
         # 未登记的口语维度只能核实模型已选择的唯一正式值域。
         proposal = proposed_enum(term, evidence, draft) if allow_proposed else None
@@ -225,6 +256,26 @@ def locate(
             aliases = names(mapping)
             if value in aliases:
                 choices.add(identity)
+            elif (
+                not term.field
+                and not term.replyDimension
+                and not term.action
+                and term.mode == "INCLUDE"
+                and any(column.table == field.table for column in draft.fields)
+                and any(
+                    condition.field == field
+                    and condition.value == mapping["code"]
+                    and not condition.exclude
+                    for condition in draft.filters
+                )
+                and any(
+                    object_tail(value, alias) in {"主表", "明细表", "事实表", "维表"}
+                    for alias in aliases
+                )
+            ):
+                # 正式成员后紧接表角色时，要求同表度量输入和已提议的同码筛选共同佐证。
+                # 不用表角色猜关联，原句、去重键与物理关系仍交给独立语义复核。
+                qualified.add(identity)
             elif any(
                 object_tail(value, alias) in labels
                 or (value.endswith(alias) and value[: -len(alias)].strip() in labels)
@@ -452,6 +503,69 @@ def duplicates_operand(
     return (identity, bound.value, operator) in targets[0]
 
 
+def paired_values(term: RequestedTerm, evidence: list[Evidence], plan: Plan) -> list[Condition]:
+    """核实意图合写、规划分列的两个成员。每个原值必须独立命中同版已确认的唯一映射。"""
+    text = term.value
+    if (
+        not text
+        or " " not in text
+        or text not in term.phrase
+        or term.mode != "INCLUDE"
+        or term.field
+        or term.replyDimension
+        or term.action
+    ):
+        return []
+    approved = {}
+    for field, fact in fields(evidence):
+        for mapping in fact.get("mappings", []):
+            for word in names(mapping):
+                if word == text:
+                    # 已有完整成员时不拆词。
+                    return []
+                if word in text:
+                    approved.setdefault(word, set()).add(
+                        (field.table, field.column, mapping["code"])
+                    )
+    matches = []
+    for alias, keys in approved.items():
+        if len(keys) != 1 or text.count(alias) != 1:
+            continue
+        table, column, value = next(iter(keys))
+        for item in plan.filters:
+            # 不能扩充计划、替换用户条件、绑定反向筛选或跨列复制取值。
+            if not item.exclude and (item.field.table, item.field.column, item.value) == (
+                table,
+                column,
+                value,
+            ):
+                matches.append((text.index(alias), alias, item))
+    pairs = []
+    for start, first, left in matches:
+        if start:
+            continue
+        for second, word, right in matches:
+            # 两个原值必须由空白分隔。较长名称内部的短编码不能单独占据一个位置。
+            if (
+                second <= len(first)
+                or text[len(first) : second].strip()
+                or left.field == right.field
+            ):
+                continue
+            tail = text[second + len(word) :].strip()
+            if tail and not (
+                len(tail) >= 2
+                and any(
+                    field == right.field and (fact.get("businessName") or "").endswith(tail)
+                    for field, fact in fields(evidence)
+                )
+            ):
+                # 剩余原文只能是第二列的已确认字段称呼，不能吞掉其他限定。
+                continue
+            pairs.append([left, right])
+    return pairs[0] if len(pairs) == 1 else []
+
+
 def apply_terms(
     job: Input,
     plan: Plan,
@@ -485,6 +599,15 @@ def apply_terms(
             continue
         if not term.action and not term.field and term.mode == "INCLUDE" and value:
             if (
+                not term.replyDimension
+                and not base
+                and (pair := paired_values(term, evidence, plan))
+            ):
+                # 只补足新查询中成对的正向限定，历史替换和删除仍按原来的字段身份办理。
+                base.extend(pair)
+                pending.extend((item, term) for item in pair)
+                continue
+            if (
                 goal
                 and goal.answer
                 and goal.answer.requirement
@@ -494,6 +617,13 @@ def apply_terms(
                 # 已经核实的完整计数目标不能同时成为查询值。
                 continue
             if calendar_literal(source, value) and job.frame.calendar.kind not in ("NONE", "MODEL"):
+                continue
+            if (
+                not term.replyDimension
+                and value in term.phrase
+                and repeated_month_pair(value, job.frame.calendar)
+            ):
+                # 仅正向、无指定业务字段的确切时间回声可跳过，其他条件逐一绑定。
                 continue
             structural = goal and (
                 value in (goal.whole, goal.dimension, goal.axis)
@@ -714,23 +844,12 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
         change["kind"] = "CHANGE_DATE"
     elif link.period in ("NEXT_MONTH", "PREVIOUS_MONTH"):
         # 不把单日、缺月或不完整区间当作月度基准。明确的新日历窗口优先，冲突时停止。
-        if (
-            not link.repeat
-            or link.month
-            or calendar.start
-            or not old
-            or old.mode != "RANGE"
-            or not old.start
-            or not old.end
-        ):
+        if not link.repeat or link.month or calendar.start:
             return None
-        origin = date.fromisoformat(old.start)
-        if origin.day != 1 or date.fromisoformat(old.end) != month_offset(origin, 1) - timedelta(
-            days=1
-        ):
+        period = shifted_month(old, 1 if link.period == "NEXT_MONTH" else -1)
+        if not period:
             return None
-        start = month_offset(origin, 1 if link.period == "NEXT_MONTH" else -1)
-        change.update(start=start, end=month_offset(start, 1) - timedelta(days=1), kind="MONTH")
+        change.update(start=period[0], end=period[1], kind="MONTH")
     elif link.period in ("NEXT", "PREVIOUS"):
         if not old or not old.start or old.start != old.end or calendar.start:
             return None
@@ -752,6 +871,42 @@ def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
             return None
         change["kind"] = "CHANGE_DATE"
     return job.frame.history.model_copy(update=change)
+
+
+def repeats_mapped_value(
+    item: Condition,
+    terms: list[RequestedTerm],
+    evidence: list[Evidence],
+    conditions: list[Condition],
+) -> bool:
+    """提议将用户原词放错列时，只认可独立绑定的唯一正式映射，禁止移除其他限制。"""
+    if not any(item.field in snippet.fields.values() for snippet in evidence):
+        return False
+    if (
+        item.exclude
+        or item.member
+        or any(field == item.field and fact.get("mappings") for field, fact in fields(evidence))
+    ):
+        return False
+    stated = [term for term in terms if term.value == item.value]
+    if len(stated) != 1:
+        return False
+    term = stated[0]
+    if term.field or term.replyDimension or term.action or term.mode != "INCLUDE":
+        return False
+    # 该词必须在同版所有字段的真实值域里只有一个解释，不能根据提议选择近似列。
+    exact = {
+        (field.table, field.column, mapping["code"])
+        for field, fact in fields(evidence)
+        for mapping in fact.get("mappings", [])
+        if item.value in names(mapping)
+    }
+    return len(exact) == 1 and any(
+        not condition.exclude
+        and condition.field != item.field
+        and (condition.field.table, condition.field.column, condition.value) in exact
+        for condition in conditions
+    )
 
 
 async def resolve(job: Input) -> Resolution:
@@ -1047,6 +1202,13 @@ async def resolve(job: Input) -> Resolution:
         if item.field in dates or item in fixed or any(c.field == item.field for c in conditions):
             continue
         if (
+            intent
+            and not any(c.field == item.field for c in fixed)
+            and repeats_mapped_value(item, intent.conditions or [], evidence, conditions)
+        ):
+            # 计划中的显示值不能同时作为另一列的编号参与等值比较。保留已核实的条件继续语义复核。
+            continue
+        if (
             history.continuation
             and previous
             and previous.binding == plan.binding
@@ -1070,6 +1232,22 @@ async def resolve(job: Input) -> Resolution:
         if len([c for c in filters if c.field == field and not c.exclude]) != 1:
             return gap if intent and intent.resolvesClarification else wait("请补充所需的筛选值。")
     result = plan.model_copy(update={"filters": filters, "time": time})
+    if (
+        calendar.kind == "COMPARE"
+        and goal
+        and not goal.dimension
+        and not goal.memberCount
+        and not reuse
+        and not link
+        and plan.grouping
+        and not plan.grouping.order
+        and not plan.grouping.limit
+        and (not goal.ranking or goal.ranking.order == "NONE")
+    ):
+        # 自然月是比较轴。已限定唯一成员的列不再额外分组，显式维度、排名或多值均保留。
+        members = [item for item in conditions if item.field == plan.grouping.field]
+        if len(members) == 1 and not members[0].exclude and not members[0].member:
+            result = result.model_copy(update={"grouping": None})
     return Resolution(
         action="READY",
         plan=result,

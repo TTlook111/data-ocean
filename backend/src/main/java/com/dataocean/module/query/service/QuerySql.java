@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -200,7 +201,7 @@ final class QuerySql {
     }
 
     /**
-     * 溯源检查使用能完整证明的确认值。无可证口径时保留原有编译和商品核验。
+     * 溯源只标明可以从确认修订证明的固定值，实际编译仍须核对完整绑定。
      */
     List<Condition> provenFixedFilters(Basis basis, Plan plan) {
         if (plan.operation() == null || !ARITY.containsKey(plan.operation())) {
@@ -441,7 +442,7 @@ final class QuerySql {
             }
             for (var fact : metric.getDependencies()) {
                 if ("COLUMN".equals(fact.getKind())) {
-                    // 库存覆盖计数即使只投影商品键也必须关联快照存在性。
+                    // 只投影一列时也要保留已确认指标依赖的其他表，避免丢失关联约束。
                     var field = basis.fields().get(fact.getTargetId());
                     if (field == null) {
                         throw QueryFailure.knowledge();
@@ -507,9 +508,13 @@ final class QuerySql {
                 // 不回显可能受限的筛选值，分组与截取数量从实际编译结果补入。
                 meaning = metric.getLabel() + (narrowed ? "已按指定条件筛选。" : "按各组分别统计。");
             } else {
-                // 没有额外业务范围的查询保留指标解释及使用边界。
-                meaning = metric.getContent().path("meaning").asText()
-                        + metric.getContent().path("usage").asText();
+                // 原样展示已确认的两段文字，仅合并完全相同的展示文本。
+                var content = metric.getContent();
+                meaning = Stream.of(
+                                content.path("meaning").asText(),
+                                content.path("usage").asText())
+                        .distinct()
+                        .collect(Collectors.joining());
             }
             columns.add(new QueryColumnVO("value", metric.getLabel()));
         } else {
