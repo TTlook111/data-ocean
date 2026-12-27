@@ -20,6 +20,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TurnLink,
 )
+from dataocean_ai.query.history import REPLACEMENT
 
 
 class TurnChoice(BaseModel):
@@ -339,6 +340,53 @@ async def choose_turn(
     选择获准轮次并合并独立定位的时间引用。
     """
     previous = job.memory["recent"][-1]
+    # 只改一个值的完整短问不需要再次让模型决定是问定义还是另起统计。
+    # 实际列须在原计划出现，新值须由同一发布的值域唯一核实。
+    replacement = REPLACEMENT.fullmatch(job.question)
+    prior_edit = REPLACEMENT.fullmatch(previous.get("question") or "")
+    # 连续第二次只换值时，初次理解没有看到上一轮，可能把新值误当作指标。
+    # 只提出原话中的候选值，不复制旧字段或猜测编码。后面仍按真实授权列逐一查证。
+    repeated = bool(
+        prior_edit
+        and prior_edit["field"]
+        and replacement
+        and not replacement["field"]
+        and job.question.lstrip().startswith("再")
+        and not previous.get("supplement")
+        and not job.originalQuestion
+        and not job.clarification
+    )
+    if (
+        current
+        and replacement
+        and current.goal
+        and previous["plan"].get("binding")
+        and any(
+            item.get("field") and not item.get("exclude") and not item.get("member")
+            for item in previous["plan"].get("filters") or []
+        )
+        and (
+            repeated or current.scopeReference in (None, replacement["field"], replacement["value"])
+        )
+        and not current.goal.memberCount
+        and not current.goal.subset
+        and not current.goal.axis
+        and len(current.conditions or []) <= 1
+        and not has_date(job.question)
+        and (
+            not current.goal.measure
+            or current.goal.measure not in job.question
+            or repeated
+            and current.goal.measure == replacement["value"]
+        )
+        and not any(t.action == "REMOVE" or t.mode == "EXCLUDE" for t in current.conditions or [])
+    ):
+        # 不接受多项修改、日期切换或带有新度量的长句。
+        field = replacement["field"]
+        value = replacement["value"]
+        # 并列或否定的编辑仍走完整的历史意图识别。
+        if not re.search("并且|同时|以及|和|或者|排除|不含", value):
+            return bind_choice(job, TurnChoice(mode="替换取值", scope=field, value=value), numbers)
     period = None
     if (
         current

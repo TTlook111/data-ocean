@@ -82,7 +82,8 @@ def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expec
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Plan, QueryGoal
-    from dataocean_ai.query.resolution import Evidence, internal_roles
+    from dataocean_ai.query.resolution import internal_roles
+    from dataocean_ai.query.terms import Evidence
 
     flag = op("COLUMN", value="route.state")
     key = op("COLUMN", value="route.pk")
@@ -120,12 +121,13 @@ def bind_operands(job, plan, proof):
     from types import SimpleNamespace
 
     from dataocean_ai.query.resolution import apply_terms, internal_roles
+    from dataocean_ai.query.terms import mapped_words
 
     # 与实际核验输入一致，操作数用例明确没有已解析的时间范围。
     job.frame = SimpleNamespace(calendar=SimpleNamespace(kind="NONE"))
     roles = internal_roles(job, plan, [proof])
     assert roles is not None
-    return apply_terms(job, plan, [proof], [], [], roles)
+    return apply_terms(job, plan, [proof], [], [], roles, mapped_words([proof]))
 
 
 def test_population_member_is_not_applied_twice():
@@ -136,7 +138,7 @@ def test_population_member_is_not_applied_twice():
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
-    from dataocean_ai.query.resolution import Evidence
+    from dataocean_ai.query.terms import Evidence
 
     status = op("COLUMN", value="line.state")
     key = op("COLUMN", value="line.id")
@@ -250,7 +252,7 @@ def test_union_operand_cannot_become_a_global_filter():
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Intent, Plan, RequestedTerm
-    from dataocean_ai.query.resolution import Evidence
+    from dataocean_ai.query.terms import Evidence
 
     flag = op("COLUMN", value="device.state")
     key = op("COLUMN", value="device.id")
@@ -455,7 +457,8 @@ def test_negative_subphrase_requires_a_unique_internal_complement():
     同一分子中提取的否定片段不能再作用到分母，真实同名编码与独立限制不省略。
     """
     from dataocean_ai.query.contracts import Plan, RequestedTerm
-    from dataocean_ai.query.resolution import Evidence, duplicates_operand
+    from dataocean_ai.query.resolution import duplicates_operand
+    from dataocean_ai.query.terms import Evidence
 
     domain = {
         "id": "1",

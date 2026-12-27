@@ -204,7 +204,9 @@ async def generate_with_evidence[Answer: BaseModel](
             await recheck()
             answer, final_call = await generate(
                 config,
-                system_prompt + "sampleExcerpts 仅作为补充样本，勿照抄记录或推断完整枚举。",
+                system_prompt
+                + "上次未能提交完整结构。仅用现有依据给出精简、闭合的候选，不再展开推理或重复说明。"
+                + "sampleExcerpts 仅作为补充样本，勿照抄记录或推断完整枚举。",
                 json.dumps({**prepared, "sampleExcerpts": samples}, ensure_ascii=False),
                 schema,
             )

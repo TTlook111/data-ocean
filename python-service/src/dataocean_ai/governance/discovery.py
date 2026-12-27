@@ -21,19 +21,24 @@ DISCOVERY_PROMPT = (
     "RELATION：查找连接当前表的完整外键，包括其他表指向当前表的外键，"
     "以及资料明确说明的两端和关联键。为每条有据的关系填写全部字段对"
     " pairs（每项为 {left, right}，值为字段 ID），fields 为空数组。"
-    "meaning 写关联用途和条件，rule 写完整键及已知数量关系，usage 写适用边界。"
+    "meaning 和 usage 仅摘录原文明确的关联用途和适用边界，不推测其他字段的状态或用途。"
+    "rule 写完整键及已知数量关系。"
     "资料明确日期适用期时填写 relationWindow，mode 为 DATE_RANGE，validFrom 和 validThrough 为"
     "包含当天的 YYYY-MM-DD，开放边界填 null。资料明确没有日期限制才填 mode=NONE。"
     "独立的日期范围只写入 relationWindow。若另有状态或筛选条件，把它们写在 usage，"
     "并将 relationWindow 留 null 供人工核对。日期无法确定时也留 null。"
     "仅有外键时不能证明日期窗口或使用限制；填写这些内容必须引用实际资料编号。"
     "METRIC 的 relationWindow 留 null。\n"
+    "一次只执行 scope.kind 指定的发现类型。关联须连接当前表。仅有同名字段、相同标签或"
+    "重复出现的取值不能证明两表存在关系。非外键关联须有原文直接指明双方字段和连接条件。"
+    "METRIC 不得输出关联候选或其他表独有的指标，pairs 必须为空。"
     "METRIC：优先提取资料明确定义且能用当前表字段计算的指标。"
     "scope.existingMetrics 是用于生成参考的有界确认指标样本，可减少重复建议。"
     "只有原文明确提供不同口径时才提出新指标；样本缺席不能证明正式口径不存在，入库前会独立核对。"
     "可根据当前表真实的主键、数量或金额字段提出有据的计算线索。"
     "pairs 为空数组，fields 填写公式和筛选所用的全部字段 ID。"
-    "meaning 写统计含义，rule 只写计算公式。"
+    "meaning 简述统计含义，rule 只写计算公式。usage 仅写额外边界，不复述公式和已有说明。"
+    "优先保证候选结构完整，按证据强度取舍，输出空间不足时减少候选，不能截断字段或引用。"
     "可用 SUM(表.列)、SUM(表.列 - 表.列) 或 COUNT(DISTINCT 表.列)。"
     "可加的预计算字段优先按已确认含义求和。复合公式限 SUM(t.a*t.b)、SUM(t.a)/COUNT(DISTINCT t.k)、"
     "SUM(t.a)/SUM(t.b) 或 COUNT(DISTINCT CASE WHEN t.c='取值' THEN t.k END)/COUNT(DISTINCT t.k)。"
@@ -357,8 +362,14 @@ def supported_relation(item: Candidate, excerpts: dict[str, str]) -> bool:
         return True
     bounds = [value for value in (window.validFrom, window.validThrough) if value is not None]
     if window.mode == "NONE":
-        # 已声明没有日期限制的提议不能同时携带端点。
-        return not bounds
+        # 没提到日期不代表明确永久有效，且不能同时携带端点。
+        return not bounds and any(
+            re.search(
+                r"不(?:限制|限|受)(?:日期|时间|有效期)(?:限制)?|(?:日期|时间|有效期)(?:不限|无限制)",
+                excerpts[marker],
+            )
+            for marker in item.citations
+        )
     if not bounds or bounds != sorted(bounds):
         # 半开区间至少有一端，双端日期顺序不能颠倒。
         return False
@@ -373,6 +384,147 @@ def supported_relation(item: Candidate, excerpts: dict[str, str]) -> bool:
                 # 无效日期不充当证据，也不掩盖同一资料中的其他有效日期。
                 continue
     return all(bound in written for bound in bounds)
+
+
+def technical_names(scope: DiscoveryScope) -> dict[str, str]:
+    """
+    技术短表名只在本次同源目录内唯一时可用。模式限定同名时保留完整路径。
+    """
+    names: dict[str, set[str]] = {}
+    for table in scope.tables:
+        # 统一处理目录全名和资料中常用的唯一短名。
+        full = table.name.casefold()
+        # 同一技术名可能出现在多个模式，候选阶段先保留全部来源。
+        for alias in {full, full.rsplit(".", 1)[-1]}:
+            names.setdefault(alias, set()).add(table.id)
+    return {n: next(iter(ids)) for n, ids in names.items() if len(ids) == 1}
+
+
+def discovery_excerpt(raw: str, scope: DiscoveryScope) -> bool:
+    """
+    保留共用说明和涉及发起表的资料。明确只描述其他技术对象的文档不作为本表模型依据。
+    """
+    names = technical_names(scope)
+    # 没有可定位的目录时不靠标题推断所属表。
+    if not names:
+        return True
+    # 只识别技术路径或对象标题，避免将语句中的普通同名词当作表名。
+    pattern = (
+        r"(?<![\w.])("
+        + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+        + r")(?=\.[\w]+|\s*[：:])"
+    )
+    owners = {names[m[1]] for m in re.finditer(pattern, raw.casefold())}
+    return not owners or scope.anchor in owners
+
+
+# 同一句中的禁止示例、反例和否定不是对字段用途或关联的肯定说明。
+_NEGATIVE = re.compile(
+    r"不(?:得|可|能|应|允许|建议|使用|采用|关联|连接|匹配|引用|适用|等)|禁止|严禁|反例|错误示例|!=|<>|"
+    r"\b(?:not|never|forbidden|prohibited|invalid|incorrect)\b",
+    re.I,
+)
+
+
+def negated_declaration(text: str) -> bool:
+    """
+    识别反向声明，只用于阻止把否定材料截取成肯定事实，不据此推断新的业务限制。
+    """
+    return _NEGATIVE.search(text) is not None
+
+
+def explicit_relation(scope: DiscoveryScope, item: Candidate, excerpts: dict[str, str]) -> bool:
+    """
+    非物理关联须有本候选实际引用的逐对映射。不能把两篇独立资料中的相似值拼成关联。
+    """
+    names = technical_names(scope)
+    fields = {f.id: (t.id, f.name.casefold()) for t in scope.tables for f in t.fields}
+    owners = set()
+    # 复合键的各对映射必须能回到同一份引用，避免把不同规则的单列拼在一起。
+    sources = {
+        marker: re.split(r"[。；;\n]", excerpts[marker].casefold()) for marker in item.citations
+    }
+
+    def field_pattern(identity: str) -> str:
+        """
+        只接受目录中真实存在且归属明确的技术限定名。
+        """
+        table, column = fields[identity]
+        refs = [re.escape(name + "." + column) for name, owner in names.items() if owner == table]
+        return r"(?<![\w.])(?:" + "|".join(refs) + r")(?![a-zA-Z0-9_.])" if refs else r"(?!)"
+
+    # 复合关系的每对列都必须在本次授权范围且有共同原文。
+    for pair in item.pairs:
+        # 任一端身份失效都不能继续使用旧提案。
+        if pair.left not in fields or pair.right not in fields:
+            return False
+        owners.add((fields[pair.left][0], fields[pair.right][0]))
+        left, right = field_pattern(pair.left), field_pattern(pair.right)
+        # 否定和不等关系不能作为等值连接依据；方向可反读，成员配对不能重排。
+        connector = r"\s*(?:=|→|↔|关联(?:到)?|连接(?:到)?|对应|引用|references)\s*"
+        sources = {
+            marker: clauses
+            for marker, clauses in sources.items()
+            if any(
+                not negated_declaration(clause)
+                and (
+                    re.search(left + connector + right, clause)
+                    or re.search(right + connector + left, clause)
+                )
+                for clause in clauses
+            )
+        }
+        # 其余列无法补回已经缺失的证据。
+        if not sources:
+            return False
+    return len(owners) == 1 and any(a != b and scope.anchor in (a, b) for a, b in owners)
+
+
+def grounded_relation(
+    item: Candidate, scope: DiscoveryScope, excerpts: dict[str, str], structural: Candidate | None
+) -> Candidate:
+    """
+    结构只能证明键的对应关系。模型补充的含义和适用说明必须能在引用中逐段回读。
+    """
+
+    def excerpt(value: str) -> bool:
+        """
+        忽略首尾空格和末尾标点，不借用未引用材料。
+        """
+        phrase = value.strip().rstrip("。；;.")
+        # 空引用不能充当用途说明。
+        if not phrase:
+            return False
+        for marker in item.citations:
+            # 保留完整的限制语。只允许省略独立的标题，不能丢掉句首的否定或限定词。
+            for clause in re.split(r"[。；;\n]", excerpts[marker]):
+                statement = clause.strip().rstrip(".")
+                # 完整的否定句也是真实边界，应该原样保留。
+                if phrase == statement:
+                    return True
+                label, separator, content = statement.replace("：", ":").partition(":")
+                # 省略标题前要排除反例及禁止性说明。
+                if separator and not negated_declaration(label) and content.strip() == phrase:
+                    return True
+        return False
+
+    if structural:
+        # 物理关系沿用已验证的正向引用，不能随生成文本反转外键方向。
+        meaning, rule, pairs = structural.meaning, structural.rule, structural.pairs
+    else:
+        # 非物理关系只写已逐对核验的等式，不对基数和可查询字段做额外推论。
+        names = {f.id: f"{table.name}.{f.name}" for table in scope.tables for f in table.fields}
+        pairs = item.pairs
+        rule = "、".join(f"{names[p.left]} = {names[p.right]}" for p in pairs)
+        meaning = "按资料中明确的字段对应关系连接。"
+    return item.model_copy(
+        update={
+            "pairs": pairs,
+            "rule": rule,
+            "meaning": item.meaning if excerpt(item.meaning) else meaning,
+            "usage": item.usage if excerpt(item.usage) else "",
+        }
+    )
 
 
 def relation_candidates(
@@ -397,11 +549,11 @@ def relation_candidates(
             continue
         key = relation_key(item.pairs)
         if key in keys and key not in matched:
-            # 优先保留模型对同一完整键已经给出的候选。
-            keys[key] = item
+            # 模型可命名完整键，附带的业务解释单独核对。
+            keys[key] = grounded_relation(item, scope, excerpts, keys[key])
             matched.add(key)
-        elif item.citations:
-            # 不把无来源的同名字段或部分外键变成新的关联。
-            extra.append(item)
+        elif item.citations and explicit_relation(scope, item, excerpts):
+            # 资料必须能独立支撑新关联，不依赖模型自行解释同名字段。
+            extra.append(grounded_relation(item, scope, excerpts, None))
     # 沿用发现协议的单次候选上限，不修改已确认版本。
     return [*keys.values(), *extra][:MAX_CANDIDATES]

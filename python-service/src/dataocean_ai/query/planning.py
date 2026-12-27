@@ -28,7 +28,8 @@ from dataocean_ai.query.contracts import (
     ReferenceAudit,
     TimeSelection,
 )
-from dataocean_ai.query.resolution import Evidence, locate, paired_values, proposed_enum
+from dataocean_ai.query.resolution import locate, proposed_enum
+from dataocean_ai.query.terms import Evidence, exact_terms, mapped_words, paired_values
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,8 @@ SUM_DIFFERENCE 表示逐行用第一列减第二列再汇总。发布口径明�
 乘积先逐行计算，比值先汇总再除。COUNT_SHARE 分子条件不能限制总体，成数为百分数的十分之一。
 逐字核对“所在、所属”后的分组属性。中间对象名称和最终分组维度不同则不能放行。
 分组列上列举的成员及 goal.memberCount 对应的已核实名单均按集合筛选，其他条件仍同时生效。
+同列多个 member=true 表示一个 IN 集合，集合内任一值命中即可。逐个对照原文成员和确认编码，
+不要把集合当作要求同一行同时满足多个互斥等式。合计时不能额外按成员分组。
 日期、指标、范围及关系有依据时，示例写明当天无记录或未列举这一天都应允许执行。
 存在 selection 时，从当前问题复核每条真实原话、包含或排除方向、绑定值和遗漏的用户条件。
 再检查已选计划如何落实条件，以及 excluded 中的事实和理由是否足以排除对应发布。
@@ -277,8 +280,10 @@ async def verify_scope_names(job: ModelJob) -> Check | None:
                 columns[concept["id"]] = Column(table=table, column=field)
         evidence.append(Evidence(snippet=snippet, fields=columns, dates=[]))
     comparisons = []
-    for term in terms:
-        if paired_values(term, evidence, job.plan):
+    words = mapped_words(evidence)
+    # 按与计划绑定相同的边界区分真实字段名和清单成员。
+    for term in exact_terms(terms, job.plan, words, job.question):
+        if paired_values(term, evidence, job.plan, words):
             # 本次意图的两个成员均有同版确切映射，交给完整语义复核，避免将另一成员误作字段别称。
             continue
         if locate(term, evidence, job.plan, allow_proposed=False):

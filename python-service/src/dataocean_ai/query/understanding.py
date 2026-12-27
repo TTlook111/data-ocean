@@ -16,7 +16,7 @@ from dataocean_ai.adapters.chat import (
     generate,
 )
 from dataocean_ai.query.calculation import calculation_hint
-from dataocean_ai.query.calendar_scope import annotated_date, calendar_literal, time_role
+from dataocean_ai.query.calendar_scope import annotated_date, calendar_literal, has_date, time_role
 from dataocean_ai.query.contracts import (
     AnswerIntent,
     ContextJob,
@@ -33,6 +33,7 @@ from dataocean_ai.query.contracts import (
     SupplementIntent,
 )
 from dataocean_ai.query.roles import complete_subset, covers_all, verify_roles
+from dataocean_ai.query.terms import exclusion_clause
 from dataocean_ai.query.turns import attach_link, choose_turn
 
 # 按原话句界定位引用，保留逗号及同句筛选的否定范围。
@@ -535,6 +536,31 @@ def member_scope(result: QuestionIntent, question: str, numbers: dict[str, int])
     """
     goal = grounded_goal(result.goal, question)
     dimension = result.scopeReference
+    if (
+        goal
+        and goal.answer
+        and goal.answer.mode == "KNOWLEDGE"
+        and goal.measure
+        and goal.measure in question
+        and not goal.memberCount
+        and not result.conditions
+        and not dimension
+        and not result.memberReference
+        and result.ambiguity in (None, "MEMBERS")
+        and re.search(
+            r"(?:不用|无需|不必|不要|不需要)(?:查询|查|获取|返回)(?:数据|数值|数字|结果)", question
+        )
+    ):
+        # 用户明确只要正式定义且未指代待补成员时，询问计算方法不要求输入实例名单。
+        return result.model_copy(
+            update={
+                "goal": goal,
+                "objectScope": "QUERY",
+                "ambiguous": False,
+                "ambiguity": None,
+                "prompt": None,
+            }
+        )
     first = re.split(r"[,，\n]", question, maxsplit=1)[0].strip()
     if dimension and len(first) <= 120 and reference_only(first, dimension):
         # 将独立回指的边界交给服务端，剩余原话可以复用已有的短追问处理。
@@ -1217,6 +1243,29 @@ def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -
             # 询问计算是否包含某项也需要同一章节的解释，不能只交付数字。
             # 是否真的纳入由确认依据和独立复核决定，问句本身不构成增加筛选的授权。
             answer = answer.model_copy(update={"mode": "MIXED"})
+    if (
+        answer.mode == "KNOWLEDGE"
+        and has_date(question)
+        and not re.search(
+            r"(?:不用|无需|不必|不要|不需要|不)(?:再)?(?:查询|查|提供|给出|返回|获取|统计|计算)",
+            question,
+        )
+    ):
+        # 同一分句也可同时要求定义和实查。必须有并列交付动作、业务日期和实际数值要求。
+        if re.search(
+            r"(?:口径|定义|计算方法)[，,。；;\s]*(?:同时|并且|并|以及|和|还要)(?:查(?:询)?|给出|返回|提供|统计|计算)?.{0,60}实际(?:数值|数据|结果|值|数量|金额)",
+            question,
+        ) or (
+            goal.measure
+            and goal.measure in question
+            and question.count(goal.measure) >= 2
+            and re.search(
+                r"(?:口径|定义|计算方法)[，,。；;\s]*(?:以及|和|并|同时).{0,60}实际"
+                + re.escape(goal.measure),
+                question,
+            )
+        ):
+            answer = answer.model_copy(update={"mode": "MIXED"})
     # 已知的时间轴取自用户原话，不能转成一个虚构的物理维度。
     updates = {"answer": answer}
     for name in ("dimension", "whole"):
@@ -1241,6 +1290,29 @@ def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -
                 and calendar_literal(question, term.value)
             )
         ]
+        if (
+            answer.mode == "DATA"
+            and not answer.calculations
+            and not result.ambiguous
+            and not result.scopeReference
+            and not goal.filterOnly
+            and not goal.subset
+            and not goal.population
+            and not goal.memberCount
+            and len(conditions) < 8
+            and (clause := exclusion_clause(question, goal.measure))
+            and not any(
+                term.value and (term.value in clause[1] or clause[1] in term.value)
+                for term in conditions
+            )
+        ):
+            # 规划前保留独立排除指令，避免把已知类别的部分补集当作用户要求。实际绑定仍须
+            # 逐列匹配正式值域，并将排除方向和用户原句一并交给独立语义核验。
+            conditions.append(
+                RequestedTerm(
+                    phrase=clause[0].strip("，,；;。！! \t\n"), value=clause[1], mode="EXCLUDE"
+                )
+            )
     return result.model_copy(
         update={"goal": goal.model_copy(update=updates), "conditions": conditions}
     )
@@ -1266,6 +1338,10 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "用户明确限定名单规模时将数字写入 goal.memberCount。这是输入集合，不能作为排行。"
         "MEMBERS 表示原问列出了成员，逐一写入 conditions。"
         "QUERY 表示对全体、满足明确条件的对象或沿用已知范围计算。"
+        "明确只询问一个统计量的定义或去重方法，没有指代待补对象时，选 QUERY，不能要求用户提供名单。"
+        "当原话同时索取定义和实际数值时，即便只有一个分句也必须选 MIXED。"
+        "度量前的限定词可能分属多个维度，每个独立成员分别保留。不要把成员当成分组，"
+        "不要因简短定语缺少字段名而删掉它，明确排除时保留否定方向。"
         "范围覆盖整体时，将表示全体的连续原话单独填进 goal.whole。它没有具体成员名称，"
         "即使是简称也不得出现在 conditions。独立的状态、地区等实际筛选仍须保留。"
         "回指已有筛选只填 scopeReference，不能同时当作缺名单。"

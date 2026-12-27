@@ -467,6 +467,22 @@ def test_complete_catalog_key_survives_an_empty_relation_response(anchor):
     )
     assert [x.name for x in validate_answer(state)["result"].candidates] == ["已有建议"]
 
+    # 真实的键和现有引用不能替额外推测的状态、数量关系与使用限制背书。
+    proposal = state["discovered"].candidates[0].model_dump()
+    proposal.update(
+        citations=["E1"],
+        meaning="可查询该站的复核结论。",
+        rule="一对一且只能有一个负责人",
+        usage="可用于所有审核场景。",
+    )
+    annotated = validate_answer({**state, "discovered": DiscoveryAnswer(candidates=[proposal])})[
+        "result"
+    ].candidates
+    assert len(annotated) == 1
+    assert annotated[0].meaning == candidates[0].meaning
+    assert annotated[0].rule == candidates[0].rule
+    assert not annotated[0].usage
+
     # 物理外键无法证明业务日期。虚构出处或无出处的窗口不能跟随真实键进入审核。
     for citations in ([], ["E99"], ["E1", "E99"]):
         # 结构依旧有效，只有缺少依据的模型扩展需要舍弃。
@@ -507,6 +523,7 @@ def test_complete_catalog_key_survives_an_empty_relation_response(anchor):
         ({"mode": "DATE_RANGE", "validThrough": "2026-12-31"}, False),
         ({"mode": "DATE_RANGE"}, False),
         ({"mode": "NONE", "validThrough": "2026-01-02"}, False),
+        ({"mode": "NONE"}, False),
     ],
 )
 def test_relation_dates_require_valid_endpoints_in_cited_excerpts(window, expected):
@@ -787,3 +804,83 @@ def test_metric_review_http_contract_is_independent_of_model_queue():
         assert (
             client.post("/internal/v1/tasks/governance/metric-review", json=body).status_code == 422
         )
+
+
+def test_relations_require_a_real_join_in_the_cited_passage():
+    """
+    两张表分别列举同名属性不等于存在关联；只有明确映射当前字段对的同一段资料可补充关系。
+    """
+    from dataocean_ai.governance.discovery import DiscoveryScope, relation_candidates
+
+    tables = []
+    for i, name in enumerate(("warehouse", "telemetry", "profile"), 1):
+        # 三张无外键表故意共用同名编码列。
+        tables.append(
+            dict(
+                id=str(i),
+                name=name,
+                foreignKeys=[],
+                fields=[
+                    dict(id=str(10 * i), name="code", type="varchar", primary=False, comment=None)
+                ],
+            )
+        )
+    scope = DiscoveryScope(anchor="1", kind="RELATION", tables=tables)
+    candidate = Candidate(
+        name="编码关联",
+        meaning="测试",
+        rule="等值",
+        usage="",
+        fields=[],
+        pairs=[dict(left="10", right="20")],
+        citations=["E1"],
+    )
+    # 相同编码、旁表关系和否定陈述均不能单独支持连接。
+    for text in (
+        "warehouse.code 表示区域，telemetry.code 记录区域。",
+        "按编号关联 telemetry.code 和 profile.code。",
+        "warehouse.code 不可关联 telemetry.code。",
+    ):
+        assert not relation_candidates(scope, [candidate], {"E1": text})
+    # 资料支持真实等式，不支持模型另行添加的业务用途。
+    proven = "warehouse.code = telemetry.code"
+    accepted = relation_candidates(scope, [candidate], {"E1": proven})
+    assert len(accepted) == 1 and accepted[0].pairs == candidate.pairs
+    assert accepted[0].rule == proven and "测试" not in accepted[0].meaning
+    assert not relation_candidates(scope, [candidate], {"E1": "禁止使用 " + proven})
+    assert not relation_candidates(scope, [candidate], {"E1": "不能按 " + proven + " 关联"})
+    assert not relation_candidates(scope, [candidate], {"E1": "Do not join on " + proven})
+    assert not relation_candidates(scope, [candidate], {"E1": "不建议使用 " + proven})
+    # 引用中的否定词不能从用途说明中截去。肯定的独立声明则应按原文保留。
+    annotated = candidate.model_copy(update={"usage": "用于归档"})
+    rejected = relation_candidates(scope, [annotated], {"E1": proven + "。禁止用于归档。"})
+    assert len(rejected) == 1 and not rejected[0].usage
+    clear = relation_candidates(scope, [annotated], {"E1": proven + "。适用范围：用于归档。"})
+    assert len(clear) == 1 and clear[0].usage == annotated.usage
+    other = candidate.model_copy(deep=True)
+    other.pairs[0].left = "30"
+    assert not relation_candidates(scope, [other], {"E1": "profile.code = telemetry.code"})
+
+
+def test_discovery_material_cannot_mix_independent_technical_subjects():
+    """
+    仅提到另一张表的原件不能参与本表指标生成。无技术标识的共用材料和明确的跨表定义仍可用。
+    """
+    from dataocean_ai.governance.table_description import source_sections
+
+    tables = [
+        dict(id=str(i), name=name, fields=[], foreignKeys=[])
+        for i, name in enumerate(("event", "cost_event"), 1)
+    ]
+    context = SourceContext(
+        objectName="event",
+        sourceComment=None,
+        columns=[],
+        contentPaths=[],
+        notes=[],
+        discovery=dict(kind="METRIC", anchor="1", tables=tables),
+    )
+    assert not source_sections("cost_event.value：按时段汇总成本", context)
+    for raw in ("共同说明", "event.key 关联 cost_event.key", "event.value：实际合计"):
+        # 保留原件字节来源，不拼接或改写证据。
+        assert source_sections(raw, context) == [(0, raw)]

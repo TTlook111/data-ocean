@@ -287,6 +287,54 @@ def test_all_governance_nodes_can_request_a_sample(
     assert "read_field_values" not in fixture.tools_by_call[-1]
 
 
+@pytest.mark.parametrize("state", ["repair", "revoked", "unknown", "twice"])
+def test_column_format_retry_keeps_budget_and_requires_confirmed_receipt(monkeypatch, state):
+    """
+    只对已确认的结构问题收尾一次。未知结果和失去授权都不补发，不增加样本读取。
+    """
+    from unittest.mock import AsyncMock
+
+    config = SimpleNamespace(revision_id="local")
+    prompt = json.dumps(
+        dict(targetColumn=dict(name="stage"), sourceExcerpts=[dict(id="E1", text="stage 表示工段")])
+    )
+    receipt = CallReceipt(
+        revision_id="local",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=2,
+        input_tokens=3,
+        output_tokens=4,
+    )
+    failed = StructuredOutputError("MODEL_FORMAT", ("fields",), receipt)
+    first = ModelFailure("MODEL_RESULT_UNKNOWN") if state == "unknown" else failed
+    second = failed if state == "twice" else (ModelAnswer(fields=[]), receipt)
+    provider = AsyncMock(side_effect=[first, second])
+    monkeypatch.setattr(table_description, "generate", provider)
+    check = AsyncMock(
+        side_effect=[None, ModelFailure("STALE_INPUT") if state == "revoked" else None]
+    )
+    samples = AsyncMock()
+    action = table_description.propose_column(config, prompt, check, samples)
+    # 成功时同时核对两次调用的累计消耗。
+    if state == "repair":
+        _, call = asyncio.run(action)
+        assert call.input_tokens == 6 and call.output_tokens == 8 and call.elapsed_ms == 4
+        assert provider.await_args.args[-1] is ModelAnswer
+    else:
+        expected = {
+            "unknown": "MODEL_RESULT_UNKNOWN",
+            "revoked": "STALE_INPUT",
+            "twice": "MODEL_FORMAT",
+        }
+        # 失败时保留原分类，不能用空结果代替。
+        with pytest.raises(ModelFailure, match=expected[state]):
+            asyncio.run(action)
+    assert provider.await_count == (1 if state in ("revoked", "unknown") else 2)
+    assert check.await_count == (1 if state == "unknown" else 2)
+    samples.assert_not_awaited()
+
+
 @pytest.mark.parametrize("sample_case", ["normal", "revoked", "empty", "oversized"])
 def test_field_document_first_rechecks_before_any_additional_sample_call(monkeypatch, sample_case):
     """
