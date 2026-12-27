@@ -31,6 +31,8 @@
 
 ## 项目运行图
 
+中英文 README 中的系统架构图和取数流程图使用同一份双语图源。在仓库根目录运行 [`node tools/build-readme-diagrams.mjs`](../../../tools/build-readme-diagrams.mjs)，四张图通过源码校验和浏览器检查后，脚本将 SVG 写入 [docs/assets](../../assets/)。修改流程时同步核对脚本中的代码版本、引用行号和[职责回归测试](../../../python-service/tests/unit/test_query_boundary.py)。
+
 [运行总览](../../../prototypes/项目运行图.html#overview)、[知识发布](../../../prototypes/项目运行图.html#knowledge)、[员工问数](../../../prototypes/项目运行图.html#query)、[访问申请](../../../prototypes/项目运行图.html#access)和[反馈处理](../../../prototypes/项目运行图.html#feedback)按当前实现展示业务流程。问数的九步主线用于顺序阅读取数和混合问题。只问定义时核验并交付正式章节，无法表达完整时间要求时停止取数。同一计划的意图复核与按需输出复核可以并行。
 
 图形与依据维护在 [flows](../../../prototypes/flows/) 内各图同名的 JSON 文件中。业务变化时核对受影响的节点、连线和源码版本。五张图共用[画布样式](../../../prototypes/flows/运行图.css)和[详情定位](../../../prototypes/flows/运行图.js)。节点图标、文字宽度和连线标签由生成器统一排版。

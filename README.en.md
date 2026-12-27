@@ -51,7 +51,7 @@ Administrators [assign models to tasks](docs/frontend/pages/models.md) and use [
 
 For a definition alone, DataOcean verifies and returns the published passage without running SQL. The diagram below shows the data path. When a question asks for both a definition and a number, both use the same published section.
 
-[![Query workflow covering access checks, published knowledge retrieval, business definition verification, clarification, SQL compilation and validation, read-only execution after Python semantic review passes, and result delivery.](docs/assets/query-workflow.en.svg)](docs/assets/query-workflow.en.svg)
+[![Java checks access. Python retrieves knowledge, plans the query, and requests clarification if needed. Java compiles SQL and waits for Python's independent semantic review before read-only execution. Java checks access again before delivery.](docs/assets/query-workflow.en.svg)](docs/assets/query-workflow.en.svg)
 
 [Interactive workflow](prototypes/项目运行图.html#query) · [Query design and verification](docs/backend/query/设计与验收.md) · [Execution controls and auditing](docs/architecture/安全执行与审计.md)
 
@@ -83,9 +83,9 @@ Open the [local workbench](http://127.0.0.1:5173) in a desktop browser. Start th
 
 ## System architecture
 
-The browser connects to the Java backend. Python interprets, selects, and verifies business definitions across automated governance, knowledge drafting, and querying. For each question, Python retrieves authorized published knowledge and returns a section reference or a query plan as structured JSON. Java checks the protocol, permissions, versions, physical references, and output restrictions. When data is needed, Java compiles parameterized SQL and uses read-only JDBC after Python completes semantic review and any required disclosure review. Only Java holds the business database credentials.
+The browser connects to the Java backend. Python interprets, selects, and verifies business definitions across automated governance, knowledge drafting, and querying. Python interprets each question, retrieves published knowledge the user can access, and returns a section reference or a query plan as structured JSON. Java checks the protocol, permissions, versions, physical references, and output restrictions. When data is needed, Java compiles parameterized SQL and uses read-only JDBC after Python completes semantic review and any required disclosure review. Only Java holds the business database credentials.
 
-[![The React workbench connects through Java. The Python API and worker handle knowledge retrieval, business planning, semantic review, and model calls.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
+[![React connects to Java, which manages platform records in MySQL, attachments in OSS, and read-only access to business databases. Python queries Milvus, calls models, and reports calls to Java. Redis stores sessions, queues, and checkpoints.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
 
 [Service responsibilities and data flow](docs/architecture/服务职责与数据流.md) · [Implementation and verification status](docs/README.md#当前阶段)
 

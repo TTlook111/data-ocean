@@ -87,10 +87,11 @@ def test_chinese_readme_describes_query_responsibilities():
     doc = (ROOT / "README.md").read_text(encoding="utf-8")
     expected = (
         "浏览器统一访问 Java 后端。"
-        "单源问数的问题理解、业务口径选择与核验及语义复核均由 Python 负责。"
-        "Python 检索已发布知识并返回结构化 JSON 计划。"
-        "Java 校验协议、授权、版本、物理引用与输出限制，"
-        "编译参数化 SQL，待 Python 语义复核通过后使用只读 JDBC 查询。业务库凭据只由 Java 持有。"
+        "自动治理、知识文档和智能问数的业务口径均由 Python 解释、选择和核验。"
+        "问数时，Python 理解问题，检索获准的已发布知识，以 JSON 返回章节引用或查询计划。"
+        "Java 校验协议、授权、版本、物理引用与输出限制。"
+        "需要取数时，Java 编译参数化 SQL，待 Python 语义复核及必要的输出复核通过后"
+        "使用只读 JDBC 查询。业务库凭据只由 Java 持有。"
     )
     assert "".join(_readme_architecture_prose(doc, "系统结构").split()) == "".join(expected.split())
 
@@ -111,12 +112,13 @@ def test_english_readme_describes_query_responsibilities():
         re.IGNORECASE,
     ), "README.en.md 将业务口径判断归给 Java"
     expected = (
-        "The browser connects to the Java backend. For a single-source query, Python is solely "
-        "responsible for interpreting the question, selecting and verifying business definitions, "
-        "and semantic review. Python retrieves published knowledge and returns a structured JSON "
-        "plan. Java validates the protocol, permissions, versions, physical references, and output "
-        "restrictions, compiles the plan into parameterized SQL, and executes it through read-only "
-        "JDBC after Python semantic review passes. "
+        "The browser connects to the Java backend. Python interprets, selects, and verifies "
+        "business definitions across automated governance, knowledge drafting, and querying. "
+        "Python interprets each question, retrieves published knowledge the user can access, "
+        "and returns a section reference or a query plan as structured JSON. "
+        "Java checks the protocol, permissions, versions, physical references, and output "
+        "restrictions. When data is needed, Java compiles parameterized SQL and uses read-only "
+        "JDBC after Python completes semantic review and any required disclosure review. "
         "Only Java holds the business database credentials."
     )
     assert _readme_architecture_prose(doc, "System architecture") == expected
@@ -145,6 +147,7 @@ def test_readme_diagrams_describe_query_responsibilities():
         ],
         "query-workflow.svg": [
             ("understand", "理解与规划", "检索知识、核验口径", "Python · 业务语义"),
+            ("review", "独立语义复核", "对照原问与实际计划", "Python · 业务语义"),
             ("authorize", "核对访问权限", "要求当前用户获准", "Java · 受控执行"),
             ("validate", "编译并校验 SQL", "协议及输出限制", "Java · 受控执行"),
             ("execute", "只读执行", "Python 语义复核通过", "Java · 受控执行"),
@@ -156,6 +159,7 @@ def test_readme_diagrams_describe_query_responsibilities():
                 "Retrieve, verify definitions",
                 "Python · Semantics",
             ),
+            ("review", "Semantic review", "Match plan to intent", "Python · Semantics"),
             ("authorize", "Check access", "Verify user permission", "Java · Execution"),
             (
                 "validate",
@@ -192,7 +196,7 @@ def test_readme_diagrams_describe_query_responsibilities():
             assert all(part in node.get("aria-label", "") for part in (label, sublabel, context))
             # 泳道标题和节点服务归属须一致，防止执行节点被标到 Python 端。
             if path.startswith("query-workflow"):
-                lane = "02" if node_id == "understand" else "03"
+                lane = "02" if node_id in {"understand", "review"} else "03"
                 assert f"{lane} / {context}" in visible_text, (path, node_id)
         # 核对实际箭头，保证浏览器与业务库连接归属和受控执行路径不被图示绕开。
         edges = {
@@ -200,12 +204,41 @@ def test_readme_diagrams_describe_query_responsibilities():
             for edge in diagram.findall(".//{*}path[@data-edge-from]")
         }
         if path.startswith("system-architecture"):
+            # 业务连接、附件与平台数据归 Java，知识检索和模型调用只来自 Python。
             assert {target for source, target in edges if source == "web"} == {"backend"}
-            assert {source for source, target in edges if target == "source"} == {"backend"}
+            for store in ("source", "mysql", "oss"):
+                # 浏览器或 AI 服务均不能越过 Java 直接读写业务资源。
+                assert {source for source, target in edges if target == store} == {"backend"}
+            for service in ("milvus", "model"):
+                # 知识检索和模型调用由 Python 承接。
+                assert {source for source, target in edges if target == service} == {"ai"}
+            assert {source for source, target in edges if target == "redis"} == {"ai", "backend"}
+            assert {("backend", "ai"), ("ai", "backend")} <= edges
         else:
-            # 只有校验和复核通过的路径进入执行，失败路径保留终止节点。
-            assert {source for source, target in edges if target == "execute"} == {"validate"}
-            assert ("validate", "blocked") in edges
+            # 串联编译和语义复核。任何直达执行或从失败节点重新进入主线的路径都必须被拒绝。
+            main_path = (
+                "ask",
+                "authorize",
+                "understand",
+                "validate",
+                "review",
+                "execute",
+                "answer",
+            )
+            for previous, step in zip(main_path, main_path[1:], strict=False):
+                # 补答只能回到理解步骤，不能绕过审核后直达执行。
+                expected = {previous, "clarify"} if step == "understand" else {previous}
+                assert {source for source, target in edges if target == step} == expected, (
+                    path,
+                    step,
+                )
+            assert {
+                ("validate", "blocked"),
+                ("review", "blocked"),
+                ("authorize", "denied"),
+            } <= edges
+            assert not any(source in {"denied", "blocked"} for source, _ in edges)
+            assert ("understand", "clarify") in edges
             # 服务逻辑图例同时适用于 Python 规划和 Java 的只读执行。
             legend = diagram.find(".//{*}g[@data-legend-semantic-kind='backend']/{*}text")
             assert legend is not None
