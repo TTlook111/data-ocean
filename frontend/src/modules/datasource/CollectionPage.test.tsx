@@ -87,6 +87,12 @@ it('取消采集失败后保留原因并重新核对最新任务', async () => {
   step++;
   const confirm = dialog.getByRole('button', { name: '核对' });
   fireEvent.click(confirm);
+  await screen.findByRole('button', { name: '确认取消采集' });
+  // 从预览返回时仍是原来的取消原因，返回本身不得提交。
+  fireEvent.click(screen.getByRole('button', { name: '返回修改' }));
+  expect(await screen.findByLabelText('取消原因')).toHaveValue(reason);
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '核对' }));
   const submit = await screen.findByRole('button', { name: '确认取消采集' });
   expect(api).toHaveBeenCalledWith(path + '/impact-preview', {
     method: 'POST',

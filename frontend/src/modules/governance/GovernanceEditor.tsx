@@ -20,7 +20,15 @@ import {
   GovernanceSourceDrawer,
 } from './GovernanceSources';
 import type { SourcePeek } from './GovernanceSources';
-import type { Definition, Evidence, Impact, Item, NoteReference, Suggestion } from './types';
+import type {
+  Definition,
+  Evidence,
+  GovernanceObject,
+  Impact,
+  Item,
+  NoteReference,
+  Suggestion,
+} from './types';
 
 /**
  * 每个字段的标签用于编辑、引用定位和模型建议差异。
@@ -184,6 +192,7 @@ function sameNoteReference(left: NoteReference, right: NoteReference) {
  * 编辑区锁定打开时的版本，背景读取不会覆盖正在输入的业务内容。
  */
 export function GovernanceEditor({
+  object,
   item,
   source,
   path,
@@ -196,6 +205,8 @@ export function GovernanceEditor({
   onResume,
   onConfirmed,
 }: {
+  /** 单项生成与批量生成复用同一来源和表名。 */
+  object: Pick<GovernanceObject, 'sourceName' | 'qualifiedName'>;
   /** 当前编辑的表或字段定义。 */
   item: Item;
   /** 治理对象所属的数据源。 */
@@ -902,6 +913,7 @@ export function GovernanceEditor({
       {(generation || suggestionRequest) && (
         <GovernanceGeneration
           key={suggestionRequest}
+          object={object}
           source={source}
           path={path}
           item={base}

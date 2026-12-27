@@ -86,6 +86,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -860,7 +861,9 @@ class QueryServiceTest extends QueryServiceFixture {
     void readsOnlyStillAuthorizedSnapshot() {
         delivered(row);
         stubStreamHead();
-        when(permissions.effective(USER)).thenReturn(Set.of("query.view"), Set.of("query.view", "query.sql"));
+        when(permissions.effective(USER))
+                .thenReturn(Set.of("query.view"))
+                .thenReturn(Set.of("query.view", "query.sql"));
         when(explanations.view(any(ReadHead.class))).thenReturn(new QueryExplanationVO(1, "QUEUED", null, null));
         assertThat(service.read(id).getSql()).isNull();
         assertThat(service.read(id).getSql()).isEqualTo("SELECT route");
@@ -1882,9 +1885,9 @@ class QueryServiceTest extends QueryServiceFixture {
                                 && input.answers().equals(List.of(first)))))
                 .thenReturn(new Intent(
                         last,
-                        java.util.stream.Stream.concat(
+                        Stream.concat(
                                         terms.stream().map(term -> term.from("SUPPLEMENT")),
-                                        java.util.stream.Stream.of(new RequestedTerm(
+                                        Stream.of(new RequestedTerm(
                                                 last,
                                                 last,
                                                 null,

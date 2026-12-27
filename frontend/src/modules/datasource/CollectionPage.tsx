@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { CellTooltip } from '../../shared/CellTooltip';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
@@ -227,8 +228,9 @@ export function CollectionPage() {
   const collectionSearch = '?' + queryString({ ...filters, task: opened });
   const list = useQuery({
     queryKey: ['collection-list', selected?.id, listSearch],
-    queryFn: () =>
-      api<Page<CollectionTask>>('/datasources/' + selected?.id + '/collections?' + listSearch),
+    queryFn: pollingRead<Page<CollectionTask>>(
+      '/datasources/' + selected?.id + '/collections?' + listSearch,
+    ),
     enabled: Boolean(selected),
     refetchInterval: (query) =>
       query.state.data?.items.some((task) => ['QUEUED', 'RUNNING'].includes(task.state))
@@ -238,7 +240,7 @@ export function CollectionPage() {
   const sourceId = selected?.id;
   const detail = useQuery({
     queryKey: ['collection', opened, sourceId],
-    queryFn: () => api<CollectionTask>('/collection-tasks/' + opened),
+    queryFn: pollingRead<CollectionTask>('/collection-tasks/' + opened),
     enabled: Boolean(selected && opened),
     refetchInterval: (query) =>
       query.state.data?.sourceId === sourceId &&
@@ -697,7 +699,25 @@ export function CollectionPage() {
           />
         </Modal>
       )}
-      {review && <ReviewDialog submission={review} close={() => setReview(null)} />}
+      {review && (
+        <ReviewDialog
+          submission={review}
+          close={() => {
+            // 取消核对返回原输入，保留已填原因。终态、换源和失权时不再开放取消操作。
+            setReview(null);
+            if (
+              task &&
+              active &&
+              !task.stopProgress &&
+              review.operation === 'collections.cancel' &&
+              review.path === '/collection-tasks/' + task.taskId + '/cancel' &&
+              allowed(session, 'collections.cancel')
+            ) {
+              setCancelling(task);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }

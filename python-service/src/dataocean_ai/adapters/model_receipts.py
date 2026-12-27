@@ -127,7 +127,9 @@ async def _write(call: str, action: str, payload: dict) -> bool:
 
 
 def provider_failure(status: int | None, body: object = None) -> str:
-    """只使用 HTTP 状态和提供方的结构化错误码，不匹配异常文案或保存原文。"""
+    """
+    只使用 HTTP 状态和提供方的结构化错误码，不匹配异常文案或保存原文。
+    """
     error = body.get("error", body) if isinstance(body, dict) else None
     if status == 402:
         return "MODEL_QUOTA"
@@ -146,7 +148,9 @@ def provider_failure(status: int | None, body: object = None) -> str:
 
 
 def response_failure(response) -> str:
-    """只读取已缓存的错误响应，非 JSON 保留状态分类。"""
+    """
+    只读取已缓存的错误响应，非 JSON 保留状态分类。
+    """
     try:
         return provider_failure(response.status_code, response.json())
     except (ValueError, UnicodeError):

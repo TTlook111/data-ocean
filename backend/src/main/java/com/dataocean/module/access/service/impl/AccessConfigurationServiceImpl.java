@@ -553,7 +553,7 @@ public class AccessConfigurationServiceImpl implements AccessConfigurationServic
                 .collect(Collectors.toMap(
                         DepartmentSourcePO::getSourceId,
                         config -> ruleSummary(facts.currentRules(reads.departmentRules(config.getId())))));
-        var changes = new java.util.ArrayList<ChangeVO>();
+        var changes = new ArrayList<ChangeVO>();
         for (var selection : input.getSources()) {
             // 每条新配置核对当前数据源身份与规则全文。
             long source = Ids.parse(selection.getSourceId());

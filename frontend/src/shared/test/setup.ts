@@ -2,7 +2,9 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
-// 场景之间卸载页面及浮层，防止账号表单和查询缓存互相干扰。
+/**
+ * 场景之间卸载页面及浮层，防止账号表单和查询缓存互相干扰。
+ */
 afterEach(cleanup);
 
 /**

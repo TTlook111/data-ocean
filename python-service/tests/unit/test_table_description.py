@@ -93,7 +93,9 @@ def test_unannotated_table_does_not_accept_unsupported_business_fields() -> None
 
 
 def test_mappings_and_conflicts_need_actual_evidence():
-    """字段编码保留前导零，冲突项和无出处的推测不得进草稿。"""
+    """
+    字段编码保留前导零，冲突项和无出处的推测不得进草稿。
+    """
     context = SourceContext.model_validate(
         {
             "objectName": "tickets",
@@ -228,6 +230,124 @@ def test_wide_source_prioritizes_target_and_keeps_utf16_offsets():
     assert "phase" in excerpt["text"] and "INPUT_BUDGET" in prepared["limits"]
 
 
+@pytest.mark.parametrize("field", [None, "ref_id", "code"])
+def test_qualified_sections_keep_table_and_column_evidence_separate(field):
+    """
+    共用文档里的表级规则、同名列和邻表字段不能混用，仍可按原件 UTF-16 位置回看。
+    """
+    body = (
+        "资料🌊\nstock。每行记录一次入库。按 ref_id 去重。\n"
+        "stock.ref_id。关联货单。\nstock.code。仓库编码。\n"
+        "refund。只计已结算款。\nrefund.ref_id。关联收款单。\n"
+        "refund.state。A 表示作废。仅限主管。"
+    )
+    columns = [{"name": name, "type": "text", "comment": None} for name in ("ref_id", "code")]
+    context = SourceContext(
+        objectName="stock",
+        sourceComment=None,
+        columns=columns,
+        targetColumn=next((col for col in columns if col["name"] == field), None),
+        contentPaths=["meaning"] if field else ["purpose"],
+        notes=[{"id": "1", "body": body, "attachments": []}],
+    )
+    state = prepare({"context": context})
+    excerpts = json.loads(state["prompt"])["sourceExcerpts"]
+    expected = {None: "每行记录一次入库", "ref_id": "关联货单", "code": "仓库编码"}
+    assert len(excerpts) == 1
+    text = excerpts[0]["text"]
+    assert expected[field] in text and "refund" not in text
+    assert all(term not in text for name, term in expected.items() if name != field)
+    ref = state["locators"][excerpts[0]["id"]]
+    assert body.encode("utf-16-le")[ref.start * 2 : ref.end * 2].decode("utf-16-le") == text
+
+
+def test_table_policy_cannot_be_filled_from_unrelated_or_missing_evidence():
+    """
+    表的更新时间、限制和质量问题不能凭空填写或用占位文字补齐，确切引用须保留。
+    """
+    context = SourceContext(
+        objectName="staff",
+        sourceComment="",
+        columns=[],
+        contentPaths=["updatePolicy", "qualityNotes", "usageNotes", "dataScope"],
+        notes=[{"id": "1", "body": "staff。只含在职员工。", "attachments": []}],
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    state["answer"] = ModelAnswer(
+        fields=[
+            {"field": "updatePolicy", "value": "未说明更新周期", "citations": ["E1"]},
+            {"field": "qualityNotes", "value": "有重复风险", "citations": []},
+            {"field": "usageNotes", "value": "允许导出", "citations": ["E1", "E7"]},
+            {"field": "dataScope", "value": "只含在职员工", "citations": ["E1"]},
+        ]
+    )
+    result = validate_answer(state)["result"]
+    assert result.content == {"dataScope": "只含在职员工"}
+    assert set(result.issues) == {"updatePolicy", "qualityNotes", "usageNotes"}
+    assert [ref.contentPath for ref in result.evidence] == ["dataScope"]
+
+
+def test_scoped_note_preserves_local_field_heading_and_unqualified_prose():
+    """
+    使用表名分组的说明允许短列名，限定到正确来源并保留中文小标题。
+    """
+    col = {"name": "memo", "type": "text", "comment": None}
+    context = SourceContext(
+        objectName="ops.ticket",
+        sourceComment=None,
+        columns=[col],
+        targetColumn=col,
+        contentPaths=["meaning"],
+        notes=[
+            {
+                "id": "1",
+                "body": (
+                    "ops.ticket\nmemo：办理记录。\n说明：按时间追加。\nhr.ticket.memo：薪资备注。"
+                ),
+                "attachments": [],
+            }
+        ],
+    )
+    parts = json.loads(prepare({"context": context})["prompt"])["sourceExcerpts"]
+    assert [part["text"].strip() for part in parts] == ["memo：办理记录。\n说明：按时间追加。"]
+
+
+def test_sensitivity_quote_with_period_keeps_full_restriction():
+    """
+    模型引用结尾句号时，原文仍须带回否定和前提，不能丢失整项。
+    """
+    column = {"name": "memo", "type": "text", "comment": None}
+    context = SourceContext(
+        objectName="orders",
+        sourceComment=None,
+        columns=[column],
+        targetColumn=column,
+        contentPaths=["sensitivityNotes"],
+        notes=[{"id": "1", "body": "memo。未经审核不得公开。", "attachments": []}],
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    state["answer"] = ModelAnswer(
+        fields=[{"field": "sensitivityNotes", "value": "公开。", "citations": ["E1"]}]
+    )
+    assert validate_answer(state)["result"].content == {"sensitivityNotes": "未经审核不得公开"}
+
+
 def test_note_sections_do_not_leak_between_sibling_columns():
     """
     同源不同列的时区、访问规则和状态说明不能互用，来源位置保留原件偏移。
@@ -248,7 +368,9 @@ def test_note_sections_do_not_leak_between_sibling_columns():
 
 
 def test_inline_note_sentences_preserve_field_specific_evidence():
-    """一段连续业务说明中有多个字段时，仍应取得目标列所在的完整句子和后续说明。"""
+    """
+    一段连续业务说明中有多个字段时，仍应取得目标列所在的完整句子和后续说明。
+    """
     from dataocean_ai.governance.table_description import field_sections
 
     body = "invoice_id 是唯一编号。stage 编码 A 入库、B 出库；仅 A 纳入库存。amount 单位元。"
@@ -310,7 +432,9 @@ def test_derived_description_uses_only_approved_codes_and_never_overrides_confli
 def test_mapping_and_requirement_cannot_borrow_neighboring_evidence(
     separator, requirement, accepted
 ):
-    """同句相邻编码、否定标记和相似枚举不能充当字段依据。"""
+    """
+    同句相邻编码、否定标记和相似枚举不能充当字段依据。
+    """
     text = f"phase：01 到达{separator}02 离开。单位约束 {requirement}。不得对外公开。"
     context = SourceContext(
         objectName="events",
@@ -358,7 +482,9 @@ def test_mapping_and_requirement_cannot_borrow_neighboring_evidence(
 
 
 def test_wide_discovery_scope_prioritizes_keys_without_dangling_references():
-    """超宽主表保留主键，无法完整展示的复合键和不可见候选不能外发或落稿。"""
+    """
+    超宽主表保留主键，无法完整展示的复合键和不可见候选不能外发或落稿。
+    """
     from dataocean_ai.governance import table_description as workflow
 
     fields = [
@@ -397,7 +523,9 @@ def test_wide_discovery_scope_prioritizes_keys_without_dangling_references():
 
 
 def test_duplicate_codes_oversized_labels_and_conflicting_policy_are_not_drafted():
-    """编码重复、过长名称和互相冲突的政策语句需要独立保留缺口。"""
+    """
+    编码重复、过长名称和互相冲突的政策语句需要独立保留缺口。
+    """
     context = SourceContext(
         objectName="events",
         sourceComment="甲" * 4000,
@@ -443,7 +571,9 @@ def test_duplicate_codes_oversized_labels_and_conflicting_policy_are_not_drafted
 
 
 def test_attachment_segments_are_limited_per_original(monkeypatch):
-    """多段原件有固定取证上限，未实际发送的片段不能成为出处。"""
+    """
+    多段原件有固定取证上限，未实际发送的片段不能成为出处。
+    """
     from dataocean_ai.governance import table_description as workflow
 
     monkeypatch.setattr(

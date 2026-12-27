@@ -27,6 +27,9 @@ const pending = {
 const nextRequest = { ...pending, id: 'follow-9', prompt: '请核对门店名称' };
 const state = { version: 4, status: 'PENDING_SUPPLEMENT', canSubmit: true, entries: [pending] };
 
+/**
+ * 按当前反馈的补充权限重建读写结果，避免沿用上一轮提交状态。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(mutation).mockReset();

@@ -437,8 +437,7 @@ export function GovernanceDetailPage() {
                 key={base}
                 base={base}
                 source={source}
-                sourceName={object.data.sourceName}
-                table={object.data.tableEntry}
+                object={object.data}
                 run={currentBatch}
                 accepted={(run) => setBatch(run ? { base, run } : undefined)}
                 onView={viewBatchResult}
@@ -637,6 +636,7 @@ export function GovernanceDetailPage() {
                         ) : (
                           <GovernanceEditor
                             key={itemPath}
+                            object={object.data}
                             onResume={hideEditor && filtered ? clearFieldFilters : undefined}
                             onConfirmed={
                               tab === 'columns' && fieldState === 'PENDING'

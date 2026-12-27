@@ -22,6 +22,9 @@ const notice: FeedbackNotice = {
   readAt: null,
 };
 
+/**
+ * 每次通知回看使用独立的已读状态与响应。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset();
 });
@@ -67,7 +70,9 @@ it('回告收件箱确认无记录后说明回告时机和原问答的进度入�
   expect(api).toHaveBeenLastCalledWith('/feedback/notices?pageNum=1&pageSize=10');
 });
 
-/** 写入已读后使用服务端重新核对的原问定位。 */
+/**
+ * 写入已读后使用服务端重新核对的原问定位。
+ */
 it('回告打开并定位原回答', async () => {
   const open = vi.fn();
   vi.mocked(api).mockImplementation(async (_, options) =>
@@ -84,7 +89,9 @@ it('回告打开并定位原回答', async () => {
   expect(api).toHaveBeenCalledWith('/feedback/notices/notice-1/read', { method: 'PUT' });
 });
 
-/** 打开之前失去授权时保持通用提示，旧链接不能导航。 */
+/**
+ * 打开之前失去授权时保持通用提示，旧链接不能导航。
+ */
 it('回告读到撤权后停止打开原回答', async () => {
   const open = vi.fn();
   let current = notice;
@@ -108,7 +115,9 @@ it('回告读到撤权后停止打开原回答', async () => {
   expect(screen.queryByRole('button', { name: '查看原回答' })).not.toBeInTheDocument();
 });
 
-/** 原回答行不重复显示链接，已读失败时仍可再次确认。 */
+/**
+ * 原回答行不重复显示链接，已读失败时仍可再次确认。
+ */
 it('原回答标记已读失败时保留回告', async () => {
   vi.mocked(api).mockRejectedValue(new Error('断线'));
   show(undefined, true);

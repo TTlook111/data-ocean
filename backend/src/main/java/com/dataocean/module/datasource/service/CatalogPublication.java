@@ -255,6 +255,20 @@ public class CatalogPublication {
                 "OBJECT",
                 before.object().parent(),
                 after.object().parent());
+        // 只有两次均能读取时才比较索引成员。主键和外键的实际变化仍独立保留。
+        boolean comparableIndexes = before.indexLimitation() == null && after.indexLimitation() == null;
+        if (!comparableIndexes) {
+            count += changeValue(
+                    task,
+                    comparison,
+                    candidate,
+                    prior,
+                    next,
+                    "INDEX_CAPABILITY",
+                    "CONSTRAINT",
+                    before.indexStatus(),
+                    after.indexStatus());
+        }
         count += changeValue(
                 task,
                 comparison,
@@ -263,8 +277,8 @@ public class CatalogPublication {
                 next,
                 "CONSTRAINT",
                 "CONSTRAINT",
-                List.of(before.primaryKeys(), before.foreignKeys(), before.indexes()),
-                List.of(after.primaryKeys(), after.foreignKeys(), after.indexes()));
+                List.of(before.primaryKeys(), before.foreignKeys(), comparableIndexes ? before.indexes() : List.of()),
+                List.of(after.primaryKeys(), after.foreignKeys(), comparableIndexes ? after.indexes() : List.of()));
         Map<String, Field> fields = new HashMap<>();
         before.fields().forEach(field -> fields.put(field.name(), field));
         for (Field field : after.fields()) {

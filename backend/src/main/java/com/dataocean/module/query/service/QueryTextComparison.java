@@ -36,10 +36,14 @@ final class QueryTextComparison implements ValueComparison {
      */
     private final Runnable verify;
 
-    /** 只按已绑定的源参数批量比较，不读取用户意图。 */
+    /**
+     * 只按已绑定的源参数批量比较，不读取用户意图。
+     */
     private final List<String> members;
 
-    /** 文本比较仅复用同一获准请求中的有限物理参数。 */
+    /**
+     * 文本比较仅复用同一获准请求中的有限物理参数。
+     */
     QueryTextComparison(QueryJdbc jdbc, Runnable verify, List<String> values) {
         this.jdbc = jdbc;
         this.verify = verify;
@@ -98,7 +102,7 @@ final class QueryTextComparison implements ValueComparison {
             var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
             if (fact != null) {
                 for (var mapping : fact.getContent().path("valueMappings")) {
-                    var code = mapping.path("code").asText();
+                    var code = mapping.path("code").asString();
                     if (!code.isBlank()) {
                         targets.add(code);
                     }

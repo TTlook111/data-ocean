@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -50,6 +51,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 import org.apache.ibatis.mapping.Environment;
@@ -107,7 +109,7 @@ class QueryRecoveryIT {
      * 原进程唯一派发，接管进程观察原会话并按成功捕获、停止或已结束无结果结算。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"CAPTURE", "CANCEL", "MISSING", "KILL"})
+    @ValueSource(strings = {"CAPTURE", "RETRY", "CANCEL", "MISSING", "KILL", "EXIT_AFTER_READ"})
     void takesOverMysqlWithoutRedispatch(String mode) throws Exception {
         takesOverWithoutSendingAnotherBusinessStatement(Type.MYSQL, mode);
     }
@@ -180,14 +182,19 @@ class QueryRecoveryIT {
                 }
                 assertThat(process.waitFor(cancellation(mode) ? 10 : 35, TimeUnit.SECONDS))
                         .isTrue();
-                assertThat(process.exitValue() != 0).as("仅强停时原子进程非正常退出").isEqualTo("KILL".equals(mode));
+                if ("EXIT_AFTER_READ".equals(mode)) {
+                    // 子进程必须到达已读取但未提交结果的指定位置，不能把其他崩溃算作通过。
+                    assertThat(process.exitValue()).isEqualTo(74);
+                } else {
+                    assertThat(process.exitValue() != 0).as("仅强停时原子进程非正常退出").isEqualTo("KILL".equals(mode));
+                }
 
                 await(() -> noSession(jdbc, original));
                 expireLease(sql, request);
                 worker.work();
                 var result = requests.byExecution(request, execution);
                 switch (mode) {
-                    case "CAPTURE" -> {
+                    case "CAPTURE", "RETRY" -> {
                         // 提交后丢失回包仍只能捕获一次，接管者继续交付原值。
                         assertThat(result.state()).isEqualTo("RESULT_DELIVERED");
                         assertThat(JSON.read(result.result(), QueryDataVO.class).getRows())
@@ -245,7 +252,18 @@ class QueryRecoveryIT {
                     })
                     .when(requests)
                     .capture(eq(request), eq(execution), anyString());
+        } else if ("RETRY".equals(mode)) {
+            // 首次写入和紧接的回读均不可用，下一次必须先查询原执行，再在同一执行号上补写。
+            doThrow(new TransientDataAccessResourceException("首次写入暂不可用"))
+                    .doAnswer(call -> actual.capture(request, execution, call.getArgument(2)))
+                    .when(requests)
+                    .capture(eq(request), eq(execution), anyString());
+            doThrow(new TransientDataAccessResourceException("首次回读暂不可用"))
+                    .doAnswer(call -> actual.byExecution(request, execution))
+                    .when(requests)
+                    .byExecution(request, execution);
         }
+        var captureAttempted = new AtomicBoolean();
         var jdbc = sourceJdbc(type);
         var worker = worker(platform, requests, jdbc, mock(QueryModels.class));
         var opened = new Semaphore(0);
@@ -284,13 +302,32 @@ class QueryRecoveryIT {
                             opened.release();
                         },
                         data -> {
+                            if ("EXIT_AFTER_READ".equals(mode)) {
+                                // 仅退出由父测试启动的独立 JVM，平台尚未捕获本次 JDBC 已返回的真实行。
+                                assertThat(data.getRows()).containsExactly(List.of("4"));
+                                System.exit(74);
+                            }
                             // 无结果故障模拟原读取完毕但未能保存，停止场景只核实连接。
-                            if (!"CAPTURE".equals(mode)) {
+                            if (!"CAPTURE".equals(mode) && !"RETRY".equals(mode)) {
                                 return true;
                             }
                             return Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(
-                                    worker, "capture", request, execution, JSON.write(data), false));
+                                    worker,
+                                    "capture",
+                                    request,
+                                    execution,
+                                    JSON.write(data),
+                                    captureAttempted.getAndSet(true)));
                         });
+                if ("RETRY".equals(mode)) {
+                    // 真实台账仍持有原执行占位。恢复后只运行保存任务，重复调度不再改写原结果。
+                    assertThat(actual.byExecution(request, execution).result()).isNull();
+                    jdbc.retryCaptures();
+                    String captured = actual.byExecution(request, execution).result();
+                    assertThat(captured).isNotNull();
+                    jdbc.retryCaptures();
+                    assertThat(actual.byExecution(request, execution).result()).isEqualTo(captured);
+                }
             } catch (SQLException failure) {
                 if (!cancellation(mode) || !actual.get(request).cancelRequested()) {
                     // 非预期的实际 JDBC 异常由子进程报告。
@@ -364,9 +401,7 @@ class QueryRecoveryIT {
         }
         var jdbc = new SourceJdbc(policy);
         return new QueryJdbc(
-                new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher),
-                jdbc,
-                org.mockito.Mockito.mock(DefinitionReview.class));
+                new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher), jdbc, mock(DefinitionReview.class));
     }
 
     /**

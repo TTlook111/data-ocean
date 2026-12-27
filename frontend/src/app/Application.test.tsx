@@ -385,23 +385,34 @@ it.each([
   ['/model-overview', 'diagnostics', '模型运行概览'],
   ['/models', 'models', '模型配置'],
   ['/diagnostics', 'diagnostics', '调用记录与故障'],
-])('仅授予 %s 对应页面权限时能进入并保留导航', async (path, permission, title) => {
-  vi.mocked(api).mockResolvedValueOnce({
-    userId: '1',
-    displayName: '测试用户',
-    permissionCodes: [permission + '.view'],
-  });
-  mountApplication(path);
-  await screen.findByRole('menu', { name: '后台管理菜单' });
-  await waitFor(() => {
-    // 深链和主列表分别使用实际页面名称，模块导入出错时外壳不能丢失。
-    expect(document.title).toBe(title + ' · DataOcean');
-    expect(screen.queryByText('正在加载页面')).toBeNull();
-    expect(screen.getByRole('button', { name: /用户菜单/ })).toBeVisible();
-  }, pageLoad);
-});
+])(
+  '仅授予 %s 对应页面权限时能进入并保留导航',
+  { timeout: 20000 },
+  async (path, permission, title) => {
+    vi.mocked(api).mockResolvedValueOnce({
+      userId: '1',
+      displayName: '测试用户',
+      permissionCodes: [permission + '.view'],
+    });
+    mountApplication(path);
+    await screen.findByRole('menu', { name: '后台管理菜单' });
+    // 让真实懒加载模块先完成导入，冷启动时的转换耗时不占用页面渲染断言的四秒窗口。
+    await act(async () => {
+      // 等待异步依赖和 React 提交，不用固定休眠掩盖导航失败。
+      await vi.dynamicImportSettled();
+    });
+    await waitFor(() => {
+      // 深链和主列表分别使用实际页面名称，模块导入出错时外壳不能丢失。
+      expect(document.title).toBe(title + ' · DataOcean');
+      expect(screen.queryByText('正在加载页面')).toBeNull();
+      expect(screen.getByRole('button', { name: /用户菜单/ })).toBeVisible();
+    }, pageLoad);
+  },
+);
 
-/** 登录完成后以问数为落点，权限只限制实际操作。 */
+/**
+ * 登录完成后以问数为落点，权限只限制实际操作。
+ */
 it('普通登录直接进入问数工作台', async () => {
   vi.mocked(api).mockImplementationOnce(async () => {
     throw new ApiError(401001, '请先登录');

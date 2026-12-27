@@ -1,4 +1,6 @@
-"""把运算对象、公共条件、分子条件和全量声明分开，避免一段原文承担冲突角色。"""
+"""
+把运算对象、公共条件、分子条件和全量声明分开，避免一段原文承担冲突角色。
+"""
 
 import json
 import re
@@ -26,7 +28,9 @@ _NEGATED_OR_LIST = re.compile(
 
 
 def covers_all(value: str) -> bool:
-    """沿用已有的全量语法，单独出现的量词不能授权删除筛选。"""
+    """
+    沿用已有的全量语法，单独出现的量词不能授权删除筛选。
+    """
     return value.startswith(("全部", "所有"))
 
 
@@ -60,9 +64,12 @@ def complete_subset(text: str, state: str) -> bool:
 
 
 class RoleProof(BaseModel):
-    """只报告用户要求及逐字证据，不选择正式指标或数据库编码。"""
+    """
+    只报告用户要求及逐字证据，不选择正式指标或数据库编码。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 本次需要核实的业务角色。
     kind: Literal[
         "MEASURE",
         "COUNT_KEYS",
@@ -77,9 +84,11 @@ class RoleProof(BaseModel):
     expression: str = Field(max_length=120)
     # 单项条件的原子值与作用范围。多项条件不得压成单项。
     role: Literal["FILTER", "EXCLUDE", "ALL", "NUMERATOR", "NONE", "UNKNOWN"]
+    # 对应角色在原话中的实际取值。
     value: str = Field(max_length=120)
     # 操作符和量词必须指向原文，不能仅靠模型给出的布尔判断消除条件。
     operator: str = Field(default="", max_length=40)
+    # 说明计数次数或对象数量的原词。
     multiplicity: str = Field(default="", max_length=120)
     # 仅针对占比的两个操作数，不能把分子等值替换成公共筛选。
     numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"] = "UNKNOWN"
@@ -91,6 +100,7 @@ class RoleProof(BaseModel):
     period: str = Field(default="", max_length=120)
     # 指定权重或输出单位时逐字引用。
     weight: str = Field(default="", max_length=80)
+    # 用户明确指定的计量单位。
     unit: str = Field(default="", max_length=32)
 
 
@@ -125,7 +135,9 @@ _SCOPE_PROMPT = (
 
 
 def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | None) -> Intent:
-    """保留原始分句和其余独立条件；模型不能跨分句重写筛选或改写数字。"""
+    """
+    保留原始分句和其余独立条件；模型不能跨分句重写筛选或改写数字。
+    """
     goal = result.goal
     if not goal or not goal.answer:
         return result
@@ -326,7 +338,9 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
 
 
 async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> Intent:
-    """只检查可能发生范围碰撞的原问。沿用意图节点许可、模型和总预算。"""
+    """
+    只检查可能发生范围碰撞的原问。沿用意图节点许可、模型和总预算。
+    """
     goal = result.goal or QueryGoal()
     if (
         job.workflowVersion != 3
@@ -360,32 +374,46 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
 
 
 def names(column: dict) -> set[str]:
-    """只有同版正式字段名、含义和已确认别名能参加对应关系核验。"""
+    """
+    只有同版正式字段名、含义和已确认别名能参加对应关系核验。
+    """
     words = [column.get("meaning"), column.get("businessName"), column.get("code")]
     words.extend(re.split(r"[;；\n]", column.get("queryAliases") or column.get("aliases") or ""))
     return {word.strip() for word in words if word and word.strip()}
 
 
 class ScopeInput(BaseModel):
-    """平台仅给出当前授权字段的确认映射，不接受模型自造值。"""
+    """
+    平台仅给出当前授权字段的确认映射，不接受模型自造值。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 正待核实的用户条件原词。
     term: RequestedTerm
+    # 本次同版可用的正式字段值域。
     domains: list[Concept] = Field(repr=False)
 
 
 class ScopeChoice(BaseModel):
-    """输出必须保留被核实的字段身份和修订，不能传回任意条件。"""
+    """
+    输出必须保留被核实的字段身份和修订，不能传回任意条件。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 保留原条件、声明全部或排除指定成员。
     role: Literal["KEEP", "ALL", "EXCLUDE"] = "KEEP"
+    # 本次需要进一步核实的原始取值。
     value: str | None = None
+    # 支持该判断的治理目标编号。
     id: str | None = None
+    # 对应目标的确认修订。
     revision: str | None = None
 
 
 def negated_atom(text: str, atom: str) -> bool:
-    """只有原句中唯一的已发布取值可承接紧邻的否定作用域，双重否定保持未决。"""
+    """
+    只有原句中唯一的已发布取值可承接紧邻的否定作用域，双重否定保持未决。
+    """
     if not atom or text.count(atom) != 1:
         return False
     before, _, after = text.partition(atom)
@@ -396,7 +424,9 @@ def negated_atom(text: str, atom: str) -> bool:
 
 
 async def align_scope(job: ScopeInput) -> ScopeChoice:
-    """优先保留完整命名值；只有唯一发布域可将范围与实际取值分开。"""
+    """
+    优先保留完整命名值；只有唯一发布域可将范围与实际取值分开。
+    """
     term = job.term
     raw = term.value or term.phrase
     if (
@@ -444,16 +474,23 @@ async def align_scope(job: ScopeInput) -> ScopeChoice:
 
 
 class ScopeBinding(BaseModel):
-    """原问、冻结意图与授权值域组成一次可恢复的范围绑定。"""
+    """
+    原问、冻结意图与授权值域组成一次可恢复的范围绑定。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 需要核验条件归属的问题原文。
     question: str = Field(min_length=1, max_length=1210, repr=False)
+    # 当前节点已经识别的完整意图。
     intent: Intent
+    # 已获准参与核验的字段与编码集合。
     domains: list[Concept] = Field(repr=False)
 
 
 async def bind_scope(job: ScopeBinding) -> Intent:
-    """保留歧义、复合目标和补充原貌。只有唯一的同版值域可以消解单项范围。"""
+    """
+    保留歧义、复合目标和补充原貌。只有唯一的同版值域可以消解单项范围。
+    """
     intent = job.intent
     goal = intent.goal
     if (
@@ -507,7 +544,9 @@ async def bind_scope(job: ScopeBinding) -> Intent:
 
 
 def independent_unit(unit: str, measure: str | None, text: str) -> str:
-    """单位必须有独立原文位置。只有一次出现且属于度量名称的部分不能承担两个角色。"""
+    """
+    单位必须有独立原文位置。只有一次出现且属于度量名称的部分不能承担两个角色。
+    """
     if temporal_only(text, unit):
         return ""
     if unit and measure and unit in measure and measure in text and text.count(unit) == 1:
@@ -531,7 +570,9 @@ def required_program(requirement: Requirement) -> str | None:
 
 
 def unavailable(job: ModelJob) -> Plan | None:
-    """对照本轮授权目录的运算能力，不以空白口径假定可执行。"""
+    """
+    对照本轮授权目录的运算能力，不以空白口径假定可执行。
+    """
     goal = job.goal
     requirement = goal.answer.requirement if goal and goal.answer else None
     if not requirement or not job.evidence or goal.answer.mode == "KNOWLEDGE":

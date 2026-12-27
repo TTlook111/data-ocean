@@ -43,6 +43,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -550,7 +551,7 @@ public class BusinessNoteServiceImpl implements BusinessNoteService {
         var magic = extension.equals("pdf")
                 ? "%PDF-".getBytes(StandardCharsets.US_ASCII)
                 : Set.of("docx", "xlsx").contains(extension) ? new byte[] {80, 75, 3, 4} : new byte[0];
-        return magic.length > 0 && java.util.Arrays.equals(magic, java.util.Arrays.copyOf(bytes, magic.length));
+        return magic.length > 0 && Arrays.equals(magic, Arrays.copyOf(bytes, magic.length));
     }
 
     /**

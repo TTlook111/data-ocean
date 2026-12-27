@@ -13,7 +13,12 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from pydantic import Field
 
-from dataocean_ai.adapters.chat import CallReceipt, ChatConfiguration, ModelFailure
+from dataocean_ai.adapters.chat import (
+    CallReceipt,
+    ChatConfiguration,
+    ModelFailure,
+    StructuredOutputError,
+)
 from dataocean_ai.governance import suggestion_agent, table_description
 from dataocean_ai.governance.table_description import ModelAnswer
 
@@ -114,7 +119,9 @@ def test_agent_reads_current_task_evidence_and_rechecks(
     )
 
     async def sample(_round, _reason, _field):
-        """样本工具只供首次调用，下一次生成必须重新核权。"""
+        """
+        样本工具只供首次调用，下一次生成必须重新核权。
+        """
         reads.append((_round, _field))
         return {"status": "SUCCEEDED", "values": ["A"], "remaining": 0 if batch else 1}
 
@@ -333,8 +340,44 @@ def test_field_document_first_rechecks_before_any_additional_sample_call(monkeyp
     assert check.await_count == 2
 
 
+def test_optional_evidence_format_error_preserves_first_pass_and_usage(monkeypatch):
+    """
+    可选补查的格式异常不得丢掉首轮有效建议，传输未核查等异常仍须阻断。
+    """
+    from unittest.mock import AsyncMock
+
+    payload = {
+        "targetColumn": {"name": "channel"},
+        "allowedFields": ["meaning", "valueMappings", "usageRule"],
+        "sourceExcerpts": [{"id": "E1", "text": "channel 编码 A 到达、B 离开。"}],
+    }
+    first = ModelAnswer(fields=[{"field": "meaning", "value": "通道", "citations": ["E1"]}])
+    bad = StructuredOutputError("MODEL_FORMAT")
+    bad.receipt = CallReceipt(
+        revision_id="local",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=10,
+        input_tokens=8,
+        output_tokens=4,
+    )
+    provider = AsyncMock(side_effect=[bad, ModelFailure("MODEL_RESULT_UNKNOWN")])
+    monkeypatch.setattr(table_description, "generate", provider)
+    check = AsyncMock()
+    result, cost = asyncio.run(
+        table_description.complete_mappings(SimpleNamespace(), payload, first, check)
+    )
+    assert result == first and cost == bad.receipt
+    with pytest.raises(ModelFailure, match="MODEL_RESULT_UNKNOWN"):
+        # 结果未知不能当作已知的结构错误处理。
+        asyncio.run(table_description.complete_mappings(SimpleNamespace(), payload, first, check))
+    assert check.await_count == 2
+
+
 def test_explicit_mapping_evidence_can_complete_partial_field_answer(monkeypatch):
-    """有明确编码原文但首轮缺失时，补查仍沿用真实出处及权限复核。"""
+    """
+    有明确编码原文但首轮缺失时，补查仍沿用真实出处及权限复核。
+    """
     from unittest.mock import AsyncMock
 
     payload = {
@@ -376,7 +419,9 @@ def test_explicit_mapping_evidence_can_complete_partial_field_answer(monkeypatch
 
 
 def test_supplemented_usage_retains_the_complete_source_sentence():
-    """补查结果只可定位完整原句，局部词语不能抹掉前置使用条件。"""
+    """
+    补查结果只可定位完整原句，局部词语不能抹掉前置使用条件。
+    """
     from dataocean_ai.governance.table_description import complete_usage_sentence
 
     text = "未完成不得计入，完成后才允许计入。"
@@ -406,11 +451,15 @@ def test_supplemented_usage_retains_the_complete_source_sentence():
     ],
 )
 def test_governance_transport_errors_are_stable(monkeypatch, node, status, body, reason):
-    """正式内部接口的撤权、无法确认外发和不可用样本必须分开处理。"""
+    """
+    正式内部接口的撤权、无法确认外发和不可用样本必须分开处理。
+    """
     monkeypatch.setattr(table_description, "worker_token", lambda: "fixture")
 
     def handle(request):
-        """每次调用绑定相同任务和代次，不允许重复领取模型。"""
+        """
+        每次调用绑定相同任务和代次，不允许重复领取模型。
+        """
         assert request.url.path.endswith("/" + node)
         assert request.url.params["runVersion"] == "2"
         if not status:
@@ -418,7 +467,9 @@ def test_governance_transport_errors_are_stable(monkeypatch, node, status, body,
         return httpx.Response(status, json=body)
 
     async def call():
-        """保留实际序列化和响应处理。"""
+        """
+        保留实际序列化和响应处理。
+        """
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             task = {
                 "client": client,
@@ -443,11 +494,15 @@ def test_governance_transport_errors_are_stable(monkeypatch, node, status, body,
 
 
 def test_structure_only_graph_uses_no_sampling(monkeypatch):
-    """只有表结构时，完整图只读取获准上下文并领取一次配置。"""
+    """
+    只有表结构时，完整图只读取获准上下文并领取一次配置。
+    """
     paths = []
 
     def handle(request):
-        """不具备取样权限时不允许任何样本请求。"""
+        """
+        不具备取样权限时不允许任何样本请求。
+        """
         node = request.url.path.split("/")[-1]
         paths.append(node)
         if node == "context":
@@ -480,7 +535,9 @@ def test_structure_only_graph_uses_no_sampling(monkeypatch):
         )
 
     async def answer(config, system, prompt, schema):
-        """仅使用当前表结构生成行粒度。"""
+        """
+        仅使用当前表结构生成行粒度。
+        """
         assert schema is ModelAnswer and "events" in prompt
         return ModelAnswer(
             fields=[{"field": "rowGrain", "value": "每行一条事件记录", "citations": []}]
@@ -494,7 +551,9 @@ def test_structure_only_graph_uses_no_sampling(monkeypatch):
         )
 
     async def run():
-        """按正式节点顺序完成图执行。"""
+        """
+        按正式节点顺序完成图执行。
+        """
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             task = {
                 "client": client,
@@ -513,7 +572,9 @@ def test_structure_only_graph_uses_no_sampling(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["refusal", "content_filter", "block", "invalid"])
 def test_no_sample_or_retry_after_provider_refusal(monkeypatch, mode):
-    """无样本授权时隐藏取证工具，拒答或内容限制不能转另一模型再问。"""
+    """
+    无样本授权时隐藏取证工具，拒答或内容限制不能转另一模型再问。
+    """
     from unittest.mock import AsyncMock
 
     message = AIMessage(
@@ -525,7 +586,9 @@ def test_no_sample_or_retry_after_provider_refusal(monkeypatch, mode):
 
     @asynccontextmanager
     async def session(_config):
-        """仅替换外部会话，保留实际工具绑定与结构校验。"""
+        """
+        仅替换外部会话，保留实际工具绑定与结构校验。
+        """
         yield fixture
 
     retry = AsyncMock()

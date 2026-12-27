@@ -334,6 +334,27 @@ class QueryContextTest {
     }
 
     /**
+     * 直接引用的请求尚未交付或已经失效时，不得把更早的执行冒充为上一轮。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"WAITING", "WAIT_EXPIRED", "TECHNICAL_FAILURE", "USER_CANCELLED", "PERMISSION_DENIED"})
+    void doesNotSubstituteAnOlderResultForTheUnavailableParent(String state) {
+        var rows = mock(QueryRequestMapper.class);
+        var json = new JsonCodec(JsonMapper.builder().build());
+        var context = new QueryContext(rows, mock(KnowledgeVersionService.class), json);
+        var now = LocalDateTime.now(ZoneOffset.UTC);
+        var current = request("current", "parent", "scope", 1, now, "{}");
+        var parent = request("parent", "old", "scope", 1, now, "{}");
+        when(parent.state()).thenReturn(state);
+        when(rows.get("parent")).thenReturn(parent);
+
+        var history = context.capture(current, "scope");
+        assertThat(history.recent()).isEmpty();
+        assertThat(history.earlier()).isEmpty();
+        verify(rows, never()).get("old");
+    }
+
+    /**
      * 长会话只保留近期原文及有证据的摘要，遇到断开的继承链即停止。
      */
     @Test

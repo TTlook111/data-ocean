@@ -49,6 +49,11 @@ public class CatalogObjectDetailVO {
     private List<Key> indexes;
 
     /**
+     * 这一次成功采集对索引的读取状态，区别不支持、未适用和确实读到的结果。
+     */
+    private String indexReadStatus;
+
+    /**
      * 分区父对象路径。
      */
     private String parent;

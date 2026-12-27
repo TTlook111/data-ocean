@@ -1,7 +1,7 @@
 import { Alert, App, Button, Dropdown, Form, Input, Modal, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
-import { api } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { KnowledgeWithdrawalDialog } from './KnowledgeWithdrawal';
@@ -64,7 +64,7 @@ export function useVersionUse(path: string, enabled: boolean) {
   return useQuery({
     queryKey: ['release-binding-controls', path],
     enabled,
-    queryFn: () => api<VersionUse>(path + '/controls'),
+    queryFn: pollingRead<VersionUse>(path + '/controls'),
     refetchInterval: (query) =>
       ['QUEUED', 'RUNNING'].includes(query.state.data?.recovery?.state ?? '') ? 1200 : false,
   });

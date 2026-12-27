@@ -100,9 +100,10 @@ node tools/acceptance/retail-sales.mjs http://127.0.0.1:18240 <PostgreSQL来源�
 ```powershell
 # 准备运行期依赖列表和探针，编译中间文件统一进入 target。
 New-Item -ItemType Directory -Force backend/target/acceptance/probes | Out-Null
+./backend/mvnw.cmd -f backend/pom.xml -s backend/.mvn/settings.xml compile
 ./backend/mvnw.cmd -f backend/pom.xml -s backend/.mvn/settings.xml dependency:build-classpath '-DincludeScope=runtime' '-Dmdep.outputFile=target/acceptance/backend-classpath.txt'
 $dependencies = [System.IO.File]::ReadAllText((Join-Path $PWD 'backend/target/acceptance/backend-classpath.txt')).Trim()
-& "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -cp $dependencies -d backend/target/acceptance/probes tools/acceptance/java/VerificationEnvironment.java tools/acceptance/java/DatabaseProbe.java tools/acceptance/java/SessionClockProbe.java
+& "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -cp "backend/target/classes$([IO.Path]::PathSeparator)$dependencies" -d backend/target/acceptance/probes tools/acceptance/java/VerificationEnvironment.java tools/acceptance/java/DatabaseProbe.java tools/acceptance/java/SessionClockProbe.java
 
 # 指向已核实的新平台配置，不在命令行写连接密码。
 $env:DATAOCEAN_LOCAL_CONFIG = (Resolve-Path backend/src/main/resources/application-local.yml).Path
@@ -111,7 +112,7 @@ node tools/acceptance/iam-transactions.mjs
 node tools/acceptance/iam-dependency-faults.mjs
 ```
 
-三组按顺序运行，避免相互改变安全版本。安全边界组验证真实会话时限、并发认证、最后恢复途径、历史恢复及组合权限；其中管理员停用／恢复会使已有浏览器会话失效。事务组只为自己的命令临时创建具名失败 CHECK，`finally` 移除同名约束，验证审计和 Outbox 失败时整笔回滚；不删除业务表、不修改已有约束或数据库全局开关。租约测试直接读取生产 Mapper 的更新条件，不复制另一套 SQL。
+三组按顺序运行，避免相互改变安全版本。安全边界组验证真实会话时限、并发认证、最后恢复途径、历史恢复及组合权限；其中管理员停用／恢复会使已有浏览器会话失效。事务组只为自己的命令临时创建具名失败 CHECK，`finally` 移除同名约束，验证审计和 Outbox 失败时整笔回滚；不删除业务表、不修改已有约束或数据库全局开关。租约测试直接通过应用构建产物调用正式 OutboxMapper.delivered，不复制另一套 SQL。
 
 角色编辑锁内复核可在完成同一探针准备后单独运行 `node tools/acceptance/iam-role-edit-race.mjs`。探针锁住本轮合成角色的一条授权记录。管理员收权请求先持有授权锁，编辑请求在通过 Controller 后等待该锁。脚本通过 `INFORMATION_SCHEMA.PROCESSLIST` 确认两个请求均已到达预期 SQL，再释放探针行锁。它验证收权提交、编辑被拒绝、角色完整详情不变且无成功审计，并归档合成记录。该用例使用应用账号观察自身数据库连接，宜在开发库没有其他 IAM 写入验收时单独执行。
 

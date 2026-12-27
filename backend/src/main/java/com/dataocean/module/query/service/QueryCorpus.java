@@ -8,6 +8,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.MetricFormula;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
@@ -355,7 +356,7 @@ public class QueryCorpus {
             if (table != null) {
                 // 提供业务含义及源字段名，用于语义和输出权限核对。
                 var fact = facts.get(factKey("COLUMN", id));
-                String label = fact.getContent().path("meaning").asText(fact.getLabel());
+                String label = fact.getContent().path("meaning").asString(fact.getLabel());
                 table.columns().put(field.column(), label);
                 labels.put(field, label);
             }
@@ -542,8 +543,7 @@ public class QueryCorpus {
         static QueryEvidenceSnippetDTO evidenceSnippet(Basis basis, Integer version) {
             var result = basis.snippet();
             if (QueryProtocol.structured(version)) {
-                result.setSemantic(com.dataocean.module.governance.service.SemanticCatalog.from(
-                        basis.facts().values()));
+                result.setSemantic(SemanticCatalog.from(basis.facts().values()));
                 if (!basis.composed()) {
                     result.setSection(basis.ordinal());
                 }
@@ -564,7 +564,10 @@ public class QueryCorpus {
                     var fact = fact("COLUMN", physical.columnId());
                     var businessName = fact == null
                             ? ""
-                            : fact.getContent().path("businessName").asText("").strip();
+                            : fact.getContent()
+                                    .path("businessName")
+                                    .asString("")
+                                    .strip();
                     // 规划和复核直接看到已确认的业务名，避免把名称列和上级分类混同。
                     typed.put(
                             column,
@@ -577,9 +580,9 @@ public class QueryCorpus {
                     .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
                     .map(fact -> new Metric(
                             fact.getLabel(),
-                            fact.getContent().path("meaning").asText(),
-                            fact.getContent().path("rule").asText(),
-                            fact.getContent().path("usage").asText(),
+                            fact.getContent().path("meaning").asString(),
+                            fact.getContent().path("rule").asString(),
+                            fact.getContent().path("usage").asString(),
                             confirmedMetricRules(fact)))
                     .toList();
             return new QueryEvidenceSnippetDTO(Ids.text(binding.id()), text, columns, metrics);
@@ -595,7 +598,7 @@ public class QueryCorpus {
                 return null;
             }
             // 提供同版物理表达式和确切有序字段，Python 负责选定并绑定。
-            var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+            var formula = MetricFormula.parse(fact.getContent().path("rule").asString());
             return new ConfirmedMetricRules(
                     rules.getDateMode(),
                     "BUSINESS_DAY".equals(rules.getDateMode()) ? fields.get(rules.getDateFieldId()) : null,

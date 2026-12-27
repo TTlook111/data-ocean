@@ -12,6 +12,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.GovernanceSourceRows;
+import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
@@ -20,6 +21,7 @@ import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.util.List;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -29,15 +31,17 @@ import tools.jackson.databind.json.JsonMapper;
  * 核对发布计数题在审核与执行入口共用关联适用性校验。
  */
 class KnowledgeValidationQueryTest {
-    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
-    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+    /**
+     * 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。
+     */
+    private final DefinitionReview review = mock(DefinitionReview.class);
 
-    /** 真实修订及依赖检查在核验通过后继续执行。 */
-    @org.junit.jupiter.api.BeforeEach
+    /**
+     * 真实修订及依赖检查在核验通过后继续执行。
+     */
+    @BeforeEach
     void acknowledgeReview() {
-        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
-                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
-                .thenReturn(new DefinitionReview.Decision(false, java.util.List.of()));
+        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(false, List.of()));
     }
 
     /**

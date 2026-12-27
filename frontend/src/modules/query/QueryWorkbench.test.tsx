@@ -166,6 +166,9 @@ beforeEach(async () => {
   vi.stubGlobal('crypto', webcrypto);
 });
 
+/**
+ * 清理会话草稿与网络替身，防止不同来源共享测试状态。
+ */
 afterEach(() => {
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -738,7 +741,9 @@ it('分类柱状图只用同轮交付的数据并在切换与导出时重新核�
   expect(screen.queryByText('柱状图')).toBeNull();
 });
 
-/** 问数工作台能浏览相邻轮次，并以不同业务单位切换和下载结果。 */
+/**
+ * 问数工作台能浏览相邻轮次，并以不同业务单位切换和下载结果。
+ */
 it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async () => {
   const { objectUrl, context } = downloadBrowser();
   const oldRating = '/query/requests/old/answers/1/rating';
@@ -848,7 +853,9 @@ it('浏览两轮能耗历史并下载核对过权限的 CSV 与图表', async ()
   expect(router.state.location.search).toBe('?source=1');
 });
 
-/** 历史详情按原轮次读取，并与当前结果保持同一个顺序。 */
+/**
+ * 历史详情按原轮次读取，并与当前结果保持同一个顺序。
+ */
 it('同一对话按原顺序显示历史问答，并分别处理已过期和失权的轮次', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === '/query/sources') return [{ id: '1', name: '库存' }];
@@ -902,7 +909,9 @@ it('同一对话按原顺序显示历史问答，并分别处理已过期和失�
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
 });
 
-/** 长会话分批读取，新增轮次放回原时间顺序。 */
+/**
+ * 长会话分批读取，新增轮次放回原时间顺序。
+ */
 it('长会话先读取相邻轮次，再把更早记录补到正文上方', async () => {
   const summaries = ['answer', 'seven', 'six', 'five', 'four', 'three', 'two', 'one'];
   vi.mocked(api).mockImplementation(async (path) => {
@@ -929,7 +938,9 @@ it('长会话先读取相邻轮次，再把更早记录补到正文上方', asyn
   );
 });
 
-/** 导出继续使用已核权的结果，导入不再出现在问数页面。 */
+/**
+ * 导出继续使用已核权的结果，导入不再出现在问数页面。
+ */
 it('保留结果导出和输入框，CSV 公式文本安全写入文件', async () => {
   const { objectUrl, toBlob } = downloadBrowser();
   vi.mocked(api).mockImplementation(async (path) => {
@@ -1020,18 +1031,33 @@ it.each(['已结束', '执行中', '未接收', '主动新建'])('回执丢失�
   expect(posted[1] === posted[0]).toBe(scenario === '未接收');
 });
 
-/** 同一轮分两次补名单，历史往返按顺序展示且不重复累计文本。 */
+/**
+ * 同一轮分两次补名单，历史往返按顺序展示且不重复累计文本。
+ */
 it('继续补足名单时使用独立命令并只播报最新的追问', async () => {
   const answers: string[] = [];
   const commands: unknown[] = [];
   const prompts = ['请列出对象名称', '还差 1 个'];
+  /**
+   * 只用工作台真实提交的答复推进追问进度，缺失答复时不能模拟成功。
+   */
   vi.mocked(api).mockImplementation(async (path, options) => {
     if (path === '/query/sources') return [{ id: '1', name: '能耗' }];
     if (path.startsWith('/query/conversations')) return [];
     if (options?.method === 'POST') {
       // 只允许原请求的澄清入口。
       expect(path).toBe('/query/requests/answer/clarifications');
-      answers.push((options.body as { answer: string }).answer);
+      const body = options.body;
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        !('answer' in body) ||
+        typeof body.answer !== 'string'
+      ) {
+        // 防止请求体字段变化时，空答复也被计为已完成的一轮。
+        throw new Error('澄清请求缺少文字答复');
+      }
+      answers.push(body.answer);
       commands.push(options.command);
       return { id: 'answer' };
     }
@@ -1071,7 +1097,9 @@ it('继续补足名单时使用独立命令并只播报最新的追问', async (
   expect(turn.queryByText(answers.join('；'))).not.toBeInTheDocument();
 });
 
-/** 澄清和正常重查命令分别绑定当前轮次，不重发已确认的旧执行。 */
+/**
+ * 澄清和正常重查命令分别绑定当前轮次，不重发已确认的旧执行。
+ */
 it('断线后的澄清重试复用命令，重新查询清除原上下文继承', async () => {
   let waiting = true;
   const submissions: unknown[] = [];
@@ -1119,7 +1147,9 @@ it('断线后的澄清重试复用命令，重新查询清除原上下文继承'
   expect(submissions[2]).toMatchObject({ body: { inheritContext: false, previousId: 'answer' } });
 });
 
-/** 活动轮次订阅状态并允许停止，过期结果与网络错误都有可恢复的提示。 */
+/**
+ * 活动轮次订阅状态并允许停止，过期结果与网络错误都有可恢复的提示。
+ */
 it('核实原执行时可以停止问数并关闭事件订阅', async () => {
   let state: Snapshot['state'] = 'EXECUTING';
   let failure = true;
@@ -1459,7 +1489,9 @@ it('刷新页面后沿用原说明重试编号，确认回执后清理', async (
   await waitFor(() => expect(sessionStorage.getItem(storageKey)).toBeNull());
 });
 
-/** 失效的结果和无图表的响应不能从下载入口复用旧结果。 */
+/**
+ * 失效的结果和无图表的响应不能从下载入口复用旧结果。
+ */
 it('下载时重新检查结果，拒绝过期快照和非时序图表', async () => {
   vi.mocked(api).mockResolvedValueOnce({ result: null });
   await expect(downloadResult('expired')).rejects.toThrow('当前结果已不可下载。');
@@ -1467,7 +1499,9 @@ it('下载时重新检查结果，拒绝过期快照和非时序图表', async (
   await expect(downloadChart('ordinary')).rejects.toThrow('当前图表已不可下载。');
 });
 
-/** 用户切换数据源后，不展示旧来源的历史或权限数据。 */
+/**
+ * 用户切换数据源后，不展示旧来源的历史或权限数据。
+ */
 it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === '/query/sources') return [{ id: '2', name: '工业能耗' }];
@@ -1485,7 +1519,9 @@ it('失去数据源资格后保留切换入口并拒绝原会话', async () => {
   expect(vi.mocked(api).mock.calls.some(([path]) => path === '/query/requests/answer')).toBe(false);
 });
 
-/** 同一会话的轮次失效后，按独立确认的来源资格决定是否允许无上下文的新问题。 */
+/**
+ * 同一会话的轮次失效后，按独立确认的来源资格决定是否允许无上下文的新问题。
+ */
 it.each([
   '首次回看',
   '定时核对',
@@ -1629,7 +1665,9 @@ it.each([
   expect(screen.queryByRole('heading', { name: /9\.250/ })).not.toBeInTheDocument();
 });
 
-/** 来源先恢复时保留原补充草稿，核实轮次状态后才向原轮次提交。 */
+/**
+ * 来源先恢复时保留原补充草稿，核实轮次状态后才向原轮次提交。
+ */
 it('联合核对故障恢复期间不把补充条件当作新问题提交', async () => {
   const snapshot = {
     ...ended('answer'),
@@ -2050,7 +2088,9 @@ it.each(['新建', '发送'])('%s问数后恢复最近对话', async (mode) => {
   expect(screen.getByLabelText('按问题搜索')).toHaveValue('');
 });
 
-/** 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。 */
+/**
+ * 提交、受理和首次快照分别到达时，原问题和真实阶段按顺序交接。
+ */
 it('新问题跟随实际进度交付结果，浏览器返回历史时不重放', async () => {
   let accept!: (receipt: QueryAccepted) => void;
   let read!: (snapshot: Snapshot) => void;
@@ -2107,7 +2147,9 @@ it('新问题跟随实际进度交付结果，浏览器返回历史时不重放'
   expect(within(reopened).getByRole('table')).toBeVisible();
 });
 
-/** 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。 */
+/**
+ * 请求已接受但回包晚到时，用户当前正在查看的另一段对话应继续显示。
+ */
 it('旧会话的迟到提交回执不会切走当前对话', async () => {
   let accept!: (value: QueryAccepted) => void;
   const pending = new Promise<QueryAccepted>((resolve) => {
@@ -2174,7 +2216,9 @@ it('旧会话的迟到提交回执不会切走当前对话', async () => {
   expect(composer).toHaveValue('');
 });
 
-/** 源端状态未知时不能通过结果操作再派发。 */
+/**
+ * 源端状态未知时不能通过结果操作再派发。
+ */
 it('未知执行保留待核实反馈并隐藏重新查询入口', () => {
   render(
     <QueryAnswer
@@ -2217,7 +2261,9 @@ it.each([
   expect(screen.getByRole('button', { name: '数据明细' })).toBeVisible();
 });
 
-/** 解释失败保留原值，原始口径仍可从依据查看。 */
+/**
+ * 解释失败保留原值，原始口径仍可从依据查看。
+ */
 it('解释失败仍显示原结果和查询依据，重试只触发解释动作', () => {
   const explain = vi.fn();
   const requery = vi.fn();
@@ -2324,7 +2370,9 @@ it.each([
   }
 });
 
-/** 单值结果生成完整答复后只显示一句，原值和口径可按需查看。 */
+/**
+ * 单值结果生成完整答复后只显示一句，原值和口径可按需查看。
+ */
 it('单值结果只显示完整答复，同时保留明细和出处', () => {
   render(
     <QueryAnswer
@@ -2369,7 +2417,9 @@ it('单值结果只显示完整答复，同时保留明细和出处', () => {
   expect(screen.getByRole('cell', { name: '85' })).toBeVisible();
 });
 
-/** 范围文字先于图表，切换表格回看趋势时不重复播放。 */
+/**
+ * 范围文字先于图表，切换表格回看趋势时不重复播放。
+ */
 it('先显示区间极值，切回趋势图时保留完整绘制', () => {
   downloadBrowser();
   const summary =
@@ -2398,6 +2448,9 @@ it('先显示区间极值，切回趋势图时保留完整绘制', () => {
   expect(result.getByRole('img').querySelector('canvas[data-trend-entry]')).not.toBeInTheDocument();
 });
 
+/**
+ * 知识答复按原文和正式引用展示，禁止呈现仅适用于查询结果的动作。
+ */
 it('知识答复只展示正式章节，不提供 SQL 和结果操作', () => {
   // 原文按纯文本显示，章节从一开始编号。
   render(
@@ -2417,6 +2470,9 @@ it('知识答复只展示正式章节，不提供 SQL 和结果操作', () => {
   expect(within(answer).queryByRole('button')).not.toBeInTheDocument();
 });
 
+/**
+ * 混合问题同时保留可核对的实查数值和同一授权快照的章节。
+ */
 it('混合问题同时展示实查数据和已核权的章节', () => {
   // 合计与文档来自同一快照，不使用结果解释代替原文。
   render(

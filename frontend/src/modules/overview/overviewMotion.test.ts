@@ -2,7 +2,9 @@ import { renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { useOverviewMotion } from './overviewMotion';
 
-/** 后台普通回读不改变播放轮次，手动刷新和范围切换分别重播。 */
+/**
+ * 后台普通回读不改变播放轮次，手动刷新和范围切换分别重播。
+ */
 it('按已有图表顺序安排绘制并仅在新轮次重播', () => {
   const { result, rerender } = renderHook(({ scope, replay }) => useOverviewMotion(scope, replay), {
     initialProps: { scope: 'recent', replay: 0 },
@@ -17,7 +19,9 @@ it('按已有图表顺序安排绘制并仅在新轮次重播', () => {
   expect(result.current.takeDelay('主图')).toBe(0);
 });
 
-/** 同页区间读数不回传给发起图，也不受其他图退出焦点干扰。 */
+/**
+ * 同页区间读数不回传给发起图，也不受其他图退出焦点干扰。
+ */
 it('跨图传递完整统计区间并在发起图离开时清理', () => {
   const { result } = renderHook(() => useOverviewMotion('recent', 0));
   const first = vi.fn();

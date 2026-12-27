@@ -95,31 +95,41 @@ async def series_summary(job: SeriesInput) -> SeriesSummary:
 
 @router.post("/frame")
 async def frame_step(job: FrameInput, request: Request) -> Frame:
-    """从已冻结的原始上下文确定时间、话题和目标表。"""
+    """
+    从已冻结的原始上下文确定时间、话题和目标表。
+    """
     return await journal(request, job, lambda: frame(job))
 
 
 @router.post("/resolve")
 async def resolution_step(job: ResolutionInput, request: Request) -> Resolution:
-    """返回单个封闭的可执行计划或等待决定。"""
+    """
+    返回单个封闭的可执行计划或等待决定。
+    """
     return await journal(request, job, lambda: resolve(job))
 
 
 @router.post("/priority")
 async def priority(job: Priority, request: Request) -> RerankOrder:
-    """在原候选范围内按冻结意图保留正式证据。"""
+    """
+    在原候选范围内按冻结意图保留正式证据。
+    """
     return await journal(request, job, lambda: prioritize(job))
 
 
 @router.post("/scope-binding")
 async def scope_binding(job: ScopeBinding, request: Request) -> Intent:
-    """按本次已验证映射核验初始范围。该步骤不领取新的模型凭据。"""
+    """
+    按本次已验证映射核验初始范围。该步骤不领取新的模型凭据。
+    """
     return await journal(request, job, lambda: bind_scope(job))
 
 
 @router.post("/dispatch")
 async def dispatch(job: Observation, request: Request) -> Decision:
-    """同一轮同一观察只推进一次，恢复时重用原决定。"""
+    """
+    同一轮同一观察只推进一次，恢复时重用原决定。
+    """
     return await journal(request, job, lambda: next_action(job))
 
 

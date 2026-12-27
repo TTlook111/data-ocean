@@ -261,7 +261,7 @@ class QueryEvidenceRetrieval {
         var targets = Set.copyOf(requested);
         if (targets.isEmpty()) {
             // 采用 Python 返回的候选次序，容量受平台上限约束。
-            return new Scope(recalled, java.util.Set.of());
+            return new Scope(recalled, Set.of());
         }
         var matching = QueryTableSelection.matchingScope(recalled, targets);
         if (matching.isPresent()) {

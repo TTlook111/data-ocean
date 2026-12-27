@@ -241,11 +241,17 @@ public final class QueryProtocol {
      * 只有纯知识问题可以跳过源端执行。
      */
     public enum AnswerMode {
-        /** 需要业务数值。 */
+        /**
+         * 需要业务数值。
+         */
         DATA,
-        /** 只需正式定义。 */
+        /**
+         * 只需正式定义。
+         */
         KNOWLEDGE,
-        /** 同时需要业务数值和同版定义。 */
+        /**
+         * 同时需要业务数值和同版定义。
+         */
         MIXED
     }
 
@@ -678,7 +684,9 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer section,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor) {
-        /** 章节选择和普通计划不含额外展示倍率。 */
+        /**
+         * 章节选择和普通计划不含额外展示倍率。
+         */
         public Plan(
                 String decision,
                 String clarification,

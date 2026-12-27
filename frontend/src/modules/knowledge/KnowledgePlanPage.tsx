@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Descriptions, Form, Input, Space } from 'antd';
 import { useRef } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import { api, mutation, queryString } from '../../shared/api';
+import { mutation, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
@@ -91,7 +92,7 @@ export function KnowledgePlanPage() {
   const plan = useQuery({
     queryKey: ['knowledge-plan', source, id],
     enabled: mayPlan && Boolean(selected && id && !starting),
-    queryFn: () => api<KnowledgePlan>(endpoint + '/' + id),
+    queryFn: pollingRead<KnowledgePlan>(endpoint + '/' + id),
     refetchInterval: (query) => {
       // 只轮询未完成任务，终态用原编号回看。
       const state = query.state.data?.state;

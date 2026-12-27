@@ -205,10 +205,14 @@ class QueryModels {
                 : callFirst(run, step, path, input, input, type);
     }
 
-    /** 冻结原始输入与可用历史，不包含连接信息。 */
+    /**
+     * 冻结原始输入与可用历史，不包含连接信息。
+     */
     record FrameInput(String question, String supplement, String prompt, Memory memory) {}
 
-    /** Python 只能引用同一记忆范围和授权表。 */
+    /**
+     * Python 只能引用同一记忆范围和授权表。
+     */
     record Frame(
             QueryCalendar calendar,
             QueryHistory history,
@@ -218,7 +222,9 @@ class QueryModels {
             QueryDispatch.Action action,
             String clarification) {}
 
-    /** 当前阶段可返回的封闭动作。 */
+    /**
+     * 当前阶段可返回的封闭动作。
+     */
     enum Next {
         PLAN,
         WAIT,
@@ -227,16 +233,22 @@ class QueryModels {
         UNSUPPORTED_TIME_WINDOWS
     }
 
-    /** 本轮实际可用的发布字段和日期列。 */
+    /**
+     * 本轮实际可用的发布字段和日期列。
+     */
     record Evidence(
             QueryEvidenceSnippetDTO snippet,
             Map<String, QueryProtocol.Field> fields,
             List<QueryProtocol.Field> dates) {}
 
-    /** 生成、复用和参数修正的输入共享同一范围。 */
+    /**
+     * 生成、复用和参数修正的输入共享同一范围。
+     */
     record ResolutionInput(Frame frame, FrameInput context, List<Evidence> evidence, Intent intent, Plan draft) {}
 
-    /** 经 Python 确认的最终执行状态与参数。 */
+    /**
+     * 经 Python 确认的最终执行状态与参数。
+     */
     record Resolution(
             Next action,
             Plan plan,

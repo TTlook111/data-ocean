@@ -48,7 +48,9 @@ public class GovernanceContent {
      */
     private final JsonCodec json;
 
-    /** 由 Python 识别尚未明确的治理内容。 */
+    /**
+     * 由 Python 识别尚未明确的治理内容。
+     */
     private final DefinitionReview review;
 
     /**
@@ -133,7 +135,7 @@ public class GovernanceContent {
                     };
             errors.add(error(key.name(), message));
         }
-        var zone = content.path("businessTimeZone").asText("");
+        var zone = content.path("businessTimeZone").asString("");
         if (!zone.isBlank()) {
             // JVM 仅校验提供的时区标识是否可以解析。
             try {

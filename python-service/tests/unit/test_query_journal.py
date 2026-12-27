@@ -715,7 +715,9 @@ def test_completed_receipts_bound_history_and_keep_older_steps(monkeypatch):
     rid = str(uuid4())
 
     async def verify():
-        """先用旧的同步图写入，再按现行入口追加、压缩及重开回读。"""
+        """
+        先用旧的同步图写入，再按现行入口追加、压缩及重开回读。
+        """
         async with (
             journal.Redis.from_url(url) as client,
             journal.query_saver(client, prefix) as saver,
@@ -777,7 +779,9 @@ def test_close_cancels_a_pending_initializer():
     """
 
     async def exercise():
-        """在真实事件循环内核对取消和释放。"""
+        """
+        在真实事件循环内核对取消和释放。
+        """
         store = journal.QueryCheckpoints("local", "prefix")
         task = store.ready()
         assert store.ready() is task

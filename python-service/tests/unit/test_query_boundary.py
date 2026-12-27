@@ -1,4 +1,6 @@
-"""跨端职责回归。禁止恢复已经移除的二次解释路径或指示规划节点向 Java 转交判断。"""
+"""
+跨端职责回归。禁止恢复已经移除的二次解释路径或指示规划节点向 Java 转交判断。
+"""
 
 import re
 from pathlib import Path
@@ -11,13 +13,17 @@ JAVA = ROOT / "backend/src/main/java/com/dataocean/module/query/service"
 
 
 def test_no_business_decisions_delegated_by_prompts():
-    """模型收到的实际指令与仓库规范一致。"""
+    """
+    模型收到的实际指令与仓库规范一致。
+    """
     for prompt in [PLAN_PROMPT, *CHECK_PROMPTS.values()]:
         assert "Java" not in prompt
 
 
 def test_contract_and_implementation_share_the_boundary():
-    """跨端仓库检查源码与开发入口，独立 Python 发布不要求附带 Java 文件。"""
+    """
+    跨端仓库检查源码与开发入口，独立 Python 发布不要求附带 Java 文件。
+    """
     if not (ROOT / "backend").is_dir():
         return
     assert JAVA.is_dir()
@@ -207,7 +213,9 @@ def test_readme_diagrams_describe_query_responsibilities():
 
 
 def test_execution_classes_do_not_read_business_text():
-    """阻止在 SQL 编译、物理选表、历史资格检查和工作者中重新引入问题解析。"""
+    """
+    阻止在 SQL 编译、物理选表、历史资格检查和工作者中重新引入问题解析。
+    """
     if not (ROOT / "backend").is_dir():
         return
     for name in (
@@ -235,7 +243,9 @@ def test_execution_classes_do_not_read_business_text():
 
 
 def test_no_free_text_recognition_in_approval_or_execution():
-    """增加业务含义或取值不能让审批、知识校验和 JDBC 再次解析输入文本。"""
+    """
+    增加业务含义或取值不能让审批、知识校验和 JDBC 再次解析输入文本。
+    """
     if not (ROOT / "backend").is_dir():
         return
     modules = JAVA.parents[1]

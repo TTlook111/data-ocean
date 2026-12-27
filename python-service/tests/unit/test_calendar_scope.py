@@ -1,4 +1,6 @@
-"""日期归一覆盖原有用法、跨年、闰日和无效区间。"""
+"""
+日期归一覆盖原有用法、跨年、闰日和无效区间。
+"""
 
 import asyncio
 from datetime import date
@@ -9,8 +11,24 @@ from pydantic import ValidationError
 from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 
 
+def test_calendar_literal_accepts_only_the_original_range_with_annotated_year():
+    """
+    时间表达改写后只忽略同一时间窗，不能吞掉年份、边界或业务成员的差异。
+    """
+    from dataocean_ai.query.calendar_scope import calendar_literal
+
+    question = "7月8日到10日（2025年），运费多少"
+    assert calendar_literal(question, "2025年7月8日到10日")
+    assert not calendar_literal(question, "2024年7月8日到10日")
+    assert not calendar_literal(question, "2025年7月8日到11日")
+    assert not calendar_literal(question, "2025年7月8日到10日的运费")
+    assert not calendar_literal("7月8日到10日（2025年）的运费", "2025年7月8日到10日")
+
+
 def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:00Z"):
-    """固定时钟，使用 UTC 与业务日不同的接受时间。"""
+    """
+    固定时钟，使用 UTC 与业务日不同的接受时间。
+    """
     return asyncio.run(
         calendar_scope(
             CalendarInput(
@@ -29,6 +47,8 @@ def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:
         ("2026 年 11 月，按金额从高到低", "2026-11-01", "2026-11-30", "MONTH"),
         ("2026年11月17日至20日逐日", "2026-11-17", "2026-11-20", "RANGE"),
         ("2025年3月12日至15号运费合计", "2025-03-12", "2025-03-15", "RANGE"),
+        ("3月12日至13日这两天（2025年）的运费", "2025-03-12", "2025-03-13", "RANGE"),
+        ("2月29日 (2024年) 的读数", "2024-02-29", "2024-02-29", "DAY"),
         ("2024-02-27 到 2024-02-29", "2024-02-27", "2024-02-29", "RANGE"),
         ("2026/11/19", "2026-11-19", "2026-11-19", "DAY"),
         ("10 月比 11 月少了多少钱？", "2026-11-01", "2026-10-01", "COMPARE"),
@@ -37,7 +57,9 @@ def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:
     ],
 )
 def test_windows(question, start, end, kind):
-    """日历范围和比较方向不受午夜、排序或业务名称影响。"""
+    """
+    日历范围和比较方向不受午夜、排序或业务名称影响。
+    """
     result = resolve(question)
     assert result.anchor == date(2026, 11, 22)
     assert (str(result.start), str(result.end), result.kind) == (start, end, kind)
@@ -47,12 +69,16 @@ def test_windows(question, start, end, kind):
     "question", ["2026-02-29", "2026年11月22日到20日", "2026-10-30到32日", "2026年13月"]
 )
 def test_invalid(question):
-    """无效日期不能变成默认当天。"""
+    """
+    无效日期不能变成默认当天。
+    """
     assert resolve(question).kind == "INVALID"
 
 
 def test_reference_and_clarification():
-    """仅独立补充的日期能覆盖前一个，复合描述保留模型核对。"""
+    """
+    仅独立补充的日期能覆盖前一个，复合描述保留模型核对。
+    """
     assert resolve("20号的库存").needsMonth
     assert resolve("20号的库存", "这个月").start == date(2026, 11, 20)
     assert resolve("查2026-11-18", "改查昨天").start == date(2026, 11, 21)
@@ -67,10 +93,42 @@ def test_reference_and_clarification():
 
 
 def test_month_completes_exact_day_only():
-    """不能把补充年份和月份解释为整月。完整日期的明确变更独立处理。"""
+    """
+    不能把补充年份和月份解释为整月。完整日期的明确变更独立处理。
+    """
     assert str(resolve("29号的读数", "2024年2月").start) == "2024-02-29"
     assert resolve("29号的读数", "2025年2月").kind == "INVALID"
     assert resolve("2026年10月20日的读数", "2026年11月").kind == "MONTH"
+
+
+@pytest.mark.parametrize("noun", ["奶制品", "器械", "车辆"])
+def test_stated_month_does_not_depend_on_following_noun(noun):
+    """
+    年月紧邻业务名称时，只按已给出的日期核实时间窗。
+    """
+    month = resolve(f"2026年9月{noun}的检测次数")
+    assert month.kind == "MONTH"
+    assert (month.start, month.end) == (date(2026, 9, 1), date(2026, 9, 30))
+
+
+@pytest.mark.parametrize(
+    "original,reply",
+    [
+        ("3月12日、3月13日的工时", "2025年3月"),
+        ("3月12日与15日的工时", "2025年3月"),
+        ("3月12日的工时", "2025年3月，只看一组"),
+        ("2024年3月12日的工时", "2025年3月"),
+        ("3月12日的工时", "3月"),
+        ("3月12日的工时", "上个月"),
+    ],
+)
+def test_compound_or_incomplete_reply_cannot_bypass_intent_review(original, reply):
+    """
+    只允许纯年月填补已定位的唯一时间窗。
+    """
+    from dataocean_ai.query.calendar_scope import completes_month
+
+    assert not completes_month(original, reply)
 
 
 def test_full_day_stays_atomic_when_followed_by_a_dimension():

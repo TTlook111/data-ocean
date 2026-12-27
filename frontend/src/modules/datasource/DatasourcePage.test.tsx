@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, ApiError } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
 import { DatasourcePage } from './DatasourcePage';
 
@@ -60,6 +60,79 @@ it('数据源列表精简版本与重复时间，详情保留完整发行版', a
   expect(detail.getByText('状态').closest('tr')).not.toBe(
     detail.getByText('下次采集').closest('tr'),
   );
+});
+
+/**
+ * 在真实的来源详情中恢复待处理操作，只替换回执请求的网络响应。
+ */
+async function openPendingCredential(read: () => Promise<unknown>) {
+  const source = { id: '19', name: '测试来源', databaseType: 'MYSQL', lifecycle: 'ENABLED' };
+  /**
+   * 通过准确的来源编号和更换编号读取，不允许把写请求误当成回执查询。
+   */
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/datasources/19') {
+      // 新页面没有发起时的命令，但来源详情保留实际变更编号。
+      return {
+        source,
+        configuration: { databaseType: 'MYSQL' },
+        schedule: { state: 'BUSY' },
+        pendingCredentialChangeId: 'change-9',
+      };
+    }
+    if (path === '/datasources/19/credential-changes/change-9') {
+      // 首次进入与手动重试必须使用同一条回执路径。
+      return read();
+    }
+    return { items: [source], pageNum: 1, pageSize: 10, total: 1 };
+  });
+  renderPage(<DatasourcePage />, '/datasources', ['sources.view', 'sources.edit']);
+  fireEvent.click(await screen.findByText('测试来源'));
+  fireEvent.click(await screen.findByRole('button', { name: '查看更换进度' }));
+}
+
+/**
+ * 刷新来源后仍须回到原更换编号，不应允许再次输入凭据。
+ */
+it('重新进入切换中的来源只读取已提交的凭据操作', async () => {
+  await openPendingCredential(async () => ({
+    state: 'PENDING_STOP',
+    blockingTaskId: 'collection-9',
+  }));
+  // 详情抽屉和回执弹窗依次出现，等待第二层完成展示。
+  await waitFor(() => expect(screen.getByText('collection-9')).toBeVisible());
+  expect(screen.queryByLabelText('数据库密码')).toBeNull();
+  expect(screen.queryByText('编辑连接')).toBeNull();
+  expect(screen.queryByText('测试新凭据')).toBeNull();
+});
+
+/**
+ * 临时读取失败允许就地恢复，不重复提交凭据，也不把底层错误暴露给用户。
+ */
+it('凭据回执读取失败后只重读原操作', async () => {
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('network disconnected'))
+    .mockResolvedValue({ state: 'PENDING_STOP', blockingTaskId: 'collection-9' });
+  await openPendingCredential(read);
+  const retry = await screen.findByRole('button', { name: '重新加载' });
+  expect(screen.queryByText('network disconnected')).toBeNull();
+  fireEvent.click(retry);
+  expect(await screen.findByText('collection-9')).toBeVisible();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.queryByLabelText('数据库密码')).toBeNull();
+  expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+});
+
+/**
+ * 无权读取时移除重试入口，不显示凭据输入或之前的任务信息。
+ */
+it('凭据回执失权时显示统一权限状态', async () => {
+  await openPendingCredential(vi.fn().mockRejectedValue(new ApiError(403001, '操作已受限')));
+  // 详情抽屉与回执弹窗先后进入，等回执实际可见后再断言权限反馈。
+  await waitFor(() => expect(screen.getByText('当前无权查看这些内容')).toBeVisible());
+  expect(screen.queryByRole('button', { name: '重新加载' })).toBeNull();
+  expect(screen.queryByLabelText('数据库密码')).toBeNull();
 });
 
 /**

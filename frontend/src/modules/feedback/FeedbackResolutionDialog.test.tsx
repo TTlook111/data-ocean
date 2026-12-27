@@ -63,6 +63,9 @@ const guided = {
   checks: [],
 };
 
+/**
+ * 每次提交前独立准备处理结论的影响预览和提交版本。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset().mockResolvedValue(preview);
   vi.mocked(mutation).mockReset().mockResolvedValue({ targetId: '8', version: 5 });
@@ -473,7 +476,9 @@ it.each([false, true])('区分只读人工核对和原问复验 %s', async (repl
   );
 });
 
-/** 治理结果必须选择可用的正式版本，提交后保留确切绑定。 */
+/**
+ * 治理结果必须选择可用的正式版本，提交后保留确切绑定。
+ */
 it('提交知识治理结果时仅可选择可用正式版本', async () => {
   vi.mocked(api).mockResolvedValue({
     items: [
@@ -498,7 +503,9 @@ it('提交知识治理结果时仅可选择可用正式版本', async () => {
   );
 });
 
-/** 实际问数返回之前不能登记结论，网络重试请求保留同一个命令。 */
+/**
+ * 实际问数返回之前不能登记结论，网络重试请求保留同一个命令。
+ */
 it('治理复验关联原问题的实际查询并核对结果', async () => {
   vi.mocked(api)
     .mockRejectedValueOnce(new Error('暂时无法连接'))
@@ -613,7 +620,9 @@ it('重建同源会话后关联真实复验请求', async () => {
   );
 });
 
-/** 结果只有确认生效后才会开始待验证流程。 */
+/**
+ * 结果只有确认生效后才会开始待验证流程。
+ */
 it('提交展示修复前要求生效确认', async () => {
   const { dialog, close } = await mount('result');
   expect(dialog.getByRole('radio', { name: '排查跟进' })).toBeChecked();
@@ -640,7 +649,9 @@ it('提交展示修复前要求生效确认', async () => {
   );
 });
 
-/** 技术跟进的两个阶段都提交实际进展，并按当前选择决定是否等待生效。 */
+/**
+ * 技术跟进的两个阶段都提交实际进展，并按当前选择决定是否等待生效。
+ */
 it.each([
   ['等待修复生效', true],
   ['排查跟进', false],
@@ -666,7 +677,9 @@ it.each([
   );
 });
 
-/** 涉及查询安全必须记录复测，回包不明时只重用本次提交。 */
+/**
+ * 涉及查询安全必须记录复测，回包不明时只重用本次提交。
+ */
 it('安全修复要求回归记录，重试复用同一命令', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new Error('暂时无法核实提交结果'));
   const { dialog, close } = await mount('result');
@@ -691,7 +704,9 @@ it('安全修复要求回归记录，重试复用同一命令', async () => {
   });
 });
 
-/** 人工复验字段和实际失败结论会被真实提交，旧版本保留草稿。 */
+/**
+ * 人工复验字段和实际失败结论会被真实提交，旧版本保留草稿。
+ */
 it('复验冲突后保留失败结论并重新核对版本', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(409001, '已变化'));
   const { dialog, refresh, close } = await mount('verify');
@@ -719,7 +734,9 @@ it('复验冲突后保留失败结论并重新核对版本', async () => {
   );
 });
 
-/** 结案前只读预览，返回修改保留草稿，只有确认后才提交原提问人。 */
+/**
+ * 结案前只读预览，返回修改保留草稿，只有确认后才提交原提问人。
+ */
 it('核对回告模板与原提问人后提交结案', async () => {
   const { dialog, close } = await mount('resolve');
   fill('结案结论', '内部核查说明');
@@ -750,7 +767,9 @@ it('核对回告模板与原提问人后提交结案', async () => {
   );
 });
 
-/** 已通过的原问复验提供真实结案依据，可以直接确认回告。 */
+/**
+ * 已通过的原问复验提供真实结案依据，可以直接确认回告。
+ */
 it('用有效复验内容直接核对回告', async () => {
   const issue: IssueDetail = {
     ...detail,
@@ -796,7 +815,9 @@ it('用有效复验内容直接核对回告', async () => {
   );
 });
 
-/** 其他结案明确原因，取消或预览失败均不写入。 */
+/**
+ * 其他结案明确原因，取消或预览失败均不写入。
+ */
 it('说明结案保留真实原因并允许预览重试', async () => {
   vi.mocked(api)
     .mockRejectedValueOnce(new Error('预览暂不可用'))
@@ -822,7 +843,9 @@ it('说明结案保留真实原因并允许预览重试', async () => {
   expect(mutation).not.toHaveBeenCalled();
 });
 
-/** 权限撤回与 403 都需要一次事实重读。 */
+/**
+ * 权限撤回与 403 都需要一次事实重读。
+ */
 it('复验被拒绝时重读资格', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(403003, '当前无复验资格'));
   const { dialog, refresh, close } = await mount('verify');
@@ -837,7 +860,9 @@ it('复验被拒绝时重读资格', async () => {
   expect(close).not.toHaveBeenCalled();
 });
 
-/** 预览返回的新版本不能直接确认，清除旧资格时按钮立即关闭。 */
+/**
+ * 预览返回的新版本不能直接确认，清除旧资格时按钮立即关闭。
+ */
 it('预览版本变化要求重新读取后才能确认', async () => {
   vi.mocked(api).mockResolvedValueOnce({ ...preview, version: 5 });
   const { dialog, refresh } = await mount('resolve');
@@ -851,7 +876,9 @@ it('预览版本变化要求重新读取后才能确认', async () => {
   expect(refresh).not.toHaveBeenCalled();
 });
 
-/** 撤权发生在弹窗已打开时也不提供继续提交。 */
+/**
+ * 撤权发生在弹窗已打开时也不提供继续提交。
+ */
 it('当前失去结案资格时暂停提交', async () => {
   const { dialog } = await mount('resolve', {
     ...detail,

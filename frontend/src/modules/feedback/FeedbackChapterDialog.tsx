@@ -4,6 +4,7 @@ import { useContext, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
 import type { KnowledgeDocument, KnowledgeFact } from '../knowledge/types';
@@ -124,7 +125,7 @@ export function FeedbackChapterDialog({
   });
   const suggestions = useQuery({
     queryKey: ['feedback-knowledge-suggestion', detail.issue.id, task],
-    queryFn: () => api<ChapterSuggestion>(base + '/suggestions/' + task),
+    queryFn: pollingRead<ChapterSuggestion>(base + '/suggestions/' + task),
     enabled: Boolean(task),
     refetchInterval: ({ state }) => {
       // 任务形成结果或发生错误后停止自动回读。

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../../shared/api';
+import { ApiError } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import type { Generation } from './types';
 
 /**
@@ -16,7 +17,7 @@ export function useGenerationTask(source: string, request?: string) {
   const path = '/governance/sources/' + source + '/generations/' + request;
   const task = useQuery({
     queryKey: ['governance', source, 'generation', request],
-    queryFn: () => api<Generation>(path),
+    queryFn: pollingRead<Generation>(path),
     enabled: Boolean(request),
     refetchInterval: ({ state }) => {
       // 终态和明确失权均停止查询，流式连接可用时只响应事件。

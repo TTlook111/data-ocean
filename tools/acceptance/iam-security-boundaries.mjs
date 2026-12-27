@@ -215,9 +215,10 @@ try {
     async () => {
       const me = await fixture.admin.ok("/auth/me");
       const other = await backupClient.ok("/auth/me");
+      // 管理员不能停用自己。双方各自核对并停用对方，才能真实竞争最后一条恢复途径。
       const inputs = [
-        { actor: fixture.admin, id: me.userId, version: me.version },
-        { actor: backupClient, id: other.userId, version: other.version },
+        { actor: fixture.admin, id: other.userId, version: other.version },
+        { actor: backupClient, id: me.userId, version: me.version },
       ];
       for (const item of inputs)
         item.preview = await item.actor.ok(
@@ -245,14 +246,21 @@ try {
         ),
       );
       assert.equal(submitted.filter((result) => result.code === 200).length, 1);
-      assert.equal(
-        submitted.filter((result) => [409002, 409104].includes(result.code))
-          .length,
-        1,
-      );
       const winner = submitted[0].code === 200 ? 0 : 1;
-      const survivor = inputs[1 - winner].actor;
+      // 成功停用对方的发起人仍持有有效会话，负责恢复另一方。
+      const survivor = inputs[winner].actor;
       const target = await survivor.ok(`/iam/users/${inputs[winner].id}`);
+      // 另一笔可在核对锁内发现版本冲突，也可在入口发现发起人刚被停用。两条路径都必须已失权。
+      const rejected = submitted[1 - winner];
+      assert.ok(
+        [409002, 409104, 401001, 401002].includes(rejected.code),
+        `并发停用返回非预期业务码 ${rejected.code}`,
+      );
+      assert.equal(target.lifecycle, "DISABLED");
+      assert.equal(
+        (await inputs[1 - winner].actor.request("/account")).status,
+        401,
+      );
       const currentRoles = await Promise.all(
         target.roles.map((role) => survivor.ok(`/iam/roles/${role.id}`)),
       );

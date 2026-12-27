@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.model_receipts import model_call_scope
+from dataocean_ai.core.text import utf16_units
+from dataocean_ai.governance.discovery import MetricRules, Pair, RelationWindow
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.planning import Definition, Identity
 from dataocean_ai.semantics import SemanticCatalog
@@ -35,12 +37,15 @@ class Brief(BaseModel):
     用户核对后的单篇业务范围。
     """
 
-    # 核对后的文档名称和目的。
+    # 核对后的文档名称。
     title: str = Field(min_length=1, max_length=120)
+    # 作者指定的写作用途，不作为已确认事实。
     purpose: str = Field(min_length=1, max_length=400)
-    # 需要已有定义支持的问法，以及适用边界和待治理缺项。
+    # 需要已有定义支持的问法。
     questions: list[str] = Field(max_length=5)
+    # 明确排除的使用范围。
     exclusions: list[str] = Field(max_length=5)
+    # 尚待治理补齐的缺项。
     gaps: list[str] = Field(max_length=5)
     # 核对后固定的实际定义和必要依赖。
     facts: list[Basis] = Field(min_length=1)
@@ -71,6 +76,7 @@ class DraftRequest(BaseModel):
     brief: Brief = Field(repr=False)
     # 当前文档的授权依据，不从历史版本拼接。
     semantic: SemanticCatalog | None = Field(default=None, repr=False)
+    # 供比对差异的原有章节，不能作为新事实的来源。
     original: list[OriginalSection] = Field(max_length=12, repr=False)
     # 反馈只提交已授权的单个章节，由 Java 将局部序号对应到正式文档。
     feedbackChapter: bool = False  # noqa: N815
@@ -84,8 +90,9 @@ class Change(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 替换原节时使用零起始序号，新增时传 null。
     sectionIndex: int | None = Field(ge=0, le=11)  # noqa: N815
-    # 建议章节标题和可读正文。
+    # 建议章节标题。
     title: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    # 实际提交审核的正文由本节确认依据重建。
     body: Annotated[str, StringConstraints(min_length=1, max_length=6000)]
     # 给出实际使用的主动依据编号。
     basis: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=24)
@@ -102,13 +109,196 @@ class DraftResult(BaseModel):
 
 
 def restore_numbers(result: DraftResult, numbers: list[int]) -> DraftResult:
-    """只还原确实选择的主动依据，不代填模型遗漏的章节引用。"""
+    """
+    只还原确实选择的主动依据，不代填模型遗漏的章节引用。
+    """
     changes = []
     for change in result.changes:
         if any(index < 1 or index > len(numbers) for index in change.basis):
             raise ModelFailure("MODEL_FORMAT")
         mapped = list(dict.fromkeys(numbers[index - 1] for index in change.basis))
         changes.append(change.model_copy(update={"basis": mapped}))
+    return DraftResult(changes=changes)
+
+
+# 只使用治理表单中已经确认的叙述项；技术字段编号、模型建议和待核对缺口不进入正文。
+_TEXT_FIELDS = (
+    ("purpose", "用途"),
+    ("rowGrain", "记录粒度"),
+    ("rowIdentity", "识别与去重"),
+    ("meaning", "含义"),
+    ("dataScope", "适用范围"),
+    ("timeSemantics", "业务时间"),
+    ("businessTimeZone", "时区"),
+    ("updatePolicy", "更新与保留"),
+    ("valueDescription", "取值"),
+    ("format", "格式"),
+    ("unit", "单位"),
+    ("nullMeaning", "空值"),
+    ("emptyMeaning", "空字符串"),
+    ("zeroMeaning", "零值"),
+    ("rule", "规则"),
+    ("usageRule", "使用口径"),
+    ("usage", "适用边界"),
+    ("usageNotes", "使用限制"),
+    ("sensitivityNotes", "敏感性与限制"),
+    ("qualityNotes", "质量"),
+)
+
+
+def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> list[tuple[str, str]]:
+    """
+    按本条确认修订的依赖还原限定条件，缺失的字段不能靠相邻章节或同名列推断。
+    """
+    content = fact.content
+    if not isinstance(content, dict) or fact.target.kind not in {"METRIC", "RELATION"}:
+        return []
+    labels = {
+        ref.targetId: columns.get((ref.objectId, ref.targetId))
+        for ref in fact.dependencies
+        if ref.kind == "COLUMN"
+    }
+
+    def field(identity: str | None) -> str:
+        """
+        只接受当前定义直接引用且已展开的稳定字段。
+        """
+        label = labels.get(identity) if identity else None
+        if not label:
+            raise ModelFailure("MODEL_FORMAT")
+        return label
+
+    lines = []
+    try:
+        if fact.target.kind == "RELATION":
+            # 有向复合键逐对呈现，半开放日期只列已有的一端。
+            for row in content.get("pairs") or []:
+                pair = Pair.model_validate(row)
+                lines.append(("关联字段", f"{field(pair.left)} → {field(pair.right)}"))
+            if content.get("relationWindow") is not None:
+                window = RelationWindow.model_validate(content["relationWindow"])
+                if window.mode == "DATE_RANGE":
+                    if not (window.validFrom or window.validThrough):
+                        raise ModelFailure("MODEL_FORMAT")
+                    if window.validFrom:
+                        lines.append(("起始日（含）", window.validFrom))
+                    if window.validThrough:
+                        lines.append(("截止日（含）", window.validThrough))
+            return lines
+        if content.get("metricRules") is None:
+            # 旧修订只有文字说明时不补造结构化口径。
+            return []
+        rules = MetricRules.model_validate(content["metricRules"])
+    except (ValueError, TypeError):
+        # 无法还原执行条件时拒绝该建议，避免只保留公式。
+        raise ModelFailure("MODEL_FORMAT") from None
+    if rules.grain:
+        lines.append(("统计粒度", rules.grain))
+    if rules.dateMode == "BUSINESS_DAY":
+        lines.append(("业务日期", field(rules.dateFieldId)))
+    for condition in rules.fixedFilters or []:
+        # 编码以字符串呈现，保留前导零、空值与空格。
+        value = json.dumps(condition.value, ensure_ascii=False)
+        lines.append(("固定筛选", f"{field(condition.fieldId)} = {value}"))
+    if rules.requiredFilterFieldIds:
+        lines.append(("须分别限定单值", "、".join(map(field, rules.requiredFilterFieldIds))))
+    if rules.dimensionFieldIds is not None:
+        # 明确的空维度集合与未声明可用维度有不同含义。
+        lines.append(("可用维度", "、".join(map(field, rules.dimensionFieldIds)) or "仅整体汇总"))
+    if rules.unitMode == "COLUMN":
+        lines.append(("计量单位", f"按 {field(rules.unitFieldId)} 核对，须保持一致"))
+    if rules.unitMode == "FIXED":
+        if not rules.unit:
+            raise ModelFailure("MODEL_FORMAT")
+        lines.append(("计量单位", rules.unit))
+    return lines
+
+
+def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tuple[str, str]:
+    """
+    生成章节的最小完整证据单元。使用同一确认修订的原句，避免剪掉否定、计量单位和例外条件。
+    """
+    content = fact.content
+    if not isinstance(content, dict):
+        # 未知定义形状不能凭标题补出正文。
+        raise ModelFailure("MODEL_FORMAT")
+    name = content.get("businessName") or content.get("name") or fact.label
+    lines = [
+        (label, value.strip())
+        for field, label in _TEXT_FIELDS
+        if isinstance(value := content.get(field), str) and value.strip()
+    ]
+    for row in content.get("valueMappings") or []:
+        # 只输出明确对应的编码和含义，前导零保留为字符串。
+        if isinstance(row, dict) and isinstance(row.get("code"), str) and row.get("meaning"):
+            lines.append((row["code"], row["meaning"]))
+    lines.extend(confirmed_scope(fact, columns))
+    if not lines or not isinstance(name, str) or not name.strip():
+        # 没有可核实的正文时不采用模型填充内容。
+        raise ModelFailure("MODEL_FORMAT")
+    if len(lines) == 1 and lines[0][0] in {"用途", "含义", "记录粒度"}:
+        # 单句定义不添加重复的标签。
+        return name, lines[0][1]
+    return name, "\n".join(f"{label}　{text}" for label, text in lines)
+
+
+def section_title(parts: list[tuple[str, str]]) -> str:
+    """
+    短标题保留全部定义名，超长时按跨端上限缩写首项，避免截断代理对。
+    """
+    title = "、".join(name for name, _ in parts)
+    if utf16_units(title) <= 100:
+        # 正常标题保持已确认顺序。
+        return title
+    suffix = f"等 {len(parts)} 项定义" if len(parts) > 1 else "…"
+    available = 100 - utf16_units(suffix)
+    prefix = ""
+    for char in parts[0][0]:
+        # 逐个完整字符消耗剩余位置。
+        available -= utf16_units(char)
+        if available < 0:
+            # 剩余空间不足时不追加半个字符。
+            break
+        prefix += char
+    return prefix + suffix
+
+
+def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
+    """
+    模型负责章节组织与依据选择。标题和正文只能从本节获准的确认事实产生，原文档仍由人工按节采纳。
+    """
+    selected = {basis.number: basis.fact for basis in brief.facts if basis.selected}
+    columns = {
+        (basis.fact.target.objectId, basis.fact.target.targetId): basis.fact.label
+        for basis in brief.facts
+        if basis.fact.target.kind == "COLUMN"
+    }
+    changes = []
+    seen = set()
+    for change in result.changes:
+        # 重复引用同一组依据的新章节只呈现一次，不合并已有正文中两个不同的位置。
+        identity = (change.sectionIndex, frozenset(change.basis))
+        if identity in seen:
+            # 相同建议不能占用另一节的配额。
+            continue
+        seen.add(identity)
+        parts = [confirmed_text(selected[n], columns) for n in change.basis]
+        body = (
+            parts[0][1]
+            if len(parts) == 1
+            else "\n\n".join(f"{name}\n{text}" for name, text in parts)
+        )
+        if utf16_units(body) > 6000:
+            # 契约外的长文本不能截断后伪装为完整引用。
+            raise ModelFailure("MODEL_FORMAT")
+        changes.append(
+            Change(
+                sectionIndex=change.sectionIndex,
+                title=section_title(parts),
+                body=body,
+                basis=change.basis,
+            )
+        )
     return DraftResult(changes=changes)
 
 
@@ -131,6 +321,10 @@ async def document_drafts(request: Request) -> DraftResult:
         "正文用中文，按用途、粒度、关联、指标和使用边界等实际有依据的内容组织。"
         "保留已确认的单位、状态、时间和使用限制，不编造字段、业务口径、规则、权限或 SQL。"
         "待补定义仅作为缺口，不能写成已确认事实，支持范围以实际定义为准。"
+        "逐句检查能否由本节 basis 指向的具体定义直接支持，不能支持就删去。"
+        "标题、用途、示例问题、缺口和排除项只限定写作范围，不能作为事实来源。"
+        "不扩展到未列出的业务场景或对象，不从标识唯一推导跨表关联或全局唯一。"
+        "仅有一条定义时优先用一个短章节完整说明，不为凑结构追加推测的应用或举例。"
         '只输出一个 JSON 对象，结构为 {"changes":[{"sectionIndex":null,"title":"章节标题",'
         '"body":"与依据一致的说明","basis":[1]}]}。每项必须有这四个字段，字段名保持一致。'
         "basis 仅填写 facts 中 selected 为 true 的实际 number，必要依赖随主动依据使用。"
@@ -174,7 +368,7 @@ async def document_drafts(request: Request) -> DraftResult:
         with model_call_scope(module, node, job.taskId):
             # 适配器复用固定修订、预算及真实用量记账。
             result, _ = await generate(job.model, system, data, DraftResult)
-        return restore_numbers(result, numbers)
+        return ground_changes(restore_numbers(result, numbers), job.brief)
     except ModelFailure as failure:
         # 返回稳定失败分类，提供方正文不进入对外诊断。
         raise HTTPException(status_code=503, detail=str(failure)) from None

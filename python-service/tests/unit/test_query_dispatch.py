@@ -1,4 +1,6 @@
-"""跨阶段调度只请求有依据的下一项工具。"""
+"""
+跨阶段调度只请求有依据的下一项工具。
+"""
 
 import asyncio
 
@@ -30,12 +32,16 @@ from dataocean_ai.query.dispatch import Observation, next_action
     ],
 )
 def test_routing(stage, facts, expected):
-    """工具结果决定下一步，未知结果不得借修正路径重发。"""
+    """
+    工具结果决定下一步，未知结果不得借修正路径重发。
+    """
     job = Observation(version=3, stage=stage, facts=facts)
     assert asyncio.run(next_action(job)).model_dump() == {"stage": stage, "action": expected}
 
 
 def test_no_execution_action():
-    """不能通过观察内容注入命令。"""
+    """
+    不能通过观察内容注入命令。
+    """
     with pytest.raises(ValidationError):
         Observation(version=3, stage="OPEN", facts=["EXECUTE"])

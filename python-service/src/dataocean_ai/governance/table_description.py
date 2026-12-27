@@ -15,15 +15,24 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, Field
 
-from dataocean_ai.adapters.chat import CallReceipt, ChatConfiguration, ModelFailure, generate
+from dataocean_ai.adapters.chat import (
+    CallReceipt,
+    ChatConfiguration,
+    ModelFailure,
+    StructuredOutputError,
+    generate,
+)
 from dataocean_ai.adapters.model_receipts import model_call_scope
+from dataocean_ai.core.text import utf16_units
 from dataocean_ai.governance.attachments import fragments
 from dataocean_ai.governance.discovery import (
     DISCOVERY_PROMPT,
     Candidate,
     DiscoveryAnswer,
     DiscoveryScope,
+    catalog_relations,
     metric_fields,
+    relation_candidates,
 )
 from dataocean_ai.governance.security import worker_token
 from dataocean_ai.governance.suggestion_agent import (
@@ -51,8 +60,11 @@ SYSTEM_PROMPT = (
     "字段含义 purpose=业务用途，rowGrain=每行代表什么，businessName=业务名称，"
     "rowIdentity=记录标识，dataScope=数据范围，timeSemantics=业务时间，"
     "updatePolicy=更新时间，usageNotes=使用限制，qualityNotes=质量问题。"
+    "仅使用当前表的资料。保留记录识别的完整去重条件，不能把相邻表或单个字段的规则当成整表规则。"
     "citations 只使用本字段明确采用的 sourceExcerpts 编号，未引用则返回空数组。"
-    "不能确认的内容应省略，不推测、不输出原文或敏感数据，也不要将建议描述为已确认。"
+    "除名称、用途和每行粒度外，各项只逐字提取所引资料中的完整结论，保留否定和适用条件。"
+    "不能确认的项标记 MISSING_EVIDENCE，禁止填写未提及、未知等占位说明或推测权限。"
+    "不要输出原始记录或敏感数据，也不要将建议描述为已确认。"
 )
 
 # 无文字依据的表使用专门任务，优先返回能从目录直接核对的记录描述。
@@ -224,7 +236,9 @@ class FieldProposal(ModelAnswer):
 
 
 class MappingProposal(BaseModel):
-    """仅从已传入的企业说明提取可定位的枚举明细。"""
+    """
+    仅从已传入的企业说明提取可定位的枚举明细。
+    """
 
     model_config = ConfigDict(extra="forbid")
     # 资料中明确列出的编码、含义及可选别名。
@@ -233,6 +247,7 @@ class MappingProposal(BaseModel):
     citations: list[str]
     # 枚举字段明确的使用范围与独立证据，可保持缺省。
     usageRule: str | None = Field(default=None, max_length=4000)  # noqa: N815
+    # 逐条定位使用口径原句的资料编号。
     usageCitations: list[str] = Field(default_factory=list)  # noqa: N815
 
 
@@ -321,7 +336,9 @@ def compact_json(value: object) -> str:
 
 
 def fit_discovery(scope: DiscoveryScope, budget: int, limits: set[str]) -> list[dict]:
-    """先保留发起表身份和可用字段，超额时缩去注释，外键必须完整可见。"""
+    """
+    先保留发起表身份和可用字段，超额时缩去注释，外键必须完整可见。
+    """
     tables = []
     for table in sorted(scope.tables, key=lambda entry: entry.id != scope.anchor):
         # 未展示的字段不能通过外键附带给模型。
@@ -356,7 +373,9 @@ def fit_discovery(scope: DiscoveryScope, budget: int, limits: set[str]) -> list[
 
 
 def candidate_fields(candidate: Candidate) -> set[str]:
-    """对照真实发出的字段集合，连同规则附带的维度、筛选和单位列一起核实。"""
+    """
+    对照真实发出的字段集合，连同规则附带的维度、筛选和单位列一起核实。
+    """
     fields = metric_fields(candidate)
     for pair in candidate.pairs:
         fields.update((pair.left, pair.right))
@@ -389,6 +408,62 @@ def field_sections(raw: str, field: str, columns: set[str]) -> list[tuple[int, s
     for i, (start, names) in enumerate(anchors):
         if names == {field.casefold()}:
             end = anchors[i + 1][0] if i + 1 < len(anchors) else len(raw)
+            sections.append((start, raw[start:end]))
+    return sections
+
+
+def source_sections(raw: str, context: SourceContext) -> list[tuple[int, str]]:
+    """
+    先识别按技术路径分段的资料，再处理普通叙述。明确指向其他表的段落不能成为同名列的证据。
+    """
+    if context.discovery is not None:
+        # 关联和指标发现需要同源多表上下文，继续由发现范围控制。
+        return [(0, raw)]
+    table = context.objectName.casefold()
+    column = context.targetColumn
+    columns = {col.name for col in context.columns}
+    # 只识别行首独立的对象标题，正文中提及的列、版本号和小数不划分段落。
+    headers = list(
+        re.finditer(r"(?m)^[ \t]*([^\W\d]\w*(?:\.[^\W\d]\w*){0,2})[ \t]*(?=[。：:]|\r?$)", raw)
+    )
+    if not any("." in m[1] or m[1].casefold() == table for m in headers):
+        # 未分表的自然语言说明沿用原来的逐句定位和连续说明规则。
+        return field_sections(raw, column.name, columns) if column else [(0, raw)]
+
+    # 仅将目录字段和明确的表名视为独立标题，保留“说明”“业务用途”等标题下的正文。
+    names = {name.casefold() for name in columns}
+    if column:
+        # 宽表可能没有把目标列放进摘要。
+        names.add(column.name.casefold())
+    tables = {table, *(m[1].casefold().rsplit(".", 1)[0] for m in headers if "." in m[1])}
+    boundaries = []
+    owner = None
+    for match in headers:
+        # 限定列名不能自动把后续未限定的同名列认作当前表的内容。
+        name = match[1].casefold()
+        if name in tables:
+            # 明确的表标题建立后续短列名的归属。
+            owner = name
+        elif "." in name:
+            # 跨表资料必须显式回到原表才恢复其短列名上下文。
+            owner = None
+        elif name in names and owner:
+            # 只有受表标题限定的短列名可以补足路径。
+            name = f"{owner}.{name}"
+        elif not name.isascii():
+            # 正文小标题与枚举说明继续属于当前段落。
+            continue
+        else:
+            # 未识别的独立技术标题只截断前文，不成为当前列的证据。
+            owner = None
+        boundaries.append((match.start(), name))
+    target = f"{table}.{column.name.casefold()}" if column else table
+    sections = []
+    for index, (start, name) in enumerate(boundaries):
+        # 保留原文位置，引用和裁剪仍使用原件而非拆段后重新拼接的字符串。
+        end = boundaries[index + 1][0] if index + 1 < len(boundaries) else len(raw)
+        if name == target:
+            # 限定名必须完整匹配，不能只按最后一段列名命中。
             sections.append((start, raw[start:end]))
     return sections
 
@@ -478,14 +553,7 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
             segments.extend(parts[:32])
         for original, file_id, section in segments:
             # 先按目标列划分来源，正文使用完整原件的 UTF-16 偏移。
-            sections = (
-                field_sections(
-                    original, context.targetColumn.name, {col.name for col in context.columns}
-                )
-                if context.targetColumn
-                else [(0, original)]
-            )
-            for base, raw in sections:
+            for base, raw in source_sections(original, context):
                 # 字符裁剪后重新以 JSON 字节估算，位置只覆盖发出的文本。
                 marker = f"E{len(locators) + 1}"
                 found = (
@@ -512,16 +580,14 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
                 if not length or not text.strip():
                     continue
                 remaining -= size
+                # 正文以原文 UTF-16 位置定位，附件仍只使用章节标识。
+                start = utf16_units(original[: base + offset]) if file_id is None else None
                 locators[marker] = Evidence(
                     contentPath="",
                     noteId=note.id,
                     attachmentId=file_id,
-                    start=len(original[: base + offset].encode("utf-16-le")) // 2
-                    if file_id is None
-                    else None,
-                    end=len(original[: base + offset + len(text)].encode("utf-16-le")) // 2
-                    if file_id is None
-                    else None,
+                    start=start,
+                    end=start + utf16_units(text) if start is not None else None,
                     section=section,
                 )
                 snippets.append(excerpt)
@@ -551,7 +617,9 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
 
 
 def response_body(response: httpx.Response) -> dict:
-    """服务端信封必须是对象，拒绝把列表或空回包当作有效上下文。"""
+    """
+    服务端信封必须是对象，拒绝把列表或空回包当作有效上下文。
+    """
     body = response.json()
     if not isinstance(body, dict):
         raise ValueError
@@ -703,21 +771,31 @@ async def complete_mappings(
         "编码与释义在同一个原文条目中出现时才填写。列出所有有明示对应关系的编码，"
         "分别核对每一条出处。没有明确编码表或未请求编码映射时 mappings 为空数组。"
         "若资料明确说明这一字段的筛选、统计使用范围，usageRule 必须原样复制完整原句，"
-        "保留所有否定、仅限条件和例外，并在 usageCitations 标注出处。没有或未请求则填 null。"
+        "保留所有否定、仅限条件和例外，并在 usageCitations 标注出处。"
+        "没有使用范围或未请求时 usageRule 填 null，usageCitations 为空数组。"
+        "citations 和 usageCitations 只能为字符串数组，不得填写 null。"
         "只返回 JSON，遵守 Schema：" + compact_json(MappingProposal.model_json_schema())
     )
-    proposal, receipt = await generate(
-        config,
-        system,
-        compact_json(
-            {
-                "targetColumn": payload["targetColumn"],
-                "sourceExcerpts": payload["sourceExcerpts"],
-                "requested": requested,
-            }
-        ),
-        MappingProposal,
-    )
+    try:
+        # 补查只提供增量证据，不能覆盖首轮已有的冲突与缺口。
+        proposal, receipt = await generate(
+            config,
+            system,
+            compact_json(
+                {
+                    "targetColumn": payload["targetColumn"],
+                    "sourceExcerpts": payload["sourceExcerpts"],
+                    "requested": requested,
+                }
+            ),
+            MappingProposal,
+        )
+    except StructuredOutputError as error:
+        # 仅舍弃已完成但格式不符的补查，首轮仍需逐项核验。拒绝、失权、结果未知均继续上抛。
+        if not answer.fields or error.receipt is None:
+            # 不把没有任何建议或无法核算用量的请求视为已完成。
+            raise
+        return answer, error.receipt
     updates = {}
     if (
         not mapping_ready
@@ -749,7 +827,9 @@ async def complete_mappings(
 
 
 def complete_usage_sentence(quote: str, excerpts: list[str]) -> str | None:
-    """使用规则保留一段完整且唯一的证据原句，防止省略局部条件或否定。"""
+    """
+    使用规则保留一段完整且唯一的证据原句，防止省略局部条件或否定。
+    """
     sentences = {
         match[0].strip()
         for excerpt in excerpts
@@ -806,7 +886,28 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
     recheck = partial(recheck_model, task)
     with model_call_scope("GOVERNANCE", node, task["request_id"]):
         if context.discovery is not None:
-            # 关联与指标沿用当前目录范围，只有可取样时开放补充工具。
+            # 完整的物理键已经自带结构证据，样本不能证明新的表间关系。
+            if context.discovery.kind == "RELATION":
+                scope = DiscoveryScope.model_validate(json.loads(state["prompt"])["scope"])
+                if catalog_relations(scope):
+                    # 只向本轮已获准模型请求有资料支持的额外结论，不要求模型重建已有的键。
+                    prompt = (
+                        DISCOVERY_PROMPT
+                        + "目录中的完整外键将由系统保留。仅补充有明确资料的候选，不能猜测额外关系。"
+                        + "字段编号必须是输入中的十进制字符串。无补充时返回空 candidates。"
+                        + compact_json(DiscoveryAnswer.model_json_schema())
+                    )
+                    try:
+                        discovered, call = await generate(
+                            config, prompt, state["prompt"], DiscoveryAnswer
+                        )
+                    except StructuredOutputError as error:
+                        # 只舍弃已有回执的格式错误，鉴权失败、拒绝或未知结果仍向上传递。
+                        if error.receipt is None:
+                            raise
+                        discovered, call = DiscoveryAnswer(candidates=[]), error.receipt
+                    return {"discovered": discovered, "call": call}
+            # 仅在没有技术键的资料发现或需要获取指标依据时才可能调用取样工具。
             if sample is None:
                 # 仅需结构和资料时仍沿用原单轮模型调用。
                 discovered, call = await generate(
@@ -829,8 +930,13 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
             answer, call = await propose_column(config, state["prompt"], recheck, sample)
             return {"answer": answer, "call": call}
         system = STRUCTURE_PROMPT if state["structure_only"] else SYSTEM_PROMPT
-        if sample is None:
-            # 没有样本权限仍能用现有资料起草表说明。
+        # 明确分段的表级资料直接起草。抽样无法证明保留期限、适用范围或访问规则。
+        heading = re.compile(r"^\s*" + re.escape(context.objectName) + r"\s*[。：:]", re.I)
+        scoped = any(
+            heading.match(part["text"]) for part in json.loads(state["prompt"])["sourceExcerpts"]
+        )
+        if sample is None or scoped:
+            # 无取样权限或已有表级依据时只提交一次结构化请求。
             answer, call = await generate(config, system, state["prompt"], ModelAnswer)
         else:
             # 仅在模型发现语义缺口时读取当前表的相关字段。
@@ -892,17 +998,23 @@ async def read_sample(task: TaskContext, round_number: int, reason: str, field: 
 
 
 def terms(value: str) -> list[str]:
-    """按约定分隔符还原已声明的别名。"""
+    """
+    按约定分隔符还原已声明的别名。
+    """
     return [term.strip() for term in re.split(r"[;；\n]", value) if term.strip()]
 
 
 def evidence_token(value: str) -> re.Pattern[str]:
-    """编码和枚举都按完整标识核实，不能匹配较长标识的局部片段。"""
+    """
+    编码和枚举都按完整标识核实，不能匹配较长标识的局部片段。
+    """
     return re.compile(r"(?<![a-zA-Z0-9_])" + re.escape(value) + r"(?![a-zA-Z0-9_])")
 
 
 def supported_mapping(rows: list[Mapping], excerpts: list[str]) -> bool:
-    """每一行编码和含义须有同一出处，不把其它编码的子串作为依据。"""
+    """
+    每一行编码和含义须有同一出处，不把其它编码的子串作为依据。
+    """
     codes = {row.code.strip() for row in rows}
     if not rows or len(codes) != len(rows) or "" in codes or len(rows) > 200:
         return False
@@ -943,21 +1055,34 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
     """
     校验本次候选及实际引用，限制可交付的业务输出。
     """
+    # 纯结构任务可以没有正文片段。此时不信任任何文字引用，照常核验字段边界。
+    payload = json.loads(state["prompt"])
+    excerpts = {
+        item["id"]: item["text"]
+        for item in payload.get("sourceExcerpts", [])
+        if item["id"] in state["locators"]
+    }
     if "discovered" in state:
         # 只解析发给模型的来源标号，真实结构关系由 Java 再次核对。
         candidates = []
-        scope = json.loads(state["prompt"])["scope"]
+        scope = payload["scope"]
         visible = {field["id"] for table in scope["tables"] for field in table["fields"]}
-        for candidate in state["discovered"].candidates:
-            # Java 再查原始目录，Python 还要核实候选确实看到了这些字段。
-            if not candidate_fields(candidate).issubset(visible):
-                raise ModelFailure("MODEL_FORMAT")
+        proposals = state["discovered"].candidates
+        if any(not candidate_fields(item).issubset(visible) for item in proposals):
+            # 原回包中的越界引用不能被后续筛选或目录补齐掩盖。
+            raise ModelFailure("MODEL_FORMAT")
+        if scope["kind"] == "RELATION":
+            # 只用本次实际下发的完整键，禁止用未发出的目录片段扩大范围。
+            proposals = relation_candidates(
+                DiscoveryScope.model_validate(scope), proposals, excerpts
+            )
+        for candidate in proposals:
             # 模型参考可能不完整，保留候选交给入库时的正式指标核对。
             # 在每个候选内保存实际采用的证据集合。
             evidence = [
                 state["locators"][marker].model_copy(update={"contentPath": "meaning"})
                 for marker in sorted(set(candidate.citations))
-                if marker in state["locators"]
+                if marker in excerpts
             ]
             candidates.append(LocatedCandidate(**candidate.model_dump(), evidence=evidence))
         return {
@@ -981,16 +1106,14 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         for item in answer.fields
         if item.field in allowed and item.field == "businessName" and isinstance(item.value, str)
     }
-    payload = json.loads(state["prompt"])
     target = payload.get("targetColumn")
-    excerpts = {item["id"]: item["text"] for item in payload["sourceExcerpts"]}
     for item in answer.fields:
         # 同一内容项给出多种答案时保留各方引用，不取第一项作为结论。
         key = item.field
         if key not in allowed:
             continue
-        markers = sorted(set(item.citations) & state["locators"].keys())
-        if target and set(item.citations) - state["locators"].keys():
+        markers = sorted(set(item.citations) & excerpts.keys())
+        if set(item.citations) - excerpts.keys():
             # 模型不能用一个合法编号掩盖伪造的引用。
             issues[key] = "MISSING_EVIDENCE"
         if counts[key] > 1:
@@ -1021,6 +1144,15 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                 elif target and not grounded_field(key, value.strip(), texts, target):
                     issues[key] = "MISSING_EVIDENCE"
                 elif (
+                    not target
+                    and key not in {"businessName", "purpose", "rowGrain"}
+                    and not any(
+                        value.strip() in text for text in [*texts, payload.get("comment") or ""]
+                    )
+                ):
+                    # 表结构只能起草记录描述，不能凭空产生时区、保留期限、权限或质量结论。
+                    issues[key] = "MISSING_EVIDENCE"
+                elif (
                     target
                     and key == "businessName"
                     and value.strip() in (payload.get("comment"), payload.get("object"))
@@ -1028,11 +1160,12 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                     issues[key] = "MISSING_EVIDENCE"
                 elif target and key == "sensitivityNotes":
                     # 保留完整政策原句，防止模型截取子串后丢失否定、例外或适用条件。
+                    quote = value.strip().removesuffix("。").strip()
                     clauses = {
                         line.strip()
                         for text in [*texts, target.get("comment") or ""]
                         for line in re.split(r"[。\n]", text)
-                        if value.strip() in line
+                        if quote and quote in line
                     }
                     if len(clauses) == 1 and len(next(iter(clauses))) <= 4000:
                         content[key] = clauses.pop()
@@ -1065,7 +1198,7 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
             evidence.extend(
                 ref.model_copy(update={"contentPath": "valueDescription"}) for ref in sources
             )
-    if target:
+    if target or content or issues:
         # 每个获准内容项恰好有一个结论。未申请的路径不产生任务或缺口。
         for field in state["allowed"]:
             if field not in content:

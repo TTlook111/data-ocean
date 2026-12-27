@@ -56,9 +56,11 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryAcceptedVO;
 import com.dataocean.module.query.service.QueryService;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -704,7 +706,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
             Issue row, FeedbackWorkflowPO flow, Binding primary, SubmitKnowledgeResultDTO input) {
         var requested = input.getBindingIds() == null
                 ? Set.of(primary.id())
-                : input.getBindingIds().stream().map(Ids::parse).collect(java.util.stream.Collectors.toSet());
+                : input.getBindingIds().stream().map(Ids::parse).collect(Collectors.toSet());
         if (!requested.contains(primary.id())) {
             throw BizIllegalException.invalid("请从本次发布范围选择复验关联版本");
         }
@@ -734,7 +736,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
             var batch = publicationBatches.result(row.sourceId(), Ids.parse(input.getBatchId()));
             var members = batch.rows().stream()
                     .map(item -> Ids.parse(item.publishedBindingId()))
-                    .collect(java.util.stream.Collectors.toSet());
+                    .collect(Collectors.toSet());
             if (!"PUBLISHED".equals(batch.status()) || !requested.equals(members)) {
                 throw BizIllegalException.state("请核对整批发布的实际生效范围");
             }
@@ -744,14 +746,14 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
         var pending = affected.stream()
                 .filter(item -> item.bindingId() == null)
                 .map(FeedbackKnowledgeWorkflowMapper.Chapter::documentId)
-                .collect(java.util.stream.Collectors.toSet());
+                .collect(Collectors.toSet());
         var published = requested.stream()
                 .map(id -> verification.publishedBinding(row.sourceId(), id, true))
-                .collect(java.util.stream.Collectors.toMap(Binding::documentId, value -> value));
+                .collect(Collectors.toMap(Binding::documentId, value -> value));
         if (!pending.equals(published.keySet())) {
             throw BizIllegalException.state("本次发布范围须与待发布文档完整一致");
         }
-        var active = new java.util.LinkedHashSet<Long>();
+        var active = new LinkedHashSet<Long>();
         for (var item : affected) {
             var binding = published.get(item.documentId());
             if (binding == null) {
@@ -775,10 +777,10 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                                 .equals(released.getContent().getSections().get(index))
                         || !confirmed.getReferences().stream()
                                 .filter(ref -> ref.getSectionIndex() == index)
-                                .collect(java.util.stream.Collectors.toSet())
+                                .collect(Collectors.toSet())
                                 .equals(released.getReferences().stream()
                                         .filter(ref -> ref.getSectionIndex() == index)
-                                        .collect(java.util.stream.Collectors.toSet()))) {
+                                        .collect(Collectors.toSet()))) {
                     throw BizIllegalException.state("已发布章节与反馈确认的修订不一致");
                 }
             }

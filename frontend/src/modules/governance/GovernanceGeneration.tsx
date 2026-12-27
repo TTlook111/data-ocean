@@ -1,4 +1,10 @@
 import { Alert, Button, Checkbox, Modal, Space, Spin } from 'antd';
+import {
+  DatabaseOutlined,
+  FieldStringOutlined,
+  FileTextOutlined,
+  TableOutlined,
+} from '@ant-design/icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useAppFeedback } from '../../shared/controlAccessibility';
@@ -9,6 +15,7 @@ import { playGovernanceCue } from './governanceMotion';
 import {
   sameGovernanceTarget,
   type Definition,
+  type GovernanceObject,
   type Item,
   type Suggestion,
   type Target,
@@ -63,6 +70,42 @@ export function generationTarget(item: Item) {
 }
 
 /**
+ * 保留源、表、列的层级，单字段任务明确落到最后一列，批次始终以表为边界。
+ */
+export function GenerationLocation({
+  object,
+  column,
+}: {
+  /** 由当前详情读到的目录标识，不能用业务草稿替换。 */
+  object: Pick<GovernanceObject, 'sourceName' | 'qualifiedName'>;
+  /** 只有单个字段的预览和建议对比才有明确列名。 */
+  column?: string;
+}) {
+  return (
+    <ol className="gov-generation-location" aria-label="治理对象">
+      {/* 技术标识允许完整换行，保留可读的层级名称。 */}
+      <li>
+        <DatabaseOutlined aria-hidden />
+        <span>数据源</span>
+        {object.sourceName}
+      </li>
+      <li>
+        <TableOutlined aria-hidden />
+        <span>表</span>
+        {object.qualifiedName}
+      </li>
+      {column && (
+        <li>
+          <FieldStringOutlined aria-hidden />
+          <span>字段</span>
+          {column}
+        </li>
+      )}
+    </ol>
+  );
+}
+
+/**
  * 生成核对区共用固定资料清单，保留真实标题和修订。
  */
 export function GenerationNotes({
@@ -73,7 +116,7 @@ export function GenerationNotes({
 }) {
   if (!notes) return null;
   return (
-    <section aria-label="本次取用的业务说明">
+    <section className="gov-generation" aria-label="本次取用的业务说明">
       <h3>
         业务说明 <small>{notes.length} 份</small>
       </h3>
@@ -81,7 +124,10 @@ export function GenerationNotes({
         <ul className="gov-generation-notes" tabIndex={0}>
           {notes.map((note) => (
             <li key={note.noteId}>
-              <span>{note.title}</span>
+              <span>
+                <FileTextOutlined aria-hidden />
+                {note.title}
+              </span>
               <small>第 {note.revision} 版</small>
             </li>
           ))}
@@ -97,6 +143,7 @@ export function GenerationNotes({
  * 提交真实任务、回读实际状态，最后按差异保留人工输入。
  */
 export function GovernanceGeneration({
+  object,
   source,
   path,
   item,
@@ -106,6 +153,8 @@ export function GovernanceGeneration({
   close,
   initialRequest,
 }: {
+  /** 从当前表详情继承位置，跨字段切换时同步更新。 */
+  object: Pick<GovernanceObject, 'sourceName' | 'qualifiedName'>;
   /** 当前生成任务的数据源。 */
   source: string;
   /** 读取目标及提交建议的接口路径。 */
@@ -185,7 +234,9 @@ export function GovernanceGeneration({
     item.target.kind === 'COLUMN'
       ? [...fields, { key: 'valueMappings' as const, label: '编码与含义' }]
       : fields;
-  const issues = choices.filter(({ key }) => suggestion?.issues?.[key]);
+  // 同类缺口集中展示，避免多条告警淹没可填入的建议。
+  const conflicts = choices.filter(({ key }) => suggestion?.issues?.[key] === 'CONFLICT');
+  const missing = choices.filter(({ key }) => suggestion?.issues?.[key] === 'MISSING_EVIDENCE');
   const differences = suggestion
     ? choices.filter(
         ({ key }) =>
@@ -246,9 +297,9 @@ export function GovernanceGeneration({
     <Modal
       open
       centered
-      className="app-dialog"
+      className="app-dialog gov-ai-dialog"
       width={suggestion ? 900 : 680}
-      title={suggestion ? 'AI 建议对比' : '生成 AI 建议'}
+      title={suggestion ? subject + ' · AI 建议对比' : '生成' + subject + '建议'}
       afterOpenChange={setOpened}
       onCancel={close}
       onOk={advance}
@@ -268,13 +319,14 @@ export function GovernanceGeneration({
             (!suggestion && !failed && !withheld),
       }}
     >
+      {/* 任务进度、失败与建议对比均保留明确的目标。 */}
+      <GenerationLocation
+        object={object}
+        column={item.target.kind === 'COLUMN' ? item.displayName : undefined}
+      />
       {/* 预览只展示可见修订和当前范围。 */}
       {!request && (
         <div className="gov-generation">
-          <dl className="gov-generation-summary">
-            <dt>生成范围</dt>
-            <dd>{subject}</dd>
-          </dl>
           {preview.isFetching && (
             <Space role="status">
               <Spin size="small" />
@@ -350,16 +402,21 @@ export function GovernanceGeneration({
         </Checkbox.Group>
       )}
       {/* 只显示明确报告的冲突或缺失项，普通空白不生成待办。 */}
-      {issues.map(({ key, label }) => (
+      {conflicts.length > 0 && (
         <Alert
-          key={key}
           type="warning"
-          title={
-            label + ' · ' + (suggestion?.issues?.[key] === 'CONFLICT' ? '资料冲突' : '缺少依据')
-          }
+          showIcon
+          title="资料冲突"
+          description={conflicts.map(({ label }) => label).join('、')}
         />
-      ))}
-      {suggestion && !issues.length && !differences.length && (
+      )}
+      {missing.length > 0 && (
+        <p className="gov-ai-missing">
+          <strong>缺少依据</strong>
+          {missing.map(({ label }) => label).join('、')}
+        </p>
+      )}
+      {suggestion && !conflicts.length && !missing.length && !differences.length && (
         <Alert type="info" title="建议与当前内容相同" />
       )}
       {/* 只列获准的实际读数和诊断语句，原始值不出现在任务页面。 */}

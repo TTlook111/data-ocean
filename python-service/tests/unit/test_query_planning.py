@@ -1,4 +1,6 @@
-"""验证规划和双重审核各自允许读取的信息以及模型修正预算。"""
+"""
+验证规划和双重审核各自允许读取的信息以及模型修正预算。
+"""
 
 import asyncio
 import json
@@ -28,7 +30,9 @@ SECTION = {"binding": "1", "section": 1, "text": "运费是本期实际运输费
 
 
 def job(**values):
-    """本地生成配置仅供拦截节点入参，不建立外部连接。"""
+    """
+    本地生成配置仅供拦截节点入参，不建立外部连接。
+    """
     return ModelJob(
         model={
             "protocol": "OPENAI_CHAT_COMPLETIONS",
@@ -45,7 +49,9 @@ def job(**values):
 
 
 def provider(monkeypatch, *answers):
-    """保留发送顺序，以便核实只更正格式错误。"""
+    """
+    保留发送顺序，以便核实只更正格式错误。
+    """
     generate = AsyncMock(side_effect=[(answer, None) for answer in answers])
     monkeypatch.setattr(planning, "generate", generate)
     return generate
@@ -55,7 +61,9 @@ def provider(monkeypatch, *answers):
 @pytest.mark.parametrize("mode", ["KNOWLEDGE", "MIXED"])
 @pytest.mark.parametrize("count", [0, 1, 2])
 def test_excerpts_are_unique_and_reviewed_in_full(monkeypatch, step, mode, count):
-    """无法唯一定位正文时拒绝出站，纯知识复核不读取其他章节。"""
+    """
+    无法唯一定位正文时拒绝出站，纯知识复核不读取其他章节。
+    """
     item = job(
         evidence=[SECTION] * count,
         plan=Plan(decision=mode if mode == "KNOWLEDGE" else "READY", binding="1", section=1),
@@ -77,7 +85,9 @@ def test_excerpts_are_unique_and_reviewed_in_full(monkeypatch, step, mode, count
 
 @pytest.mark.parametrize("decision", ["ALLOW", "MISMATCH", "INSUFFICIENT", "DENY"])
 def test_scope_review_uses_actual_source_turn(monkeypatch, decision):
-    """非相邻回指逐项复核，其他历史取值不进入模型，原记忆保持完整。"""
+    """
+    非相邻回指逐项复核，其他历史取值不进入模型，原记忆保持完整。
+    """
     source = {"requestId": "first", "question": "东站", "plan": {"filters": [FIXED]}}
     other = {"requestId": "last", "plan": {"filters": [{"field": SITE, "value": "private"}]}}
     link = {
@@ -110,7 +120,9 @@ def test_scope_review_uses_actual_source_turn(monkeypatch, decision):
 
 
 def test_projection_never_reuses_previous_filter_as_output(monkeypatch):
-    """复用指标仅传布尔结论，保留真实分组，剥离历史条件。"""
+    """
+    复用指标仅传布尔结论，保留真实分组，剥离历史条件。
+    """
     item = job(
         memory={"recent": [{"plan": {"metric": "运费", "filters": [FIXED]}}]},
         plan=Plan(decision="READY", metric="运费", grouping={"field": SITE, "limit": 3}),
@@ -123,7 +135,9 @@ def test_projection_never_reuses_previous_filter_as_output(monkeypatch):
 
 
 def test_explicit_unit_preserves_frozen_catalog(monkeypatch):
-    """存在确切同名单位时只在当次外发收窄候选。"""
+    """
+    存在确切同名单位时只在当次外发收窄候选。
+    """
     metrics = [{"name": "运费", "metricRules": {"unit": unit}} for unit in ("元", "万元")]
     goal = {
         "measure": "运费",
@@ -152,7 +166,9 @@ def test_explicit_unit_preserves_frozen_catalog(monkeypatch):
 
 
 def choice():
-    """表达式只能从目录取得物理字段、分组和固定范围。"""
+    """
+    表达式只能从目录取得物理字段、分组和固定范围。
+    """
     return {
         "name": "运费",
         "binding": "1",
@@ -167,7 +183,9 @@ def choice():
 
 
 def test_invalid_group_can_be_corrected_once(monkeypatch):
-    """越界分组必须纠正，只有一个候选时可以省略序号。"""
+    """
+    越界分组必须纠正，只有一个候选时可以省略序号。
+    """
     item = job(
         goal={"dimension": "站点"},
         requestedTerms=[{"phrase": "东站", "value": "东站", "mode": "INCLUDE"}],
@@ -185,7 +203,9 @@ def test_invalid_group_can_be_corrected_once(monkeypatch):
 
 @pytest.mark.parametrize("decision", ["CLARIFY", "NO_KNOWLEDGE", "DENIED"])
 def test_non_executable_decision_cannot_reopen_resolved_question(monkeypatch, decision):
-    """已解决的问题禁止追问，重新返回追问也只能修正一次。"""
+    """
+    已解决的问题禁止追问，重新返回追问也只能修正一次。
+    """
     answer = ExpressionSelection(
         decision=decision, clarification="站点？" if decision == "CLARIFY" else None
     )
@@ -202,7 +222,9 @@ def test_non_executable_decision_cannot_reopen_resolved_question(monkeypatch, de
 
 @pytest.mark.parametrize("missing", ["binding", "unit", "fields"])
 def test_repair_cannot_switch_or_invent_metric(monkeypatch, missing):
-    """参数修正不能改换发布身份或补造缺失的单位及物理字段。"""
+    """
+    参数修正不能改换发布身份或补造缺失的单位及物理字段。
+    """
     entry = choice()
     if missing == "binding":
         entry["binding"] = "2"
@@ -214,7 +236,9 @@ def test_repair_cannot_switch_or_invent_metric(monkeypatch, missing):
 
 
 def test_unregistered_field_name_requires_independent_semantic_confirmation(monkeypatch):
-    """词片段相同仍需要独立字段核验，不能把不同的业务维度借同一取值强行绑定。"""
+    """
+    词片段相同仍需要独立字段核验，不能把不同的业务维度借同一取值强行绑定。
+    """
     item = job()
     item.plan = Plan(
         decision="READY",
@@ -283,7 +307,9 @@ def test_unregistered_field_name_requires_independent_semantic_confirmation(monk
 
 
 def followup(question):
-    """模拟已授权的两轮历史，末轮具有独立统计窗口。"""
+    """
+    模拟已授权的两轮历史，末轮具有独立统计窗口。
+    """
     prior = {"mode": "DAY", "start": "2026-11-01", "end": "2026-11-01"}
     return ContextJob(
         question=question,
@@ -301,7 +327,9 @@ def followup(question):
     "scope,expected", [("站点", "站点"), ("原站点", "站点"), ("区域", None), (None, None)]
 )
 def test_ordinal_binds_only_a_confirmed_scope(monkeypatch, scope, expected):
-    """位置必须有原文证据，未指明维度或位置不存在时不得误用末轮。"""
+    """
+    位置必须有原文证据，未指明维度或位置不存在时不得误用末轮。
+    """
     item = followup("使用第一轮站点")
     answer = turns.PositionChoice(ordinal="一", scope=scope)
     monkeypatch.setattr(turns, "generate", AsyncMock(return_value=(answer, None)))
@@ -327,7 +355,9 @@ def test_ordinal_binds_only_a_confirmed_scope(monkeypatch, scope, expected):
 )
 @pytest.mark.parametrize("source", [None, "last", "first"])
 def test_period_changes_only_the_referenced_turn(monkeypatch, unit, offset, expected, source):
-    """相邻日期变化保持原计划，引用更早轮次时不可拼上末轮日期。"""
+    """
+    相邻日期变化保持原计划，引用更早轮次时不可拼上末轮日期。
+    """
     item = followup("平移原期间")
     answer = turns.PeriodReference(
         quote="原期间", offset=offset, granularity=unit, onlyChange=source is None
@@ -352,7 +382,9 @@ def test_period_changes_only_the_referenced_turn(monkeypatch, unit, offset, expe
 
 
 def test_explicit_replacement_bypasses_second_classification(monkeypatch):
-    """已确认的唯一取值替换不允许另一轮分类重新提问。"""
+    """
+    已确认的唯一取值替换不允许另一轮分类重新提问。
+    """
     item = followup("站点改成东站")
     current = QuestionIntent(
         retrievalQuery=item.question,
@@ -379,7 +411,9 @@ def test_explicit_replacement_bypasses_second_classification(monkeypatch):
     "failure", [TimeoutError(), understanding.ModelFailure("MODEL_UNAVAILABLE")]
 )
 def test_supplement_does_not_retry_unknown_outcomes(monkeypatch, failure):
-    """未知结果及服务不可用不能消耗结构纠正次数。"""
+    """
+    未知结果及服务不可用不能消耗结构纠正次数。
+    """
     call = AsyncMock(side_effect=failure)
     monkeypatch.setattr(understanding, "generate", call)
     item = followup("东站")
@@ -393,7 +427,9 @@ def test_supplement_does_not_retry_unknown_outcomes(monkeypatch, failure):
     "segment,occurrence,count", [(2, 1, 1), (1, None, 1), (1, 3, 1), (1, 1, 2)]
 )
 def test_supplement_rejects_unproven_or_duplicated_spans(segment, occurrence, count):
-    """片段越界、重复词缺少唯一位置或重复编辑同一位置时禁止执行。"""
+    """
+    片段越界、重复词缺少唯一位置或重复编辑同一位置时禁止执行。
+    """
     text = "东站改东站"
     parts = list(re.finditer(".+", text))
     edit = ScopeEdit(
@@ -405,7 +441,9 @@ def test_supplement_rejects_unproven_or_duplicated_spans(segment, occurrence, co
 
 @pytest.mark.parametrize("mode", ["替换取值", "编辑筛选", "只改日期", "沿用分组"])
 def test_version_three_resolves_history_after_current_intent(monkeypatch, mode):
-    """首次理解不得接收历史值，筛选变更与日期复用分别保留已经确认的依据。"""
+    """
+    首次理解不得接收历史值，筛选变更与日期复用分别保留已经确认的依据。
+    """
     item = followup("改成东站")
     item.workflowVersion = 3
     current = QuestionIntent(
@@ -449,7 +487,9 @@ def test_version_three_resolves_history_after_current_intent(monkeypatch, mode):
 
 @pytest.mark.parametrize("scope", ["站点", "东站", "其他"])
 def test_history_cannot_override_an_explicit_member(monkeypatch, scope):
-    """明确点名集合成员只查该成员，分组名缺失时沿用有原文依据的范围。"""
+    """
+    明确点名集合成员只查该成员，分组名缺失时沿用有原文依据的范围。
+    """
     item = followup("站点东站的运费")
     current = QuestionIntent(
         retrievalQuery=item.question,
@@ -476,7 +516,9 @@ def test_history_cannot_override_an_explicit_member(monkeypatch, scope):
 
 
 def test_referenced_filter_cannot_duplicate_axis_or_group():
-    """范围引用与明示月份只出现一次，不能再变成展示维度。"""
+    """
+    范围引用与明示月份只出现一次，不能再变成展示维度。
+    """
     item = followup("该站点4月运费")
     current = QuestionIntent(
         retrievalQuery=item.question,
@@ -492,7 +534,9 @@ def test_referenced_filter_cannot_duplicate_axis_or_group():
 
 
 def test_reference_evidence_keeps_only_the_requested_dimension():
-    """同一历史计划中的其他条件不得进入局部回指的字段对照表。"""
+    """
+    同一历史计划中的其他条件不得进入局部回指的字段对照表。
+    """
     state = {
         "memory": {"recent": [{"plan": {"filters": [FIXED, {"field": FIELD, "value": "23"}]}}]},
         "goal": {"link": {"scope": "站点"}},
@@ -521,7 +565,9 @@ def test_reference_evidence_keeps_only_the_requested_dimension():
 
 
 def test_output_check_includes_unit_but_not_other_metric(monkeypatch):
-    """单位列也会交付，复核必须覆盖该列且不夹带未选参考量。"""
+    """
+    单位列也会交付，复核必须覆盖该列且不夹带未选参考量。
+    """
     unit = {"table": "line", "column": "currency"}
     evidence = {
         "binding": "1",
@@ -544,7 +590,9 @@ def test_output_check_includes_unit_but_not_other_metric(monkeypatch):
 
 @pytest.mark.parametrize("stage", ["semantic", "expression"])
 def test_receipt_identity_cannot_generate(monkeypatch, stage):
-    """回执身份不具备真实调用配置，所有阶段均禁止重新外发。"""
+    """
+    回执身份不具备真实调用配置，所有阶段均禁止重新外发。
+    """
     item = ModelJob(
         question="合计",
         model={
@@ -566,7 +614,9 @@ def test_receipt_identity_cannot_generate(monkeypatch, stage):
 
 
 def test_current_member_takes_priority_over_historical_set(monkeypatch):
-    """原集合的一名成员被单独点名且新日期明确时，不得继承整组对象。"""
+    """
+    原集合的一名成员被单独点名且新日期明确时，不得继承整组对象。
+    """
     item = followup("东站4月运费")
     item.memory["recent"][-1]["plan"]["filters"] = [
         {"value": name, "member": True} for name in ("东站", "西站")

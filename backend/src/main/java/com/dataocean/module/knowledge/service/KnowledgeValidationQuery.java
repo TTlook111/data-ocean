@@ -53,7 +53,9 @@ public class KnowledgeValidationQuery {
      */
     private final JsonCodec json;
 
-    /** 与正式确认共用 Python 的限制条件结论。 */
+    /**
+     * 与正式确认共用 Python 的限制条件结论。
+     */
     private final DefinitionReview review;
 
     /**

@@ -1,6 +1,13 @@
 package com.dataocean.module.datasource.source;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 import com.dataocean.module.datasource.source.SourceConnection.Type;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
@@ -9,7 +16,9 @@ import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
@@ -49,6 +58,20 @@ class SourceJdbcIT {
                 original = jdbc.session(reader, source, marker);
                 assertThat(jdbc.isStopped(observer, source, original)).isFalse();
 
+                // 保持同一编号的真实连接存活，用另一个标记模拟旧连接已结束且编号被复用。
+                var former = new Session(original.instance(), original.sessionId(), original.started(), "do-it-prior");
+                assertThat(jdbc.isStopped(observer, source, former)).isTrue();
+                assertThat(jdbc.isStopped(observer, source, original)).isFalse();
+                var other = new Session("different-instance", original.sessionId(), original.started(), marker);
+                assertThatThrownBy(() -> jdbc.isStopped(observer, source, other))
+                        .isInstanceOf(SQLException.class)
+                        .hasMessageContaining("无法核对原采集实例");
+                if (type == Type.POSTGRESQL) {
+                    // 即使 PID 与应用标记均相同，不同启动时刻也不能代表同一个会话。
+                    var previous = new Session(original.instance(), original.sessionId(), "old-start", marker);
+                    assertThat(jdbc.isStopped(observer, source, previous)).isTrue();
+                }
+
                 List<ObjectRef> objects = jdbc.enumerate(reader, source);
                 ObjectRef orderParent = objects.stream()
                         .filter(object -> "parent".equals(object.name()) && !"finance".equals(object.schema()))
@@ -80,7 +103,9 @@ class SourceJdbcIT {
                         .filter(object -> "sample_view".equals(object.name()))
                         .findFirst()
                         .orElseThrow();
-                assertThat(jdbc.read(reader, source, view).indexes()).isEmpty();
+                var viewStructure = jdbc.read(reader, source, view);
+                assertThat(viewStructure.indexes()).isEmpty();
+                assertThat(viewStructure.indexStatus()).isEqualTo("NOT_APPLICABLE");
 
                 if (type == Type.POSTGRESQL) {
                     // 同名表和分区须保留实际的 Schema 与类型。
@@ -110,6 +135,40 @@ class SourceJdbcIT {
                             source,
                             new Session(original.instance(), original.sessionId(), original.started(), "reused-id")))
                     .isTrue();
+        }
+    }
+
+    /**
+     * 只替换驱动的索引入口，字段、主键和外键仍由测试数据库实际读取。
+     */
+    @ParameterizedTest
+    @EnumSource(Type.class)
+    void distinguishesOptionalIndexSupportFromMissingPermission(Type type) throws SQLException {
+        var source = fixture(type);
+        var jdbc = new SourceJdbc(policy(source));
+        String password = System.getenv(type == Type.MYSQL ? "DO_IT_MYSQL_PASSWORD" : "DO_IT_PG_PASSWORD");
+        try (var reader = jdbc.open(source, password, "do-it-coverage")) {
+            var object = jdbc.enumerate(reader, source).stream()
+                    .filter(item -> "child".equals(item.name()))
+                    .findFirst()
+                    .orElseThrow();
+            var complete = jdbc.read(reader, source, object);
+            assertThat(complete.indexStatus()).isEqualTo("READ_VALUE");
+            var wrapper = mock(Connection.class, delegatesTo(reader));
+            var metadata = mock(DatabaseMetaData.class, delegatesTo(reader.getMetaData()));
+            doReturn(metadata).when(wrapper).getMetaData();
+            doThrow(new SQLFeatureNotSupportedException("不支持索引元数据"))
+                    .doThrow(new SQLException("权限不足", "42501"))
+                    .when(metadata)
+                    .getIndexInfo(any(), any(), any(), anyBoolean(), anyBoolean());
+
+            var partial = jdbc.read(wrapper, source, object);
+            assertThat(partial.indexStatus()).isEqualTo("UNSUPPORTED");
+            assertThat(partial.foreignKeys()).isEqualTo(complete.foreignKeys());
+            assertThat(partial.primaryKeys()).isEqualTo(complete.primaryKeys());
+            assertThatThrownBy(() -> jdbc.read(wrapper, source, object))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessage("权限不足");
         }
     }
 

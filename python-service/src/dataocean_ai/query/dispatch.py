@@ -1,4 +1,6 @@
-"""跨阶段调度。只读取本轮已验证的观察结果，不持有模型配置和服务凭据。"""
+"""
+跨阶段调度。只读取本轮已验证的观察结果，不持有模型配置和服务凭据。
+"""
 
 from typing import Literal, TypedDict
 
@@ -42,31 +44,46 @@ type Action = Literal[
 
 
 class Observation(BaseModel):
-    """平台只陈述事实，不能向调度图传入可执行命令。"""
+    """
+    平台只陈述事实，不能向调度图传入可执行命令。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 启动时冻结的问数调度协议版本。
     version: Literal[3]
+    # 平台已经核实的当前执行阶段。
     stage: Stage
+    # 本轮可以参与调度判断的执行事实。
     facts: list[Fact] = Field(max_length=12)
 
 
 class Decision(BaseModel):
-    """返回下一项工具请求，不能要求直接交付或执行 SQL。"""
+    """
+    返回下一项工具请求，不能要求直接交付或执行 SQL。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 当前调度决定所对应的处理阶段。
     stage: Stage
+    # 允许平台继续办理的下一步动作。
     action: Action
 
 
 class State(TypedDict, total=False):
-    """每次进入只推进到下一个需独立授权的动作。"""
+    """
+    每次进入只推进到下一个需独立授权的动作。
+    """
 
+    # 当前调度节点接收的平台状态。
     observation: Observation
+    # 根据本轮事实选择的后续动作。
     action: Action
 
 
 def prepare(state: State) -> State:
-    """长会话先收敛历史，纯时间承接无需重做意图识别。"""
+    """
+    长会话先收敛历史，纯时间承接无需重做意图识别。
+    """
     job = state["observation"]
     if job.stage == "OPEN" and "EARLIER" in job.facts:
         return {"action": "SUMMARY"}
@@ -74,7 +91,9 @@ def prepare(state: State) -> State:
 
 
 def retrieve(state: State) -> State:
-    """缺名单时只为可由原筛选提取的短答继续检索。"""
+    """
+    缺名单时只为可由原筛选提取的短答继续检索。
+    """
     facts = state["observation"].facts
     if "MEMBERS_MISSING" in facts and "VALUE_CANDIDATE" not in facts:
         return {"action": "WAIT"}
@@ -82,13 +101,17 @@ def retrieve(state: State) -> State:
 
 
 def rank(state: State) -> State:
-    """没有足够候选或没有已分配模型时保持原始次序。"""
+    """
+    没有足够候选或没有已分配模型时保持原始次序。
+    """
     facts = state["observation"].facts
     return {"action": "RERANK" if {"RERANK_AVAILABLE", "MULTIPLE"} <= set(facts) else "USE_HITS"}
 
 
 def bind(state: State) -> State:
-    """在已验证继承、实际缺项和新规划之间选择。"""
+    """
+    在已验证继承、实际缺项和新规划之间选择。
+    """
     facts = state["observation"].facts
     if "INHERIT" in facts:
         return {"action": "REUSE"}
@@ -96,13 +119,17 @@ def bind(state: State) -> State:
 
 
 def repair(state: State) -> State:
-    """只有明确参数错误且存在独立修正配置时才能修正一次。"""
+    """
+    只有明确参数错误且存在独立修正配置时才能修正一次。
+    """
     facts = set(state["observation"].facts)
     return {"action": "REPAIR" if {"PARAMETER_MISMATCH", "REPAIR_AVAILABLE"} <= facts else "STOP"}
 
 
 def review(state: State) -> State:
-    """语义和披露复核先后独立，未知回执不能触发重试。"""
+    """
+    语义和披露复核先后独立，未知回执不能触发重试。
+    """
     job = state["observation"]
     if job.stage == "REVIEW_ERROR":
         return {"action": "RETRY_REVIEW" if "FORMAT_CONFIRMED" in job.facts else "STOP"}
@@ -110,7 +137,9 @@ def review(state: State) -> State:
 
 
 def build_dispatch():
-    """由当前观察位置进入图，回执由调用入口按轮次和阶段保存。"""
+    """
+    由当前观察位置进入图，回执由调用入口按轮次和阶段保存。
+    """
     graph = StateGraph(State)
     routes = {
         "OPEN": "prepare",
@@ -134,7 +163,9 @@ dispatcher = build_dispatch()
 
 
 async def next_action(job: Observation) -> Decision:
-    """调度无外部副作用，恢复只回读原始响应。"""
+    """
+    调度无外部副作用，恢复只回读原始响应。
+    """
     with tracing_context(enabled=False):
         state = await dispatcher.ainvoke({"observation": job})
     return Decision(stage=job.stage, action=state["action"])

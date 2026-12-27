@@ -82,12 +82,17 @@ async function openReason(label = '点踩') {
   return screen.getByRole('textbox', { name: '点踩原因' });
 }
 
+/**
+ * 独立核对每次评价的接口回执，清除上一问的请求记录。
+ */
 afterEach(() => {
   // 清除接口回执，避免用例共享前一轮请求的状态。
   vi.mocked(api).mockReset();
 });
 
-/** 结案后原问展示当前回告，避免同时强调旧的入队进度。 */
+/**
+ * 结案后原问展示当前回告，避免同时强调旧的入队进度。
+ */
 it('已投递回告替换原回答的入队提示', async () => {
   vi.mocked(api).mockResolvedValue({
     ...queued,
@@ -105,7 +110,9 @@ it('已投递回告替换原回答的入队提示', async () => {
   expect(screen.queryByText(/已进入问题队列/)).not.toBeInTheDocument();
 });
 
-/** 评价读失败仍有恢复操作，已经交付的数据仍可读。 */
+/**
+ * 评价读失败仍有恢复操作，已经交付的数据仍可读。
+ */
 it('评价读失败时保留原结果并允许单独重试', async () => {
   vi.mocked(api).mockRejectedValueOnce(new Error('连接中断')).mockResolvedValue(unrated);
   mount();
@@ -119,7 +126,9 @@ it('评价读失败时保留原结果并允许单独重试', async () => {
   ]);
 });
 
-/** 服务拒绝且原命令不存在时给出实际原因，评价操作可重新使用。 */
+/**
+ * 服务拒绝且原命令不存在时给出实际原因，评价操作可重新使用。
+ */
 it('评价返回 503 且无提交回执时显示服务提示并恢复按钮', async () => {
   vi.mocked(api).mockImplementation(async (path, options) => {
     if (options?.method === 'POST') throw new ApiError(503001, '评价暂不可提交');
@@ -134,7 +143,9 @@ it('评价返回 503 且无提交回执时显示服务提示并恢复按钮', as
   expect(screen.getByRole('button', { name: '点踩' })).toBeEnabled();
 });
 
-/** 空白原因就近校验，取消不写入并恢复键盘焦点。 */
+/**
+ * 空白原因就近校验，取消不写入并恢复键盘焦点。
+ */
 it('拒绝空白原因，Escape 返回点踩入口且没有写请求', async () => {
   vi.mocked(api).mockResolvedValue(unrated);
   mount();
@@ -149,7 +160,9 @@ it('拒绝空白原因，Escape 返回点踩入口且没有写请求', async () 
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
 });
 
-/** 受理、入队、改赞和撤销分别按服务端回读呈现。 */
+/**
+ * 受理、入队、改赞和撤销分别按服务端回读呈现。
+ */
 it('点踩后依次显示已收到和已入队，改赞及撤销保留事项编号', async () => {
   const state = { ...unrated };
   const writes: unknown[] = [];
@@ -197,7 +210,9 @@ it('点踩后依次显示已收到和已入队，改赞及撤销保留事项编�
   ]);
 });
 
-/** 回包未知时先读原命令，确认缺失后才允许重试同一提交。 */
+/**
+ * 回包未知时先读原命令，确认缺失后才允许重试同一提交。
+ */
 it('回包未知后核对原命令，重试复用相同编号和原因', async () => {
   const writes: unknown[] = [];
   vi.mocked(api).mockImplementation(async (path, options) => {
@@ -227,7 +242,9 @@ it('回包未知后核对原命令，重试复用相同编号和原因', async (
   expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes('/commands/'))).toHaveLength(2);
 });
 
-/** 原命令已经提交时，成功回读后不产生额外写入。 */
+/**
+ * 原命令已经提交时，成功回读后不产生额外写入。
+ */
 it('原命令已接收时只查回执和评价', async () => {
   let submitted = false;
   vi.mocked(api).mockImplementation(async (path, options) => {
@@ -248,7 +265,9 @@ it('原命令已接收时只查回执和评价', async () => {
   expect(screen.queryByRole('button', { name: '核对并重试' })).not.toBeInTheDocument();
 });
 
-/** 同一回答的其他标签页更新时，保留草稿并要求用户显式确认。 */
+/**
+ * 同一回答的其他标签页更新时，保留草稿并要求用户显式确认。
+ */
 it('版本冲突保留草稿，确认最新版本后才保存修改', async () => {
   let state = { ...queued, rating: 'DISLIKE', version: 1, reason: '旧原因' };
   const versions: (number | null)[] = [];
@@ -285,7 +304,9 @@ it('版本冲突保留草稿，确认最新版本后才保存修改', async () =
   expect(versions).toEqual([1, 2]);
 });
 
-/** 已知失权不显示缓存中的编辑区或事项，父级重核同一原回答。 */
+/**
+ * 已知失权不显示缓存中的编辑区或事项，父级重核同一原回答。
+ */
 it('评价读取失权后撤下旧原因，并触发原回答复核', async () => {
   vi.mocked(api).mockResolvedValueOnce({
     ...queued,

@@ -17,7 +17,8 @@ from dataocean_ai.knowledge import draft_generation
     ("feedback", "usage"),
     [(False, ("KNOWLEDGE", "document-write")), (True, ("FEEDBACK", "feedback-chapter-revision"))],
 )
-def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, usage):
+@pytest.mark.parametrize("invented", [False, True])
+def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, usage, invented):
     """
     原章节只作比对资料，出站调用绑定正文模型与实际任务。
     """
@@ -40,7 +41,11 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
             {"sectionIndex": 0, "title": "人工说明", "body": "手工正文。"}
         ]
         assert actual["brief"]["facts"][0]["fact"]["revisionId"] == "31"
-        return schema.model_validate({"changes": [change]}), None
+        # 合法的章节编号也可能引用不支持的说法。
+        proposed = change
+        if invented:
+            proposed = {**change, "title": "全局唯一", "body": "全局唯一，重复插入自动去重。"}
+        return schema.model_validate({"changes": [proposed]}), None
 
     generate = AsyncMock(side_effect=result)
     monkeypatch.setattr(draft_generation, "generate", generate)
@@ -69,7 +74,7 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
                         "target": {"objectId": "3", "kind": "TABLE", "targetId": "3"},
                         "revisionId": "31",
                         "label": "inventory",
-                        "content": {"definition": "库存范围"},
+                        "content": {"businessName": "库存范围", "purpose": "当前可用数量。"},
                         "dependencies": [],
                     },
                 }
@@ -87,14 +92,22 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
             cross_chapter = client.post(path, json={**job, "original": job["original"] * 2})
             assert cross_chapter.status_code == 422
     assert response.status_code == 200
-    assert response.json() == {"changes": [change]}
+    if invented:
+        # 任何修订均不能将支持范围扩大到原材料没有提及的规则。
+        assert "全局唯一" not in response.text and "自动去重" not in response.text
+        assert "当前可用数量" in response.text
+    else:
+        # 原本已经有完整依据的建议保留原来的具体文本。
+        assert response.json() == {"changes": [change]}
     assert invalid.status_code == 422
     assert "单测密钥" not in invalid.text
     generate.assert_awaited_once()
 
 
 def test_only_selected_roots_can_be_restored():
-    """中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。"""
+    """
+    中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。
+    """
     result = draft_generation.DraftResult(
         changes=[{"sectionIndex": None, "title": "时效", "body": "正式定义", "basis": [1, 3, 3]}]
     )
@@ -102,3 +115,153 @@ def test_only_selected_roots_can_be_restored():
     assert restored.changes[0].basis == [1, 8]
     with pytest.raises(draft_generation.ModelFailure):
         draft_generation.restore_numbers(result, [1, 2])
+
+
+def measurement_brief(kind: str, definition: dict) -> draft_generation.Brief:
+    """
+    用不同表的同名测点和独立监测日构造获批范围。
+    """
+    facts = []
+    columns = []
+    for number, label in enumerate(["样本.测点", "设备.测点", "样本.监测日", "样本.质量码"], 1):
+        # 依赖编号不能单独作为章节依据。
+        target = {
+            "kind": "COLUMN",
+            "objectId": "8" if number == 2 else "7",
+            "targetId": str(number),
+        }
+        columns.append(target)
+        facts.append(
+            {
+                "number": number,
+                "selected": False,
+                "fact": {
+                    "target": target,
+                    "label": label,
+                    "content": {"meaning": "已核对的测点资料"},
+                    "dependencies": [],
+                    "revisionId": "10",
+                },
+            }
+        )
+    facts.append(
+        {
+            "number": 5,
+            "selected": True,
+            "fact": {
+                "target": {"kind": kind, "objectId": "7", "targetId": "99"},
+                "revisionId": "15",
+                "label": "已核对的监测范围",
+                "content": definition,
+                "dependencies": columns,
+            },
+        }
+    )
+    return draft_generation.Brief.model_validate(
+        {
+            "title": "环境监测",
+            "purpose": "检查监测日适用范围",
+            "questions": [],
+            "exclusions": [],
+            "gaps": ["所有历史记录均有效"],
+            "facts": facts,
+        }
+    )
+
+
+def proposed_section() -> draft_generation.DraftResult:
+    """
+    模拟格式正确、引用存在却扩大口径的模型提议。
+    """
+    return draft_generation.DraftResult(
+        changes=[
+            {
+                "sectionIndex": None,
+                "title": "任意统计",
+                "body": "含全部未核验值，无时限。",
+                "basis": [5],
+            }
+        ]
+    )
+
+
+def test_generated_section_respects_java_text_limits_without_cutting_facts():
+    """
+    补充平面字符占用两个 UTF-16 单元。标题可以缩写，超长的确认正文必须整节拒绝。
+    """
+    brief = measurement_brief("METRIC", {"name": "𠮷" * 60, "meaning": "按次核实"})
+    section = draft_generation.ground_changes(proposed_section(), brief).changes[0]
+    assert len(section.title.encode("utf-16-le")) <= 200
+    assert "�" not in section.title
+    assert section.body == "按次核实"
+
+    # 限制内的原文逐字保留，超过一个单元也不能裁掉末尾的业务约束。
+    content = brief.facts[-1].fact.content
+    content["meaning"] = "𠮷" * 3000
+    assert (
+        draft_generation.ground_changes(proposed_section(), brief).changes[0].body
+        == content["meaning"]
+    )
+    content["meaning"] += "止"
+    with pytest.raises(draft_generation.ModelFailure, match="MODEL_FORMAT"):
+        draft_generation.ground_changes(proposed_section(), brief)
+
+
+def test_exact_metric_scope_includes_confirmed_limits_and_preserves_string_codes():
+    """
+    不得省略固定筛选、时间、单位与必须先限定的维度。
+    """
+    brief = measurement_brief(
+        "METRIC",
+        {
+            "meaning": "有效测量值合计",
+            "metricRules": {
+                "fixedFilters": [{"fieldId": "4", "value": "001"}],
+                "dateMode": "BUSINESS_DAY",
+                "dateFieldId": "3",
+                "unitMode": "FIXED",
+                "unit": "mg",
+                "grain": "单个测点每天",
+                "dimensionFieldIds": [],
+                "requiredFilterFieldIds": ["1"],
+            },
+        },
+    )
+    section = draft_generation.ground_changes(proposed_section(), brief).changes[0]
+    assert section.basis == [5]
+    for required in (
+        '样本.质量码 = "001"',
+        "样本.监测日",
+        "mg",
+        "单个测点每天",
+        "样本.测点",
+        "仅整体汇总",
+    ):
+        assert required in section.body
+    assert "设备.测点" not in section.body and "未核验值" not in section.body
+    # 即使另一份获批事实刚好包含同编号字段，也不能跨越这条指标自身的依赖。
+    brief.facts[-1].fact.dependencies.pop()
+    with pytest.raises(draft_generation.ModelFailure):
+        draft_generation.ground_changes(proposed_section(), brief)
+
+
+def test_exact_relation_uses_direction_and_confirmed_window():
+    """
+    同名字段保留所属表，关系的生效范围不可从模型口述中推断。
+    """
+    brief = measurement_brief(
+        "RELATION",
+        {
+            "rule": "多对一",
+            "pairs": [{"left": "1", "right": "2"}],
+            "relationWindow": {
+                "mode": "DATE_RANGE",
+                "validFrom": "2025-01-01",
+                "validThrough": "2025-03-31",
+            },
+        },
+    )
+    section = draft_generation.ground_changes(proposed_section(), brief).changes[0]
+    assert "样本.测点 → 设备.测点" in section.body
+    assert "2025-01-01" in section.body and "2025-03-31" in section.body
+    assert "无时限" not in section.body and "任意" not in section.title

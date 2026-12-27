@@ -154,9 +154,12 @@ public class CurrentIdentityFilter extends OncePerRequestFilter {
             return false;
         }
 
+        // 轮询标志只允许读请求放弃续期。认证、版本、空闲及绝对时限始终先按原规则检查。
         boolean passive = publicPath
+                || ("GET".equals(request.getMethod()) && "1".equals(request.getHeader("X-DataOcean-Poll")))
                 || path.equals("/api/v1/auth/me")
                 || path.startsWith("/api/v1/commands/")
+                || path.equals("/api/v1/query/workbench/refresh")
                 || path.endsWith("/events")
                 || path.endsWith("/snapshot");
         if (!passive) {

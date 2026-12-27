@@ -25,7 +25,9 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Service
 public class DefinitionReview {
-    /** 模型输出和正文不能提供任意额外字段、重复键或宽松类型。 */
+    /**
+     * 模型输出和正文不能提供任意额外字段、重复键或宽松类型。
+     */
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(
@@ -36,21 +38,31 @@ public class DefinitionReview {
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
             .build();
 
-    /** 只使用平台配置的内部服务身份。 */
+    /**
+     * 只使用平台配置的内部服务身份。
+     */
     private final ObjectProvider<RestClient> clients;
 
-    /** 治理未启用时仍可读取平台记录，不在 Java 内解释待确认的正文。 */
+    /**
+     * 治理未启用时仍可读取平台记录，不在 Java 内解释待确认的正文。
+     */
     public DefinitionReview(@Qualifier("governancePythonClient") ObjectProvider<RestClient> clients) {
         this.clients = clients;
     }
 
-    /** 只传递待核验的定义，不携带业务连接、样本、查询历史或模型密钥。 */
+    /**
+     * 只传递待核验的定义，不携带业务连接、样本、查询历史或模型密钥。
+     */
     public record Input(String meaning, String rule, String usage, RelationWindows.Window window) {}
 
-    /** 只接受明确的决定。引用仍须与本次获准依赖逐个比对。 */
+    /**
+     * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
+     */
     public record Decision(boolean allowed, List<String> references) {}
 
-    /** 正文解释统一使用 Python 的结构化结果。 */
+    /**
+     * 正文解释统一使用 Python 的结构化结果。
+     */
     public Decision inspect(Definition value) {
         return inspect(new Input(
                 value.getMeaning(),
@@ -59,7 +71,9 @@ public class DefinitionReview {
                 RelationWindows.bounds(value.getRelationWindow())));
     }
 
-    /** 通信或协议失败不允许继续确认和执行。 */
+    /**
+     * 通信或协议失败不允许继续确认和执行。
+     */
     public Decision inspect(Input input) {
         var result = call("definition-review", input, Decision.class);
         if (result.references().stream().anyMatch(ref -> ref == null || ref.isBlank())) {
@@ -68,7 +82,9 @@ public class DefinitionReview {
         return result;
     }
 
-    /** 固定的治理字段身份，不允许外部传入任意客户端路径。 */
+    /**
+     * 固定的治理字段身份，不允许外部传入任意客户端路径。
+     */
     public enum Missing {
         purpose,
         rowGrain,
@@ -79,13 +95,19 @@ public class DefinitionReview {
         businessTimeZone
     }
 
-    /** 字段确认只包含用户本次提交的定义及当前目录类型。 */
+    /**
+     * 字段确认只包含用户本次提交的定义及当前目录类型。
+     */
     public record Content(boolean column, String nativeType, tools.jackson.databind.JsonNode content, String comment) {}
 
-    /** 返回值不包含业务正文。 */
+    /**
+     * 返回值不包含业务正文。
+     */
     public record ContentDecision(List<Missing> missing) {}
 
-    /** 按类型和确认事实返回尚缺的字段。 */
+    /**
+     * 按类型和确认事实返回尚缺的字段。
+     */
     public ContentDecision content(Content input) {
         return call("content-review", input, ContentDecision.class);
     }
@@ -145,7 +167,9 @@ public class DefinitionReview {
         return result;
     }
 
-    /** 严格按照约定的回包解析，不接受调用端提供的服务地址。 */
+    /**
+     * 严格按照约定的回包解析，不接受调用端提供的服务地址。
+     */
     private <T> T call(String path, Object input, Class<T> type) {
         var client = clients.getIfAvailable();
         if (client != null) {

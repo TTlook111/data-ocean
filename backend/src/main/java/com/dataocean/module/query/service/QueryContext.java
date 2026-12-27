@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 
@@ -67,7 +68,11 @@ class QueryContext {
             }
             previous = turn.inheritContext() ? turn.previousId() : null;
             if (!usable(turn, ruleSignature, checked)) {
-                // 过期或失权结果不进入记忆。
+                if (i == 0) {
+                    // 直接引用的请求不可用时断开继承，禁止用更早的请求编号替代链头。
+                    break;
+                }
+                // 已核实链头之后，仍按原授权规则过滤不可用的历史轮次。
                 continue;
             }
             var actual = json.read(turn.reasoning(), Reasoning.class);
@@ -159,7 +164,7 @@ class QueryContext {
     void verify(Request row, String rules, Memory memory) {
         // 每次外发重新读取权威发布；同一批内仍逐轮核对归属、授权签名和时效。
         var checked = new HashSet<Long>();
-        for (var item : java.util.stream.Stream.concat(memory.recent().stream(), memory.earlier().stream())
+        for (var item : Stream.concat(memory.recent().stream(), memory.earlier().stream())
                 .toList()) {
             var turn = requests.get(item.requestId());
             if (!belongs(row, turn) || !usable(turn, rules, checked) || !verifiedScope(turn, item.plan())) {

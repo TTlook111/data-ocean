@@ -236,9 +236,9 @@ final class QueryOutput {
                 || fact != null
                         && (OutputRuleSupport.customerPhoneField(fact.getLabel())
                                 || OutputRuleSupport.customerPhoneField(
-                                        fact.getContent().path("businessName").asText(""))
+                                        fact.getContent().path("businessName").asString(""))
                                 || OutputRuleSupport.customerPhoneField(
-                                        fact.getContent().path("meaning").asText("")));
+                                        fact.getContent().path("meaning").asString("")));
     }
 
     /**

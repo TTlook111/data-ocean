@@ -10,6 +10,7 @@ import com.dataocean.module.datasource.mapper.DatasourceMapper;
 import com.dataocean.module.datasource.mapper.DatasourceMapper.RevisionRow;
 import com.dataocean.module.datasource.mapper.SourceStateMapper;
 import com.dataocean.module.datasource.service.impl.CollectionServiceImpl;
+import com.dataocean.module.datasource.source.SourceConnectionProperties;
 import com.dataocean.module.iam.entity.vo.ChangeVO;
 import com.dataocean.module.iam.service.AuthorizationGuard;
 
@@ -62,7 +63,7 @@ public class DatasourceScheduler {
     /**
      * 平台业务时区和源连接策略。
      */
-    private final com.dataocean.module.datasource.source.SourceConnectionProperties settings;
+    private final SourceConnectionProperties settings;
 
     /**
      * 保存已接受系统任务及陈旧提醒。

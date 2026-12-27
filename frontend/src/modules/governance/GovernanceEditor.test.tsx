@@ -52,6 +52,12 @@ const original: Item = {
   },
 };
 
+// 为对话框提供与当前表条目一致的目录信息。
+const object = { sourceName: '商品库', qualifiedName: 'products' };
+
+/**
+ * 并发重读只接收未编辑字段的变化，同一字段的冲突留给用户核对。
+ */
 it.each([false, true])('重读并发版本时保护已有改动（同字段冲突：%s）', async (overlap) => {
   const path = '/fixture/item';
   const writing = vi.mocked(mutation);
@@ -66,7 +72,12 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
     },
   });
   const router = createMemoryRouter([
-    { path: '/', element: <GovernanceEditor item={original} source="7" path={path} name="商品" /> },
+    {
+      path: '/',
+      element: (
+        <GovernanceEditor object={object} item={original} source="7" path={path} name="商品" />
+      ),
+    },
   ]);
   render(
     <ConfigProvider theme={{ token: { motion: false } }}>
@@ -97,7 +108,9 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
   });
 });
 
-/** 确认后读取服务端状态，将焦点交给已有的下一项入口。 */
+/**
+ * 确认后读取服务端状态，将焦点交给已有的下一项入口。
+ */
 it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
   const path = '/fixture/item';
   const next = vi.fn();
@@ -114,6 +127,7 @@ it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
       path: '/',
       element: (
         <GovernanceEditor
+          object={object}
           item={{ ...original, actions: { ...original.actions, canConfirm: true } }}
           source="7"
           path={path}

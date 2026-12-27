@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -191,6 +192,20 @@ class IdentityFilterBoundaryTest {
         var passive = new MockHttpServletRequest("GET", "/api/v1/auth/me");
         passive.setSession(session);
         chain(false, new AtomicBoolean()).doFilter(passive, new MockHttpServletResponse());
+        assertEquals(clock.instant().getEpochSecond() - 10, session.getAttribute(CurrentIdentityFilter.ACTIVITY_AT));
+
+        // 任务详情同一接口既有主动打开，也有 SSE 断开后的自动轮询。
+        var poll = new MockHttpServletRequest("GET", "/api/v1/collection-tasks/1");
+        poll.setSession(session);
+        poll.addHeader("X-DataOcean-Poll", "1");
+        var reached = new AtomicBoolean();
+        chain(false, reached).doFilter(poll, new MockHttpServletResponse());
+        assertTrue(reached.get());
+        assertEquals(clock.instant().getEpochSecond() - 10, session.getAttribute(CurrentIdentityFilter.ACTIVITY_AT));
+
+        var refresh = new MockHttpServletRequest("GET", "/api/v1/query/workbench/refresh");
+        refresh.setSession(session);
+        chain(false, new AtomicBoolean()).doFilter(refresh, new MockHttpServletResponse());
         assertEquals(clock.instant().getEpochSecond() - 10, session.getAttribute(CurrentIdentityFilter.ACTIVITY_AT));
 
         var active = new MockHttpServletRequest("GET", "/api/v1/account");

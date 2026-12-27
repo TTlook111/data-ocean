@@ -1,4 +1,6 @@
-"""治理正文统一核验。技术引用和适用条件只依据定义，不访问模型或数据源。"""
+"""
+治理正文统一核验。技术引用和适用条件只依据定义，不访问模型或数据源。
+"""
 
 import re
 from datetime import date
@@ -11,28 +13,42 @@ from dataocean_ai.semantics import Expression
 
 
 class Window(BaseModel):
-    """已由治理人员确认的含端点区间。"""
+    """
+    已由治理人员确认的含端点区间。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 开始生效日，包含当日。
     validFrom: date | None = None  # noqa: N815
+    # 最后适用日，包含当日。
     validThrough: date | None = None  # noqa: N815
 
 
 class DefinitionInput(BaseModel):
-    """内部协议不接受凭据、样本或任意 SQL 命令。"""
+    """
+    内部协议不接受凭据、样本或任意 SQL 命令。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 待核验的业务含义。
     meaning: str | None = Field(default=None, max_length=4000)
+    # 关联说明或计算公式原文。
     rule: str | None = Field(default=None, max_length=4000)
+    # 已声明的使用条件与限制。
     usage: str | None = Field(default=None, max_length=4000)
+    # 可单独核对的结构化适用期。
     window: Window | None = None
 
 
 class Decision(BaseModel):
-    """结构化回包不能追加额外说明或执行命令。"""
+    """
+    结构化回包不能追加额外说明或执行命令。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+    # 当前定义能否按已声明的范围使用。
     allowed: bool
+    # 核验时识别出的字段引用，仍需核对归属。
     references: list[str]
 
 
@@ -52,7 +68,9 @@ _QUALIFIED = re.compile(r"(?:[^\W\d]\w*\.){1,2}[^\W\d]\w*")
 
 
 def independent_note(window: Window, clause: str) -> bool:
-    """日期文字只能复述已确认的端点，不能定义或拓宽窗口。"""
+    """
+    日期文字只能复述已确认的端点，不能定义或拓宽窗口。
+    """
     note = "".join(clause.split())
     start, end = window.validFrom, window.validThrough
     if not start and not end and re.fullmatch(r"(?:日期|时间)?适用期[:：]?(?:不限|无限制)", note):
@@ -67,7 +85,9 @@ def independent_note(window: Window, clause: str) -> bool:
 
 
 def inspect_definition(job: DefinitionInput) -> Decision:
-    """只提取实际字段引用，字符串常量不能冒充依赖。"""
+    """
+    只提取实际字段引用，字符串常量不能冒充依赖。
+    """
     text = " ".join((job.meaning or "", job.rule or "", job.usage or ""))
     stripped = re.sub(r"""'(?:''|[^'])*'|"(?:""|[^"])*" """.strip(), "", text)
     refs = list(dict.fromkeys(_QUALIFIED.findall(stripped)))
@@ -98,19 +118,28 @@ def inspect_definition(job: DefinitionInput) -> Decision:
 
 
 class ContentInput(BaseModel):
-    """仅接收本次确认的表字段信息，不读取样本或凭据。"""
+    """
+    仅接收本次确认的表字段信息，不读取样本或凭据。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 是否按字段级要求核实本次内容。
     column: bool
+    # 该字段在采集快照中的原生类型。
     nativeType: str | None = None  # noqa: N815
+    # 来源对象附带的原始注释。
     comment: str | None = None
+    # 本次提交确认的表或字段资料。
     content: dict
 
 
 class ContentDecision(BaseModel):
-    """只能指向已知编辑字段，禁止向浏览器回显内部文本。"""
+    """
+    只能指向已知编辑字段，禁止向浏览器回显内部文本。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+    # 当前定义仍需补充的内容项标识。
     missing: list[
         Literal[
             "purpose",
@@ -125,11 +154,15 @@ class ContentDecision(BaseModel):
 
 
 def check_content(job: ContentInput) -> ContentDecision:
-    """表、字段和时间定义使用同一生产准入规则，不能仅凭单位词猜测度量。"""
+    """
+    表、字段和时间定义使用同一生产准入规则，不能仅凭单位词猜测度量。
+    """
     data = job.content
 
     def known(key: str) -> bool:
-        """占位文字不能作为已经确认的业务说明。"""
+        """
+        占位文字不能作为已经确认的业务说明。
+        """
         value = data.get(key)
         return (
             isinstance(value, str)

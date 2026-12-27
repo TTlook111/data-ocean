@@ -798,6 +798,44 @@ class QueryModelsTest {
     }
 
     /**
+     * 来源选项与实际提交对同一节点缺失给出一致结果，两种授权范围都不得为配置检查调用模型。
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "sql-generate,false,true",
+        "sql-generate,true,true",
+        "sql-semantic-check,false,true",
+        "sql-semantic-check,true,true",
+        "output-meaning,false,false",
+        "output-meaning,true,true"
+    })
+    void sourceAvailabilityMatchesAdmission(String missing, boolean restricted, boolean blocked) {
+        var models = client((request, bytes, execution) -> {
+            throw new AssertionError("检查来源模型是否就绪不应外发用户输入");
+        });
+        for (String node : List.of("intent", "sql-generate", "sql-semantic-check", "output-meaning")) {
+            // 同一模型可以供多个节点使用，但缺失节点需按各自的协议检查。
+            if (missing.equals(node)) {
+                when(registry.requireBinding(node)).thenThrow(BizIllegalException.state("验收未分配"));
+            } else {
+                when(registry.requireBinding(node)).thenReturn(31L);
+            }
+        }
+        var option = models.readiness(true).block(restricted);
+        if (blocked) {
+            assertThat(option).isNotNull();
+            assertThatThrownBy(() -> models.requireReady(restricted))
+                    .isInstanceOfSatisfying(BizIllegalException.class, failure -> {
+                        assertThat(failure.getCode()).isEqualTo(option.code().getCode());
+                        assertThat(failure.getMessage()).isEqualTo(option.reason());
+                    });
+        } else {
+            assertThat(option).isNull();
+            models.requireReady(false);
+        }
+    }
+
+    /**
      * 已落盘的限流回执按原节点和受控原因结算。
      */
     @Test

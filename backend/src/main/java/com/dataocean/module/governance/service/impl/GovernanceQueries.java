@@ -53,6 +53,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -630,7 +631,7 @@ public class GovernanceQueries implements GovernanceQueryService {
                             .readTree(revisions
                                     .selectById(row.previousRevisionId())
                                     .getContent());
-            var keys = new java.util.TreeSet<>(current.propertyNames());
+            var keys = new TreeSet<>(current.propertyNames());
             keys.addAll(previous.propertyNames());
             keys.stream()
                     .filter(key -> !current.path(key).equals(previous.path(key)))

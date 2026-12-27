@@ -1,14 +1,30 @@
-import { Alert, Button, Checkbox, Modal, Progress, Select, Space, Spin, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Pagination,
+  Progress,
+  Space,
+  Spin,
+  Tag,
+} from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { selectSearchIcon } from '../../shared/controlAccessibility';
-import { api, mutation, queryString } from '../../shared/api';
+import { api, ApiError, mutation, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../../shared/contracts';
 import { modelFailureLabels } from '../models/types';
-import { GenerationNotes, generationTarget, type GenerationPreview } from './GovernanceGeneration';
+import {
+  GenerationLocation,
+  GenerationNotes,
+  generationTarget,
+  type GenerationPreview,
+} from './GovernanceGeneration';
 import { playGovernanceCue } from './governanceMotion';
-import type { ColumnRow, GenerationTarget, Item } from './types';
+import type { ColumnRow, GenerationTarget, GovernanceObject, Item } from './types';
 import { useGenerationTask } from './useGenerationTask';
 
 /**
@@ -54,9 +70,8 @@ const states: Record<
  */
 export function GovernanceBatch({
   source,
-  sourceName,
+  object,
   base,
-  table,
   run,
   accepted,
   onView,
@@ -64,12 +79,10 @@ export function GovernanceBatch({
 }: {
   /** 发起批量治理的数据源。 */
   source: string;
-  /** 核对时显示的来源名称。 */
-  sourceName: string;
+  /** 来源、表名和生成目标取自同一份目录详情。 */
+  object: GovernanceObject;
   /** 当前来源的治理接口前缀。 */
   base: string;
-  /** 本批字段所属的表定义。 */
-  table: Item;
   /** 继续查看的既有批量任务。 */
   run?: BatchRun;
   /** 受理后将实际任务交回页面。 */
@@ -80,7 +93,9 @@ export function GovernanceBatch({
   close: () => void;
 }) {
   useReturnFocus();
+  const table = object.tableEntry;
   const [keyword, setKeyword] = useState('');
+  const [pageNum, setPageNum] = useState(1);
   const [fields, setFields] = useState<
     {
       /** 已选字段的稳定标识。 */
@@ -91,18 +106,20 @@ export function GovernanceBatch({
   >([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
-  const selectionSummary = useRef<HTMLParagraphElement>(null);
+  const selectionSummary = useRef<HTMLDivElement>(null);
   const results = useRef<HTMLUListElement>(null);
   const launchedHere = useRef<string | undefined>(undefined);
   const [command, setCommand] = useState(() => crypto.randomUUID());
   const tableSelected = selected.includes('TABLE');
   const discoveryKinds = selected.filter((value) => value !== 'TABLE');
   const count = Number(tableSelected) + fields.length + discoveryKinds.length;
+  // 表说明和字段共享十个定义名额，发现任务独立计入批次。
+  const maxFields = 10 - Number(tableSelected);
   const columns = useQuery({
-    queryKey: ['governance', base, 'batch-fields', keyword],
+    queryKey: ['governance', base, 'batch-fields', keyword, pageNum],
     enabled: !reviewing && !run,
     queryFn: () =>
-      api<Page<ColumnRow>>(base + '/columns?' + queryString({ keyword, pageSize: 30 })),
+      api<Page<ColumnRow>>(base + '/columns?' + queryString({ keyword, pageNum, pageSize: 10 })),
   });
   // 按原有十项上限从服务端待处理队列补入一批，保留人工选择。
   const pending = useMutation({
@@ -115,7 +132,7 @@ export function GovernanceBatch({
           ...items
             .filter((row) => !current.some((field) => field.value === row.target.targetId))
             .map((row) => ({ value: row.target.targetId, label: row.name })),
-        ].slice(0, 10 - Number(tableSelected)),
+        ].slice(0, maxFields),
       ),
   });
   const preview = useQuery({
@@ -160,6 +177,8 @@ export function GovernanceBatch({
     },
   });
   const task = useGenerationTask(source, run?.request);
+  // 核对依据到期后先重读，避免相同失效凭据被连续提交。
+  const expired = launch.error instanceof ApiError && launch.error.code === 409002;
   const targets = task.data?.targets ?? [];
   const done = targets.filter(({ state }) => state === 'SUCCEEDED' || state === 'FAILED').length;
   const failed = targets.filter(({ state }) => state === 'FAILED').length;
@@ -191,8 +210,8 @@ export function GovernanceBatch({
     <Modal
       open
       centered
-      className="app-dialog"
-      title={run ? '批量生成结果' : '批量生成 AI 建议'}
+      className="app-dialog gov-ai-dialog"
+      title={run ? '批量生成结果' : reviewing ? '核对生成范围' : '批量生成 AI 建议'}
       width={680}
       onCancel={close}
       footer={
@@ -214,132 +233,223 @@ export function GovernanceBatch({
             </Button>
           </Space>
         ) : (
-          <Space>
-            {reviewing && (
-              <Button disabled={launch.isPending} onClick={edit}>
-                返回选择
-              </Button>
-            )}
+          <div className="gov-batch-footer">
+            <span role="status">
+              已选 <strong>{count}</strong> 项
+            </span>
+            <Button disabled={launch.isPending} onClick={reviewing ? edit : close}>
+              {reviewing ? '返回选择' : '取消'}
+            </Button>
             <Button
               type="primary"
               loading={preview.isFetching || launch.isPending}
               disabled={
                 reviewing
-                  ? !preview.data
-                  : pending.isPending || count === 0 || fields.length + Number(tableSelected) > 10
+                  ? preview.isFetching || (!preview.data && !preview.isError)
+                  : pending.isPending || count === 0 || fields.length > maxFields
               }
               onClick={() => {
                 // 先核对范围，实际提交仍由用户在下一步触发。
-                if (reviewing) launch.mutate();
-                else setReviewing(true);
+                if (!reviewing) {
+                  // 提交前展示本批选定的具体条目。
+                  setReviewing(true);
+                } else if (expired || preview.isError) {
+                  // 重新核对不启动模型，保留当前选择并等用户再次确认。
+                  launch.reset();
+                  setCommand(crypto.randomUUID());
+                } else {
+                  // 同一有效预览的重复提交沿用原命令。
+                  launch.mutate();
+                }
               }}
             >
-              {reviewing ? '生成建议' : '核对范围'}
+              {!reviewing ? '核对范围' : expired || preview.isError ? '重新核对' : '生成建议'}
             </Button>
-          </Space>
+          </div>
         )
       }
     >
-      {/* 固定数据源和范围并列，字号、颜色及间距沿用治理页面。 */}
+      {/* 当前表贯穿选择、核对与结果，不随字段筛选而改变。 */}
+      <GenerationLocation object={object} />
       <div className="gov-generation">
-        <dl className="gov-generation-summary gov-batch-summary">
-          <dt>数据源</dt>
-          <dd>{sourceName}</dd>
-          <dt>生成范围</dt>
-          <dd aria-live={run ? 'polite' : undefined}>
-            {run
-              ? targets.length
-                ? done + ' / ' + targets.length + ' 项已结束'
-                : '正在读取'
-              : (preview.data?.result.targets?.length ?? count) + ' 项'}
-            {run && failed > 0 && (
-              <small className="gov-batch-failures"> · {failed} 项生成未完成</small>
-            )}
-          </dd>
-        </dl>
         {!reviewing && !run && (
-          <div className="gov-batch-selection">
-            {/* 表说明和两个发现类型可组合，字段从当前表的成功目录选择。 */}
-            <Checkbox.Group aria-label="生成内容" value={selected} onChange={setSelected}>
-              <Checkbox value="TABLE" aria-label="表说明" disabled={fields.length === 10}>
-                表说明
-              </Checkbox>
-              {Object.entries(discoveryNames).map(([value, label]) => (
-                <Checkbox key={value} value={value} aria-label={label}>
-                  {label}
-                </Checkbox>
-              ))}
-            </Checkbox.Group>
-            <Space>
-              <label htmlFor="gov-batch-fields">字段</label>
-              <Button
-                size="small"
-                onClick={() => pending.mutate()}
-                loading={pending.isPending}
-                disabled={fields.length + Number(tableSelected) >= 10}
+          <>
+            {/* 仅处理当前表时无需选择任何字段。 */}
+            <section className="gov-generation">
+              <h3>表级任务</h3>
+              <Checkbox.Group
+                className="gov-table-tasks"
+                aria-label="表级任务"
+                value={selected}
+                onChange={setSelected}
+                disabled={pending.isPending}
               >
-                补入待处理字段
-              </Button>
-              {pending.data?.items.length === 0 && <span role="status">暂无待处理字段</span>}
-            </Space>
-            {pending.error && <Alert type="error" title={pending.error.message} />}
-            <Select
-              id="gov-batch-fields"
-              aria-label="搜索并选择字段"
-              mode="multiple"
-              labelInValue
-              allowClear
-              maxCount={10 - Number(tableSelected)}
-              maxTagCount="responsive"
-              placeholder="搜索并选择字段"
-              showSearch={{
-                searchIcon: selectSearchIcon,
-                filterOption: false,
-                onSearch: setKeyword,
-              }}
-              value={fields}
-              onChange={setFields}
-              loading={columns.isFetching}
-              options={columns.data?.items.map((field) => ({
-                value: field.target.targetId,
-                label: field.name,
-              }))}
-            />
-            {columns.error && (
-              <Alert
-                type="error"
-                title={columns.error.message}
-                action={
-                  <Button size="small" onClick={() => void columns.refetch()}>
-                    重新读取
+                <Checkbox
+                  aria-label="生成表说明"
+                  value="TABLE"
+                  disabled={pending.isPending || fields.length === 10}
+                >
+                  生成表说明
+                </Checkbox>
+                {Object.entries(discoveryNames).map(([value, label]) => (
+                  <Checkbox key={value} value={value} aria-label={label}>
+                    {label}
+                  </Checkbox>
+                ))}
+              </Checkbox.Group>
+            </section>
+            {/* 逐列选择字段解释。翻页及搜索仅改变可见范围，保留之前选中的列。 */}
+            <section className="gov-generation" aria-label="字段解释">
+              <div className="gov-field-heading">
+                <h3>
+                  字段解释
+                  {fields.length > 0 && (
+                    <small>
+                      已选 {fields.length} 个{fields.length >= maxFields && ' · 本批已达上限'}
+                    </small>
+                  )}
+                </h3>
+                {fields.length > 0 && (
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={pending.isPending}
+                    onClick={() => setFields([])}
+                  >
+                    清空字段
                   </Button>
-                }
-              />
-            )}
-          </div>
+                )}
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => pending.mutate()}
+                  loading={pending.isPending}
+                  disabled={fields.length >= maxFields}
+                >
+                  选取待处理字段
+                </Button>
+              </div>
+              {pending.data?.items.length === 0 && <span role="status">暂无待处理字段</span>}
+              {pending.error && <Alert type="error" title={pending.error.message} />}
+              <div className="gov-field-picker">
+                <Input
+                  variant="borderless"
+                  aria-label="搜索当前表字段"
+                  placeholder="搜索当前表字段"
+                  prefix={<SearchOutlined aria-hidden />}
+                  allowClear
+                  value={keyword}
+                  onChange={(event) => {
+                    // 过滤后的字段分页从头开始，避免落入空页。
+                    setKeyword(event.target.value);
+                    setPageNum(1);
+                  }}
+                />
+                {columns.isPending && <Spin size="small" />}
+                {columns.error && (
+                  <Alert
+                    type="error"
+                    title={columns.error.message}
+                    action={
+                      <Button size="small" onClick={() => void columns.refetch()}>
+                        重新读取
+                      </Button>
+                    }
+                  />
+                )}
+                {columns.data?.items.length === 0 && (
+                  <p className="gov-empty" role="status">
+                    {keyword ? '没有匹配的字段' : '当前表没有可选字段'}
+                  </p>
+                )}
+                {columns.data && columns.data.items.length > 0 && (
+                  <div className="gov-field-options">
+                    {columns.data.items.map((row) => {
+                      // 使用目录编号识别已选项，字段名和原生类型仅用于显示。
+                      const id = row.target.targetId;
+                      const checked = fields.some((field) => field.value === id);
+                      return (
+                        <Checkbox
+                          key={id}
+                          checked={checked}
+                          aria-label={row.name}
+                          disabled={pending.isPending || (!checked && fields.length >= maxFields)}
+                          onChange={(event) => {
+                            // 保留其他页的选择和已选顺序。
+                            setFields(
+                              event.target.checked
+                                ? [...fields, { value: id, label: row.name }]
+                                : fields.filter((field) => field.value !== id),
+                            );
+                          }}
+                        >
+                          <span>{row.name}</span>
+                          <small>{row.nativeType}</small>
+                        </Checkbox>
+                      );
+                    })}
+                  </div>
+                )}
+                {columns.data && columns.data.total > columns.data.pageSize && (
+                  <Pagination
+                    size="small"
+                    showSizeChanger={false}
+                    current={columns.data.pageNum}
+                    pageSize={columns.data.pageSize}
+                    total={columns.data.total}
+                    onChange={setPageNum}
+                  />
+                )}
+              </div>
+            </section>
+          </>
         )}
         {reviewing && !run && (
           <>
-            {/* 比对固定的真实资料修订，预览错误保留已选范围。 */}
-            <p
+            {/* 核对时把表任务和字段清单分开，避免把物理列名误认为表说明内容。 */}
+            <div
               ref={selectionSummary}
               tabIndex={-1}
               className="gov-batch-targets"
               aria-label="选定条目"
             >
-              {[
-                ...(tableSelected ? ['表说明'] : []),
-                ...fields.map(({ label }) => label),
-                ...Object.entries(discoveryNames).flatMap(([value, label]) =>
-                  discoveryKinds.includes(value) ? [label] : [],
-                ),
-              ].join('、')}
-            </p>
+              {selected.length > 0 && (
+                <div>
+                  <h3>表级任务</h3>
+                  <p>
+                    {[
+                      ...(tableSelected ? ['生成表说明'] : []),
+                      ...Object.entries(discoveryNames)
+                        .filter(([kind]) => discoveryKinds.includes(kind))
+                        .map(([, label]) => label),
+                    ].join('、')}
+                  </p>
+                </div>
+              )}
+              {fields.length > 0 && (
+                <div>
+                  <h3>
+                    字段解释 <small>{fields.length} 个</small>
+                  </h3>
+                  <ul aria-label="选定字段">
+                    {fields.map((field) => (
+                      <li key={field.value}>{field.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
             <GenerationNotes notes={preview.data?.result.notes} />
             {(preview.error || launch.error) && (
               <Alert type="error" title={(preview.error ?? launch.error)?.message} />
             )}
           </>
+        )}
+        {run && (
+          <p role="status">
+            {targets.length ? done + ' / ' + targets.length + ' 项已结束' : '正在读取'}
+            {failed > 0 && <small className="gov-batch-failures"> · {failed} 项生成未完成</small>}
+          </p>
         )}
         {run && (
           <>

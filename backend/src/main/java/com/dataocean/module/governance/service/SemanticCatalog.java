@@ -66,7 +66,9 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
      */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public record Expression(String operator, String value, List<Expression> arguments) {
-        /** 叶节点的空参数列表可以省略。 */
+        /**
+         * 叶节点的空参数列表可以省略。
+         */
         public Expression {
             arguments = arguments == null ? List.of() : arguments;
         }
@@ -115,7 +117,7 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
         Expression expression = null;
         if (metric && missing.isEmpty()) {
             // 只使用当前确认指标直接声明的列，禁止同名外部列替补。
-            var formula = MetricFormula.parse(content.path("rule").asText(""));
+            var formula = MetricFormula.parse(content.path("rule").asString(""));
             var columns = dependencies.stream()
                     .map(index::get)
                     .filter(dep -> "COLUMN".equals(dep.getTarget().getKind()))
@@ -134,15 +136,15 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
                 target.getTargetId(),
                 fact.getRevisionId(),
                 fact.getLabel(),
-                content.path("businessName").asText(""),
-                content.path("queryAliases").asText(""),
-                grain.asText(""),
+                content.path("businessName").asString(""),
+                content.path("queryAliases").asString(""),
+                grain.asString(""),
                 metric && content.path("defaultMetric").asBoolean(false),
                 dependencies,
                 missing,
                 content.get("valueMappings"),
                 content.path("metricRules").get("dimensionFieldIds"),
-                "RELATION".equals(target.getKind()) ? content.path("rule").asText("") : "",
+                "RELATION".equals(target.getKind()) ? content.path("rule").asString("") : "",
                 expression);
     }
 

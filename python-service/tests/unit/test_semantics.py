@@ -1,4 +1,6 @@
-"""共享语义目录的封闭性与引用权限。"""
+"""
+共享语义目录的封闭性与引用权限。
+"""
 
 import pytest
 from pydantic import ValidationError
@@ -7,7 +9,9 @@ from dataocean_ai.semantics import SemanticCatalog
 
 
 def test_semantic_catalog_rejects_unbound_inputs():
-    """同号不同类目标可共存，未声明列不得作为计算输入。"""
+    """
+    同号不同类目标可共存，未声明列不得作为计算输入。
+    """
     column = {"kind": "COLUMN", "objectId": "1", "id": "2", "revision": "4", "label": "s.events.id"}
     metric = {
         **column,
@@ -33,7 +37,9 @@ def test_semantic_catalog_rejects_unbound_inputs():
 
 
 def test_index_checks_every_representative_question(monkeypatch):
-    """模型批次和文档代表问须逐一对应，少返回向量不能进入写入。"""
+    """
+    模型批次和文档代表问须逐一对应，少返回向量不能进入写入。
+    """
     import asyncio
     from types import SimpleNamespace
 
@@ -42,11 +48,15 @@ def test_index_checks_every_representative_question(monkeypatch):
     seen = []
 
     async def authorize(*args):
-        """本测试只验证已通过前置校验后的向量批次。"""
+        """
+        本测试只验证已通过前置校验后的向量批次。
+        """
         return None
 
     async def embed(model, texts):
-        """记录每次分批发送的实际顺序。"""
+        """
+        记录每次分批发送的实际顺序。
+        """
         seen.extend(texts)
         return [[1.0] for _ in texts]
 

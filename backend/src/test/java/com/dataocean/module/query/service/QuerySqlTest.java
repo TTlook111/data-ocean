@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -214,7 +215,9 @@ class QuerySqlTest {
         }
     }
 
-    /** 无可核实主键或跨表的去重指令不得改变来源行粒度。 */
+    /**
+     * 无可核实主键或跨表的去重指令不得改变来源行粒度。
+     */
     @Test
     void refusesUnverifiedDistinctKeys() {
         var basis = orderBasis();
@@ -559,8 +562,14 @@ class QuerySqlTest {
                 .isEqualTo(
                         "SELECT SUM(t0.`on_hand` - t0.`locked`) FROM `warehouse`.`stock_snapshot` t0 WHERE t0.`business_date` = ?");
         assertThat(result.parameters()).containsExactly(LocalDate.of(2026, 11, 20));
-        assertThat(result.scope()).contains("2026-11-20", "不计在途");
+        assertThat(result.scope()).contains("2026-11-20", "实际在库扣除锁定。", "不计在途");
         assertThat(result.unit()).isEqualTo("箱");
+        // 同一段文字同时出现在定义与边界时只显示一次，不影响任何执行参数。
+        ((ObjectNode) metricBody).put("usage", metricBody.path("meaning").asString());
+        var repeated = new QuerySql().compile(basis("TABLE", stock, locked, date, metric), plan, true, "warehouse");
+        assertThat(repeated.scope()).containsOnlyOnce("实际在库扣除锁定。");
+        assertThat(repeated.sql()).isEqualTo(result.sql());
+        assertThat(repeated.parameters()).isEqualTo(result.parameters());
         // 使用证据应来自最终表达式和实际筛选，保留确切列修订。
         var usage = result.usage();
         assertThat(usage.objects())
@@ -1119,7 +1128,7 @@ class QuerySqlTest {
         definition.putObject("relationWindow").put("mode", "DATE_RANGE").put("validFrom", "2026-11-25");
         var basis = orderBasis(orderOutlet, outletRegion);
         var reviewer = mock(DefinitionReview.class);
-        when(reviewer.inspect(org.mockito.ArgumentMatchers.any(DefinitionReview.Input.class)))
+        when(reviewer.inspect(any(DefinitionReview.Input.class)))
                 .thenReturn(new DefinitionReview.Decision(true, List.of()));
         var compiler = new QuerySql(reviewer);
         var date = new Field("orders", "business_day");
@@ -1154,7 +1163,7 @@ class QuerySqlTest {
                         // 该段未选用的键和正式适用期来自同一关联修订。
                         assertThat(relation.applicable()).isFalse();
                         assertThat(relation.usage())
-                                .isEqualTo(definition.path("usage").asText());
+                                .isEqualTo(definition.path("usage").asString());
                         assertThat(relation.validFrom()).isEqualTo("2026-11-25");
                         assertThat(relation.keys()).hasSize(1);
                     });
@@ -1167,7 +1176,7 @@ class QuerySqlTest {
                 });
         assertThat(compiler.compile(basis, inside, true, "sales").sql()).contains("JOIN `sales`.`outlet`");
         definition.remove("relationWindow");
-        when(reviewer.inspect(org.mockito.ArgumentMatchers.any(DefinitionReview.Input.class)))
+        when(reviewer.inspect(any(DefinitionReview.Input.class)))
                 .thenReturn(new DefinitionReview.Decision(false, List.of()));
         definition.put("usage", "此关系仅适用于 2026-11-25 起的已付款订单。");
         assertThatThrownBy(() -> compiler.compile(basis, inside, true, "sales"))

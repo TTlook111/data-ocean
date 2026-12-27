@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Link } from 'react-router';
 import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, ApiError, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { applyFormError } from '../../shared/formErrors';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { useReturnFocus } from '../../shared/useReturnFocus';
@@ -353,11 +354,10 @@ export function FeedbackResolutionDialog({
   });
   const completed = useQuery({
     queryKey: ['feedback-recheck', recheck],
-    queryFn: () =>
-      api<{
-        /** 复验请求当前所处的执行阶段。 */
-        state: string;
-      }>('/query/requests/' + recheck),
+    queryFn: pollingRead<{
+      /** 复验请求当前所处的执行阶段。 */
+      state: string;
+    }>('/query/requests/' + recheck),
     enabled: Boolean(recheck),
     retry: false,
     refetchInterval: ({ state }) => {

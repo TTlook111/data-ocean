@@ -3,7 +3,8 @@ import { Alert, Button, Checkbox, Form, Input, Modal, Select, Space } from 'antd
 import { useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { selectSearchIcon } from '../../shared/controlAccessibility';
-import { api, mutation, queryString } from '../../shared/api';
+import { mutation, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
@@ -122,7 +123,7 @@ export function KnowledgeDraftGeneration({
   const generation = useQuery({
     queryKey: ['knowledge-draft-generation', endpoint, taskId],
     enabled: Boolean(taskId),
-    queryFn: () => api<Generation>(`${endpoint}/${taskId}`),
+    queryFn: pollingRead<Generation>(`${endpoint}/${taskId}`),
     refetchInterval: ({ state }) => {
       // 仅任务未终结时轮询，响应查询不会发起新的模型调用。
       const status = state.data?.state;

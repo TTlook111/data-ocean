@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,10 +33,14 @@ import tools.jackson.databind.JsonNode;
  */
 @lombok.RequiredArgsConstructor
 final class QueryJoinPath {
-    /** 只有本次编译可复用同一确认修订的检查结果。 */
-    private final Map<String, Boolean> checked = new java.util.HashMap<>();
+    /**
+     * 只有本次编译可复用同一确认修订的检查结果。
+     */
+    private final Map<String, Boolean> checked = new HashMap<>();
 
-    /** 正文是否可执行由 Python 决定。 */
+    /**
+     * 正文是否可执行由 Python 决定。
+     */
     private final DefinitionReview review;
 
     /**
@@ -224,8 +229,8 @@ final class QueryJoinPath {
                     relation.keys().stream()
                             .map(pair -> List.of(pair.left(), pair.right()))
                             .toList(),
-                    content.path("rule").asText(""),
-                    content.path("usage").asText(""),
+                    content.path("rule").asString(""),
+                    content.path("usage").asString(""),
                     applicability.get(relation) == Applicability.APPLICABLE,
                     window == null ? null : Objects.toString(window.validFrom(), null),
                     window == null ? null : Objects.toString(window.validThrough(), null)));
@@ -293,9 +298,9 @@ final class QueryJoinPath {
         if (window == null) {
             return null;
         }
-        var meaning = content.path("meaning").asText("");
-        var rule = content.path("rule").asText("");
-        var usage = content.path("usage").asText("");
+        var meaning = content.path("meaning").asString("");
+        var rule = content.path("rule").asString("");
+        var usage = content.path("usage").asString("");
         if (meaning.isBlank() && rule.isBlank() && usage.isBlank()) {
             return window;
         }
@@ -501,8 +506,8 @@ final class QueryJoinPath {
             }
             var pairs = new ArrayList<Pair>();
             for (JsonNode pair : fact.getContent().path("pairs")) {
-                var left = basis.fields().get(pair.path("left").asText());
-                var right = basis.fields().get(pair.path("right").asText());
+                var left = basis.fields().get(pair.path("left").asString());
+                var right = basis.fields().get(pair.path("right").asString());
                 if (QueryCorpus.confirmedColumn(basis, left) == null
                         || QueryCorpus.confirmedColumn(basis, right) == null
                         || left.table().equals(right.table())) {

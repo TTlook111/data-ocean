@@ -580,6 +580,31 @@ def test_new_group_is_not_reused_as_a_previous_filter():
     assert parsed.scopeReference is None and parsed.goal.dimension == "机型"
 
 
+def test_exact_group_clause_is_not_an_empty_member_or_a_reason_to_drop_filters():
+    """
+    唯一分组声明可被复述，明确的否定、待补字段和其它范围仍然保留。
+    """
+    group = "同样按车间分组"
+    question = group + "，每组统计合格设备的运行时长，每台设备只计算一次。"
+    job = contracts.ContextJob.model_construct(question=question)
+    real = contracts.RequestedTerm(phrase=question, value="合格", mode="INCLUDE")
+    empty = contracts.RequestedTerm(phrase=group)
+    intent = contracts.Intent(
+        retrievalQuery=question,
+        goal={"dimension": "车间"},
+        conditions=[empty, real],
+        ambiguous=False,
+    )
+    current = asyncio.run(understanding.verify_group_role(job, intent, [question]))
+    assert current.conditions == [real] and current.goal.dimension == "车间"
+    for alternative in [
+        empty.model_copy(update={"mode": "EXCLUDE"}),
+        empty.model_copy(update={"phrase": "按车间分组"}),
+    ]:
+        changed = intent.model_copy(update={"conditions": [alternative, real]})
+        assert asyncio.run(understanding.verify_group_role(job, changed, [question])) == changed
+
+
 def test_plain_group_removes_unrequested_order_only_by_correcting_proposal(monkeypatch):
     """
     用已有纠错机会修正越权的排序，第二次仍冲突时不能静默删除。
@@ -1171,6 +1196,7 @@ def test_intent_keeps_natural_month_out_of_business_filters():
         "2026-03-02 至 2026-03-08",
         "2026年3月2日至8日",
         "2026年3月2日到8号",
+        "3月2日到8日（2026年）",
     ],
 )
 def test_daily_range_is_not_an_equality_filter(window):
@@ -2373,7 +2399,9 @@ def test_explanation_rejects_unknown_or_duplicate_fact_ids(monkeypatch, fact_ids
 
 
 def test_single_authorized_explanation_fact_does_not_call_model(monkeypatch):
-    """唯一事实直接使用原快照，不让提供方故障影响已有结果的说明。"""
+    """
+    唯一事实直接使用原快照，不让提供方故障影响已有结果的说明。
+    """
     generate = AsyncMock()
     monkeypatch.setattr(explanation, "generate", generate)
     job = contracts.ExplanationJob.model_validate(
@@ -2621,7 +2649,9 @@ def test_index_search_checks_generation_and_releases_connection(monkeypatch):
 
 
 def test_frame_and_resolution_round_trip_without_model_access(http):
-    """与 Java 回传的命名和空值一致，未授权的 SQL 键必须在编译前失败。"""
+    """
+    与 Java 回传的命名和空值一致，未授权的 SQL 键必须在编译前失败。
+    """
     context = {
         "question": "查biz_a.deliveries的线路",
         "supplement": None,
@@ -2867,6 +2897,36 @@ def test_history_echo_cannot_remove_an_independent_user_limit(monkeypatch, confl
     assert actual.goal.link == prior
 
 
+@pytest.mark.parametrize("scope", ["日期和站点", "站点", "站点与日期", "日期"])
+def test_explicit_shared_period_and_dimension_bind_separately(scope):
+    """
+    复合回指中的日期和单一业务维度分别绑定，原指标和其余条件不自动继承。
+    """
+    from dataocean_ai.query import turns
+
+    phrase = "站点与日期" if scope.startswith("站点与") else "日期和站点"
+    job = contracts.ContextJob(
+        model=model_config("OPENAI_CHAT_COMPLETIONS"), question=f"{phrase}不变，改看净读数。"
+    )
+    job.memory = {"recent": [{"requestId": "x", "plan": {"time": {"mode": "DAY"}}}]}
+    choice = turns.TurnChoice(mode="引用筛选", scope=scope)
+    link = turns.bind_choice(job, choice, {})
+    assert link.period == "SAME" and link.scope == "站点" and not link.repeat
+
+
+@pytest.mark.parametrize("question", ["日期和站点都要改", "日期和站点不变，改查昨天", "站点不变"])
+def test_unrelated_scope_does_not_invent_a_time_reference(question):
+    """
+    条件改变或本轮另有日期时不沿用旧时间。
+    """
+    from dataocean_ai.query import turns
+
+    job = contracts.ContextJob(model=model_config("OPENAI_CHAT_COMPLETIONS"), question=question)
+    job.memory = {"recent": [{"requestId": "x", "plan": {"time": {"mode": "DAY"}}}]}
+    choice = turns.TurnChoice(mode="引用筛选", scope="站点")
+    assert turns.bind_choice(job, choice, {}).period == "QUESTION"
+
+
 def test_explicit_filter_update_keeps_exact_value_and_mode():
     """
     只替换当前原话中的对象，模型提供的其它编码不能直接绑定。
@@ -3019,7 +3079,9 @@ def test_series_explanation_is_exact_and_has_no_external_actions(http):
     data = dict(kind="comparison_month", start="2026-10", end="2026-11", label="净实收", unit="元")
 
     def summary(a, b):
-        """同两个完整月份的不同值。"""
+        """
+        同两个完整月份的不同值。
+        """
         return http.post(
             "/internal/v1/query/series-summary",
             json=data | {"rows": [[data["start"], a], [data["end"], b]]},

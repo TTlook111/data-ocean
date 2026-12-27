@@ -1,6 +1,9 @@
-"""以业务语义和结构化证据分别验证同一轮执行决定，禁止使用验收问题编号。"""
+"""
+以业务语义和结构化证据分别验证同一轮执行决定，禁止使用验收问题编号。
+"""
 
 import asyncio
+import json
 from datetime import date
 
 import pytest
@@ -22,7 +25,9 @@ TODAY = "2026-11-22T00:00:00Z"
 
 
 def context(question, previous=None, supplement=None, prompt=None):
-    """上一轮只有实际获准的计划可以引用，不提供表外推断或用户数据行。"""
+    """
+    上一轮只有实际获准的计划可以引用，不提供表外推断或用户数据行。
+    """
     recent = [] if not previous else [{"requestId": "old", "question": "上一问", "plan": previous}]
     return FrameInput(
         question=question,
@@ -33,7 +38,9 @@ def context(question, previous=None, supplement=None, prompt=None):
 
 
 def evidence():
-    """已确认映射既有别名也有带否定的独立状态。"""
+    """
+    已确认映射既有别名也有带否定的独立状态。
+    """
     state = {
         "id": "2",
         "kind": "COLUMN",
@@ -75,7 +82,9 @@ def evidence():
 
 
 def decide(question, *, plan=BASE, intent=None, previous=None, supplement=None, proof=None):
-    """模拟 Jackson 以 JSON 回传同一阶段，验证序列化不会遗漏关键标记。"""
+    """
+    模拟 Jackson 以 JSON 回传同一阶段，验证序列化不会遗漏关键标记。
+    """
     current = context(question, previous, supplement)
     route = asyncio.run(frame(current))
     body = Input(
@@ -85,13 +94,17 @@ def decide(question, *, plan=BASE, intent=None, previous=None, supplement=None, 
 
 
 def term(value, phrase=None, **updates):
-    """仅按用户实际提供的连续短语生成模型回执。"""
+    """
+    仅按用户实际提供的连续短语生成模型回执。
+    """
     attributes = dict(phrase=phrase or value, value=value, mode="INCLUDE", source="QUESTION")
     return RequestedTerm.model_validate(attributes | updates)
 
 
 def intent(*terms, **goal):
-    """完整目标与用户原词分别传递。"""
+    """
+    完整目标与用户原词分别传递。
+    """
     return Intent(retrievalQuery="运费", conditions=list(terms), goal=goal)
 
 
@@ -109,11 +122,35 @@ def intent(*terms, **goal):
     ],
 )
 def test_date_selection(question, start, end, mode):
-    """时间轴与总计分别验证，并拒绝采用示例日期。"""
+    """
+    时间轴与总计分别验证，并拒绝采用示例日期。
+    """
     result = decide(question)
     assert result.action == "READY"
     value = result.plan.time
     assert (value.start, value.end, value.mode) == (start, end, mode)
+
+
+@pytest.mark.parametrize("months", ["10月和11月", "2026年10月和11月"])
+def test_month_compare_does_not_bind_the_month_pair_as_another_filter(months):
+    """
+    日历已核对的月份组合不能遮掉真实站点条件，也不能成为源库等值参数。
+    """
+    question = "请按2026年10月和11月分别统计东站的运费，以10月为基准"
+    chosen = intent(term(months, phrase=question), term("东站", field="站点"), measure="运费")
+    result = decide(question, intent=chosen)
+    assert result.action == "READY" and result.plan.time.mode == "MONTH_COMPARE"
+    assert [(c.field.column, c.value) for c in result.plan.filters] == [("site", "A")]
+
+
+@pytest.mark.parametrize("change", [{"mode": "EXCLUDE"}, {"field": "站点"}])
+def test_month_pair_as_explicit_filter_is_not_removed(change):
+    """
+    业务维度或排除条件仍须照常核对，不能借时间重复规则放宽范围。
+    """
+    question = "2026年10月和11月分别统计运费，以10月为基准"
+    proposed = intent(term("10月和11月", phrase=question, **change))
+    assert decide(question, intent=proposed).action != "READY"
 
 
 @pytest.mark.parametrize(
@@ -131,7 +168,9 @@ def test_date_selection(question, start, end, mode):
     ],
 )
 def test_history_uses_authorized_previous_request(previous_wording, kind):
-    """单独变更日期不重做指标理解，也不改变其他筛选。"""
+    """
+    单独变更日期不重做指标理解，也不改变其他筛选。
+    """
     previous = decide("上个月运费合计" if kind == "MONTH" else "昨天运费").plan
     previous.filters = [Condition(field=STATE, value="F")]
     receipt = asyncio.run(frame(context(previous_wording, previous)))
@@ -161,13 +200,17 @@ def test_history_uses_authorized_previous_request(previous_wording, kind):
     ],
 )
 def test_complete_restatement(question, answer, expected):
-    """只有完全重述且同月的补充才是独立问题。"""
+    """
+    只有完全重述且同月的补充才是独立问题。
+    """
     assert asyncio.run(frame(context(question, supplement=answer))).calendar.restated is expected
 
 
 @pytest.mark.parametrize("separator", list("。,.？?！：:，"))
 def test_topic_boundary_is_applied_before_retrieval(separator):
-    """换题只在 Python 确定，既不发送旧问题也不继承旧参数。"""
+    """
+    换题只在 Python 确定，既不发送旧问题也不继承旧参数。
+    """
     result = asyncio.run(frame(context("换个问题" + separator + "运费", BASE)))
     assert result.first == 1 and result.history.previousId is None
     assert "上一问" not in result.history.search
@@ -178,7 +221,9 @@ def test_topic_boundary_is_applied_before_retrieval(separator):
     [("未完成", "N", "INCLUDE"), ("已完成", "F", "EXCLUDE"), ("完成", "F", "INCLUDE")],
 )
 def test_governed_mapping_and_negation(value, code, mode):
-    """未完成是独立编码，不能套用普通否定。"""
+    """
+    未完成是独立编码，不能套用普通否定。
+    """
     result = decide(value, intent=intent(term(value, mode=mode)))
     assert result.plan.filters == [
         Condition(field=STATE, value=code, exclude=True if mode == "EXCLUDE" else None)
@@ -186,7 +231,9 @@ def test_governed_mapping_and_negation(value, code, mode):
 
 
 def test_foreign_or_ambiguous_value_never_executes():
-    """不同列的同名映射须澄清，无来源的模型值不提交。"""
+    """
+    不同列的同名映射须澄清，无来源的模型值不提交。
+    """
     proof = evidence()
     proof.snippet["semantic"]["concepts"][1]["mappings"].append({"code": "R", "meaning": "完成"})
     assert decide("完成", intent=intent(term("完成")), proof=proof).action == "WAIT"
@@ -197,7 +244,9 @@ def test_foreign_or_ambiguous_value_never_executes():
 
 
 def test_cumulative_list_and_ordered_changes():
-    """输入名单必须完全绑定，补充替换保留其余字段和原始编辑位置。"""
+    """
+    输入名单必须完全绑定，补充替换保留其余字段和原始编辑位置。
+    """
     members = intent(term("东站"), term("西站"), memberCount=2)
     result = decide("东站、西站", intent=members)
     assert [(f.value, f.member) for f in result.plan.filters] == [("A", True), ("B", True)]
@@ -212,7 +261,9 @@ def test_cumulative_list_and_ordered_changes():
 
 
 def test_reuse_requires_history_and_exact_column():
-    """回指和仅补值只能从同源上轮实际参数中选择。"""
+    """
+    回指和仅补值只能从同源上轮实际参数中选择。
+    """
     prior = decide("昨天东站", intent=intent(term("东站"))).plan
     scoped = intent().model_copy(update={"scopeReference": "站点"})
     assert decide("同一个站点", intent=scoped).action == "WAIT"
@@ -225,7 +276,9 @@ def test_reuse_requires_history_and_exact_column():
 
 
 def test_qualified_names_and_shape():
-    """显式限定名保留原始大小写和引号转义。禁止原始 SQL 混入执行对象。"""
+    """
+    显式限定名保留原始大小写和引号转义。禁止原始 SQL 混入执行对象。
+    """
     assert tables("查biz_a.deliveries的线路")[0].namespace == "biz_a"
     assert tables('查"业务"."运""单"')[0].table == '运"单'
     assert not tables("2026.12.01")
@@ -235,7 +288,9 @@ def test_qualified_names_and_shape():
 
 
 def test_nested_protocol_rejects_unknown_keys_and_scalar_coercion():
-    """物理列、过滤和排序都不能绕过外层协议。"""
+    """
+    物理列、过滤和排序都不能绕过外层协议。
+    """
     for delta in [
         {"fields": [dict(AMOUNT, sql="unsafe")]},
         {"filters": [{"field": STATE, "value": "A", "extra": 1}]},
@@ -248,11 +303,15 @@ def test_nested_protocol_rejects_unknown_keys_and_scalar_coercion():
 
 
 def test_superseded_earlier_turns_never_reach_summary():
-    """同一运算已替换条件时删除旧条件，保留不同指标的已授权早期计划。"""
+    """
+    同一运算已替换条件时删除旧条件，保留不同指标的已授权早期计划。
+    """
     from dataocean_ai.query.frame import MemoryEntry, compact
 
     def turn(identity, metric, value):
-        """每一条只包含可验证的来源编号和结构化计划。"""
+        """
+        每一条只包含可验证的来源编号和结构化计划。
+        """
         return MemoryEntry(
             requestId=identity,
             plan=BASE.model_copy(
@@ -272,7 +331,9 @@ def test_superseded_earlier_turns_never_reach_summary():
 
 
 def test_multiple_publications_are_chosen_before_compilation():
-    """冲突发布必须在 Python 消歧。不能由编译器在同名片段中另选一份。"""
+    """
+    冲突发布必须在 Python 消歧。不能由编译器在同名片段中另选一份。
+    """
     main, other = evidence(), evidence()
     other.snippet["binding"] = "2"
     for proof, code in [(main, "F"), (other, "V")]:
@@ -295,7 +356,9 @@ def test_multiple_publications_are_chosen_before_compilation():
 
 
 def test_missing_mapping_or_group_identity_cannot_be_filled_by_example():
-    """未知编码、异列分组、例句中的数字都没有参数授权。"""
+    """
+    未知编码、异列分组、例句中的数字都没有参数授权。
+    """
     result = decide("站点丙", intent=intent(term("丙", phrase="站点丙", field="站点")))
     assert result.action != "READY"
     result = decide("按站点统计", intent=intent(dimension="站点"))
@@ -305,7 +368,9 @@ def test_missing_mapping_or_group_identity_cannot_be_filled_by_example():
 
 
 def test_model_repeating_exclusion_does_not_decide_direction(monkeypatch):
-    """不信任草案的排除位。只有独立意图与同版值域重新绑定的条件才进入最终计划。"""
+    """
+    不信任草案的排除位。只有独立意图与同版值域重新绑定的条件才进入最终计划。
+    """
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -327,7 +392,9 @@ def test_model_repeating_exclusion_does_not_decide_direction(monkeypatch):
 
 
 def test_explicit_enumeration_uses_one_set_without_a_cardinality_hint():
-    """完整列举不依赖模型报告数量，其他列与排除项保持独立。"""
+    """
+    完整列举不依赖模型报告数量，其他列与排除项保持独立。
+    """
     phrase = "东站和西站的完成量"
     target = intent(term("东站", phrase), term("西站", phrase), term("完成", phrase))
     result = decide(phrase, intent=target)
@@ -470,6 +537,90 @@ def test_scope_link_cannot_choose_one_member_or_an_exclusion():
         assert result.action == "WAIT" and result.plan is None
 
 
+def sum_expression(column: str) -> str:
+    """
+    按正式发布的表达式树协议构造求和指标，切换来源时只替换真实的输入列。
+    """
+    return json.dumps({"operator": "SUM", "arguments": [{"operator": "COLUMN", "value": column}]})
+
+
+@pytest.mark.parametrize(
+    ("value", "action"), [("南站", "WAIT"), ("已完成", "READY"), ("东站", "READY")]
+)
+def test_expression_requires_evidence_for_each_filter(value, action):
+    """
+    公式固有限定只能覆盖同一已确认编码。独立站点必须单独绑定，未知站点应澄清。
+    """
+    proof = evidence()
+    fixed = Condition(field=STATE, value="F")
+    metric = proof.snippet["metrics"][0]
+    metric["rule"] = sum_expression("line.fee")
+    metric["metricRules"].update(operation="EXPRESSION", fixedFilters=[fixed.model_dump()])
+    plan = BASE.model_copy(update={"operation": "EXPRESSION", "filters": [fixed]})
+
+    # 规划只给出固定条件，不能据此认定模型已经解释了用户的另一项要求。
+    result = decide(f"{value}的运费", intent=intent(term(value)), proof=proof, plan=plan)
+    assert result.action == action
+    if action == "WAIT":
+        # 不生成范围更大的可执行计划。
+        assert result.plan is None
+    else:
+        # 正式别名与异列筛选各自只保留一次。
+        expected = [Condition(field=SITE, value="A")] if value == "东站" else []
+        assert result.plan.filters == [*expected, fixed]
+
+
+@pytest.mark.parametrize(
+    ("table", "dimension", "metric", "code"),
+    [
+        ("meter_readings", "supply_area", "用电量", "007"),
+        ("stock_balance", "storage_zone", "可用量", "B-4"),
+        ("shipments", "destination", "承运量", "N"),
+    ],
+)
+def test_same_phrase_follows_only_the_current_published_domain(table, dimension, metric, code):
+    """
+    不同行业都称为北区，但必须绑定本版的物理列和编码。撤下映射后不能沿用上次结果。
+    """
+    scope = {"table": table, "column": dimension}
+    measure = {"table": table, "column": "amount"}
+    fixed = Condition(field={"table": table, "column": "valid"}, value="1")
+    concept = {
+        "id": "2",
+        "kind": "COLUMN",
+        "label": f"{table}.{dimension}",
+        "mappings": [{"code": code, "meaning": "北区"}],
+    }
+    definition = {
+        "name": metric,
+        "rule": sum_expression(f"{table}.amount"),
+        "metricRules": {"operation": "EXPRESSION", "fixedFilters": [fixed.model_dump()]},
+    }
+    proof = Evidence(
+        snippet={"binding": "1", "semantic": {"concepts": [concept]}, "metrics": [definition]},
+        fields={"1": measure, "2": scope, "3": fixed.field},
+        dates=[],
+    )
+    question = f"北区的{metric}"
+    request = Intent(retrievalQuery=metric, conditions=[term("北区")], goal={})
+    plan = Plan(
+        decision="READY",
+        binding="1",
+        operation="EXPRESSION",
+        metric=metric,
+        fields=[measure],
+        filters=[fixed],
+    )
+    result = decide(question, intent=request, plan=plan, proof=proof)
+    assert result.action == "READY"
+    assert result.plan.filters == [Condition(field=scope, value=code), fixed]
+
+    # 仅改变治理事实，同一原问、规划和固定条件均不能为消失的取值提供依据。
+    proof.snippet["semantic"]["concepts"][0]["mappings"] = []
+    unresolved = decide(question, intent=request, plan=plan, proof=proof)
+    assert unresolved.action == "WAIT" and unresolved.plan is None
+
+
 def test_filter_replacement_does_not_inherit_fixed_predicates_as_user_input():
     """
     用户修改限制时不允许穿透已经发布的固定范围。
@@ -523,6 +674,73 @@ def test_month_offset_uses_proven_full_window(direction, point):
     assert decide("移动统计月份", plan=None, intent=intent(link=link), previous=day).action == "GAP"
 
 
+@pytest.mark.parametrize(
+    "word,expected", [("向前移一个月", "2026-11-01"), ("往后挪一个自然月", "2027-01-01")]
+)
+def test_only_month_shift_is_resolved_before_another_semantic_vote(word, expected):
+    """
+    短问只移动获准完整月。不能把附带修改的语句误作日期省略。
+    """
+    prior = decide("2026年12月运费合计").plan
+    text = "以上一轮为基准" + word + "。"
+    reply = decide(text, plan=None, previous=prior)
+    assert reply.retain and reply.plan.time.start == expected
+    assert asyncio.run(frame(context(text + "加上未完成的。", prior))).action == "UNDERSTAND"
+    partial = decide("2026年12月20日运费合计").plan
+    assert asyncio.run(frame(context(text, partial))).action == "WAIT"
+
+
+def test_single_filter_cannot_add_a_second_axis_to_month_comparison():
+    """
+    已定位的单个站点限制结果范围，未要求按站点再次分组。
+    """
+    phrasing = "按2026年10月和11月分别统计东站运费，以10月为基准。"
+    proposed = Plan.model_validate(BASE.model_dump() | {"grouping": {"field": SITE}})
+    actual = decide(phrasing, plan=proposed, intent=intent(term("东站"), measure="运费"))
+    assert actual.plan.grouping is None and actual.plan.filters == [
+        Condition(field=SITE, value="A")
+    ]
+    by_site = decide(
+        phrasing, plan=proposed, intent=intent(term("东站"), measure="运费", dimension="站点")
+    )
+    assert by_site.plan.grouping is not None
+
+
+def test_combined_phrase_needs_every_mapped_value_and_no_extra_words():
+    """
+    模型合写的两个字段值必须分别唯一命中原文与同版确认条件，保留编码内空格。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0].update(
+        businessName="操作级别", mappings=[{"code": "P1", "meaning": "1 A"}]
+    )
+    plan = BASE.model_copy(
+        update={"filters": [Condition(field=SITE, value="A"), Condition(field=STATE, value="P1")]}
+    )
+    text = "东站 1 A 级别"
+    result = decide(text + "的运费", intent=intent(term(text)), plan=plan, proof=proof)
+    assert result.action == "READY" and result.plan.filters == plan.filters
+    for bad in ["东站 1 A 级别 其他", "东站 不含 1 A", "东站 2 A 级别"]:
+        assert decide(bad, intent=intent(term(bad)), plan=plan, proof=proof).action != "READY"
+
+
+def test_unique_approved_alias_does_not_become_an_unrelated_identifier():
+    """
+    展示值不能按另一列的编号再次筛选，额外提议和相反条件仍须拒绝。
+    """
+    proof = evidence()
+    question = "东站的运费合计"
+    target = intent(term("东站"), measure="运费")
+    proposal = Condition(field={"table": "line", "column": "site_id"}, value="东站")
+    proof.fields["7"] = proposal.field
+    plan = BASE.model_copy(update={"filters": [proposal]})
+    actual = decide(question, plan=plan, intent=target, proof=proof)
+    assert actual.action == "READY" and actual.plan.filters == [Condition(field=SITE, value="A")]
+    for other in ({"value": "西站"}, {"exclude": True}):
+        bad = plan.model_copy(update={"filters": [proposal.model_copy(update=other)]})
+        assert decide(question, plan=bad, intent=target, proof=proof).action == "GAP"
+
+
 def test_explicit_calendar_always_wins_over_a_relative_proposal():
     """
     明确指定的新年月不能被相邻月提议覆盖。
@@ -546,6 +764,46 @@ def test_partial_name_is_unique_in_the_previously_bound_dimension():
     assert locate(request, [proof], prior).value == "B"
     assert locate(request, [proof], BASE) is None
     assert locate(term("西站其它", action="REPLACE"), [proof], prior) is None
+
+
+def test_table_role_does_not_turn_confirmed_alias_into_a_new_column():
+    """
+    同码的短、长别名后跟表角色时，必须有同表度量与正式编码，不能猜其它表。
+    """
+    from dataocean_ai.query.resolution import locate
+
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["mappings"][0]["queryAliases"] = "已完成；已完成作业"
+    bound = Condition(field=STATE, value="F")
+    plan = BASE.model_copy(update={"filters": [bound]})
+    text = term("已完成作业主表")
+    assert locate(text, [proof], plan, allow_proposed=False) == bound
+    assert locate(text, [proof], BASE, allow_proposed=False) is None
+    other = Plan.model_validate(
+        plan.model_dump() | {"fields": [{"table": "other", "column": "fee"}]}
+    )
+    assert locate(text, [proof], other, allow_proposed=False) is None
+    assert locate(term("已完成作业主表以外"), [proof], plan, allow_proposed=False) is None
+
+
+def test_replace_member_can_shorten_the_single_previously_used_dimension():
+    """
+    复用同一时间窗，仅限上轮已筛选的列、原词和唯一获批新值同时吻合。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["businessName"] = "服务站点"
+    prior = decide("2026年10月和11月东站运费，以10月为基准", intent=intent(term("东站"))).plan
+    q = "把站点改成西站，月份和算法不动"
+    edits = intent(term("西站", phrase=q, field="站点", action="REPLACE"), filterOnly=True)
+    answer = decide(q, previous=prior, proof=proof, intent=edits, plan=None)
+    assert answer.action == "READY" and answer.plan.time == prior.time
+    assert answer.plan.filters == [Condition(field=SITE, value="B")]
+    # 字段名后缀在已有筛选中有两种可能时，不靠枚举值反推要修改哪个维度。
+    proof.snippet["semantic"]["concepts"][0].update(businessName="始发站点")
+    other = prior.model_copy(
+        update={"filters": [*prior.filters, Condition(field=STATE, value="F")]}
+    )
+    assert decide(q, previous=other, proof=proof, intent=edits, plan=None).action != "READY"
 
 
 def test_missing_governed_member_is_a_knowledge_gap_not_a_request_for_repetition():
@@ -594,7 +852,9 @@ def test_comparison_population_requires_matching_authorized_code():
     [("METRIC", "运费"), ("RANKING", "排序方向"), ("MEMBERS", "编号"), ("SCOPE", "业务范围")],
 )
 def test_only_missing_dimension_is_requested(kind, expected):
-    """澄清限定到意图缺口，保持模型已给出的精确问题。"""
+    """
+    澄清限定到意图缺口，保持模型已给出的精确问题。
+    """
     current = intent()
     current.ambiguous = True
     current.ambiguity = kind
@@ -605,7 +865,9 @@ def test_only_missing_dimension_is_requested(kind, expected):
 
 
 def test_required_filter_distinguishes_missing_answer_from_failed_binding():
-    """首次可以补答，已答复而目录无法绑定时停止重复追问。"""
+    """
+    首次可以补答，已答复而目录无法绑定时停止重复追问。
+    """
     proof = evidence()
     proof.snippet["metrics"][0]["metricRules"]["requiredFilters"] = [SITE]
     current = intent()
@@ -619,7 +881,9 @@ def test_required_filter_distinguishes_missing_answer_from_failed_binding():
 
 
 def test_removal_requires_bound_field_and_preserves_the_rest():
-    """只撤销曾绑定的字段，并保留日期和另一个过滤条件。"""
+    """
+    只撤销曾绑定的字段，并保留日期和另一个过滤条件。
+    """
     prior = decide("昨天东站完成运费", intent=intent(term("东站"), term("完成"))).plan
     clear = intent(term(None, phrase="撤销站点", field="站点", action="REMOVE"), filterOnly=True)
     result = decide("撤销站点", intent=clear, previous=prior)
@@ -645,7 +909,9 @@ def test_removal_requires_bound_field_and_preserves_the_rest():
     ],
 )
 def test_incomplete_or_invalid_historical_month_never_executes(period, start, end, month):
-    """历史月份缺损、跨年或越界时应返回受控缺口。"""
+    """
+    历史月份缺损、跨年或越界时应返回受控缺口。
+    """
     old = BASE.model_copy()
     if start:
         old = Plan(
@@ -662,7 +928,9 @@ def test_incomplete_or_invalid_historical_month_never_executes(period, start, en
 
 
 def test_conflicting_evidence_and_unavailable_draft_never_execute():
-    """同版出现矛盾定义、候选失效或选中的展示列不一致时不猜测。"""
+    """
+    同版出现矛盾定义、候选失效或选中的展示列不一致时不猜测。
+    """
     proof = evidence()
     proof.snippet["metrics"].append({"name": "运费", "metricRules": {"dateField": SITE}})
     assert decide("运费", proof=proof).action == "GAP"
@@ -673,7 +941,9 @@ def test_conflicting_evidence_and_unavailable_draft_never_execute():
 
 
 def test_date_requires_a_unique_column_and_concrete_window():
-    """多日期不能默认今天，单日期缺少指定列时只接受唯一获准列。"""
+    """
+    多日期不能默认今天，单日期缺少指定列时只接受唯一获准列。
+    """
     assert (
         decide("2026年3月5日和6日运费", intent=intent(measure="运费")).action
         == "UNSUPPORTED_TIME_WINDOWS"
@@ -762,7 +1032,9 @@ def test_relative_day_cannot_cover_an_independent_shorthand_day():
     "rule", [None, "{", {"operator": "COLUMN"}, '{"operator":"COLUMN","value":"line.site"}']
 )
 def test_unusable_formula_is_a_gap_before_filter_clarification(rule):
-    """无法证明分子操作数时不得询问已给出的状态，也不能降级成普通聚合。"""
+    """
+    无法证明分子操作数时不得询问已给出的状态，也不能降级成普通聚合。
+    """
     proof = evidence()
     metric = proof.snippet["metrics"][0]
     metric["metricRules"]["operation"] = "EXPRESSION"
@@ -776,7 +1048,9 @@ def test_unusable_formula_is_a_gap_before_filter_clarification(rule):
 
 
 def test_remove_exact_member_requires_existing_positive_value():
-    """单值撤销只影响已有同值，不能误清除其他条件。"""
+    """
+    单值撤销只影响已有同值，不能误清除其他条件。
+    """
     prior = decide("东站完成运费", intent=intent(term("东站"), term("完成"))).plan
     clear = intent(term("东站", action="REMOVE"), filterOnly=True)
     result = decide("去掉东站", previous=prior, intent=clear)
@@ -788,7 +1062,9 @@ def test_remove_exact_member_requires_existing_positive_value():
     "day,action", [("2026-01-01", "READY"), ("2026-02-30", "GAP"), (None, "WAIT")]
 )
 def test_historical_equality_can_anchor_an_adjacent_day(day, action):
-    """旧等值条件可定位相邻日，日期不合法时不按今天计算。"""
+    """
+    旧等值条件可定位相邻日，日期不合法时不按今天计算。
+    """
     filters = [Condition(field=DAY, value=day)] if day else []
     previous = BASE.model_copy(update={"filters": filters})
     result = decide("那前一天呢？", previous=previous, plan=None)
@@ -798,14 +1074,29 @@ def test_historical_equality_can_anchor_an_adjacent_day(day, action):
 
 
 def test_unmapped_or_missing_literal_cannot_bind_another_dimension():
-    """指定未授权维度、取值未出现在原片段时均不执行。"""
+    """
+    指定未授权维度、取值未出现在原片段时均不执行。
+    """
     for item in [term("东站", field="线路"), term("西站", phrase="东站")]:
         assert decide("线路东站运费", intent=intent(item)).action == "WAIT"
 
 
-@pytest.mark.parametrize("question", ["那3月12日呢？", "那3月12号呢？", "2025年3月12日呢？"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "那3月12日呢？",
+        "那3月12号呢？",
+        "2025年3月12日呢？",
+        "回到2025年3月12日，仍然按原口径查。",
+        "把日期改为2025年3月12日。",
+        "改到12日，其他条件不变。",
+        "换到12号，别的条件照旧。",
+    ],
+)
 def test_date_only_followup_keeps_day_and_filters(question):
-    """同源已执行的单日短问复用业务条件，不能扩大为自然月。"""
+    """
+    同源已执行的单日短问复用业务条件，不能扩大为自然月。
+    """
     original = decide("2025年3月11日的运费").plan
     original.filters = [Condition(field=SITE, value="A")]
     result = decide(question, previous=original, plan=None)
@@ -814,15 +1105,58 @@ def test_date_only_followup_keeps_day_and_filters(question):
     assert result.plan.filters == original.filters
 
 
+def test_date_only_without_an_executable_parent_does_not_choose_a_metric():
+    """
+    上轮无法执行时，日期不能凭召回顺序切到另一个指标。
+    """
+    assert asyncio.run(frame(context("2025年3月12日的呢？"))).action == "WAIT"
+    assert asyncio.run(frame(context("2025年3月12日的运费呢？"))).action == "UNDERSTAND"
+
+
+def test_shift_only_keeps_group_and_algorithm_or_requires_the_original_measure():
+    """
+    只调整月份必须有已交付的上轮，不能从别的主题检索一个默认量。
+    """
+    message = "只把月份调到2026年9月，保留刚才的分组和算法。"
+    assert asyncio.run(frame(context(message))).action == "WAIT"
+    prior = Plan.model_validate(
+        decide("2026年10月运费合计").plan.model_dump() | {"grouping": {"field": SITE}}
+    )
+    answer = decide(message, previous=prior, plan=None)
+    assert answer.retain and answer.plan.grouping == prior.grouping
+    assert answer.plan.metric == prior.metric and answer.plan.time.start == "2026-09-01"
+    extra = "只把月份调到2026年9月，保留刚才的分组和算法，排除未完成。"
+    assert asyncio.run(frame(context(extra, prior))).action == "UNDERSTAND"
+
+
+def test_day_switch_requires_one_known_month_and_explicit_continuation():
+    """
+    不用跨月窗口、缺失上下文或对象编号推断年月。
+    """
+    question = "改到12号，其他条件不变。"
+    previous = decide("2025-03-28至2025-04-04的运费").plan
+    assert asyncio.run(frame(context(question, previous))).action == "WAIT"
+    assert asyncio.run(frame(context(question))).action == "WAIT"
+    day = decide("2025年3月11日的运费").plan
+    assert asyncio.run(frame(context("换到12号仓库，其他条件不变。", day))).action != "RECALL"
+    assert asyncio.run(frame(context("改到31日，其他条件不变。", day))).calendar.end.day == 31
+    april = decide("2025年4月11日的运费").plan
+    assert asyncio.run(frame(context("改到31日，其他条件不变。", april))).action == "WAIT"
+
+
 def test_cross_year_history_cannot_guess_partial_date_year():
-    """已执行范围跨年时，没有本轮年份证据必须等待澄清。"""
+    """
+    已执行范围跨年时，没有本轮年份证据必须等待澄清。
+    """
     previous = decide("2025-12-28至2026-01-04的运费").plan
     result = asyncio.run(frame(context("那1月3日呢？", previous)))
     assert result.action == "WAIT" and result.calendar.needsMonth
 
 
 def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
-    """口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。"""
+    """
+    口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。
+    """
     plan = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
     spoken = intent(term("东站", phrase="负责网点等于东站", field="负责网点"))
     assert decide("负责网点等于东站", intent=spoken, plan=plan).plan.filters == plan.filters
@@ -838,7 +1172,9 @@ def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
 
 
 def test_scope_name_screening_keeps_independent_language_evidence():
-    """短编号与一个中文字不构成等价字段名的依据。"""
+    """
+    短编号与一个中文字不构成等价字段名的依据。
+    """
     from dataocean_ai.query.resolution import scope_name_matches
 
     assert scope_name_matches("distribution region", {"region name"})
@@ -847,7 +1183,9 @@ def test_scope_name_screening_keeps_independent_language_evidence():
 
 
 def test_business_date_literal_is_not_an_additional_filter():
-    """日历已经确认的日期不再充当业务条件。"""
+    """
+    日历已经确认的日期不再充当业务条件。
+    """
     result = decide("昨天运费", intent=intent(term("昨天")))
     assert result.action == "READY" and not result.plan.filters
     assert result.plan.time.start == "2026-11-21"

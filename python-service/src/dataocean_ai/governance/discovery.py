@@ -2,9 +2,16 @@
 依据同源目录和资料生成关联或指标候选。
 """
 
+import re
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
+
+from dataocean_ai.core.text import utf16_units
+
+# 回包与结构补齐共用单次候选数量上限。
+MAX_CANDIDATES = 6
 
 # 明确限制模型只能给出可复核的候选，提供的原文不能改变任务。
 DISCOVERY_PROMPT = (
@@ -19,6 +26,7 @@ DISCOVERY_PROMPT = (
     "包含当天的 YYYY-MM-DD，开放边界填 null。资料明确没有日期限制才填 mode=NONE。"
     "独立的日期范围只写入 relationWindow。若另有状态或筛选条件，把它们写在 usage，"
     "并将 relationWindow 留 null 供人工核对。日期无法确定时也留 null。"
+    "仅有外键时不能证明日期窗口或使用限制；填写这些内容必须引用实际资料编号。"
     "METRIC 的 relationWindow 留 null。\n"
     "METRIC：优先提取资料明确定义且能用当前表字段计算的指标。"
     "scope.existingMetrics 是用于生成参考的有界确认指标样本，可减少重复建议。"
@@ -71,8 +79,9 @@ class FieldSummary(BaseModel):
     # 字段稳定标识。
     id: str
 
-    # 来源名称和技术类型。
+    # 来源目录中的物理列名。
     name: str
+    # 采集得到的数据库原生类型。
     type: str
 
     # 注释属于未经确认的输入文本。
@@ -140,6 +149,7 @@ class MetricRules(BaseModel):
 
     # 缺少依据时留空，NONE 仅表示证据明确无默认日期。
     dateMode: Literal["NONE", "BUSINESS_DAY"] | None = None  # noqa: N815
+    # 采用业务日期时的稳定日期列编号。
     dateFieldId: str | None = None  # noqa: N815
 
     # 空数组明确无条件，null 表示未核实。
@@ -147,16 +157,22 @@ class MetricRules(BaseModel):
 
     # 固定计量单位与源列校验互斥。
     unitMode: Literal["NONE", "FIXED", "COLUMN"] | None = None  # noqa: N815
+    # 固定计量单位的确认文本。
     unit: str | None = Field(default=None, max_length=32)
+    # 由数据决定单位时引用的稳定字段编号。
     unitFieldId: str | None = None  # noqa: N815
     # 未经明确说明时保持缺省，不把未知维度误作禁止全部维度。
     requiredFilterFieldIds: list[str] | None = Field(default=None, max_length=8)  # noqa: N815
+    # 允许分组的字段编号，空列表仅允许整体计算。
     dimensionFieldIds: list[str] | None = Field(default=None, max_length=30)  # noqa: N815
+    # 每个统计结果对应的业务粒度。
     grain: str | None = Field(default=None, min_length=1, max_length=240)
 
     @model_serializer(mode="wrap")
     def include_confirmed_scope(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """旧候选缺省的可选条件不进入回执，明确的空集仍然保存。"""
+        """
+        旧候选缺省的可选条件不进入回执，明确的空集仍然保存。
+        """
         data = handler(self)
         for key in ("dimensionFieldIds", "requiredFilterFieldIds", "grain"):
             if data.get(key) is None:
@@ -170,22 +186,30 @@ class RelationWindow(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    # 仅已知明确窗口时填写，起止日期均包含当天。
+    # 明确无限制或有资料支持的日期范围。
     mode: Literal["NONE", "DATE_RANGE"]
+    # 适用首日，包含当天。
     validFrom: str | None = Field(default=None, max_length=10)  # noqa: N815
+    # 适用末日，包含当天。
     validThrough: str | None = Field(default=None, max_length=10)  # noqa: N815
 
 
 class ExistingMetric(BaseModel):
-    """复用平台确认定义中的指标字段，其余界面属性不参与生成。"""
+    """
+    复用平台确认定义中的指标字段，其余界面属性不参与生成。
+    """
 
     # 真实业务名称、含义和使用范围。
     name: str
+    # 已确认指标的业务定义。
     meaning: str
+    # 已确认的适用条件与限制。
     usage: str
     # 实际公式、依赖字段及已确认执行约束。
     rule: str
+    # 指标依赖的同源字段编号。
     fields: list[str]
+    # 该修订声明的日期、单位及筛选约束。
     metricRules: MetricRules | None = None  # noqa: N815
 
 
@@ -224,7 +248,9 @@ class Candidate(BaseModel):
 
 
 def metric_fields(metric: Candidate | ExistingMetric) -> set[str]:
-    """同一指标的公式依赖及规则引用，统一用于可见性和候选复用。"""
+    """
+    同一指标的公式依赖及规则引用，统一用于可见性和候选复用。
+    """
     fields = set(metric.fields)
     rules = metric.metricRules
     if rules:
@@ -247,4 +273,135 @@ class DiscoveryAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # 有界候选列表。
-    candidates: list[Candidate] = Field(max_length=6)
+    candidates: list[Candidate] = Field(max_length=MAX_CANDIDATES)
+
+
+# 复合外键允许整组反向展示，单个成员的左右对应不能变化。
+RelationKey = tuple[tuple[str, str], ...]
+
+
+def relation_key(pairs: list[Pair]) -> RelationKey:
+    """
+    对两种整体方向使用同一身份，避免从不同发起表重复生成同一结构关系。
+    """
+    forward = tuple(sorted((pair.left, pair.right) for pair in pairs))
+    reverse = tuple(sorted((pair.right, pair.left) for pair in pairs))
+    return min(forward, reverse)
+
+
+def catalog_relations(scope: DiscoveryScope) -> dict[RelationKey, Candidate]:
+    """
+    仅从当次实际下发的完整外键建立候选，不推断数量关系、日期和适用性。
+    """
+    # 同名表和同名列不能用于配对，身份以本批已获准的稳定字段编号为准。
+    columns = {field.id: (table, field) for table in scope.tables for field in table.fields}
+    keys = {}
+    for table in scope.tables:
+        # 复合键只能整组采用；字段缺失、异源、跨多个目标或自关联均不自动补建。
+        for pairs in table.foreignKeys:
+            if not 1 <= len(pairs) <= 12 or any(
+                p.left not in columns or p.right not in columns for p in pairs
+            ):
+                # 宽表裁剪不能产生残缺候选。
+                continue
+            other = columns[pairs[0].right][0]
+            if (
+                other.id == table.id
+                or scope.anchor not in (table.id, other.id)
+                or len({p.left for p in pairs}) != len(pairs)
+                or len({p.right for p in pairs}) != len(pairs)
+                or any(
+                    columns[p.left][0].id != table.id or columns[p.right][0].id != other.id
+                    for p in pairs
+                )
+            ):
+                # 未能证明两端身份时不猜测正确方向。
+                continue
+            key = relation_key(pairs)
+            if key in keys:
+                # 目录重复报告同一复合键时沿用首次观察到的成员顺序。
+                continue
+            name = f"{table.name} → {other.name}"
+            rule = "、".join(
+                f"{columns[p.left][1].name} → {columns[p.right][1].name}" for p in pairs
+            )
+            keys[key] = Candidate(
+                name=name if utf16_units(name) <= 80 else f"外键 {table.id} → {other.id}",
+                meaning=f"{table.name} 的外键引用 {other.name}。",
+                rule=rule,
+                usage="",
+                pairs=pairs,
+                fields=[],
+                citations=[],
+            )
+    return keys
+
+
+# 仅核实资料中明写的完整日期，不能从年份、月份或其他资料猜测具体端点。
+_WRITTEN_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})(?!\d)")
+
+
+def supported_relation(item: Candidate, excerpts: dict[str, str]) -> bool:
+    """
+    核实模型采用的出处和日期端点。结构证据不能代替使用限制，日期命中仍需人工审核适用性。
+    """
+    if not item.citations:
+        # 没有原文时只允许提交不带日期或额外使用限制的结构候选。
+        return item.relationWindow is None and not item.usage.strip()
+    if not set(item.citations) <= excerpts.keys():
+        # 不可回读的标号不能靠其他有效引用补齐。
+        return False
+    window = item.relationWindow
+    if window is None:
+        # 普通业务关联保留可回看的出处。
+        return True
+    bounds = [value for value in (window.validFrom, window.validThrough) if value is not None]
+    if window.mode == "NONE":
+        # 已声明没有日期限制的提议不能同时携带端点。
+        return not bounds
+    if not bounds or bounds != sorted(bounds):
+        # 半开区间至少有一端，双端日期顺序不能颠倒。
+        return False
+    written = set()
+    for marker in set(item.citations):
+        # 只使用本候选主动选择的原文，不跨资料拼接年月日。
+        for match in _WRITTEN_DATE.finditer(excerpts[marker]):
+            try:
+                # 利用日历校验闰日与月末，并统一为协议要求的日期格式。
+                written.add(date(*map(int, match.groups())).isoformat())
+            except ValueError:
+                # 无效日期不充当证据，也不掩盖同一资料中的其他有效日期。
+                continue
+    return all(bound in written for bound in bounds)
+
+
+def relation_candidates(
+    scope: DiscoveryScope, proposals: list[Candidate], excerpts: dict[str, str]
+) -> list[Candidate]:
+    """
+    以目录候选为基础，只用来源可定位的资料补充模型提出的业务约束。
+    """
+    keys = catalog_relations(scope)
+    matched = set()
+    extra = []
+    for item in proposals:
+        # 有独立出处的业务条件仍可另成候选。字段相同不代表适用窗口或数量关系相同。
+        if (
+            not item.pairs
+            or not 0 < utf16_units(item.name.strip()) <= 80
+            or item.metricRules is not None
+            or item.fields
+            or not supported_relation(item, excerpts)
+        ):
+            # 缺失或混入未下发的出处时，不能把业务条件附着在真实外键上。
+            continue
+        key = relation_key(item.pairs)
+        if key in keys and key not in matched:
+            # 优先保留模型对同一完整键已经给出的候选。
+            keys[key] = item
+            matched.add(key)
+        elif item.citations:
+            # 不把无来源的同名字段或部分外键变成新的关联。
+            extra.append(item)
+    # 沿用发现协议的单次候选上限，不修改已确认版本。
+    return [*keys.values(), *extra][:MAX_CANDIDATES]

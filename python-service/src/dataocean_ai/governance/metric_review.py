@@ -26,12 +26,15 @@ class MetricStructure(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     # 对象及其固定结构修订仅用于记录来源身份。
     objectId: str  # noqa: N815
+    # 字段所属对象的结构修订。
     objectRevision: str  # noqa: N815
     # 列的稳定身份和当前有效修订。
     fieldId: str  # noqa: N815
+    # 当前列在目录中的固定修订。
     fieldRevision: str  # noqa: N815
     # 实际限定名和目录技术类型。
     label: str
+    # 参与表达式核验的原生列类型。
     type: str
 
 
@@ -43,6 +46,7 @@ class MetricDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     # 纯计算公式及定义所选稳定依赖。
     rule: str | None = Field(default=None, max_length=4000)
+    # 本项计算声明的依赖字段。
     fields: list[str] | None = None
     # 核对日期、单位及业务范围所使用的规则。
     metricRules: MetricRules | None = None  # noqa: N815
@@ -58,6 +62,7 @@ class MetricReviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     # 同一批候选保持顺序，当前确认页不超过固定页容量。
     proposals: list[MetricDefinition] = Field(min_length=1, max_length=6)
+    # 当前批次可用于比较的已确认指标。
     confirmed: list[MetricDefinition] = Field(max_length=40)
     # 前一批的累计决定，首次为空，保持与候选原顺序一一对应。
     previous: list[MetricCheck] = Field(max_length=6)
@@ -66,7 +71,9 @@ class MetricReviewInput(BaseModel):
 
     @model_validator(mode="after")
     def check_size(self) -> Self:
-        """防止回执顺序或数量脱离固定候选列表。"""
+        """
+        防止回执顺序或数量脱离固定候选列表。
+        """
         if self.previous and len(self.previous) != len(self.proposals):
             raise ValueError("指标判重回执数量不一致")
         return self
@@ -152,11 +159,15 @@ def expression(rule: str) -> Expression | None:
     """
 
     def column(name: str) -> Expression:
-        """限定名稍后再绑定到已授权的稳定字段。"""
+        """
+        限定名稍后再绑定到已授权的稳定字段。
+        """
         return Expression(operator="COLUMN", value=name)
 
     def unique_node(pairs: list[tuple[str, object]]) -> dict:
-        """拒绝重复属性，不能用最后一个 JSON 值覆盖前面的实际公式节点。"""
+        """
+        拒绝重复属性，不能用最后一个 JSON 值覆盖前面的实际公式节点。
+        """
         node = dict(pairs)
         if len(node) != len(pairs):
             raise ValueError("公式节点含重复属性")
@@ -218,12 +229,15 @@ class MetricSignature:
     同源字段身份、已确认运算及结构化执行范围构成业务签名。
     """
 
+    # 按正式字段身份和运算结构规范化的计算内容。
     calculation: str
     # 已核验的全部真实依赖身份。
     dependencies: frozenset[str]
 
     def equivalent(self, other: "MetricSignature") -> bool:
-        """无关补充依赖不改变同一口径，互不包含的依赖仍需确认。"""
+        """
+        无关补充依赖不改变同一口径，互不包含的依赖仍需确认。
+        """
         return self.calculation == other.calculation and (
             self.dependencies <= other.dependencies or other.dependencies <= self.dependencies
         )
@@ -288,7 +302,9 @@ def metric_signature(metric: MetricDefinition) -> MetricSignature | None:
         return None
 
     def bind(node: Expression) -> Expression:
-        """由本次固定依赖唯一绑定公式字段，禁止用同名字段替代。"""
+        """
+        由本次固定依赖唯一绑定公式字段，禁止用同名字段替代。
+        """
         if node.operator == "COLUMN":
             name = node.value.casefold()
             matches = [

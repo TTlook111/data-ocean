@@ -99,9 +99,16 @@ export default defineConfig({
     deps: {
       optimizer: {
         client: {
-          // 预打包 Ant Design 的浏览器依赖，避免 VM 直接加载混合模块入口。
+          // 在测试启动时处理组件库和图表依赖，首条总览路由仍走真实懒加载。
           enabled: true,
-          include: ['antd', '@ant-design/icons/es'],
+          include: [
+            'antd',
+            '@ant-design/icons/es',
+            'echarts/charts',
+            'echarts/components',
+            'echarts/core',
+            'echarts/renderers',
+          ],
         },
       },
     },

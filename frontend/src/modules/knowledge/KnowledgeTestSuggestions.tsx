@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Form, Modal, Select, Space, Tag } from 'antd';
 import { useRef, useState } from 'react';
 import { selectSearchIcon } from '../../shared/controlAccessibility';
-import { api, mutation, queryString } from '../../shared/api';
+import { mutation, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
@@ -84,12 +85,12 @@ export function KnowledgeTestSuggestions({
   const task = useQuery({
     queryKey,
     enabled: Boolean(document),
-    queryFn: async () =>
-      (await api<Task | null>(
+    queryFn: async (context) =>
+      (await pollingRead<Task | null>(
         path +
           '?' +
           queryString({ documentId: document?.id, documentRevisionId: document?.revisionId }),
-      )) ?? null,
+      )(context)) ?? null,
     refetchInterval: ({ state }) => {
       // 只轮询原后台任务，关闭对话框后仍可按文档确认回看。
       return state.data?.state === 'QUEUED' || state.data?.state === 'RUNNING' ? 1500 : false;

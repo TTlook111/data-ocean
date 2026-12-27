@@ -73,7 +73,8 @@ class FeedbackNoticeServiceTest {
         var otherRequest = UUID.randomUUID().toString();
         when(mapper.requests(notice.id())).thenReturn(List.of(notice.answerId(), otherRequest));
         when(permissions.effective(7)).thenReturn(Set.of("query.view", "query.ask"));
-        when(access.findSource(7, 1)).thenReturn(Optional.of(scope), Optional.empty());
+        // 前一次读取有权，重新核实已失权。独立回执避免创建泛型可变参数数组。
+        when(access.findSource(7, 1)).thenReturn(Optional.of(scope)).thenReturn(Optional.empty());
         when(queries.canOpenFeedbackAnswer(notice.answerId(), 7, scope)).thenReturn(true);
 
         SecurityContextHolder.getContext()

@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { renderStepIcon } from '../../shared/controlAccessibility';
 import { LoadingIndicator } from '../../shared/LoadingIndicator';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -145,7 +146,7 @@ export function KnowledgeReleaseBuildPage() {
   const detail = useQuery({
     queryKey: ['release-build', source, id],
     enabled: Boolean(source && id),
-    queryFn: () => api<BuildDetail>(path),
+    queryFn: pollingRead<BuildDetail>(path),
     refetchOnMount: 'always',
     refetchInterval: (query) => {
       // 构建使用事件回读，逐题验证使用同一任务的有界轮询。

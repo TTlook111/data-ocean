@@ -30,6 +30,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -250,6 +251,10 @@ public class CollectionRunner {
                 readSource(task, target, password);
                 return;
             } catch (SQLException error) {
+                if (error instanceof SourceJdbc.PartialEnumeration partial) {
+                    // 只保留已发现计数，正式总数和目录切换仍须等待一次完整采集。
+                    tasks.recordPartialEnumeration(task, partial.getDiscovered());
+                }
                 var current = tasks.task(task.getId(), false);
                 if (retries >= retryLimit
                         || !"SOURCE_NETWORK".equals(probe.failureCode(error))
@@ -274,7 +279,7 @@ public class CollectionRunner {
             String execution = UUID.randomUUID().toString();
             String version = cipher.version();
             byte[] envelope = (version + ":"
-                            + java.util.Base64.getEncoder()
+                            + Base64.getEncoder()
                                     .encodeToString(cipher.encrypt(
                                             json.write(session), "datasource:execution:" + execution, version)))
                     .getBytes(StandardCharsets.US_ASCII);
@@ -458,9 +463,7 @@ public class CollectionRunner {
                 // 无法读取证据或原会话仍在均保留占位。
                 String[] envelope = new String(execution.locator(), StandardCharsets.US_ASCII).split(":", 2);
                 String value = cipher.decrypt(
-                        java.util.Base64.getDecoder().decode(envelope[1]),
-                        "datasource:execution:" + execution.id(),
-                        envelope[0]);
+                        Base64.getDecoder().decode(envelope[1]), "datasource:execution:" + execution.id(), envelope[0]);
                 if (!jdbc.isStopped(observer, target, json.read(value, Session.class))) {
                     return false;
                 }

@@ -36,6 +36,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -270,7 +271,7 @@ public class KnowledgePublicationBatches implements KnowledgePublicationBatchSer
         var result = batches.members(batch).stream()
                 .map(id -> bindings.get(source, id))
                 .toList();
-        if (result.isEmpty() || result.stream().anyMatch(java.util.Objects::isNull)) {
+        if (result.isEmpty() || result.stream().anyMatch(Objects::isNull)) {
             throw BizIllegalException.state("发布批次的固定范围不完整");
         }
         return result;

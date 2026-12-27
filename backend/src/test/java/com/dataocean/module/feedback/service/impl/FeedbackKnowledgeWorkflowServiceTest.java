@@ -28,6 +28,7 @@ import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Assi
 import com.dataocean.module.feedback.mapper.FeedbackKnowledgeWorkflowMapper.Chapter;
 import com.dataocean.module.feedback.mapper.FeedbackMapper;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
+import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
@@ -124,7 +125,7 @@ class FeedbackKnowledgeWorkflowServiceTest {
     private final FeedbackKnowledgeWorkflowServiceImpl service = new FeedbackKnowledgeWorkflowServiceImpl(
             feedback,
             workflows,
-            mock(com.dataocean.module.feedback.mapper.FeedbackTaskMapper.class),
+            mock(FeedbackTaskMapper.class),
             commands,
             mock(FeedbackVerificationPolicy.class),
             permissions,

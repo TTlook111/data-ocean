@@ -1,4 +1,6 @@
-"""跨端治理准入验证，不依赖任何行业源或模型调用。"""
+"""
+跨端治理准入验证，不依赖任何行业源或模型调用。
+"""
 
 import pytest
 
@@ -25,13 +27,17 @@ from dataocean_ai.governance.definition import (
     ],
 )
 def test_relation_note_can_only_repeat_a_confirmed_endpoint(text, allowed):
-    """不能以自由文本扩展结构化日期窗口。"""
+    """
+    不能以自由文本扩展结构化日期窗口。
+    """
     job = DefinitionInput(window={"validFrom": "2026-11-25"}, usage=text)
     assert inspect_definition(job).allowed is allowed
 
 
 def test_literal_is_not_a_technical_reference():
-    """去除字符串字面量的同时保留限定名的顺序和大小写。"""
+    """
+    去除字符串字面量的同时保留限定名的顺序和大小写。
+    """
     result = inspect_definition(
         DefinitionInput(rule="SUM(T.qty * source.T.unit)", meaning="T.qty 与 'a.b'")
     )
@@ -52,14 +58,18 @@ def test_literal_is_not_a_technical_reference():
     ],
 )
 def test_column_requirements(value, missing):
-    """字段是否缺少必要说明由同一治理节点判断。"""
+    """
+    字段是否缺少必要说明由同一治理节点判断。
+    """
     assert (
         check_content(ContentInput(column=True, content=value, nativeType="int")).missing == missing
     )
 
 
 def test_table_grain_and_business_time_are_independent():
-    """时区声明只用于完整性检查，JVM 另验 IANA 标识。"""
+    """
+    时区声明只用于完整性检查，JVM 另验 IANA 标识。
+    """
     assert check_content(ContentInput(column=False, content={})).missing == ["purpose", "rowGrain"]
     sample = ContentInput(column=True, nativeType="timestamp", content={"meaning": "记录日期"})
     assert check_content(sample).missing == ["timeSemantics", "businessTimeZone"]

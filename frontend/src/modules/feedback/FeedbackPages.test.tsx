@@ -201,6 +201,9 @@ function page(items: Issue[], pageNum = 1, total = items.length) {
   return { items, total, pageNum, pageSize: 10 };
 }
 
+/**
+ * 清除反馈页面各操作的读取与写入历史，独立验证权限和导航。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(mutation).mockReset();
@@ -404,7 +407,9 @@ it('从受影响章节清单打开修订并拦住待复核指标', async () => {
   );
 });
 
-/** 事项 #9 型返工只打开指定章节，原批次的其他成员保留原生效版本。 */
+/**
+ * 事项 #9 型返工只打开指定章节，原批次的其他成员保留原生效版本。
+ */
 it('在影响清单定位复验退回的章节并保留已发布文档', async () => {
   const detail = knowledgeDetail('DOCUMENT');
   const chapter = {
@@ -462,7 +467,9 @@ it('在影响清单定位复验退回的章节并保留已发布文档', async (
   expect(mutation).not.toHaveBeenCalled();
 });
 
-/** 核查工作区从原问证据发起，可继续按已经生效的修复版本办理。 */
+/**
+ * 核查工作区从原问证据发起，可继续按已经生效的修复版本办理。
+ */
 it('在独立核查页选择已有生效版本覆盖原问题', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     expect(path).toBe('/feedback/issues/21');
@@ -794,7 +801,9 @@ it('待分派事项可单独查看原问题与证据，保留队列条件和标�
   await waitFor(() => expect(screen.getByRole('link', { name: /常温饮料.*#21/ })).toHaveFocus());
 });
 
-/** 分组、查询和换页均交给服务端，查看后返回原筛选、页码和焦点。 */
+/**
+ * 分组、查询和换页均交给服务端，查看后返回原筛选、页码和焦点。
+ */
 it('在队列筛选、分页并通过同一编号返回', async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === '/feedback/issues/21') return pending;
@@ -845,7 +854,9 @@ it('在队列筛选、分页并通过同一编号返回', async () => {
   ).not.toBeInTheDocument();
 });
 
-/** 确认结案后按当前筛选的真实结果决定反馈，返回不改变原页码。 */
+/**
+ * 确认结案后按当前筛选的真实结果决定反馈，返回不改变原页码。
+ */
 it.each([
   ['仍在第二页', 'ALL', 'same-page'],
   ['移出我负责的', 'OWNED', 'removed'],
@@ -997,7 +1008,9 @@ it('在固定入口旁区分下一步提示和回看动作', async () => {
   ).toHaveTextContent('等待修复生效');
 });
 
-/** 返回时事项已移出筛选范围则回查询输入，已用条件可以整体清空。 */
+/**
+ * 返回时事项已移出筛选范围则回查询输入，已用条件可以整体清空。
+ */
 it('在无匹配或无权限时提供不同的反馈', async () => {
   vi.mocked(api).mockResolvedValue(page([]));
   const { router, cache } = mount('/feedback?issueId=21&scope=MINE', { feedbackFocus: '21' });
@@ -1013,7 +1026,9 @@ it('在无匹配或无权限时提供不同的反馈', async () => {
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
 });
 
-/** 读失败的重试只重读同一过滤条件，负责人和新状态均可辨认。 */
+/**
+ * 读失败的重试只重读同一过滤条件，负责人和新状态均可辨认。
+ */
 it('重读失败列表并保留我负责的分组', async () => {
   let fail = true;
   vi.mocked(api).mockImplementation(async () => {
@@ -1091,7 +1106,9 @@ it('证据页签直达时不展示受限的原问', async () => {
   expect(screen.queryByText('按上海仓核对')).toBeNull();
 });
 
-/** 原问、用户补充、反馈和 SQL 在相应区域独立呈现。 */
+/**
+ * 原问、用户补充、反馈和 SQL 在相应区域独立呈现。
+ */
 it('核对完整证据与尚无处理记录', async () => {
   vi.mocked(api).mockResolvedValue(pending);
   mount('/feedback/21');
@@ -1111,7 +1128,9 @@ it('核对完整证据与尚无处理记录', async () => {
   expect(screen.getByText('暂无处理记录')).toBeVisible();
 });
 
-/** 旧历史只有能从当次事实核对的字段，缺失不会虚构为正常证据。 */
+/**
+ * 旧历史只有能从当次事实核对的字段，缺失不会虚构为正常证据。
+ */
 it('显示不完整证据、到期原因及受限的原问题', async () => {
   vi.mocked(api).mockResolvedValue({
     ...pending,
@@ -1135,7 +1154,9 @@ it('显示不完整证据、到期原因及受限的原问题', async () => {
   expect(screen.queryByText('查看 SQL')).not.toBeInTheDocument();
 });
 
-/** 自动事项没有可见诊断时仍能回看原问编号，不显示空诊断段。 */
+/**
+ * 自动事项没有可见诊断时仍能回看原问编号，不显示空诊断段。
+ */
 it('诊断为空时保留原问证据及查询编号', async () => {
   vi.mocked(api).mockResolvedValue({
     ...assigned,
@@ -1151,7 +1172,9 @@ it('诊断为空时保留原问证据及查询编号', async () => {
   expect(basis.getByText('answer-21')).toBeVisible();
 });
 
-/** 重新核权后撤下正在阅读的原文，保留负责人可执行的核查。 */
+/**
+ * 重新核权后撤下正在阅读的原文，保留负责人可执行的核查。
+ */
 it('证据撤权后清理旧正文并保留处理入口', async () => {
   vi.mocked(api).mockResolvedValue(pending);
   const { cache } = mount('/feedback/21');
@@ -1187,7 +1210,9 @@ it('证据撤权后清理旧正文并保留处理入口', async () => {
   expect(screen.queryByRole('button', { name: '重新分派' })).not.toBeInTheDocument();
 });
 
-/** 可恢复错误不把旧详情伪装成正常结果。 */
+/**
+ * 可恢复错误不把旧详情伪装成正常结果。
+ */
 it('详情加载失败后重试同一事项', async () => {
   vi.mocked(api).mockRejectedValueOnce(new Error('连接中断')).mockResolvedValue(pending);
   mount('/feedback/21');
@@ -1199,7 +1224,9 @@ it('详情加载失败后重试同一事项', async () => {
   ]);
 });
 
-/** 详情内的回读更新核查、处理历史和当前列表，取消转派不触发写入。 */
+/**
+ * 详情内的回读更新核查、处理历史和当前列表，取消转派不触发写入。
+ */
 it('完成详情中的核查并反映新记录', async () => {
   let stored = assigned;
   vi.mocked(api).mockImplementation(async (path) =>
@@ -1262,7 +1289,9 @@ it('完成详情中的核查并反映新记录', async () => {
   await waitFor(() => expect(record.getByText('定位到图表单位设置')).toBeVisible());
 });
 
-/** 提交成功后读取异常时撤下旧表单，重试仅回读当前详情。 */
+/**
+ * 提交成功后读取异常时撤下旧表单，重试仅回读当前详情。
+ */
 it('核查后临时读失败时可重试，避免再次写入', async () => {
   vi.mocked(api)
     .mockResolvedValueOnce(assigned)
@@ -1281,7 +1310,9 @@ it('核查后临时读失败时可重试，避免再次写入', async () => {
   expect(mutation).toHaveBeenCalledOnce();
 });
 
-/** 独立证据标签对空的反馈记录给出明确空态。 */
+/**
+ * 独立证据标签对空的反馈记录给出明确空态。
+ */
 it('查询依据可读取时明确展示空的反馈记录', async () => {
   vi.mocked(api).mockResolvedValue({
     ...pending,
@@ -1296,7 +1327,9 @@ it('查询依据可读取时明确展示空的反馈记录', async () => {
   expect(screen.getByText('暂无点踩记录')).toBeVisible();
 });
 
-/** 结果、复验与回告在详情中分别保留实际记录和当前权限。 */
+/**
+ * 结果、复验与回告在详情中分别保留实际记录和当前权限。
+ */
 it('显示当前复验条件与处理后的回告', async () => {
   const stored: IssueDetail = {
     ...assigned,
@@ -1359,7 +1392,9 @@ it('显示当前复验条件与处理后的回告', async () => {
   expect(screen.getByText(/已读/)).toBeVisible();
 });
 
-/** 自动来源以独立条件查询，分组和回退沿用同一查询入口。 */
+/**
+ * 自动来源以独立条件查询，分组和回退沿用同一查询入口。
+ */
 it.each([
   ['NO_PUBLISHED_KNOWLEDGE', '数据源暂无生效知识'],
   ['MISSING_SHARE_UNION', '缺少多取值合并的分子口径'],
@@ -1413,7 +1448,9 @@ it.each([
   expect(assignment.queryByLabelText('初步方向')).not.toBeInTheDocument();
 });
 
-/** 技术协调者可看执行未知等有限诊断，原问、参数和连接错误保持受限。 */
+/**
+ * 技术协调者可看执行未知等有限诊断，原问、参数和连接错误保持受限。
+ */
 it('技术失败的受限详情保留可分派的状态证据', async () => {
   vi.mocked(api).mockResolvedValue({
     ...pending,
@@ -1546,7 +1583,9 @@ it('区分治理和技术的任务操作及历史归属', async () => {
   await waitFor(() => expect(screen.getByText('其他任务已覆盖')).toBeVisible());
 });
 
-/** 等待生效时用任务的最新进展开启办理，切换阶段不会丢失已填写的记录。 */
+/**
+ * 等待生效时用任务的最新进展开启办理，切换阶段不会丢失已填写的记录。
+ */
 it('等待生效的任务回填进展并保留阶段切换前的内容', async () => {
   const waiting: IssueDetail = {
     ...assigned,

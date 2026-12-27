@@ -62,12 +62,19 @@ class Index(BaseModel):
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
+    # 当前生效的知识发布绑定。
     binding: Identity
+    # 构建该索引的候选版本。
     candidate: Identity
+    # 已发布的文档修订。
     revision: Identity
+    # 同版索引的构建输入指纹。
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # 本轮可检索的实际集合。
     collection: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{1,95}$")
+    # 获准召回的片段序号与摘要。
     fragments: list[Verified] = Field(min_length=1, max_length=12)
+    # 当前索引绑定的向量模型配置或修订引用。
     embedding: ModelConfiguration | EmbeddingRevisionReference = Field(repr=False)
 
 
@@ -79,7 +86,9 @@ class Retrieval(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     # 包含有界的原问、补充、上轮检索上下文及模型整理表述。
     question: str = Field(min_length=1, max_length=2600, repr=False)
+    # 本次检索已授权的索引范围。
     indexes: list[Index] = Field(min_length=1, max_length=8)
+    # 检索剩余预算，单位为秒。
     remainingSeconds: int = Field(ge=1, le=120)  # noqa: N815
 
 
@@ -88,8 +97,11 @@ class Hit(BaseModel):
     返回可回读的片段证明，正文仍使用 MySQL 固定快照。
     """
 
+    # 命中片段所属的发布绑定。
     binding: Identity
+    # 该片段在本版文档中的位置。
     ordinal: int
+    # 核对片段内容一致性的摘要。
     digest: str
 
 
@@ -100,7 +112,9 @@ class Column(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    # 授权目录中的物理表标识。
     table: str = Field(min_length=1, max_length=80)
+    # 该表中已核对的物理列名。
     column: str = Field(min_length=1, max_length=80)
 
 
@@ -111,7 +125,9 @@ class Condition(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    # 筛选条件绑定的实际列。
     field: Column
+    # 待绑定的原始参数，保留编码格式。
     value: str = Field(min_length=1, max_length=120)
     # 排除只用于交给复核的实际条件。
     exclude: bool | None = None
@@ -120,7 +136,9 @@ class Condition(BaseModel):
 
     @model_serializer(mode="wrap")
     def keep_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """没有集合身份的旧条件保持原始指纹。"""
+        """
+        没有集合身份的旧条件保持原始指纹。
+        """
         data = handler(self)
         if self.member is None:
             data.pop("member", None)
@@ -134,10 +152,15 @@ class TimeSelection(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    # 统计窗口使用的业务日期列。
     field: Column
+    # 区分单日、趋势、区间与月份比较。
     mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
+    # 已确定的起始业务日。
     start: str | None = Field(default=None, min_length=10, max_length=10)
+    # 已确定的结束业务日。
     end: str | None = Field(default=None, min_length=10, max_length=10)
+    # 标识是否采用已约定的默认窗口。
     defaulted: bool | None = None
 
 
@@ -181,6 +204,7 @@ class Plan(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    # 本轮规划的执行、澄清或停止决定。
     decision: Literal[
         "READY",
         "CLARIFY",
@@ -204,8 +228,11 @@ class Plan(BaseModel):
     ]
     # 知识答复只选择发布章节，模型不得返回自拟正文。
     section: StrictInt | None = Field(default=None, ge=0, le=11)
+    # 仍需用户明确的业务范围。
     clarification: str | None = Field(default=None, max_length=180)
+    # 计划绑定的获准知识版本。
     binding: Identity | None = None
+    # 由正式定义支持的查询操作。
     operation: (
         Literal[
             "COUNT_DISTINCT",
@@ -220,10 +247,15 @@ class Plan(BaseModel):
         ]
         | None
     ) = None
+    # 要核实的指标名称。
     metric: str | None = Field(default=None, max_length=120)
+    # 交付结果使用的已确认计量单位。
     unit: str | None = Field(default=None, max_length=32)
+    # 实际参与运算或投影的列。
     fields: list[Column] = Field(default_factory=list, max_length=4)
+    # 按物理列和原值核实的筛选条件。
     filters: list[Condition] = Field(default_factory=list, max_length=8)
+    # 已核对的业务日期及窗口。
     time: TimeSelection | None = None
     # 业务维度分组与日期范围分别表达，旧计划可省略分组。
     grouping: Grouping | None = None
@@ -256,6 +288,7 @@ class Check(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 本次独立核验的处置决定。
     decision: CheckDecision
 
 
@@ -399,9 +432,12 @@ class Ranking(BaseModel):
 
 
 class Requirement(BaseModel):
-    """核验过原话位置的运算边界，不能由规划补造。"""
+    """
+    核验过原话位置的运算边界，不能由规划补造。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 用户要求的计算方式。
     kind: Literal[
         "MEASURE",
         "COUNT_KEYS",
@@ -412,17 +448,25 @@ class Requirement(BaseModel):
         "SEQUENCE",
         "UNKNOWN",
     ]
+    # 支撑计算要求的原话片段。
     expression: str = Field(max_length=120)
+    # 占比分子采用的条件关系。
     numerator: Literal["EQUAL", "EXCLUDE", "UNION", "UNKNOWN"]
+    # 用户明确指定的分母范围。
     denominator: str = Field(max_length=120)
+    # 原话要求的交付单位。
     unit: str = Field(max_length=32)
 
 
 class AnswerIntent(BaseModel):
-    """意图阶段冻结数据、定义或混合答复，运算要求独立于物理绑定。"""
+    """
+    意图阶段冻结数据、定义或混合答复，运算要求独立于物理绑定。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 区分数据、知识和混合答复。
     mode: Literal["DATA", "KNOWLEDGE", "MIXED"]
+    # 本次答复需要完成的计算要求。
     calculations: list[
         Literal["TENTHS", "PERCENT", "DIVISION", "AVERAGE", "PRODUCT", "PARALLEL"]
     ] = Field(max_length=6)
@@ -431,7 +475,9 @@ class AnswerIntent(BaseModel):
 
     @model_serializer(mode="wrap")
     def omit_unverified(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """沿用原回执形状。"""
+        """
+        沿用原回执形状。
+        """
         data = handler(self)
         if self.requirement is None:
             data.pop("requirement", None)
@@ -439,9 +485,12 @@ class AnswerIntent(BaseModel):
 
 
 class ChapterChoice(BaseModel):
-    """知识选择只接受本轮候选序号，不允许生成 SQL 或自行撰写答案。"""
+    """
+    知识选择只接受本轮候选序号，不允许生成 SQL 或自行撰写答案。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 获准引用的候选章节序号，缺少依据时留空。
     index: StrictInt | None = Field(ge=0)
 
 
@@ -566,17 +615,23 @@ class Intent(BaseModel):
 
 
 class ClarificationContext(BaseModel):
-    """同一次问数此前的明确目标与已核验答复。"""
+    """
+    同一次问数此前的明确目标与已核验答复。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 前一轮已核实的查询目标。
     goal: QueryGoal | None = None
+    # 用户此前提供的澄清答复。
     answers: list[str] = Field(repr=False)
     # 只供内部增量合并，模型不可改写前序确认结果。
     snapshot: Intent | None = Field(default=None, repr=False)
 
     @model_serializer(mode="wrap")
     def keep_legacy_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """不改变历史回执指纹。"""
+        """
+        不改变历史回执指纹。
+        """
         data = handler(self)
         if self.snapshot is None:
             data.pop("snapshot", None)
@@ -696,6 +751,7 @@ class ScopeEdit(BaseModel):
     action: Literal["APPEND", "REPLACE", "REMOVE"]
     # 原话值和方向。整列撤销只填实际字段词。
     value: str | None = Field(default=None, min_length=1, max_length=120)
+    # 本次编辑的取值应包含还是排除。
     mode: Literal["INCLUDE", "EXCLUDE"] | None = None
     # 用户实际说出的字段词，未提及时空缺。
     field: str | None = Field(default=None, min_length=1, max_length=80)
@@ -762,14 +818,17 @@ class RelationEvidence(BaseModel):
 
     # 关系所属发布的确认修订和全部等值键对。
     revision: Identity
+    # 组成已确认关联的有向字段对。
     keys: list[list[Column]]
     # 正式关系和适用期的确认正文。
     rule: str
+    # 关联适用条件的正式说明。
     usage: str
     # 本轮实际判定该关系是否适用。
     applicable: bool
     # 人工确认的含首末日窗口，用于核对实际排除原因。
     validFrom: str | None = None  # noqa: N815
+    # 适用窗口末日，包含当天。
     validThrough: str | None = None  # noqa: N815
 
 
@@ -780,9 +839,11 @@ class JoinAssessment(BaseModel):
 
     # 实际无法编译的原因和需要接入的表。
     reason: str
+    # 计划实际需要接入的表。
     requiredTables: list[str]  # noqa: N815
     # 参与适用期判断的日期列和实际区间。
     dateField: Column | None = None  # noqa: N815
+    # 用于核实关联适用期的实际日期边界。
     dateBounds: list[str]  # noqa: N815
     # 此次选路中实际考察的已确认关联。
     relations: list[RelationEvidence]
@@ -801,6 +862,7 @@ class CandidateEvidence(BaseModel):
     observedPlan: Plan | None = None  # noqa: N815
     # 实际读取的物理对象编号和绑定日期。
     actualObjects: list[Identity]  # noqa: N815
+    # 编译候选实际绑定的日期参数。
     boundDates: list[str]  # noqa: N815
     # 实际 SQL 使用的等值关联键对。
     joinKeys: list[list[Column]] | None = None  # noqa: N815
@@ -826,6 +888,7 @@ class CandidateExclusion(BaseModel):
 
     # 实际核验的发布绑定和正文片段位置。
     binding: Identity
+    # 被排除片段在当前版本中的序号。
     ordinal: int
     # 服务端生成的排除原因。
     reason: str
@@ -860,10 +923,15 @@ class ModelJob(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     # 回读与首发使用相同的模型身份，只有首发提供凭据。
     model: ChatConfiguration | ContextRevisionReference = Field(repr=False)
+    # 本轮送审的原始问题。
     question: str = Field(min_length=1, max_length=1210, repr=False)
+    # 本次允许模型读取的治理与知识依据。
     evidence: list[dict] = Field(default_factory=list, max_length=MAX_PLAN_EVIDENCE, repr=False)
+    # 本轮生效的输出限制。
     rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
+    # 当前等待核验或修正的查询计划。
     plan: Plan | None = Field(default=None, repr=False)
+    # 经裁剪和授权核对的会话上下文。
     memory: dict | None = Field(default=None, repr=False)
     # 问题理解节点先于召回提取的原话条件。
     requestedTerms: list[RequestedTerm] | None = Field(default=None, max_length=16, repr=False)  # noqa: N815
@@ -877,7 +945,9 @@ class ModelJob(BaseModel):
     @field_validator("evidence")
     @classmethod
     def validate_semantics(cls, evidence: list[dict]) -> list[dict]:
-        """在写入节点指纹前核验新目录，旧回执仍使用原始键集合。"""
+        """
+        在写入节点指纹前核验新目录，旧回执仍使用原始键集合。
+        """
         for snippet in evidence:
             if "semantic" in snippet:
                 # 保留原始形状，不为旧调用追加缺省字段。
@@ -937,6 +1007,7 @@ class ExplanationJob(BaseModel):
     """
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    # 当前解释节点绑定的模型配置。
     model: ChatConfiguration = Field(repr=False)
     # 当前查询实际快照中可披露的统计范围。
     scope: str | None = Field(default=None, repr=False)

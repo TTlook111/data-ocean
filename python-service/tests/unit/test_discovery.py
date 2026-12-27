@@ -11,6 +11,7 @@ from dataocean_ai.governance.discovery import (
     Candidate,
     DiscoveryAnswer,
     ExistingMetric,
+    supported_relation,
 )
 from dataocean_ai.governance.metric_review import (
     MetricDefinition,
@@ -22,7 +23,9 @@ from dataocean_ai.governance.table_description import SourceContext, prepare, va
 
 
 def review_definition(metric: Candidate | ExistingMetric) -> MetricDefinition:
-    """按平台已核验的固定台账投影，只提交真实依赖及执行规则。"""
+    """
+    按平台已核验的固定台账投影，只提交真实依赖及执行规则。
+    """
     labels = {
         "11": "ledger.amount",
         "12": "ledger.day",
@@ -232,7 +235,9 @@ def test_metric_review_uses_typed_conditional_formula_literals(field, first, sec
 
 @pytest.mark.parametrize("cropped", [False, True])
 def test_discovery_reuses_same_calculation_with_additional_evidence(cropped):
-    """模型参考存在或被预算裁剪时均保留候选，由落库前的正式核对裁定是否复用。"""
+    """
+    模型参考存在或被预算裁剪时均保留候选，由落库前的正式核对裁定是否复用。
+    """
     rules = {
         "dateMode": "BUSINESS_DAY",
         "dateFieldId": "12",
@@ -392,6 +397,139 @@ def test_discovery_returns_located_evidence_without_transient_identifiers() -> N
     }
 
 
+@pytest.mark.parametrize("anchor", ["10", "20"])
+def test_complete_catalog_key_survives_an_empty_relation_response(anchor):
+    """
+    两端发起发现均能找回同一条复合外键；无关、残缺以及重名字段不能造出关联。
+    """
+
+    def table(identity, name, columns, keys):
+        """
+        两套业务对象故意共用列名，使按字段名猜关系的实现无法通过。
+        """
+        return {
+            "id": identity,
+            "name": name,
+            "fields": [
+                {"id": i, "name": label, "type": "int", "comment": None, "primary": False}
+                for i, label in columns
+            ],
+            "foreignKeys": keys,
+        }
+
+    pairs = [{"left": "1", "right": "3"}, {"left": "2", "right": "4"}]
+    scope = {
+        "kind": "RELATION",
+        "anchor": anchor,
+        "tables": [
+            table("10", "lab.visit", [("1", "region"), ("2", "site")], [pairs, pairs]),
+            table("20", "lab.station", [("3", "region"), ("4", "id")], []),
+            table("30", "hr.visit", [("5", "site")], [[{"left": "5", "right": "99"}]]),
+        ],
+    }
+    context = SourceContext(
+        objectName="lab.visit",
+        sourceComment=None,
+        columns=[],
+        contentPaths=[],
+        notes=[
+            {"id": "21", "body": "站点记录仅限新年度生效，起始日为2026-01-01。", "attachments": []}
+        ],
+        discovery=scope,
+    )
+    state = prepare({"context": context})
+    state["discovered"] = DiscoveryAnswer(candidates=[])
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=1,
+        output_tokens=1,
+    )
+    candidates = validate_answer(state)["result"].candidates
+    assert len(candidates) == 1
+    assert [pair.model_dump() for pair in candidates[0].pairs] == pairs
+    assert not candidates[0].evidence and candidates[0].relationWindow is None
+    # 方向反转的完整建议已具备全部字段，不再追加第二项。
+    state["discovered"] = DiscoveryAnswer(
+        candidates=[
+            Candidate(
+                name="已有建议",
+                meaning="站点记录",
+                rule="关联",
+                usage="",
+                pairs=[{"left": p["right"], "right": p["left"]} for p in pairs],
+                fields=[],
+                citations=[],
+            )
+        ]
+    )
+    assert [x.name for x in validate_answer(state)["result"].candidates] == ["已有建议"]
+
+    # 物理外键无法证明业务日期。虚构出处或无出处的窗口不能跟随真实键进入审核。
+    for citations in ([], ["E99"], ["E1", "E99"]):
+        # 结构依旧有效，只有缺少依据的模型扩展需要舍弃。
+        proposal = state["discovered"].candidates[0].model_dump()
+        proposal["citations"] = citations
+        proposal["relationWindow"] = {"mode": "DATE_RANGE", "validFrom": "2026-01-01"}
+        proposal["usage"] = "仅限新年度生效"
+        state["discovered"] = DiscoveryAnswer(candidates=[proposal])
+        restored = validate_answer(state)["result"].candidates
+        assert len(restored) == 1
+        assert restored[0].relationWindow is None and not restored[0].usage
+        assert [pair.model_dump() for pair in restored[0].pairs] == pairs
+
+    # 所有资料都可回读时才保留建议的适用期和引用，并且不额外重复相同的外键。
+    proposal["citations"] = ["E1"]
+    state["discovered"] = DiscoveryAnswer(candidates=[proposal])
+    supported = validate_answer(state)["result"].candidates
+    assert len(supported) == 1
+    assert supported[0].relationWindow.validFrom == "2026-01-01"
+    assert [ref.noteId for ref in supported[0].evidence] == ["21"]
+
+    # 即使资料编号有效，也不能把资料中不存在的截止日写入真实关联。
+    proposal["relationWindow"]["validThrough"] = "2027-12-31"
+    state["discovered"] = DiscoveryAnswer(candidates=[proposal])
+    rejected = validate_answer(state)["result"].candidates
+    assert len(rejected) == 1
+    assert rejected[0].relationWindow is None and not rejected[0].usage
+    assert [pair.model_dump() for pair in rejected[0].pairs] == pairs
+
+
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        ({"mode": "DATE_RANGE", "validFrom": "2024-02-29", "validThrough": "2026-01-02"}, True),
+        ({"mode": "DATE_RANGE", "validThrough": "2026-01-02"}, True),
+        ({"mode": "DATE_RANGE", "validFrom": "2026-01-02", "validThrough": "2024-02-29"}, False),
+        ({"mode": "DATE_RANGE", "validFrom": "2025-02-29"}, False),
+        ({"mode": "DATE_RANGE", "validThrough": "2026-12-31"}, False),
+        ({"mode": "DATE_RANGE"}, False),
+        ({"mode": "NONE", "validThrough": "2026-01-02"}, False),
+    ],
+)
+def test_relation_dates_require_valid_endpoints_in_cited_excerpts(window, expected):
+    """
+    核对闰日、不同日期写法和单边窗口。未引用的原文不能为另一条候选补证。
+    """
+    candidate = Candidate(
+        name="设备与测点",
+        meaning="按设备编号关联",
+        rule="设备编号相同",
+        usage="",
+        fields=[],
+        pairs=[{"left": "12", "right": "23"}],
+        citations=["E1"],
+        relationWindow=window,
+    )
+    excerpts = {
+        "E1": "有效期为2024年2月29日至2026/1/2。误录日期2025-02-29。",
+        "E2": "另一套设备截至2026-12-31。",
+    }
+    assert supported_relation(candidate, excerpts) is expected
+
+
 def test_discovery_keeps_unknown_metric_rules_distinct_from_confirmed_none() -> None:
     """
     缺少支付值依据和已知币种列在候选中保持独立。
@@ -424,7 +562,9 @@ def test_discovery_keeps_unknown_metric_rules_distinct_from_confirmed_none() -> 
 
 
 def test_discovery_fits_anchor_and_rejects_unseen_columns():
-    """长注释不挤掉整张发起表，跨表外键不能漏列，规则字段须在可见范围。"""
+    """
+    长注释不挤掉整张发起表，跨表外键不能漏列，规则字段须在可见范围。
+    """
     from dataocean_ai.governance.discovery import Candidate, DiscoveryScope
     from dataocean_ai.governance.table_description import candidate_fields, fit_discovery
 

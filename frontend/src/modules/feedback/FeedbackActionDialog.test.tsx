@@ -109,6 +109,9 @@ function fillReason(value = '  核对库存展示  ') {
   fireEvent.change(screen.getByLabelText('分派依据'), { target: { value } });
 }
 
+/**
+ * 每个办理场景独立装配影响预览和执行回执，防止前一个动作污染结果。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset().mockResolvedValue(result);
   vi.mocked(mutation).mockReset().mockResolvedValue({ targetId: '21', version: 3 });
@@ -219,7 +222,9 @@ it('主负责人恢复已退出任务', async () => {
   );
 });
 
-/** 核对、返回和确认使用同一份提案，提交进行中阻止再发一条命令。 */
+/**
+ * 核对、返回和确认使用同一份提案，提交进行中阻止再发一条命令。
+ */
 it('首次分派只选择反馈负责人并确认一次', async () => {
   const { close, refresh } = await openDialog('assign');
   const button = await screen.findByRole('button', { name: '确认分派' });
@@ -265,7 +270,9 @@ it('首次分派只选择反馈负责人并确认一次', async () => {
   expect(refresh).toHaveBeenCalledOnce();
 });
 
-/** 候选读取失败时提供重试，跨搜索仍保留已选负责人。 */
+/**
+ * 候选读取失败时提供重试，跨搜索仍保留已选负责人。
+ */
 it('重试候选读取并保留跨搜索选中的人员', async () => {
   vi.mocked(api).mockRejectedValueOnce(new Error('读取失败'));
   const { close } = await openDialog('assign', {
@@ -306,7 +313,9 @@ it('重试候选读取并保留跨搜索选中的人员', async () => {
   );
 });
 
-/** 核查冲突不会丢草稿，只有使用重新读到的版本才允许提交。 */
+/**
+ * 核查冲突不会丢草稿，只有使用重新读到的版本才允许提交。
+ */
 it('保留冲突草稿并明确重读后再保存', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new ApiError(409001, '内容已变化'));
   const { close, refresh } = await openDialog('review');
@@ -336,7 +345,9 @@ it('保留冲突草稿并明确重读后再保存', async () => {
   );
 });
 
-/** 网络回包不明时冻结原提案并复用同一个提交键。 */
+/**
+ * 网络回包不明时冻结原提案并复用同一个提交键。
+ */
 it('核查回包不明时保持原编号和输入', async () => {
   vi.mocked(mutation).mockRejectedValueOnce(new Error('暂时无法核实提交结果'));
   const { close } = await openDialog('review');
@@ -349,7 +360,9 @@ it('核查回包不明时保持原编号和输入', async () => {
   expect(vi.mocked(mutation).mock.calls[0]).toEqual(vi.mocked(mutation).mock.calls[1]);
 });
 
-/** 领域校验落到相应字段，失权需重读事项。 */
+/**
+ * 领域校验落到相应字段，失权需重读事项。
+ */
 it('显示服务端字段错误并在权限拒绝时触发复核', async () => {
   vi.mocked(mutation)
     .mockRejectedValueOnce(
@@ -368,7 +381,9 @@ it('显示服务端字段错误并在权限拒绝时触发复核', async () => {
   expect(close).not.toHaveBeenCalled();
 });
 
-/** 已失去分派功能时立即禁用确认，并且不读取候选人。 */
+/**
+ * 已失去分派功能时立即禁用确认，并且不读取候选人。
+ */
 it('禁用无权限的分派弹窗', async () => {
   await openDialog('assign', { ...issue, canAssign: false });
   const dialog = await screen.findByRole('dialog');

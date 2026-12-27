@@ -35,10 +35,10 @@ class SemanticCatalogTest {
                 new GovernanceTargetVO("1", "METRIC", "2"), "12", 1, "4", "完成率", rule, List.of(key, status));
         var tree = mapper.valueToTree(SemanticCatalog.from(List.of(metric, flag, id, id)));
         assertThat(tree.at("/concepts/2/expression/arguments/0/arguments/0/operator")
-                        .asText())
+                        .asString())
                 .isEqualTo("WHEN_EQUAL");
         assertThat(tree.at("/concepts/2/expression/arguments/1/arguments/0/value")
-                        .asText())
+                        .asString())
                 .isEqualTo("2");
         assertThat(tree.at("/concepts/2/dimensions").isArray()).isTrue();
         var incomplete = SemanticCatalog.from(List.of(metric, id)).concepts().get(1);

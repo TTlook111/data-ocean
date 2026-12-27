@@ -24,6 +24,7 @@ class Document(BaseModel):
 
     # 文档名称与确认用途。
     title: str = Field(min_length=1, max_length=120)
+    # 该文档核对后的写作用途。
     purpose: str = Field(min_length=1, max_length=1000)
     # 已确认不能使用的业务范围。
     exclusions: str = Field(max_length=1000)
@@ -66,9 +67,11 @@ class Candidate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 标准问法及覆盖类型。
     question: Annotated[str, StringConstraints(min_length=1, max_length=300)]
+    # 标明题目验证已支持能力还是适用边界。
     coverage: Literal["CAPABILITY", "BOUNDARY"]
     # 提示作者沿用已有题单类型补齐真实条件。
     mode: Literal["NUMERIC", "METRIC", "EXPLANATION"]
+    # 供审核人核对该题结论的提示。
     validationHint: Annotated[str, StringConstraints(min_length=1, max_length=800)]  # noqa: N815
     # 原文档的零起始章节序号。
     sections: list[Annotated[int, Field(ge=0, le=11)]] = Field(min_length=1, max_length=12)

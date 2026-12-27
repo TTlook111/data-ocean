@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
-import { api } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { displayTime, ReadState, Status } from '../../shared/Records';
 import { SessionContext } from '../../shared/session';
 import { FeedbackActionDialog, type FeedbackAction } from './FeedbackActionDialog';
@@ -994,7 +994,7 @@ export function FeedbackIssuePage() {
   const focused = useRef<string | undefined>(undefined);
   const detail = useQuery({
     queryKey: ['feedback-issue', id],
-    queryFn: () => api<IssueDetail>('/feedback/issues/' + id),
+    queryFn: pollingRead<IssueDetail>('/feedback/issues/' + id),
     enabled: Boolean(id),
     retry: false,
     refetchInterval: 4500,

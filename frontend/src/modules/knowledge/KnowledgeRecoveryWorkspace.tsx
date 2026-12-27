@@ -1,7 +1,7 @@
 import { Alert, Button, Steps, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { renderStepIcon } from '../../shared/controlAccessibility';
 import { ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
@@ -72,7 +72,7 @@ export function KnowledgeRecoveryWorkspace({
   }>();
   const report = useQuery({
     queryKey: ['version-recovery-run', path, runId],
-    queryFn: () => api<RunDetail>(path + '/recovery/' + encodeURIComponent(runId)),
+    queryFn: pollingRead<RunDetail>(path + '/recovery/' + encodeURIComponent(runId)),
     refetchInterval: (query) =>
       ['QUEUED', 'RUNNING'].includes(query.state.data?.validation.run?.state ?? '') ? 1200 : false,
   });

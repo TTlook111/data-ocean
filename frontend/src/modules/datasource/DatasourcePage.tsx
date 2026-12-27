@@ -13,6 +13,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { inputClear, selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { IntegerField } from '../../shared/IntegerField';
 import { api, queryString } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { RecordTable } from '../../shared/RecordTable';
@@ -130,7 +131,7 @@ export function DatasourcePage({
   });
   const detail = useQuery({
     queryKey: ['datasource', opened],
-    queryFn: () => api<SourceDetail>('/datasources/' + opened),
+    queryFn: pollingRead<SourceDetail>('/datasources/' + opened),
     enabled: Boolean(opened),
     refetchInterval: (query) => (query.state.data?.pendingCredentialChangeId ? 1500 : false),
   });
@@ -716,7 +717,13 @@ function SourceActions({
         ]
       : []),
     ...(source.lifecycle === 'ENABLED' && canEdit
-      ? [{ key: 'credential', label: '更换凭据', onClick: replace }]
+      ? [
+          {
+            key: 'credential',
+            label: detail.pendingCredentialChangeId ? '查看更换进度' : '更换凭据',
+            onClick: replace,
+          },
+        ]
       : []),
     ...(source.lifecycle === 'ENABLED' && allowed(session, 'sources.disable')
       ? [
@@ -765,7 +772,7 @@ function SourceActions({
                 查看元数据目录
               </Button>
             )}
-            {canEdit && (
+            {canEdit && !detail.pendingCredentialChangeId && (
               <Button type="primary" onClick={edit}>
                 编辑连接
               </Button>
