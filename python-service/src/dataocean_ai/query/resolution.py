@@ -1,4 +1,6 @@
-"""组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。"""
+"""
+组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。
+"""
 
 import re
 from dataclasses import dataclass
@@ -36,46 +38,68 @@ from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tai
 
 
 class Evidence(BaseModel):
-    """片段提供的逻辑列和发布修订，不包含凭据或业务数据行。"""
+    """
+    片段提供的逻辑列和发布修订，不包含凭据或业务数据行。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 选中发布内的正式指标与语义片段。
     snippet: dict
+    # 稳定字段编号到物理列的映射。
     fields: dict[str, Column]
+    # 允许用作时间约束的列。
     dates: list[Column]
 
 
 class Input(BaseModel):
-    """只允许本次已选版本或同一会话的上一轮正式计划。"""
+    """
+    只允许本次已选版本或同一会话的上一轮正式计划。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 本轮已核验的话题、历史和日历范围。
     frame: Frame
+    # 原问、补答及可承接的会话记忆。
     context: FrameInput
+    # 同一授权范围内召回的正式定义。
     evidence: list[Evidence] = Field(min_length=1, max_length=8)
+    # 问题理解节点提取的用户要求。
     intent: Intent | None = None
+    # 等待核实的模型计划，历史复用时可以省略。
     draft: Plan | None = None
 
 
 class Resolution(BaseModel):
-    """明确返回调用规划、等待、拒绝或已完成的计划。"""
+    """
+    明确返回调用规划、等待、拒绝或已完成的计划。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
     # 不能表达完整时间范围时返回明确的能力缺口编码。
     action: Literal["PLAN", "WAIT", "READY", "GAP", "UNSUPPORTED_TIME_WINDOWS"]
+    # 只有准备就绪的决定才携带可执行计划。
     plan: Plan | None = None
+    # 需要用户补充的未确认事项。
     prompt: str | None = Field(default=None, max_length=180)
+    # 本轮实际使用的获准历史请求。
     previousId: str | None = None  # noqa: N815
     # 复用计划时同时锁定上一轮实际表和关联修订。
     retain: bool = False
+    # 经逐项核验的用户条件，独立于指标自带的固定限制。
     conditions: list[Condition] = Field(default_factory=list, max_length=8)
 
 
 def wait(prompt: str) -> Resolution:
-    """已填条件不进入下一次追问。"""
+    """
+    已填条件不进入下一次追问。
+    """
     return Resolution(action="WAIT", prompt=prompt)
 
 
 def fields(evidence: list[Evidence]):
-    """每个映射都必须来自包含该物理列的同版语义目录。"""
+    """
+    每个映射都必须来自包含该物理列的同版语义目录。
+    """
     for item in evidence:
         for fact in (item.snippet.get("semantic") or {}).get("concepts", []):
             if fact["kind"] == "COLUMN" and (field := item.fields.get(fact["id"])):
@@ -83,7 +107,9 @@ def fields(evidence: list[Evidence]):
 
 
 def identities(evidence: list[Evidence], dimension: str | None) -> list[Column]:
-    """只接受精确的稳定列、业务名或治理别名，不做任意后缀匹配。"""
+    """
+    只接受精确的稳定列、业务名或治理别名，不做任意后缀匹配。
+    """
     if not dimension:
         return []
     return [
@@ -100,7 +126,9 @@ def scope_name_matches(phrase: str, labels: set[str]) -> bool:
     """
 
     def tokens(text: str) -> set[str]:
-        """中文按连续双字、其他文字按完整词形提取，不使用行业词表。"""
+        """
+        中文按连续双字、其他文字按完整词形提取，不使用行业词表。
+        """
         result = set()
         for part in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold()):
             if "\u3400" <= part[0] <= "\u9fff":
@@ -113,7 +141,9 @@ def scope_name_matches(phrase: str, labels: set[str]) -> bool:
 
 
 def proposed_scope_name(term: RequestedTerm, alias: str) -> str:
-    """将值域词与字段表达分开，不能用取值自身证明字段含义。"""
+    """
+    将值域词与字段表达分开，不能用取值自身证明字段含义。
+    """
     if term.field:
         return term.field
     value = term.value or ""
@@ -126,7 +156,9 @@ def proposed_scope_name(term: RequestedTerm, alias: str) -> str:
 
 @dataclass(frozen=True)
 class ScopeProposal:
-    """口语维度绑定及同一候选对应的独立复核输入。"""
+    """
+    口语维度绑定及同一候选对应的独立复核输入。
+    """
 
     # 只保留已定位的真实列、编码和方向。
     condition: Condition
@@ -203,7 +235,9 @@ def proposed_enum(
 def locate(
     term: RequestedTerm, evidence: list[Evidence], draft: Plan, allow_proposed: bool = True
 ) -> Condition | None:
-    """编码只使用已批准的值域，字面参数须原样绑定到模型指定的获准列。"""
+    """
+    编码只使用已批准的值域，字面参数须原样绑定到模型指定的获准列。
+    """
     value = term.value
     if not value or value not in term.phrase:
         return None
@@ -382,7 +416,9 @@ def internal_roles(
             names_by_code.setdefault(identity, set()).update(names(entry))
 
     def proven(text: str | None, expected: set) -> bool:
-        """同一编码有多个叫法时只计一次，未出现的状态也不能偷偷合并。"""
+        """
+        同一编码有多个叫法时只计一次，未出现的状态也不能偷偷合并。
+        """
         if not text:
             return not expected
         columns = {key for key, _, _ in tests[0] | tests[1]}
@@ -504,7 +540,9 @@ def duplicates_operand(
 
 
 def paired_values(term: RequestedTerm, evidence: list[Evidence], plan: Plan) -> list[Condition]:
-    """核实意图合写、规划分列的两个成员。每个原值必须独立命中同版已确认的唯一映射。"""
+    """
+    核实意图合写、规划分列的两个成员。每个原值必须独立命中同版已确认的唯一映射。
+    """
     text = term.value
     if (
         not text
@@ -574,7 +612,9 @@ def apply_terms(
     base: list[Condition],
     operands: dict[str, set[Predicate]],
 ) -> list[Condition] | None:
-    """按原次序应用用户编辑。禁止清空固定条件或以其他字段的答复覆盖原字段。"""
+    """
+    按原次序应用用户编辑。禁止清空固定条件或以其他字段的答复覆盖原字段。
+    """
     goal = job.intent.goal if job.intent else None
     context = job.context
     pending = []
@@ -631,7 +671,7 @@ def apply_terms(
                 and value in goal.whole
                 and source.count(value) == 1
             )
-            if not structural and term.mode == "INCLUDE":
+            if not structural:
                 # 已知字段的全量声明不能作为具体原值。任何同名正式取值优先。
                 structural = (
                     covers_all(value)
@@ -649,26 +689,8 @@ def apply_terms(
             if goal and value == goal.subset and plan.operation == "COUNT_SHARE":
                 continue
         bound = locate(term, evidence, plan)
-        if (
-            not bound
-            and plan.operation == "EXPRESSION"
-            and len(fixed) == 1
-            and plan.filters == fixed
-            and len(job.intent.conditions) == 1
-            and term.mode == "INCLUDE"
-            and term.value
-            and term.value in term.phrase
-            and not term.action
-            and not term.field
-        ):
-            # 选择节点只可确认原话复述唯一固定条件，不能覆盖真实编码或给其它维度加值。
-            if not any(
-                term.value in names(m)
-                for _, fact in fields(evidence)
-                for m in fact.get("mappings", [])
-            ):
-                continue
         if not bound:
+            # 公式的固定范围不能替代未绑定的用户条件。确切复述已经由同列编码匹配。
             return None
         if term.action == "REMOVE":
             if bound not in base:
@@ -678,22 +700,43 @@ def apply_terms(
         if term.action == "REPLACE":
             base[:] = [item for item in base if item.field != bound.field]
         if bound not in base:
+            # 多轮重复提及同一限制只保留一个有效条件。
             base.append(bound)
         pending.append((bound, term))
-    # 以最终仍有效的包含条件按物理列分组。清单数量只用于检查是否缺项，
-    # 同一原句中已逐一列出的不同成员不能变成同一列上的多个互斥等式。
+    # 任何编辑都不能覆盖或反向排除指标的固定条件。
+    for condition in fixed:
+        # 同列的正向值必须一致，排除值不能排除该列的固定值。
+        if any(
+            c.field == condition.field and (c.value == condition.value) == bool(c.exclude)
+            for c in base
+        ):
+            # 无法同时满足时整轮停止绑定。
+            return None
+    return bind_members(base, pending, goal.memberCount if goal else None)
+
+
+def bind_members(
+    base: list[Condition],
+    pending: list[tuple[Condition, RequestedTerm]],
+    count: int | None,
+) -> list[Condition] | None:
+    """
+    按列核对仍生效的清单成员，避免把多个可选值编译为互斥等式。
+    """
     grouped = {}
     for item, term in pending:
+        # 历史编辑移除的项和排除条件均不参与正向清单。
         if item not in base or item.exclude:
             continue
         key = (item.field.table, item.field.column)
         grouped.setdefault(key, {})[item.value] = term
-    count = goal.memberCount if goal else None
     verified = set()
     for key, members in grouped.items():
+        # 单个成员保留普通等值语义。
         if len(members) < 2:
             continue
         if not count:
+            # 未声明个数时只承认原句中明确并列的正向成员。
             sources = {(term.source, term.phrase) for term in members.values()}
             if len(sources) != 1 or any(
                 term.action or term.mode != "INCLUDE" for term in members.values()
@@ -705,13 +748,16 @@ def apply_terms(
                 for term in members.values()
             )
             if any(a[1] > b[0] for a, b in zip(ranges, ranges[1:], strict=False)):
+                # 重叠片段不能拆成独立成员。
                 return None
         elif len(members) != count:
+            # 已声明个数的清单必须完整。
             return None
         verified.add(key)
     if count and count > 1 and len(verified) != 1:
+        # 清单归属必须唯一。
         return None
-    base = [
+    return [
         item.model_copy(update={"member": True})
         if (item.field.table, item.field.column) in verified
         and not item.exclude
@@ -719,20 +765,14 @@ def apply_terms(
         else item
         for item in base
     ]
-    # 固定条件作为单独的发布约束，不得被用户编辑覆盖。
-    for condition in fixed:
-        if any(
-            c.field == condition.field and (c.value == condition.value) == bool(c.exclude)
-            for c in base
-        ):
-            return None
-    return base
 
 
 def bind_period(
     plan: Plan, calendar, dates: list[Column], rules: dict, history, previous: Plan | None
 ) -> TimeSelection | None:
-    """在冻结的业务时钟和上一轮真实日期上绑定窗口，示例日期不进入默认范围。"""
+    """
+    在冻结的业务时钟和上一轮真实日期上绑定窗口，示例日期不进入默认范围。
+    """
     time = plan.time
     old = previous.time if previous else None
     registered = rules.get("dateField")
@@ -879,7 +919,9 @@ def repeats_mapped_value(
     evidence: list[Evidence],
     conditions: list[Condition],
 ) -> bool:
-    """提议将用户原词放错列时，只认可独立绑定的唯一正式映射，禁止移除其他限制。"""
+    """
+    提议将用户原词放错列时，只认可独立绑定的唯一正式映射，禁止移除其他限制。
+    """
     if not any(item.field in snippet.fields.values() for snippet in evidence):
         return False
     if (
@@ -910,7 +952,9 @@ def repeats_mapped_value(
 
 
 async def resolve(job: Input) -> Resolution:
-    """首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。"""
+    """
+    首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。
+    """
     calendar = job.frame.calendar
     if calendar.timeIntent is None:
         # 升级前的冻结回执可能仅含局部日期。核对完整性，不改写原窗口或重新申请模型。

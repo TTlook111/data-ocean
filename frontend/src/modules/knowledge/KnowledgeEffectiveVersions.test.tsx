@@ -19,7 +19,9 @@ function ActiveList() {
   return <KnowledgeEffectiveVersions source="1" params={params} update={vi.fn()} />;
 }
 
-/** 返回历史筛选时，用户看到的条件和实际请求必须一致。 */
+/**
+ * 返回历史筛选时，用户看到的条件和实际请求必须一致。
+ */
 it('返回筛选历史时同步可见状态及名称', async () => {
   vi.mocked(api).mockResolvedValue({ items: [], total: 0, pageNum: 1, pageSize: 10 });
   const queryClient = new QueryClient();

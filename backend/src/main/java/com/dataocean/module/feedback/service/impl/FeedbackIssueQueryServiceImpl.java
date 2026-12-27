@@ -57,6 +57,7 @@ import com.dataocean.module.query.entity.vo.QuerySourceOptionVO;
 import com.dataocean.module.query.service.QueryFailureEvents;
 import com.dataocean.module.query.service.QueryService;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -315,7 +316,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
         if (!codes.containsAll(Set.of(PROCESS, "feedback.evidence", "query.view"))) {
             return List.of();
         }
-        var steps = new java.util.ArrayList<String>();
+        var steps = new ArrayList<String>();
         if (codes.containsAll(Set.of("governance.view", "governance.confirm"))) {
             steps.add("GOVERNANCE");
         }
@@ -339,8 +340,7 @@ public class FeedbackIssueQueryServiceImpl implements FeedbackIssueQueryService 
             return List.of();
         }
         var work = steps.isEmpty() ? List.<Long>of() : workflows.todos(actor, steps, sources);
-        return java.util.stream.Stream.of(
-                        work, workflows.checkTodos(actor, sources), tasks.remainingImpactTodos(actor, sources))
+        return Stream.of(work, workflows.checkTodos(actor, sources), tasks.remainingImpactTodos(actor, sources))
                 .flatMap(List::stream)
                 .distinct()
                 .toList();

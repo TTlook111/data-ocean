@@ -41,19 +41,25 @@ knowledge_router = APIRouter(
 
 @router.post("/content-review")
 async def review_content(job: ContentInput) -> ContentDecision:
-    """只返回需要补齐的字段身份。"""
+    """
+    只返回需要补齐的字段身份。
+    """
     return check_content(job)
 
 
 @router.post("/definition-review")
 async def review_definition(job: DefinitionInput) -> Decision:
-    """对已获准的定义进行确定性检查，不调用模型或派发任务。"""
+    """
+    对已获准的定义进行确定性检查，不调用模型或派发任务。
+    """
     return inspect_definition(job)
 
 
 @router.post("/metric-review")
 async def review_metric_candidates(job: MetricReviewInput) -> MetricReviewResult:
-    """已获准正式定义的确定性判重，不调用模型、读取资料或派发任务。"""
+    """
+    已获准正式定义的确定性判重，不调用模型、读取资料或派发任务。
+    """
     return review_metrics(job)
 
 

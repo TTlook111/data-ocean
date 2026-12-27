@@ -1,4 +1,6 @@
-"""将已理解的业务目标绑定到授权指标。规划与参数修复共用同一入口。"""
+"""
+将已理解的业务目标绑定到授权指标。规划与参数修复共用同一入口。
+"""
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,7 +25,9 @@ from dataocean_ai.semantics import Expression
 
 
 def compatible(kind: str, plan: Plan) -> bool:
-    """判断一个结果能否覆盖所需运算。多列、多个期间和分组可以独立交付多个值。"""
+    """
+    判断一个结果能否覆盖所需运算。多列、多个期间和分组可以独立交付多个值。
+    """
     if kind == "PARALLEL":
         return bool(
             plan.grouping
@@ -40,7 +44,9 @@ def compatible(kind: str, plan: Plan) -> bool:
 
 
 def share(job: ModelJob, plan: Plan, catalog: list[dict]) -> Plan:
-    """分子只从正式表达式取。显式总体限制、否定和并列子集不能靠删筛选解决。"""
+    """
+    分子只从正式表达式取。显式总体限制、否定和并列子集不能靠删筛选解决。
+    """
     goal = job.goal
     tree = next(
         (
@@ -128,7 +134,9 @@ def share(job: ModelJob, plan: Plan, catalog: list[dict]) -> Plan:
 
 
 def unit_key(text: str) -> str:
-    """每单位的书写差异不改变分母或量纲。"""
+    """
+    每单位的书写差异不改变分母或量纲。
+    """
     return text.strip().replace("／", "/").replace("每", "/")
 
 
@@ -142,7 +150,9 @@ def program(metric: dict) -> Expression | None:
 
 
 def published_expression(rule: object) -> Expression | None:
-    """目录缺项或公式层级错误时不产生可执行候选，历史重放也遵循相同规则。"""
+    """
+    目录缺项或公式层级错误时不产生可执行候选，历史重放也遵循相同规则。
+    """
     if not isinstance(rule, str):
         return None
     try:
@@ -155,7 +165,9 @@ def published_expression(rule: object) -> Expression | None:
 
 
 def programs(job: ModelJob):
-    """从已审核指标读取可执行结构，不能从用户原文或模型回包反序列化公式。"""
+    """
+    从已审核指标读取可执行结构，不能从用户原文或模型回包反序列化公式。
+    """
     for snippet in job.evidence:
         for metric in snippet.get("metrics") or []:
             if tree := program(metric):
@@ -164,7 +176,9 @@ def programs(job: ModelJob):
 
 
 def weight_column(tree: Expression) -> str | None:
-    """权重必须同时参与分子的行内乘积和分母求和，不能只凭运算符集合推断。"""
+    """
+    权重必须同时参与分子的行内乘积和分母求和，不能只凭运算符集合推断。
+    """
     for node in tree.walk():
         if node.operator != "DIVIDE":
             continue
@@ -182,7 +196,9 @@ def weight_column(tree: Expression) -> str | None:
 
 
 def confirmed_weight(catalog: list[dict], weight: str, column: str | None) -> bool:
-    """用户明示的权重只允许指向本版唯一的已确认分母列。"""
+    """
+    用户明示的权重只允许指向本版唯一的已确认分母列。
+    """
     matches = {
         ".".join(item["label"].split(".")[-2:])
         for item in catalog
@@ -194,7 +210,9 @@ def confirmed_weight(catalog: list[dict], weight: str, column: str | None) -> bo
 
 
 def satisfies(tree: Expression, reason: str) -> bool:
-    """只按已发布树的实际能力筛选候选，业务对象和取值另由独立语义节点核验。"""
+    """
+    只按已发布树的实际能力筛选候选，业务对象和取值另由独立语义节点核验。
+    """
     nodes = list(tree.walk())
     operators = {node.operator for node in nodes}
     if reason == "MISSING_ROW_GRAIN":
@@ -293,7 +311,9 @@ def expression_choices(job: ModelJob) -> list[dict] | Plan | None:
 
 
 def bind_metric(job: ModelJob, plan: Plan) -> Plan:
-    """只接受同版唯一物理定义，按显式引用填入字段，不替换模型已经给出的相反选择。"""
+    """
+    只接受同版唯一物理定义，按显式引用填入字段，不替换模型已经给出的相反选择。
+    """
     goal = job.goal
     if plan.decision != "READY" or not goal or not goal.answer:
         return plan
@@ -445,15 +465,21 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
 
 
 class Priority(BaseModel):
-    """只读取原意图和有权读取的各片段指标，不传业务库内容。"""
+    """
+    只读取原意图和有权读取的各片段指标，不传业务库内容。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 当前问题已经核实的统计意图。
     intent: Intent
+    # 按召回片段分别提供的获准指标定义。
     metrics: list[list[dict]] = Field(min_length=2, max_length=MAX_RECALL_HITS, repr=False)
 
 
 async def prioritize(job: Priority) -> RerankOrder:
-    """按明确的指标或输出单位保留召回窗口中的匹配证据，不推测被省略的单位。"""
+    """
+    按明确的指标或输出单位保留召回窗口中的匹配证据，不推测被省略的单位。
+    """
     goal = job.intent.goal
     ids = list(range(len(job.metrics)))
     if not goal:

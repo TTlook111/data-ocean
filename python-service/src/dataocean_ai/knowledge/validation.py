@@ -25,6 +25,7 @@ class Question(BaseModel):
 
     # 结果以稳定题标识关联 Java 的审核版本。
     id: str = Field(pattern="^[0-9]+$")
+    # 已审核的标准问题原文。
     text: str = Field(min_length=1, max_length=300, repr=False)
 
 
@@ -37,12 +38,19 @@ class ValidationInput(BaseModel):
 
     # 数据源的访问控制及授权不在 Python 复制。
     candidateId: str = Field(pattern="^[0-9]+$")  # noqa: N815
+    # 此轮验证绑定的文档修订。
     documentRevisionId: str = Field(pattern="^[0-9]+$")  # noqa: N815
+    # 待验证索引的构建输入指纹。
     fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+    # 获准检索的候选集合。
     collection: str = Field(pattern="^[A-Za-z][A-Za-z0-9_]{1,95}$")
+    # 本版已核实的片段序号与摘要。
     fragments: list[Verified] = Field(min_length=1, max_length=12)
+    # 需要单独检索并对账的标准题。
     questions: list[Question] = Field(min_length=1, repr=False)
+    # 构建与验证共用的向量模型配置。
     model: ModelConfiguration = Field(repr=False)
+    # 本次验证剩余预算，单位为秒。
     remainingSeconds: int = Field(ge=1, le=180)  # noqa: N815
 
 
@@ -53,6 +61,7 @@ class Hit(BaseModel):
 
     # 不返回向量、正文、期待答案或连接信息。
     id: str
+    # 当前问题实际命中的同版片段。
     fragments: list[Verified]
 
 
@@ -63,7 +72,9 @@ class ValidationReceipt(BaseModel):
 
     # 保留源索引权限边界和同一候选指纹。
     collection: str
+    # 本轮核对使用的构建输入指纹。
     fingerprint: str
+    # 按标准问题记录的实际召回结果。
     matches: list[Hit]
 
 
@@ -74,6 +85,7 @@ class ValidationState(TypedDict, total=False):
 
     # 原题和安全配置只在 Runtime 内。
     vectors: list[list[float]]
+    # 待提交平台的逐题验证结果。
     result: ValidationReceipt
 
 
@@ -84,8 +96,11 @@ class ValidationContext(TypedDict):
 
     # Java 路径由部署和权威任务决定。
     source: ValidationInput
+    # 本轮任务的受认证平台接口地址。
     endpoint: str
+    # 平台分配的执行代次。
     run: int
+    # 用于复核资格和读取任务的异步客户端。
     client: httpx.AsyncClient
 
 

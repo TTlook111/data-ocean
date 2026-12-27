@@ -575,14 +575,18 @@ function changedField(change: StructureChange) {
   }
 }
 
-/** 只翻译平台声明的读取能力，来源业务值和用户注释按原文呈现。 */
+/**
+ * 只翻译平台声明的读取能力，来源业务值和用户注释按原文呈现。
+ */
 function changeValue(change: StructureChange, value: unknown) {
   return change.attributeKind === 'INDEX_CAPABILITY' && typeof value === 'string'
     ? datasourceLabel(value)
     : value;
 }
 
-/** 已确认或已接续的身份观察保留来源类型，避免继续显示为待核实。 */
+/**
+ * 已确认或已接续的身份观察保留来源类型，避免继续显示为待核实。
+ */
 function changeTypeLabel(item: StructureChange) {
   return item.changeType === 'IDENTITY_UNCERTAIN' &&
     (item.successorChangeId || item.factState !== 'PENDING')

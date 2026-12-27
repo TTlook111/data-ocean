@@ -29,10 +29,15 @@ class Evidence(BaseModel):
 
     # 普通同名列和结构版本不能替换当前事实。
     objectId: str  # noqa: N815
+    # 目标对应的结构世代。
     generation: int
+    # 治理依据的对象类型。
     kind: str
+    # 正式定义所指向的稳定目标。
     targetId: str  # noqa: N815
+    # 正文采用的确认事实修订。
     factRevisionId: str  # noqa: N815
+    # 本条事实对应的结构修订。
     structureRevisionId: str  # noqa: N815
 
 
@@ -43,8 +48,11 @@ class Fragment(BaseModel):
 
     # 稳定章节顺序和同版证据。
     ordinal: int = Field(ge=0)
+    # 待写入索引的本版章节原文。
     body: str = Field(min_length=1)
+    # 支持本片段的固定治理依据。
     evidence: list[Evidence] = Field(min_length=1)
+    # 回读时用于核实内容一致性的摘要。
     digest: str = Field(pattern="^[0-9a-f]{64}$")
 
 
@@ -58,14 +66,21 @@ class IndexInput(BaseModel):
 
     # 源候选和确切文档、模型与目标位置。
     candidateId: str = Field(pattern="^[0-9]+$")  # noqa: N815
+    # 此次构建固定的文档修订。
     documentRevisionId: str = Field(pattern="^[0-9]+$")  # noqa: N815
+    # 识别本版构建输入的内容指纹。
     fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+    # 本次获准写入的索引集合。
     collection: str = Field(pattern="^[A-Za-z][A-Za-z0-9_]{1,95}$")
+    # 验证片段能否召回的探测问句。
     question: str = Field(min_length=1)
     # 其余代表问也按文档修订的顺序核对，同轮写入和搜索。
     additionalQuestions: list[str] = Field(default_factory=list, max_length=9)  # noqa: N815
+    # 按文档顺序提供的待索引片段。
     fragments: list[Fragment] = Field(min_length=1, max_length=12)
+    # 本次冻结的向量模型配置。
     model: ModelConfiguration = Field(repr=False)
+    # 构建任务剩余执行预算，单位为秒。
     remainingSeconds: int = Field(ge=1, le=180)  # noqa: N815
 
 
@@ -76,6 +91,7 @@ class Verified(BaseModel):
 
     # 确切片段身份证明。
     ordinal: int
+    # 实际回读片段的内容摘要。
     digest: str
 
 
@@ -86,9 +102,13 @@ class IndexReceipt(BaseModel):
 
     # 隔离代次和对应候选的绑定。
     collection: str
+    # 本次构建采用的输入指纹。
     fingerprint: str
+    # 实际写入的向量维数。
     dimension: int
+    # 已读回并核实的片段序号和摘要。
     observed: list[Verified]
+    # 探测问句实际召回的片段序号。
     hits: list[int]
 
 
@@ -99,6 +119,7 @@ class IndexState(TypedDict, total=False):
 
     # 模型配置、正文及连接放在 Runtime，不写入图状态或外部追踪。
     vectors: list[list[float]]
+    # 交由平台核对的本次索引构建结果。
     receipt: IndexReceipt
 
 
@@ -109,8 +130,11 @@ class IndexContext(TypedDict):
 
     # Java 任务 URL 由部署提供，不能从文档或模型结果决定。
     endpoint: str
+    # 执行代次，防止旧任务继续外发。
     run: int
+    # 当前授权范围内的索引构建输入。
     source: IndexInput
+    # 用于向平台核对执行资格的异步客户端。
     client: httpx.AsyncClient
 
 

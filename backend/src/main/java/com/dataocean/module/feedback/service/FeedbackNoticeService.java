@@ -33,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.dao.DataIntegrityViolationException;
@@ -133,8 +134,7 @@ public class FeedbackNoticeService implements OutboxLocalConsumer {
                         template))
                 .toList();
         var first = recipients.get(0);
-        boolean grouped =
-                affected.values().stream().mapToInt(java.util.Set::size).sum() > 1;
+        boolean grouped = affected.values().stream().mapToInt(Set::size).sum() > 1;
         String confirmation = grouped
                 ? UUID.nameUUIDFromBytes(json.write(recipients).getBytes(StandardCharsets.UTF_8))
                         .toString()

@@ -105,7 +105,9 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
 
 
 def test_only_selected_roots_can_be_restored():
-    """中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。"""
+    """
+    中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。
+    """
     result = draft_generation.DraftResult(
         changes=[{"sectionIndex": None, "title": "时效", "body": "正式定义", "basis": [1, 3, 3]}]
     )
@@ -116,7 +118,9 @@ def test_only_selected_roots_can_be_restored():
 
 
 def measurement_brief(kind: str, definition: dict) -> draft_generation.Brief:
-    """用不同表的同名测点和独立监测日构造获批范围。"""
+    """
+    用不同表的同名测点和独立监测日构造获批范围。
+    """
     facts = []
     columns = []
     for number, label in enumerate(["样本.测点", "设备.测点", "样本.监测日", "样本.质量码"], 1):
@@ -166,7 +170,9 @@ def measurement_brief(kind: str, definition: dict) -> draft_generation.Brief:
 
 
 def proposed_section() -> draft_generation.DraftResult:
-    """模拟格式正确、引用存在却扩大口径的模型提议。"""
+    """
+    模拟格式正确、引用存在却扩大口径的模型提议。
+    """
     return draft_generation.DraftResult(
         changes=[
             {
@@ -179,8 +185,32 @@ def proposed_section() -> draft_generation.DraftResult:
     )
 
 
+def test_generated_section_respects_java_text_limits_without_cutting_facts():
+    """
+    补充平面字符占用两个 UTF-16 单元。标题可以缩写，超长的确认正文必须整节拒绝。
+    """
+    brief = measurement_brief("METRIC", {"name": "𠮷" * 60, "meaning": "按次核实"})
+    section = draft_generation.ground_changes(proposed_section(), brief).changes[0]
+    assert len(section.title.encode("utf-16-le")) <= 200
+    assert "�" not in section.title
+    assert section.body == "按次核实"
+
+    # 限制内的原文逐字保留，超过一个单元也不能裁掉末尾的业务约束。
+    content = brief.facts[-1].fact.content
+    content["meaning"] = "𠮷" * 3000
+    assert (
+        draft_generation.ground_changes(proposed_section(), brief).changes[0].body
+        == content["meaning"]
+    )
+    content["meaning"] += "止"
+    with pytest.raises(draft_generation.ModelFailure, match="MODEL_FORMAT"):
+        draft_generation.ground_changes(proposed_section(), brief)
+
+
 def test_exact_metric_scope_includes_confirmed_limits_and_preserves_string_codes():
-    """不得省略固定筛选、时间、单位与必须先限定的维度。"""
+    """
+    不得省略固定筛选、时间、单位与必须先限定的维度。
+    """
     brief = measurement_brief(
         "METRIC",
         {
@@ -216,7 +246,9 @@ def test_exact_metric_scope_includes_confirmed_limits_and_preserves_string_codes
 
 
 def test_exact_relation_uses_direction_and_confirmed_window():
-    """同名字段保留所属表，关系的生效范围不可从模型口述中推断。"""
+    """
+    同名字段保留所属表，关系的生效范围不可从模型口述中推断。
+    """
     brief = measurement_brief(
         "RELATION",
         {

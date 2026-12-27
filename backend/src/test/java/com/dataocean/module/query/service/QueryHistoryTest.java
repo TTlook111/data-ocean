@@ -15,7 +15,9 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 class QueryHistoryTest {
 
-    /** 冻结在闰年二月之后的周一，跨月边界和历史窗口使用同一锚点。 */
+    /**
+     * 冻结在闰年二月之后的周一，跨月边界和历史窗口使用同一锚点。
+     */
     private static final LocalDate ANCHOR = LocalDate.of(2024, 3, 4);
 
     /**

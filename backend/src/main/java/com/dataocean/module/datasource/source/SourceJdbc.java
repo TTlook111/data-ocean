@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Pattern;
@@ -294,7 +295,7 @@ public class SourceJdbc {
                     found = true;
                     String grant = rows.getString(1);
                     if (!MYSQL_READ_GRANT.matcher(grant).matches()
-                            || grant.toUpperCase(java.util.Locale.ROOT).contains("WITH GRANT OPTION")) {
+                            || grant.toUpperCase(Locale.ROOT).contains("WITH GRANT OPTION")) {
                         return false;
                     }
                 }

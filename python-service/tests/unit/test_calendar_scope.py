@@ -1,4 +1,6 @@
-"""日期归一覆盖原有用法、跨年、闰日和无效区间。"""
+"""
+日期归一覆盖原有用法、跨年、闰日和无效区间。
+"""
 
 import asyncio
 from datetime import date
@@ -24,7 +26,9 @@ def test_calendar_literal_accepts_only_the_original_range_with_annotated_year():
 
 
 def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:00Z"):
-    """固定时钟，使用 UTC 与业务日不同的接受时间。"""
+    """
+    固定时钟，使用 UTC 与业务日不同的接受时间。
+    """
     return asyncio.run(
         calendar_scope(
             CalendarInput(
@@ -53,7 +57,9 @@ def resolve(question, supplement=None, qualifier=None, anchor="2026-11-21T16:10:
     ],
 )
 def test_windows(question, start, end, kind):
-    """日历范围和比较方向不受午夜、排序或业务名称影响。"""
+    """
+    日历范围和比较方向不受午夜、排序或业务名称影响。
+    """
     result = resolve(question)
     assert result.anchor == date(2026, 11, 22)
     assert (str(result.start), str(result.end), result.kind) == (start, end, kind)
@@ -63,12 +69,16 @@ def test_windows(question, start, end, kind):
     "question", ["2026-02-29", "2026年11月22日到20日", "2026-10-30到32日", "2026年13月"]
 )
 def test_invalid(question):
-    """无效日期不能变成默认当天。"""
+    """
+    无效日期不能变成默认当天。
+    """
     assert resolve(question).kind == "INVALID"
 
 
 def test_reference_and_clarification():
-    """仅独立补充的日期能覆盖前一个，复合描述保留模型核对。"""
+    """
+    仅独立补充的日期能覆盖前一个，复合描述保留模型核对。
+    """
     assert resolve("20号的库存").needsMonth
     assert resolve("20号的库存", "这个月").start == date(2026, 11, 20)
     assert resolve("查2026-11-18", "改查昨天").start == date(2026, 11, 21)
@@ -83,7 +93,9 @@ def test_reference_and_clarification():
 
 
 def test_month_completes_exact_day_only():
-    """不能把补充年份和月份解释为整月。完整日期的明确变更独立处理。"""
+    """
+    不能把补充年份和月份解释为整月。完整日期的明确变更独立处理。
+    """
     assert str(resolve("29号的读数", "2024年2月").start) == "2024-02-29"
     assert resolve("29号的读数", "2025年2月").kind == "INVALID"
     assert resolve("2026年10月20日的读数", "2026年11月").kind == "MONTH"
@@ -91,7 +103,9 @@ def test_month_completes_exact_day_only():
 
 @pytest.mark.parametrize("noun", ["奶制品", "器械", "车辆"])
 def test_stated_month_does_not_depend_on_following_noun(noun):
-    """年月紧邻业务名称时，只按已给出的日期核实时间窗。"""
+    """
+    年月紧邻业务名称时，只按已给出的日期核实时间窗。
+    """
     month = resolve(f"2026年9月{noun}的检测次数")
     assert month.kind == "MONTH"
     assert (month.start, month.end) == (date(2026, 9, 1), date(2026, 9, 30))
@@ -109,7 +123,9 @@ def test_stated_month_does_not_depend_on_following_noun(noun):
     ],
 )
 def test_compound_or_incomplete_reply_cannot_bypass_intent_review(original, reply):
-    """只允许纯年月填补已定位的唯一时间窗。"""
+    """
+    只允许纯年月填补已定位的唯一时间窗。
+    """
     from dataocean_ai.query.calendar_scope import completes_month
 
     assert not completes_month(original, reply)

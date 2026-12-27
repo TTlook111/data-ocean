@@ -93,8 +93,11 @@ class Saved(TypedDict):
     结果或失败分类关联同一份授权输入摘要。
     """
 
+    # 本次操作固定输入的摘要。
     digest: str
+    # 已经确认可重用的节点结果。
     value: Any
+    # 已知失败的受控诊断编码。
     error: str | None
 
 
@@ -103,8 +106,11 @@ class JournalState(TypedDict, total=False):
     每个请求的 thread 保留已收到的有限节点回执。
     """
 
+    # 当前需要核实的节点步骤。
     step: str
+    # 标识该步骤实际输入的摘要。
     digest: str
+    # 按调用身份合并的已确认回执。
     receipts: Annotated[dict[str, Saved], operator.or_]
 
 
@@ -113,6 +119,7 @@ class Invocation(TypedDict):
     模型响应在提交前只保留于当前进程。
     """
 
+    # 当前调用待持久化的结果或已知失败。
     saved: Saved
 
 

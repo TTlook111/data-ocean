@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.model_receipts import model_call_scope
+from dataocean_ai.core.text import utf16_units
 from dataocean_ai.governance.discovery import MetricRules, Pair, RelationWindow
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.planning import Definition, Identity
@@ -36,12 +37,15 @@ class Brief(BaseModel):
     用户核对后的单篇业务范围。
     """
 
-    # 核对后的文档名称和目的。
+    # 核对后的文档名称。
     title: str = Field(min_length=1, max_length=120)
+    # 作者指定的写作用途，不作为已确认事实。
     purpose: str = Field(min_length=1, max_length=400)
-    # 需要已有定义支持的问法，以及适用边界和待治理缺项。
+    # 需要已有定义支持的问法。
     questions: list[str] = Field(max_length=5)
+    # 明确排除的使用范围。
     exclusions: list[str] = Field(max_length=5)
+    # 尚待治理补齐的缺项。
     gaps: list[str] = Field(max_length=5)
     # 核对后固定的实际定义和必要依赖。
     facts: list[Basis] = Field(min_length=1)
@@ -72,6 +76,7 @@ class DraftRequest(BaseModel):
     brief: Brief = Field(repr=False)
     # 当前文档的授权依据，不从历史版本拼接。
     semantic: SemanticCatalog | None = Field(default=None, repr=False)
+    # 供比对差异的原有章节，不能作为新事实的来源。
     original: list[OriginalSection] = Field(max_length=12, repr=False)
     # 反馈只提交已授权的单个章节，由 Java 将局部序号对应到正式文档。
     feedbackChapter: bool = False  # noqa: N815
@@ -85,8 +90,9 @@ class Change(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 替换原节时使用零起始序号，新增时传 null。
     sectionIndex: int | None = Field(ge=0, le=11)  # noqa: N815
-    # 建议章节标题和可读正文。
+    # 建议章节标题。
     title: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    # 实际提交审核的正文由本节确认依据重建。
     body: Annotated[str, StringConstraints(min_length=1, max_length=6000)]
     # 给出实际使用的主动依据编号。
     basis: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=24)
@@ -103,7 +109,9 @@ class DraftResult(BaseModel):
 
 
 def restore_numbers(result: DraftResult, numbers: list[int]) -> DraftResult:
-    """只还原确实选择的主动依据，不代填模型遗漏的章节引用。"""
+    """
+    只还原确实选择的主动依据，不代填模型遗漏的章节引用。
+    """
     changes = []
     for change in result.changes:
         if any(index < 1 or index > len(numbers) for index in change.basis):
@@ -139,7 +147,9 @@ _TEXT_FIELDS = (
 
 
 def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> list[tuple[str, str]]:
-    """按本条确认修订的依赖还原限定条件，缺失的字段不能靠相邻章节或同名列推断。"""
+    """
+    按本条确认修订的依赖还原限定条件，缺失的字段不能靠相邻章节或同名列推断。
+    """
     content = fact.content
     if not isinstance(content, dict) or fact.target.kind not in {"METRIC", "RELATION"}:
         return []
@@ -150,7 +160,9 @@ def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> li
     }
 
     def field(identity: str | None) -> str:
-        """只接受当前定义直接引用且已展开的稳定字段。"""
+        """
+        只接受当前定义直接引用且已展开的稳定字段。
+        """
         label = labels.get(identity) if identity else None
         if not label:
             raise ModelFailure("MODEL_FORMAT")
@@ -230,6 +242,27 @@ def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tup
     return name, "\n".join(f"{label}　{text}" for label, text in lines)
 
 
+def section_title(parts: list[tuple[str, str]]) -> str:
+    """
+    短标题保留全部定义名，超长时按跨端上限缩写首项，避免截断代理对。
+    """
+    title = "、".join(name for name, _ in parts)
+    if utf16_units(title) <= 100:
+        # 正常标题保持已确认顺序。
+        return title
+    suffix = f"等 {len(parts)} 项定义" if len(parts) > 1 else "…"
+    available = 100 - utf16_units(suffix)
+    prefix = ""
+    for char in parts[0][0]:
+        # 逐个完整字符消耗剩余位置。
+        available -= utf16_units(char)
+        if available < 0:
+            # 剩余空间不足时不追加半个字符。
+            break
+        prefix += char
+    return prefix + suffix
+
+
 def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
     """
     模型负责章节组织与依据选择。标题和正文只能从本节获准的确认事实产生，原文档仍由人工按节采纳。
@@ -246,23 +279,25 @@ def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
         # 重复引用同一组依据的新章节只呈现一次，不合并已有正文中两个不同的位置。
         identity = (change.sectionIndex, frozenset(change.basis))
         if identity in seen:
+            # 相同建议不能占用另一节的配额。
             continue
         seen.add(identity)
         parts = [confirmed_text(selected[n], columns) for n in change.basis]
-        title = "、".join(name for name, _ in parts)
-        if len(title) > 100:
-            # 超长列表仅缩短标题，不裁剪正文或删除引用。
-            title = parts[0][0][:80] + f"等 {len(parts)} 项定义"
         body = (
             parts[0][1]
             if len(parts) == 1
             else "\n\n".join(f"{name}\n{text}" for name, text in parts)
         )
-        if len(body) > 6000:
+        if utf16_units(body) > 6000:
             # 契约外的长文本不能截断后伪装为完整引用。
             raise ModelFailure("MODEL_FORMAT")
         changes.append(
-            Change(sectionIndex=change.sectionIndex, title=title, body=body, basis=change.basis)
+            Change(
+                sectionIndex=change.sectionIndex,
+                title=section_title(parts),
+                body=body,
+                basis=change.basis,
+            )
         )
     return DraftResult(changes=changes)
 

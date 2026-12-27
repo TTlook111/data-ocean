@@ -35,6 +35,7 @@ import com.dataocean.module.governance.entity.dto.GovernanceTargetDTO;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.dto.RelationWindowDTO;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
+import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
@@ -62,15 +63,17 @@ import tools.jackson.databind.json.JsonMapper;
  * 从人工录入到知识引用核对跨表指标。只替换目录、持久化与权限边界，修订内容由实际治理服务生成。
  */
 class GovernanceMetricLifecycleTest {
-    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
-    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+    /**
+     * 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。
+     */
+    private final DefinitionReview review = mock(DefinitionReview.class);
 
-    /** 真实修订及依赖检查在核验通过后继续执行。 */
-    @org.junit.jupiter.api.BeforeEach
+    /**
+     * 真实修订及依赖检查在核验通过后继续执行。
+     */
+    @BeforeEach
     void acknowledgeReview() {
-        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
-                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
-                .thenReturn(new DefinitionReview.Decision(true, java.util.List.of()));
+        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(true, List.of()));
     }
 
     /**
@@ -154,6 +157,41 @@ class GovernanceMetricLifecycleTest {
     @AfterEach
     void clearUser() {
         SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 驱动未提供外键名称时分别定位各个目标，不能丢失同源复合键或拼入源外成员。
+     */
+    @Test
+    void resolvesUnnamedCompositeKeyWithinSource() {
+        var stations = table(
+                2,
+                "stations",
+                List.of(
+                        new Column(21, 121, "region", "int", false, "", 1),
+                        new Column(22, 122, "id", "int", false, "", 2)),
+                List.of(),
+                List.of());
+        var readings = table(
+                1,
+                "readings",
+                List.of(
+                        new Column(11, 111, "site|region", "int", false, "", 1),
+                        new Column(12, 112, "site", "int", false, "", 2)),
+                List.of(),
+                List.of(
+                        new Key(null, "site", 2, "ops.stations", "id", false),
+                        new Key(null, "site", 1, "other.stations", "id", false),
+                        new Key("gap", "site", 2, "ops.stations", "id", false),
+                        new Key("duplicate", "site", 1, "ops.stations", "id", false),
+                        new Key("duplicate", "site|region", 1, "ops.stations", "region", false),
+                        new Key(null, "site|region", 1, "ops.stations", "region", false)));
+        when(catalog.peers(source, 1, 23)).thenReturn(List.of(stations));
+
+        // 发起表必须完整保留键内次序，不能把另一目标的同名字段当作同一组。
+        var input = discovery.input(source, readings, "RELATION");
+        assertThat(input.scope().tables().get(0).foreignKeys())
+                .containsExactly(List.of(new Pair("11", "21"), new Pair("12", "22")));
     }
 
     /**
@@ -392,7 +430,7 @@ class GovernanceMetricLifecycleTest {
         var measure = column("1", "11");
         review.setFields(List.of(measure));
         // Python 提供已解析的完整引用，Java 必须逐一核对实际加入的依赖。
-        when(this.review.inspect(any(com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
+        when(this.review.inspect(any(Definition.class)))
                 .thenReturn(new DefinitionReview.Decision(true, List.of("readings.energy", "jobs.id")));
         assertThatThrownBy(() -> discovery.review(2, 1, id, review))
                 .isInstanceOf(BizIllegalException.class)

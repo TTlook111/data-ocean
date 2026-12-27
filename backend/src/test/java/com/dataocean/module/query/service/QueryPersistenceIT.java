@@ -220,7 +220,7 @@ class QueryPersistenceIT {
         withSession(session -> {
             var requests = session.getMapper(QueryRequestMapper.class);
             var source = seedSource(session);
-            for (var stage : java.util.List.of("RETRIEVING", "GENERATING", "CHECKING")) {
+            for (var stage : List.of("RETRIEVING", "GENERATING", "CHECKING")) {
                 var id = UUID.randomUUID().toString();
                 requests.insert(new Input(id, -77301, 1, source, id, null, "范围", id, false, null, null, null));
                 assertThat(requests.claim(id, 0)).isOne();
@@ -404,7 +404,7 @@ class QueryPersistenceIT {
             }
             insert.executeUpdate();
             return id;
-        } catch (java.sql.SQLException failure) {
+        } catch (SQLException failure) {
             throw new IllegalStateException("无法建立隔离测试记录", failure);
         }
     }

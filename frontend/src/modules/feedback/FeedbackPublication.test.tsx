@@ -58,6 +58,9 @@ const chapters: FeedbackChapter[] = [
   },
 ];
 
+/**
+ * 按场景重建发布状态和命令回执，避免复用之前的生效版本。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(mutation).mockReset();

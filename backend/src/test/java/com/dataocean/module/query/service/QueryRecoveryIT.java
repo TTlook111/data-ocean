@@ -401,9 +401,7 @@ class QueryRecoveryIT {
         }
         var jdbc = new SourceJdbc(policy);
         return new QueryJdbc(
-                new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher),
-                jdbc,
-                org.mockito.Mockito.mock(DefinitionReview.class));
+                new QuerySourceConnectionsServiceImpl(sources, jdbc, cipher), jdbc, mock(DefinitionReview.class));
     }
 
     /**

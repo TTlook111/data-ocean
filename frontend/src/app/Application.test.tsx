@@ -410,7 +410,9 @@ it.each([
   },
 );
 
-/** 登录完成后以问数为落点，权限只限制实际操作。 */
+/**
+ * 登录完成后以问数为落点，权限只限制实际操作。
+ */
 it('普通登录直接进入问数工作台', async () => {
   vi.mocked(api).mockImplementationOnce(async () => {
     throw new ApiError(401001, '请先登录');

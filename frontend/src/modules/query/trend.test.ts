@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { trendFromResult, trendRows } from './trend';
 
+/**
+ * 验证业务日序列的缺测、实际零值与统计时间范围。
+ */
 describe('业务日趋势', () => {
-  /** 日期跨度以执行口径为准，真实零值和缺测分别保留。 */
+  /**
+   * 日期跨度以执行口径为准，真实零值和缺测分别保留。
+   */
   it('补齐最近七天的日期轴但不编造库存值', () => {
     const trend = trendFromResult({
       columns: [
@@ -27,7 +32,9 @@ describe('业务日趋势', () => {
     ]);
   });
 
-  /** 正式趋势的单位和缺测同时保留在导出数据中。 */
+  /**
+   * 正式趋势的单位和缺测同时保留在导出数据中。
+   */
   it('导出行沿用图表的业务日期与单位', () => {
     expect(
       trendRows({

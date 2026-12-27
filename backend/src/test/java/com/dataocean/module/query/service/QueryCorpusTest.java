@@ -232,10 +232,7 @@ class QueryCorpusTest {
     @Test
     void findsAndCompilesOnlyTheRequestedPublishedTable() {
         var scope = corpus.targetedScope(
-                SOURCE,
-                List.of(BINDING),
-                List.of(),
-                java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries")));
+                SOURCE, List.of(BINDING), List.of(), Set.of(new QueryTableSelection.Name("biz_a", "deliveries")));
         assertThat(scope.requiredObjects()).containsExactly("11");
         assertThat(scope.bases()).hasSize(1);
         var basis = scope.bases().get(0);
@@ -253,7 +250,7 @@ class QueryCorpusTest {
     @Test
     void preservesRecallWhenDottedTextIsNotATable() {
         var recalled = List.of(mock(QueryCorpus.Basis.class));
-        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, java.util.Set.of());
+        var scope = corpus.targetedScope(SOURCE, List.of(BINDING), recalled, Set.of());
         assertThat(scope.requiredObjects()).isEmpty();
         assertThat(scope.bases()).isEqualTo(recalled);
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -268,7 +265,7 @@ class QueryCorpusTest {
                         SOURCE,
                         List.of(BINDING),
                         List.of(),
-                        java.util.Set.of(new QueryTableSelection.Name("biz_c", "deliveries"))))
+                        Set.of(new QueryTableSelection.Name("biz_c", "deliveries"))))
                 .isInstanceOf(QueryFailure.class)
                 .hasMessage("KNOWLEDGE_INSUFFICIENT");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);
@@ -284,7 +281,7 @@ class QueryCorpusTest {
                         SOURCE,
                         List.of(BINDING),
                         List.of(),
-                        java.util.Set.of(new QueryTableSelection.Name("biz_a", "deliveries"))))
+                        Set.of(new QueryTableSelection.Name("biz_a", "deliveries"))))
                 .isInstanceOf(BizIllegalException.class);
         verify(builds, never()).chunks("verified-build");
         verify(versions, never()).readPinnedEvidenceForQuery(SOURCE, BINDING);

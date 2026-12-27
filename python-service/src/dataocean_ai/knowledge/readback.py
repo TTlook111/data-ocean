@@ -21,10 +21,15 @@ class IndexSnapshot(BaseModel):
 
     # 实际组合的稳定身份及已固定的片段。
     candidate: str = Field(pattern="^[0-9]+$")
+    # 候选对应的文档修订编号。
     revision: str = Field(pattern="^[0-9]+$")
+    # 核实索引与构建输入一致的指纹。
     fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+    # 当前索引使用的向量模型修订。
     embedding: str = Field(pattern="^[0-9]+$")
+    # 获准回读的实际索引集合。
     collection: str = Field(pattern="^[A-Za-z][A-Za-z0-9_]{1,95}$")
+    # 预期存在的本版正文片段与依据。
     fragments: list[Fragment] = Field(min_length=1, max_length=12, repr=False)
 
 
@@ -33,8 +38,11 @@ class Readback(BaseModel):
     确认回执只提供可复核的身份、指纹和实际片段数。
     """
 
+    # 完成核对的集合名称。
     collection: str
+    # 经回读确认的构建输入指纹。
     fingerprint: str
+    # 实际完成核对的片段数量。
     verified: int
 
 

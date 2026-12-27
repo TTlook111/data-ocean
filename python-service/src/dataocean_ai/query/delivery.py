@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from dataocean_ai.core.text import utf16_units
 from dataocean_ai.query.contracts import Check
 
 
@@ -65,10 +66,13 @@ class SeriesInput(BaseModel):
     kind: Literal["date", "comparison_month"]
     # 已核验窗口的首尾，比较时按基础月、目标月排序。
     start: str = Field(max_length=10)
+    # 实际统计区间的结束业务日。
     end: str = Field(max_length=10)
     # 快照中的指标名、单位及有界的日期数值对。
     label: str = Field(min_length=1, max_length=512)
+    # 数值使用的计量单位。
     unit: str | None = Field(default=None, max_length=256)
+    # 受控投影返回的逐行日期和数值。
     rows: list[list[str | None]] = Field(max_length=2000)
 
 
@@ -156,7 +160,9 @@ def extrema(job: SeriesInput, unit: str) -> str | None:
         return None
 
     def display(point):
-        """并列日期只列前三项并报告总数。"""
+        """
+        并列日期只列前三项并报告总数。
+        """
         matches = sorted(d for amount, _, d in points if amount == point[0])
         rendered = "、".join(matches[:3])
         if len(matches) > 3:
@@ -184,4 +190,4 @@ def summarize(job: SeriesInput) -> SeriesSummary:
         text = compare(job, unit) if job.kind == "comparison_month" else extrema(job, unit)
     except (ValueError, InvalidOperation, OverflowError):
         return SeriesSummary()
-    return SeriesSummary(text=text if text and len(text.encode("utf-16-le")) <= 2000 else None)
+    return SeriesSummary(text=text if text and utf16_units(text) <= 1000 else None)

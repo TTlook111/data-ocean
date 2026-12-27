@@ -1,4 +1,6 @@
-"""基于平台已经授权的本人同源计划决定回指，不能检索或猜测其它会话。"""
+"""
+基于平台已经授权的本人同源计划决定回指，不能检索或猜测其它会话。
+"""
 
 import re
 from datetime import date, timedelta
@@ -17,41 +19,66 @@ from dataocean_ai.query.contracts import TimeSelection
 
 
 class Prior(BaseModel):
-    """只保留确定历史意图所需的已执行计划摘要。"""
+    """
+    只保留确定历史意图所需的已执行计划摘要。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 最近可承接的请求编号。
     requestId: str = Field(min_length=1, max_length=36)  # noqa: N815
+    # 上一轮已执行的问题原文。
     question: str = Field(repr=False)
+    # 已核对的历史统计指标。
     metric: str | None
+    # 上次实际使用的业务时间窗口。
     time: TimeSelection | None
+    # 上次查询是否带有过滤条件。
     filtered: bool
 
 
 class HistoryInput(BaseModel):
-    """从冻结的日历和确认历史识别本轮明确要求的变化。"""
+    """
+    从冻结的日历和确认历史识别本轮明确要求的变化。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 当前轮原问。
     question: str = Field(max_length=600, repr=False)
+    # 用户针对上轮提示提供的补答。
     supplement: str | None = Field(max_length=600, repr=False)
+    # 本次补答对应的澄清类型。
     reply: Literal["NONE", "TABLE", "ADJACENT", "WEEK", "OTHER"]
+    # 已确定的当前日期范围。
     calendar: CalendarScope
+    # 本次可承接的上一轮查询信息。
     prior: Prior | None
+    # 原句中明确要求回指的片段。
     referenceClause: str | None = None  # noqa: N815
 
 
 class HistoryDecision(BaseModel):
-    """确定改动范围。只有 Java 验过发布与血缘后，才可据此复用。"""
+    """
+    确定改动范围。只有 Java 验过发布与血缘后，才可据此复用。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 实际承接的历史请求编号。
     previousId: str | None = None  # noqa: N815
+    # 保留或变更历史范围的方式。
     kind: Literal[
         "NEW", "ASK_MONTH", "MONTH", "ADJACENT", "WEEK", "KEEP_DATE", "KEEP_SCOPE", "CHANGE_DATE"
     ] = "NEW"
+    # 承接后统计窗口的首日。
     start: date | None = None
+    # 承接后统计窗口的末日。
     end: date | None = None
+    # 相邻日期或月份的移动方向。
     offset: Literal[-1, 1] | None = None
+    # 需要结合历史列核实的简短取值。
     shortValue: str | None = None  # noqa: N815
+    # 是否包含明确的承接意图。
     continuation: bool = False
+    # 交给后续检索使用的问题文本。
     search: str = Field(max_length=2000, repr=False)
 
 
@@ -75,7 +102,9 @@ _CONTINUE = re.compile(
 
 
 def month_window(match: re.Match, prior: Prior | None) -> date | None:
-    """跨年时只能使用唯一匹配的端点年份，不能猜当前年份。"""
+    """
+    跨年时只能使用唯一匹配的端点年份，不能猜当前年份。
+    """
     if not prior or not prior.time or not prior.time.start or not prior.time.end:
         return None
     try:
@@ -94,7 +123,9 @@ def month_window(match: re.Match, prior: Prior | None) -> date | None:
 
 
 def shifted_month(window: TimeSelection | None, offset: int) -> tuple[date, date] | None:
-    """只移动完整的单个自然月。截断区间、按天趋势及越界日期都不能扩成整月。"""
+    """
+    只移动完整的单个自然月。截断区间、按天趋势及越界日期都不能扩成整月。
+    """
     if not window or window.mode != "RANGE" or not window.start or not window.end:
         return None
     try:
@@ -110,7 +141,9 @@ def shifted_month(window: TimeSelection | None, offset: int) -> tuple[date, date
 
 
 async def resolve_history(job: HistoryInput) -> HistoryDecision:
-    """承接明确的上轮目标。只要本轮并非单独换时间，就保留独立意图识别。"""
+    """
+    承接明确的上轮目标。只要本轮并非单独换时间，就保留独立意图识别。
+    """
     prior = job.prior
     combined = job.question + ("\n补充：" + job.supplement if job.supplement else "")
     search = combined
@@ -197,30 +230,44 @@ async def resolve_history(job: HistoryInput) -> HistoryDecision:
 
 
 class HistoricalField(BaseModel):
-    """实际执行的筛选序号和该发布已确认的字段名称，不需要传送筛选值。"""
+    """
+    实际执行的筛选序号和该发布已确认的字段名称，不需要传送筛选值。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 条件在上一轮计划中的位置。
     index: int = Field(ge=0)
+    # 允许识别该字段的已确认名称。
     names: list[str]
+    # 上轮是否排除了这个取值。
     excluded: bool
 
 
 class ReferenceInput(BaseModel):
-    """只在本轮重新核权的筛选集合中定位。"""
+    """
+    只在本轮重新核权的筛选集合中定位。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 用户指代的原筛选维度。
     dimension: str = Field(min_length=1, max_length=80)
+    # 同一发布内可供回指的历史条件。
     fields: list[HistoricalField]
 
 
 class ReferenceChoice(BaseModel):
-    """没有唯一依据时不得任取一项。"""
+    """
+    没有唯一依据时不得任取一项。
+    """
 
+    # 唯一命中的历史条件位置，歧义时留空。
     index: int | None = None
 
 
 async def select_reference(job: ReferenceInput) -> ReferenceChoice:
-    """按真实筛选身份去重；同名多值或排除条件不能作为肯定的单值回指。"""
+    """
+    按真实筛选身份去重；同名多值或排除条件不能作为肯定的单值回指。
+    """
     targets = {job.dimension.casefold(), (job.dimension + "名称").casefold()}
     matches = [
         field

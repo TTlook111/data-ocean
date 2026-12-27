@@ -23,6 +23,7 @@ import com.dataocean.module.governance.mapper.GovernanceRevisionMapper;
 import com.dataocean.module.governance.service.GovernanceKnowledgeProgress;
 import com.dataocean.module.governance.service.GovernanceTarget;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -228,7 +229,7 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
      */
     public List<String> resolve(GovernanceItemPO item, long confirmation, boolean removal, boolean blocked) {
         Set<Long> origin = new HashSet<>();
-        var resolved = new java.util.ArrayList<String>();
+        var resolved = new ArrayList<String>();
         for (var impact : forItem(item.getId())) {
             // 已确认的历史结果留在原确认记录上。
             if ("REVIEWED".equals(impact.getState())) {
@@ -466,36 +467,48 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
                 }
             }
         }
-        Set<List<String>> oldForeign = foreignMembers(left.foreignKeys());
-        Set<List<String>> newForeign = foreignMembers(right.foreignKeys());
-        if (!oldForeign.equals(newForeign)) {
-            // 成组的多列目标按实际字段对应比较，忽略约束改名。
-            var changed = new HashSet<>(oldForeign);
-            changed.addAll(newForeign);
-            var same = new HashSet<>(oldForeign);
-            same.retainAll(newForeign);
-            changed.removeAll(same);
-            changed.stream()
-                    .flatMap(List::stream)
-                    .map(pair -> pair.substring(0, pair.indexOf('|')))
-                    .distinct()
-                    .map(after::named)
-                    .filter(Objects::nonNull)
-                    .forEach(field -> depends(source, after.id(), field.columnId(), fact.id()));
-        }
+        // 变化只沿真实的源列传播，已移除字段另由移除事实保护。
+        changedForeignFields(left.foreignKeys(), right.foreignKeys()).stream()
+                .map(after::named)
+                .filter(Objects::nonNull)
+                .forEach(field -> depends(source, after.id(), field.columnId(), fact.id()));
     }
 
     /**
-     * 以同一键的所有成员映射作为外键身份值，保留复合关系对应。
+     * 找出新增、移除或成员对应变化的整组外键，约束改名和成员等价排序不产生影响。
      */
-    private Set<List<String>> foreignMembers(List<Key> keys) {
-        return keys.stream().collect(Collectors.groupingBy(Key::name)).values().stream()
+    static Set<String> changedForeignFields(List<Key> before, List<Key> after) {
+        var original = foreignMembers(before);
+        var current = foreignMembers(after);
+        var changed = new HashSet<>(original);
+        for (var group : current) {
+            // 两侧共同存在的整组映射保持有效，仅保留一侧独有的键。
+            if (!changed.remove(group)) {
+                changed.add(group);
+            }
+        }
+        return changed.stream().flatMap(Set::stream).map(ForeignMember::field).collect(Collectors.toSet());
+    }
+
+    /**
+     * 用完整的列对应集合比较外键，字段名包含分隔符时仍可保留其原始身份。
+     */
+    private static Set<Set<ForeignMember>> foreignMembers(List<Key> keys) {
+        return Key.groups(keys).stream()
                 .map(members -> members.stream()
-                        .map(key -> key.field() + "|" + key.referencedObject() + "|" + key.referencedField())
-                        .sorted()
-                        .toList())
+                        .map(key -> new ForeignMember(key.field(), key.referencedObject(), key.referencedField()))
+                        .collect(Collectors.toSet()))
                 .collect(Collectors.toSet());
     }
+
+    /**
+     * 单个外键成员的物理映射，名称不经字符串拼接或拆分。
+     *
+     * @param field 当前对象的源列
+     * @param target 引用目标的限定名
+     * @param targetField 引用目标的列名
+     */
+    private record ForeignMember(String field, String target, String targetField) {}
 
     /**
      * 对象级删除立即保护所有列的依赖。
@@ -588,7 +601,7 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
      */
     private String fieldName(String raw) {
         JsonNode value = raw == null ? null : json.mapper().readTree(raw);
-        return value == null ? "" : value.path("name").asText("");
+        return value == null ? "" : value.path("name").asString("");
     }
 
     /**

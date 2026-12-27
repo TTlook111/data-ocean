@@ -21,6 +21,7 @@ import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -176,7 +177,7 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
     private QuerySql.Compiled compile(Basis basis, KnowledgeMetricRuleDTO rule) {
         var metric = basis.fact("METRIC", Ids.parse(rule.getMetricId()));
         var rules = QuerySql.confirmedMetricRules(basis, metric);
-        var formula = MetricFormula.parse(metric.getContent().path("rule").asText());
+        var formula = MetricFormula.parse(metric.getContent().path("rule").asString());
         if (rules == null
                 || !"BUSINESS_DAY".equals(rules.getDateMode())
                 || formula == null
@@ -246,7 +247,7 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
                         || points.put(date, new Point(date, value == null ? "NULL" : "VALUE", value)) != null) {
                     throw new SQLException("INVALID_METRIC_DAY");
                 }
-            } catch (java.time.DateTimeException | NumberFormatException invalid) {
+            } catch (DateTimeException | NumberFormatException invalid) {
                 throw new SQLException("INVALID_METRIC_VALUE");
             }
         }

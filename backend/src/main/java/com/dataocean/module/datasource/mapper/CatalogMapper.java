@@ -17,9 +17,7 @@ import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -330,24 +328,19 @@ public class CatalogMapper {
      * 将复合键与索引按成员顺序保存，源外关系只保存来源路径。
      */
     private void constraints(long revision, String kind, List<Key> keys, Map<String, Long> fields) {
-        Map<String, List<Key>> groups = new LinkedHashMap<>();
-        for (Key key : keys) {
-            // 同名键各成员归入同一结构约束。
-            groups.computeIfAbsent(key.name(), ignored -> new ArrayList<>()).add(key);
-        }
-        for (var group : groups.entrySet()) {
+        for (var group : Key.groups(keys)) {
             // 约束目标保存来源可读标识，不扩展查询范围。
-            Key first = group.getValue().get(0);
+            Key first = group.get(0);
             var constraint = new CatalogConstraintPO();
             constraint.setObjectRevisionId(revision);
             constraint.setKind("INDEX".equals(kind) && first.unique() ? "UNIQUE_INDEX" : kind);
-            constraint.setSourceName(group.getKey());
+            constraint.setSourceName(first.name());
             constraint.setTargetObjectRef(
                     first.referencedObject() == null ? null : json.write(first.referencedObject()));
             constraintRecords.insert(constraint);
             long id = Objects.requireNonNull(constraint.getId(), "数据库未返回目录约束编号");
 
-            for (Key key : group.getValue()) {
+            for (Key key : group) {
                 // 以复合主键保存字段修订及原外键目标。
                 constraintRecords.addMember(
                         id,

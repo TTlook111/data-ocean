@@ -3,6 +3,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { subscribeQueryProgress } from './workbenchStream';
 import { turnKey } from './workbenchRefresh';
 
+/**
+ * 断线恢复验证结束后还原定时器和全局订阅环境。
+ */
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();

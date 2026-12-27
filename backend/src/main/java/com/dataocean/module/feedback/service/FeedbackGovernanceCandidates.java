@@ -231,7 +231,7 @@ public class FeedbackGovernanceCandidates {
                 var fact = governance.require(source, address(source.id(), ref.getTarget()));
                 if (ref.getFactRevisionId().equals(fact.getRevisionId()) && fact.getContent() != null) {
                     var rule = queries.feedbackText(
-                            scope, fact.getContent().path("rule").asText());
+                            scope, fact.getContent().path("rule").asString());
                     if (rule != null && !rule.isBlank()) {
                         rules.put(ref.getLabel(), normalized(rule));
                     }

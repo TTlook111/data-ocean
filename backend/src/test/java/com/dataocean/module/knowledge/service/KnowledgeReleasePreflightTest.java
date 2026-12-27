@@ -27,6 +27,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+/**
+ * 校验知识发布前使用的修订、审核证据与回退资格。
+ */
 class KnowledgeReleasePreflightTest {
 
     /**

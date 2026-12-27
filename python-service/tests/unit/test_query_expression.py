@@ -1,4 +1,6 @@
-"""结构化表达式的作用域、权限和能力选择不依赖业务名称。"""
+"""
+结构化表达式的作用域、权限和能力选择不依赖业务名称。
+"""
 
 import asyncio
 import json
@@ -11,12 +13,16 @@ from dataocean_ai.semantics import Expression
 
 
 def op(code, *children, value=None):
-    """只有叶子携带数据。"""
+    """
+    只有叶子携带数据。
+    """
     return Expression(operator=code, arguments=list(children), value=value)
 
 
 def test_tree_references_are_unique_and_ordered():
-    """同一字段多次使用只需确认一次，条件值不是依赖。"""
+    """
+    同一字段多次使用只需确认一次，条件值不是依赖。
+    """
     flag = op("COLUMN", value="route.flag")
     key = op("COLUMN", value="route.id")
     include = op("WHEN_EQUAL", flag, op("LITERAL", value="a.b"), key)
@@ -55,7 +61,9 @@ def test_tree_references_are_unique_and_ordered():
     ],
 )
 def test_never_approves_invalid_trees(node):
-    """自由 SQL、未经引用的列、嵌套聚合和不合法的去重键均不能成为批准表达式。"""
+    """
+    自由 SQL、未经引用的列、嵌套聚合和不合法的去重键均不能成为批准表达式。
+    """
     assert not inspect_definition(DefinitionInput(rule=json.dumps(node))).allowed
 
 
@@ -68,7 +76,9 @@ def test_never_approves_invalid_trees(node):
     ],
 )
 def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expected):
-    """强制核对运算内部的真实值域，分子条件或分母条件都不能再作用于外层。"""
+    """
+    强制核对运算内部的真实值域，分子条件或分母条件都不能再作用于外层。
+    """
     from types import SimpleNamespace
 
     from dataocean_ai.query.contracts import Column, Plan, QueryGoal
@@ -104,7 +114,9 @@ def test_operands_are_bound_to_the_confirmed_status(op_name, subset, base, expec
 
 
 def bind_operands(job, plan, proof):
-    """同一份证据先核对操作数，再应用独立的用户筛选。"""
+    """
+    同一份证据先核对操作数，再应用独立的用户筛选。
+    """
     from types import SimpleNamespace
 
     from dataocean_ai.query.resolution import apply_terms, internal_roles
@@ -244,7 +256,9 @@ def test_union_operand_cannot_become_a_global_filter():
     key = op("COLUMN", value="device.id")
 
     def branch(code):
-        """条件只属于计数分子。"""
+        """
+        条件只属于计数分子。
+        """
         return op("WHEN_EQUAL", flag, op("LITERAL", value=code), key)
 
     tree = op(
@@ -468,7 +482,9 @@ def test_negative_subphrase_requires_a_unique_internal_complement():
 
 
 def test_formula_capabilities_require_distinct_operands():
-    """加权、换算和受限分母分别需要对应的运算证据。"""
+    """
+    加权、换算和受限分母分别需要对应的运算证据。
+    """
     amount = op("COLUMN", value="item.amount")
     weight = op("COLUMN", value="item.weight")
     total = op("SUM", amount)

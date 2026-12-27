@@ -51,12 +51,15 @@ import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.FailedKnowl
 import com.dataocean.module.feedback.mapper.FeedbackResolutionMapper.Verification;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
+import com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService;
 import com.dataocean.module.feedback.service.FeedbackNoticeService;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
 import com.dataocean.module.iam.service.IdentityDirectory.Account;
 import com.dataocean.module.iam.service.PermissionService;
+import com.dataocean.module.knowledge.service.KnowledgeDocuments;
+import com.dataocean.module.knowledge.service.KnowledgePublicationBatchService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.FeedbackQuestionVO;
@@ -217,7 +220,7 @@ class FeedbackIssueServicesTest {
             verification,
             lifecycleWork,
             workflows,
-            mock(com.dataocean.module.feedback.service.FeedbackKnowledgeWorkflowService.class));
+            mock(FeedbackKnowledgeWorkflowService.class));
 
     /**
      * 用真实办理服务检查分派、核查、复验和结案规则。
@@ -234,8 +237,8 @@ class FeedbackIssueServicesTest {
             mutations,
             verification,
             workflows,
-            mock(com.dataocean.module.knowledge.service.KnowledgeDocuments.class),
-            mock(com.dataocean.module.knowledge.service.KnowledgePublicationBatchService.class));
+            mock(KnowledgeDocuments.class),
+            mock(KnowledgePublicationBatchService.class));
 
     /**
      * 模拟真实登录主体，避免跨测试残留线程身份。
@@ -995,7 +998,7 @@ class FeedbackIssueServicesTest {
         var submitted =
                 new Task(3L, 2, "SOURCE_DATA", ACTOR, null, "库存同步", "SUBMITTED", true, 5, null, row.updatedAt(), false);
         when(feedback.lockIssue(3L)).thenReturn(row);
-        when(tasks.list(3L, true)).thenReturn(List.of(waiting), List.of(submitted));
+        when(tasks.list(3L, true)).thenReturn(List.of(waiting)).thenReturn(List.of(submitted));
         when(tasks.advance(3L, 4, "PENDING_VERIFICATION")).thenReturn(1);
         eligibleActor();
 

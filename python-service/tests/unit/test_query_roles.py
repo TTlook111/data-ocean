@@ -1,4 +1,6 @@
-"""不同行业的计量对象、全量与排除不能相互替代。"""
+"""
+不同行业的计量对象、全量与排除不能相互替代。
+"""
 
 import pytest
 
@@ -7,7 +9,9 @@ from dataocean_ai.query.roles import RoleProof, apply_proof, unavailable
 
 
 def request(text, value):
-    """同一句出现对象和条件时，原话和角色必须同时保留。"""
+    """
+    同一句出现对象和条件时，原话和角色必须同时保留。
+    """
     return Intent(
         retrievalQuery=text,
         conditions=[RequestedTerm(phrase=text, value=value, mode="INCLUDE")],
@@ -16,7 +20,9 @@ def request(text, value):
 
 
 def test_count_predicate_keeps_exclusion_direction():
-    """明确排除不允许退化成另一个正向状态。"""
+    """
+    明确排除不允许退化成另一个正向状态。
+    """
     text = "未停运的线路有多少条"
     proof = RoleProof(kind="COUNT_KEYS", expression="线路", role="EXCLUDE", value="停运")
     result = apply_proof(request(text, "未停运的"), text, proof, None)
@@ -30,7 +36,9 @@ def test_count_predicate_keeps_exclusion_direction():
 
 
 def test_all_is_a_role_not_an_implicit_filter_removal():
-    """同名业务值的最终确认仍由平台依据目录完成。"""
+    """
+    同名业务值的最终确认仍由平台依据目录完成。
+    """
     text = "所有工种都参加统计"
     proof = RoleProof(
         kind="COUNT_KEYS", expression="统计", role="ALL", value="所有工种", operator="所有"
@@ -44,7 +52,9 @@ def test_all_is_a_role_not_an_implicit_filter_removal():
     ("role", "reason"), [("EXCLUDE", "MISSING_SHARE_EXCLUSION"), ("UNION", "MISSING_SHARE_UNION")]
 )
 def test_share_set_does_not_become_a_single_positive_value(role, reason):
-    """硬约束不依赖模型是否错误地选择某个等式公式。"""
+    """
+    硬约束不依赖模型是否错误地选择某个等式公式。
+    """
     text = "未达标设备占全体设备的百分之几"
     proof = RoleProof(
         kind="SHARE", expression="未达标设备", role="NUMERATOR", value="达标", numerator=role
@@ -56,7 +66,9 @@ def test_share_set_does_not_become_a_single_positive_value(role, reason):
 
 
 def test_scope_uses_only_unique_proven_values():
-    """两个相同字段、完整命名值或多重否定不得被隐式改写。"""
+    """
+    两个相同字段、完整命名值或多重否定不得被隐式改写。
+    """
     import asyncio
 
     from dataocean_ai.query.roles import ScopeInput, align_scope
@@ -72,7 +84,9 @@ def test_scope_uses_only_unique_proven_values():
     )
 
     def choice(raw, *domains):
-        """只给定实际结构，不使用试题身份。"""
+        """
+        只给定实际结构，不使用试题身份。
+        """
         job = ScopeInput(
             term={"phrase": raw, "value": raw, "source": "QUESTION", "mode": "INCLUDE"},
             domains=domains,
@@ -95,7 +109,9 @@ def test_scope_uses_only_unique_proven_values():
 
 
 def test_period_and_unfilled_coverage_are_not_two_filters():
-    """独立全量分句前的自然月不能占用一个待填条件。"""
+    """
+    独立全量分句前的自然月不能占用一个待填条件。
+    """
     from dataocean_ai.query.contracts import QuestionIntent
     from dataocean_ai.query.understanding import normalize_roles
 
@@ -117,7 +133,9 @@ def test_period_and_unfilled_coverage_are_not_two_filters():
 
 
 def test_predicate_only_count_preserves_user_condition():
-    """没有分母时也不能把原话中确切的计数谓词遗失。"""
+    """
+    没有分母时也不能把原话中确切的计数谓词遗失。
+    """
     text = "归档的工单有多少"
     intent = request(text, "归档的工单").model_copy(update={"conditions": []})
     result = apply_proof(
@@ -130,7 +148,9 @@ def test_predicate_only_count_preserves_user_condition():
 
 
 def test_aggregation_is_not_a_keyed_sum_without_separate_grain():
-    """分组和指标的重复描述不能成为独立去重键。"""
+    """
+    分组和指标的重复描述不能成为独立去重键。
+    """
     text = "按区域汇总用电量"
     intent = Intent(
         retrievalQuery=text,

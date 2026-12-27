@@ -1,11 +1,15 @@
-"""多次澄清只处理本次差量，覆盖原问缺值、名单和跨轮用户更正。"""
+"""
+多次澄清只处理本次差量，覆盖原问缺值、名单和跨轮用户更正。
+"""
 
 from dataocean_ai.query.clarification import accumulate, annotate, prepare_answer
 from dataocean_ai.query.contracts import ContextJob, Intent, RequestedTerm
 
 
 def context(snapshot, answers, text, prompt="请补充要查询的站点。"):
-    """测试使用冻结模型引用，不发起外部模型请求。"""
+    """
+    测试使用冻结模型引用，不发起外部模型请求。
+    """
     return ContextJob(
         model={
             "protocol": "OPENAI_CHAT_COMPLETIONS",
@@ -22,7 +26,9 @@ def context(snapshot, answers, text, prompt="请补充要查询的站点。"):
 
 
 def response(text):
-    """答复模型仅输出最新一项。"""
+    """
+    答复模型仅输出最新一项。
+    """
     term = RequestedTerm(phrase=text, value=text, mode="INCLUDE", action="APPEND", through=text)
     return Intent(
         retrievalQuery=text, conditions=[term], ambiguous=False, resolvesClarification=True
@@ -30,7 +36,9 @@ def response(text):
 
 
 def test_later_answer_does_not_restore_missing_dimension():
-    """第一次给筛选，第二次给指标。恢复后不能复活缺项。"""
+    """
+    第一次给筛选，第二次给指标。恢复后不能复活缺项。
+    """
     original = Intent(
         retrievalQuery="运费",
         goal={"measure": "运费"},
@@ -68,7 +76,9 @@ def test_later_answer_does_not_restore_missing_dimension():
 
 
 def test_complete_only_missing_members_and_keep_offsets():
-    """累计成员去重，已满足数量的条件不能再次追问。"""
+    """
+    累计成员去重，已满足数量的条件不能再次追问。
+    """
     original = Intent(
         retrievalQuery="运费",
         goal={"measure": "运费", "memberCount": 2},
@@ -94,7 +104,9 @@ def test_complete_only_missing_members_and_keep_offsets():
 
 
 def test_filter_reply_cannot_reclassify_frozen_measure():
-    """补充筛选时模型复述的运算、分组及权重均不得覆盖之前已核验的目标。"""
+    """
+    补充筛选时模型复述的运算、分组及权重均不得覆盖之前已核验的目标。
+    """
     original = Intent(
         retrievalQuery="实收运费",
         goal={"measure": "实收运费", "answer": {"mode": "DATA", "calculations": []}},
@@ -132,7 +144,9 @@ def test_filter_reply_cannot_reclassify_frozen_measure():
 
 
 def test_new_measure_requires_actual_answer_evidence():
-    """首次补齐缺失的统计目标，与补充条件中的模型臆测分开处理。"""
+    """
+    首次补齐缺失的统计目标，与补充条件中的模型臆测分开处理。
+    """
     original = Intent(retrievalQuery="查询", ambiguous=True, ambiguity="METRIC")
     reply = Intent(
         retrievalQuery="实收金额",
@@ -145,7 +159,9 @@ def test_new_measure_requires_actual_answer_evidence():
 
 
 def test_clarification_accepts_explicit_new_operation_only():
-    """用户补充明确运算时才接纳新目标说明，单纯值域过滤不改运算。"""
+    """
+    用户补充明确运算时才接纳新目标说明，单纯值域过滤不改运算。
+    """
     original = Intent(
         retrievalQuery="运费", goal={"measure": "运费"}, ambiguous=True, ambiguity="METRIC"
     )

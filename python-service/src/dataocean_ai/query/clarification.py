@@ -1,10 +1,14 @@
-"""澄清只处理本次增量，原问及已回答的目标和条件均来自冻结回执。"""
+"""
+澄清只处理本次增量，原问及已回答的目标和条件均来自冻结回执。
+"""
 
 from dataocean_ai.query.contracts import ContextJob, Intent, QueryGoal
 
 
 def missing_dimension(question: str, intent: Intent) -> str | None:
-    """只有一个原话中缺值的正向筛选可以接收无字段短答。"""
+    """
+    只有一个原话中缺值的正向筛选可以接收无字段短答。
+    """
     if intent.ambiguity != "SCOPE" or intent.scopeReference:
         return None
     missing = [term for term in intent.conditions or [] if not term.value]
@@ -24,7 +28,9 @@ def missing_dimension(question: str, intent: Intent) -> str | None:
 
 
 def remaining(intent: Intent) -> int | None:
-    """同一对象的重复回答只算一次，撤回与排除不计入已给名单。"""
+    """
+    同一对象的重复回答只算一次，撤回与排除不计入已给名单。
+    """
     expected = intent.goal.memberCount if intent.goal and intent.ambiguity == "MEMBERS" else None
     if not expected:
         return None
@@ -40,7 +46,9 @@ def remaining(intent: Intent) -> int | None:
 
 
 def prepare_answer(job: ContextJob) -> ContextJob:
-    """仅将此前确认的目标和答复送往模型，计算剩余名额不需要模型再次阅读名单。"""
+    """
+    仅将此前确认的目标和答复送往模型，计算剩余名额不需要模型再次阅读名单。
+    """
     if not job.prior or not job.prior.snapshot:
         return job
     count = remaining(job.prior.snapshot)
@@ -51,7 +59,9 @@ def prepare_answer(job: ContextJob) -> ContextJob:
 
 
 def annotate(intent: Intent, question: str) -> Intent:
-    """按尚缺的维度或名单数量生成展示所需的数据，不能使用模型自报的历史位置。"""
+    """
+    按尚缺的维度或名单数量生成展示所需的数据，不能使用模型自报的历史位置。
+    """
     field = missing_dimension(question, intent)
     count = remaining(intent)
     prompt = None
@@ -105,7 +115,9 @@ def merge_goal(job: ContextJob, previous: QueryGoal | None, reply: Intent) -> Qu
 
 
 def accumulate(job: ContextJob, delta: Intent) -> Intent:
-    """只追加最新回执。短答必须对应实际提问，后续改指标不能复活已回答的空占位。"""
+    """
+    只追加最新回执。短答必须对应实际提问，后续改指标不能复活已回答的空占位。
+    """
     if not job.prior or not job.prior.snapshot:
         return delta
     previous = job.prior.snapshot

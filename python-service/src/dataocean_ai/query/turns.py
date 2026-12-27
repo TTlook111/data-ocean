@@ -47,6 +47,7 @@ class TurnChoice(BaseModel):
     ordinal: str | None = Field(default=None, max_length=30)
     # 已有筛选维度或明确的新值。不得填写物理列、编码或提示词里的示例。
     scope: str | None = Field(default=None, max_length=80)
+    # 用户在本轮明确给出的新取值。
     value: str | None = Field(default=None, max_length=120)
 
 

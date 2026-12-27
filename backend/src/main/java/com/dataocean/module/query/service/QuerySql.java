@@ -6,6 +6,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.governance.service.MetricRules;
+import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QuerySeriesWindowVO;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
@@ -16,7 +17,9 @@ import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.math.BigDecimal;
+import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -29,6 +32,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import tools.jackson.core.JacksonException;
@@ -39,15 +43,21 @@ import tools.jackson.databind.json.JsonMapper;
  */
 final class QuerySql {
 
-    /** 没有审核客户端时不允许采用含正文的关联。 */
+    /**
+     * 没有审核客户端时不允许采用含正文的关联。
+     */
     private final DefinitionReview review;
 
-    /** 无正文的目录检查无需访问内部服务。 */
+    /**
+     * 无正文的目录检查无需访问内部服务。
+     */
     QuerySql() {
         this(null);
     }
 
-    /** 执行编译使用当前受认证的客户端。 */
+    /**
+     * 执行编译使用当前受认证的客户端。
+     */
     QuerySql(DefinitionReview review) {
         this.review = review;
     }
@@ -305,7 +315,7 @@ final class QuerySql {
             if (!MetricRules.complete(rules, type)) {
                 return null;
             }
-            var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+            var formula = MetricFormula.parse(fact.getContent().path("rule").asString());
             if (formula != null && formula.composite()) {
                 // 发布验算和正式查询均从同版公式解析操作数，不信任模型声明的字段类型。
                 var inputs = confirmedMetricFields(basis, fact, formula);
@@ -350,7 +360,7 @@ final class QuerySql {
     private LocalDate parseDay(String text) {
         try {
             return LocalDate.parse(text);
-        } catch (java.time.DateTimeException invalid) {
+        } catch (DateTimeException invalid) {
             throw QueryFailure.invalidParameter();
         }
     }
@@ -425,7 +435,7 @@ final class QuerySql {
         var unit = "";
         var meaning = "";
         Field unitField = null;
-        com.dataocean.module.governance.service.SemanticCatalog.Expression tree = null;
+        SemanticCatalog.Expression tree = null;
         var expressionParameters = new ArrayList<Object>();
         if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
@@ -434,11 +444,10 @@ final class QuerySql {
             if ("EXPRESSION".equals(plan.operation())) {
                 // 只读取实际发布快照中的树，列序已由确切公式与依赖匹配。
                 var formula =
-                        MetricFormula.parse(metric.getContent().path("rule").asText());
-                tree = formula.bound(
-                        java.util.stream.IntStream.range(0, plan.fields().size())
-                                .mapToObj(Integer::toString)
-                                .toList());
+                        MetricFormula.parse(metric.getContent().path("rule").asString());
+                tree = formula.bound(IntStream.range(0, plan.fields().size())
+                        .mapToObj(Integer::toString)
+                        .toList());
             }
             for (var fact : metric.getDependencies()) {
                 if ("COLUMN".equals(fact.getKind())) {
@@ -470,7 +479,7 @@ final class QuerySql {
                     throw QueryFailure.knowledge();
                 }
                 var formula =
-                        MetricFormula.parse(metric.getContent().path("rule").asText());
+                        MetricFormula.parse(metric.getContent().path("rule").asString());
                 expressionParameters.add(bindFilter(basis, new Condition(field, formula.subsetValue()))
                         .value());
                 usage.field(field, "FILTER");
@@ -511,8 +520,8 @@ final class QuerySql {
                 // 原样展示已确认的两段文字，仅合并完全相同的展示文本。
                 var content = metric.getContent();
                 meaning = Stream.of(
-                                content.path("meaning").asText(),
-                                content.path("usage").asText())
+                                content.path("meaning").asString(),
+                                content.path("usage").asString())
                         .distinct()
                         .collect(Collectors.joining());
             }
@@ -563,7 +572,7 @@ final class QuerySql {
             var end = parseDay(time.end());
             if (comparison == null
                     && (end.isBefore(start)
-                            || java.time.temporal.ChronoUnit.DAYS.between(start, end) > 365
+                            || ChronoUnit.DAYS.between(start, end) > 365
                             || "DAY".equals(time.mode()) && !start.equals(end))) {
                 throw QueryFailure.resource();
             }
@@ -786,7 +795,7 @@ final class QuerySql {
      * 公式可写真实模式名，运算顺序和实际目录列须与计划一致。
      */
     private boolean matchesFormula(Basis basis, Plan plan, GovernanceFactVO fact) {
-        var formula = MetricFormula.parse(fact.getContent().path("rule").asText());
+        var formula = MetricFormula.parse(fact.getContent().path("rule").asString());
         if (formula == null || !plan.operation().equals(formula.operation())) {
             // 只比较通过治理公式语法核对的同类运算。
             return false;
@@ -880,7 +889,7 @@ final class QuerySql {
             // 缺少治理名称时保留目录中的实际列名。
             return new QueryColumnVO(field.column(), field.column());
         }
-        String name = fact.getContent().path("businessName").asText("").strip();
+        String name = fact.getContent().path("businessName").asString("").strip();
         if (name.isBlank()) {
             // 发布索引中的字段标签仍来自同版确认依据。
             name = Objects.toString(fact.getLabel(), "").strip();
@@ -971,7 +980,7 @@ final class QuerySql {
             if (nativeType.matches("(char|varchar|character|text|enum).*")) {
                 return value;
             }
-        } catch (IllegalArgumentException | java.time.DateTimeException invalid) {
+        } catch (IllegalArgumentException | DateTimeException invalid) {
             // 参数不能被数据库自动截断或解释成另一种业务条件。
             throw QueryFailure.invalidParameter();
         }

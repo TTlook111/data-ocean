@@ -285,16 +285,16 @@ class QueryCrossSourceIT {
     private Runtime runtime(String type, long id) throws Exception {
         var config = json.readTree(Files.readString(Path.of(System.getenv("DO_QUERY_BUSINESS_FIXTURE"))));
         var selected = config.path(type);
-        String database = selected.path("database").asText();
+        String database = selected.path("database").asString();
         assertThat(database).matches("do_query_e2e_(energy|delivery)_[0-9]+");
-        String user = selected.path("username").asText();
-        String password = selected.path("password").asText();
+        String user = selected.path("username").asString();
+        String password = selected.path("password").asString();
         var destination =
                 new SourceConnection(SourceConnection.Type.MYSQL, "127.0.0.1", 3306, database, List.of(), user, 10);
         var policy = new SourceConnectionProperties();
         policy.setAllowedEndpoints(Set.of("127.0.0.1:3306"));
-        policy.setMysqlTrustStore(config.path("trustStore").asText());
-        policy.setMysqlTrustStorePassword(config.path("trustStorePassword").asText());
+        policy.setMysqlTrustStore(config.path("trustStore").asString());
+        policy.setMysqlTrustStorePassword(config.path("trustStorePassword").asString());
         policy.setMysqlVerifyCaOnly(true);
         var sourceJdbc = new SourceJdbc(policy);
         var configuration = new SourceConfigurationDTO();
@@ -318,7 +318,7 @@ class QueryCrossSourceIT {
                 source,
                 destination,
                 sourceJdbc,
-                new QueryJdbc(connections, sourceJdbc, org.mockito.Mockito.mock(DefinitionReview.class)),
+                new QueryJdbc(connections, sourceJdbc, mock(DefinitionReview.class)),
                 password);
     }
 

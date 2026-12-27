@@ -15,7 +15,9 @@ import java.util.List;
 record QueryExpression(
         Basis basis, List<Field> fields, List<String> columns, List<Object> parameters, QueryUsage.Capture usage) {
 
-    /** 投影必须已经聚合，禁止读取额外明细。 */
+    /**
+     * 投影必须已经聚合，禁止读取额外明细。
+     */
     String compile(Expression node) {
         return switch (node.operator()) {
             case "SUM" -> "SUM(" + row(node.arguments().get(0), true) + ")";
@@ -28,7 +30,9 @@ record QueryExpression(
         };
     }
 
-    /** 只有同层表达式可以组合，分母为零时保持空值。 */
+    /**
+     * 只有同层表达式可以组合，分母为零时保持空值。
+     */
     private String arithmetic(Expression node, boolean aggregate) {
         var parts = node.arguments();
         var left = aggregate ? compile(parts.get(0)) : row(parts.get(0), true);
@@ -41,7 +45,9 @@ record QueryExpression(
         };
     }
 
-    /** 列按同版序号寻址，禁止字面量作为标识。 */
+    /**
+     * 列按同版序号寻址，禁止字面量作为标识。
+     */
     private int index(Expression node) {
         if (!"COLUMN".equals(node.operator())) {
             throw QueryFailure.knowledge();
@@ -53,13 +59,17 @@ record QueryExpression(
         return i;
     }
 
-    /** 数值常量也使用绑定参数。 */
+    /**
+     * 数值常量也使用绑定参数。
+     */
     private String number(Expression node) {
         parameters.add(new BigDecimal(node.value()));
         return "?";
     }
 
-    /** 行内操作数不能包含二次聚合。 */
+    /**
+     * 行内操作数不能包含二次聚合。
+     */
     private String row(Expression node, boolean numeric) {
         var args = node.arguments();
         return switch (node.operator()) {
@@ -92,7 +102,9 @@ record QueryExpression(
         };
     }
 
-    /** 去重子查询只支持同表的单列主键和已授权数值列。 */
+    /**
+     * 去重子查询只支持同表的单列主键和已授权数值列。
+     */
     String distinctRows(Expression node) {
         var args = node.arguments();
         int operand = index(args.get(0));

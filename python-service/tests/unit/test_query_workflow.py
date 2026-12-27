@@ -1,4 +1,6 @@
-"""工作流在真实节点之间保留已解决的目标，不进入下一次模型调用。"""
+"""
+工作流在真实节点之间保留已解决的目标，不进入下一次模型调用。
+"""
 
 import asyncio
 
@@ -10,7 +12,9 @@ from dataocean_ai.query.contracts import ContextJob, Intent, ModelJob, Plan, Que
 
 
 def test_clarification_composes_previous_answers(monkeypatch):
-    """回答度量不删除已有维度，追问中出现的其它度量不能当作答复。"""
+    """
+    回答度量不删除已有维度，追问中出现的其它度量不能当作答复。
+    """
     job = ContextJob.model_validate(
         {
             "model": {
@@ -27,7 +31,9 @@ def test_clarification_composes_previous_answers(monkeypatch):
     )
 
     async def amend(current, amendment):
-        """只对本次补充执行一次原话抽取。"""
+        """
+        只对本次补充执行一次原话抽取。
+        """
         assert current is job and amendment
         return Intent(
             retrievalQuery="统计净能耗",
@@ -46,10 +52,14 @@ def test_clarification_composes_previous_answers(monkeypatch):
 
 
 def test_resolved_slot_cannot_be_asked_again(monkeypatch):
-    """结构不一致与用户未回答分开处理，旧任务仍可真正追问。"""
+    """
+    结构不一致与用户未回答分开处理，旧任务仍可真正追问。
+    """
 
     async def repeat(phase, job):
-        """模拟已耗尽节点内纠正额度。"""
+        """
+        模拟已耗尽节点内纠正额度。
+        """
         return Plan(decision="CLARIFY", clarification="请再说一次")
 
     monkeypatch.setattr(workflow, "decide", repeat)
@@ -62,10 +72,14 @@ def test_resolved_slot_cannot_be_asked_again(monkeypatch):
 
 @pytest.mark.parametrize("section", [0, 1])
 def test_knowledge_selection_is_bound_to_verified_section(monkeypatch, section):
-    """引用必须来自本轮同版片段，序号零是合法章节。"""
+    """
+    引用必须来自本轮同版片段，序号零是合法章节。
+    """
 
     async def select(phase, job):
-        """模型只能选择身份。"""
+        """
+        模型只能选择身份。
+        """
         return Plan(decision="KNOWLEDGE", binding="8", section=section)
 
     monkeypatch.setattr(workflow, "decide", select)
@@ -78,7 +92,9 @@ def test_knowledge_selection_is_bound_to_verified_section(monkeypatch, section):
 
 
 def test_provider_failure_uses_structured_codes_only():
-    """余额、限流及格式异常分别记账，正文不能冒充状态码。"""
+    """
+    余额、限流及格式异常分别记账，正文不能冒充状态码。
+    """
     from dataocean_ai.adapters.model_receipts import provider_failure
 
     assert provider_failure(400, {"error": {"code": "insufficient_quota"}}) == "MODEL_QUOTA"
@@ -92,7 +108,9 @@ def test_provider_failure_uses_structured_codes_only():
 
 
 def test_knowledge_and_mixed_routes(monkeypatch):
-    """纯定义只选择章节，混合答复必须保留实查计划。"""
+    """
+    纯定义只选择章节，混合答复必须保留实查计划。
+    """
     from dataocean_ai.query.contracts import AnswerIntent, ChapterChoice
 
     model = {
@@ -113,12 +131,16 @@ def test_knowledge_and_mixed_routes(monkeypatch):
     calls = []
 
     async def choose(model, system, payload, schema):
-        """知识分支没有 SQL 操作值可选。"""
+        """
+        知识分支没有 SQL 操作值可选。
+        """
         calls.append(schema)
         return ChapterChoice(index=0), None
 
     async def plan(phase, job):
-        """数据分支仍需验证结构化计划。"""
+        """
+        数据分支仍需验证结构化计划。
+        """
         calls.append(phase)
         return Plan(decision="READY", binding="4", operation="SUM")
 
@@ -135,7 +157,9 @@ def test_knowledge_and_mixed_routes(monkeypatch):
 
 
 def test_v2_intent_bound_before_planning(monkeypatch):
-    """运行实际理解和图路由，只代替外部提供方。"""
+    """
+    运行实际理解和图路由，只代替外部提供方。
+    """
     from dataocean_ai.query import understanding
     from dataocean_ai.query.contracts import QuestionIntent
 
@@ -150,7 +174,9 @@ def test_v2_intent_bound_before_planning(monkeypatch):
     job = ContextJob(model=model, question="合格率的分母如何定义", workflowVersion=2)
 
     async def classify(model, prompt, text, schema):
-        """定义问答不应在规划前丢失目标。"""
+        """
+        定义问答不应在规划前丢失目标。
+        """
         assert schema is QuestionIntent and "KNOWLEDGE" in prompt
         return QuestionIntent(
             retrievalQuery=job.question,
@@ -167,7 +193,9 @@ def test_v2_intent_bound_before_planning(monkeypatch):
 
 
 def test_v3_output_roles_and_calendar_evidence():
-    """不同领域都不能把时间值当成业务过滤，排除条件必须保留。"""
+    """
+    不同领域都不能把时间值当成业务过滤，排除条件必须保留。
+    """
     from dataocean_ai.query.contracts import QuestionIntent
     from dataocean_ai.query.understanding import normalize_roles
 
@@ -198,7 +226,9 @@ def test_v3_output_roles_and_calendar_evidence():
 
 
 def test_question_about_inclusion_requires_same_version_explanation():
-    """多句中询问计算边界要同时交付依据，明确要求筛选时仍只读数据。"""
+    """
+    多句中询问计算边界要同时交付依据，明确要求筛选时仍只读数据。
+    """
     from dataocean_ai.query.contracts import QuestionIntent
     from dataocean_ai.query.understanding import normalize_roles
 
@@ -221,7 +251,9 @@ def test_question_about_inclusion_requires_same_version_explanation():
 
 
 def test_v3_month_reply_is_not_reinterpreted_as_a_filter():
-    """已补齐明确月份后不重复申请模型凭据或产生第二个未绑定条件。"""
+    """
+    已补齐明确月份后不重复申请模型凭据或产生第二个未绑定条件。
+    """
     from dataocean_ai.query.contracts import ClarificationContext
 
     prior = ClarificationContext(
@@ -242,7 +274,9 @@ def test_v3_month_reply_is_not_reinterpreted_as_a_filter():
     ],
 )
 def test_clarified_calendar_does_not_replace_a_business_member(original, reply):
-    """补齐年份后保留用户明示的站点，不再把年月送给模型当作替换筛选。"""
+    """
+    补齐年份后保留用户明示的站点，不再把年月送给模型当作替换筛选。
+    """
     from dataocean_ai.query.contracts import ClarificationContext
 
     previous = Intent(
@@ -265,7 +299,9 @@ def test_clarified_calendar_does_not_replace_a_business_member(original, reply):
 
 
 def test_intent_contract_matches_multiple_clause_requirements():
-    """每个分句只分配一次答复角色，单句仍由完整目标决定。"""
+    """
+    每个分句只分配一次答复角色，单句仍由完整目标决定。
+    """
     import json
 
     from dataocean_ai.query.contracts import QuestionIntent
@@ -284,7 +320,9 @@ def test_intent_contract_matches_multiple_clause_requirements():
 
 @pytest.mark.parametrize("subset,expected", [(None, []), ("合格", ["PERCENT"])])
 def test_period_change_and_subset_percentage_are_independent(monkeypatch, subset, expected):
-    """没有分子条件的两期对比不能被误当作占比，真实子集仍保留该约束。"""
+    """
+    没有分子条件的两期对比不能被误当作占比，真实子集仍保留该约束。
+    """
     job = ContextJob.model_construct(
         question="比较2024年3月和4月的工单数",
         workflowVersion=3,
@@ -292,7 +330,9 @@ def test_period_change_and_subset_percentage_are_independent(monkeypatch, subset
     )
 
     async def classify(job, amendment):
-        """模拟把后续涨跌幅一起标进指标的理解回包。"""
+        """
+        模拟把后续涨跌幅一起标进指标的理解回包。
+        """
         return Intent(
             retrievalQuery="工单",
             conditions=[],

@@ -119,7 +119,7 @@ class QueryJdbcTest {
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
         when(statement.executeQuery()).thenReturn(rows);
         var connections = new QuerySourceConnectionsServiceImpl(sources, sourceJdbc, mock(SourceSecretCodec.class));
-        query = new QueryJdbc(connections, sourceJdbc, org.mockito.Mockito.mock(DefinitionReview.class));
+        query = new QueryJdbc(connections, sourceJdbc, mock(DefinitionReview.class));
     }
 
     /**

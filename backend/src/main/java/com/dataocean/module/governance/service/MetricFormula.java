@@ -24,19 +24,25 @@ import tools.jackson.databind.json.JsonMapper;
  * @param subsetValue 条件去重占比的分子取值，其他运算为空
  */
 public record MetricFormula(String operation, List<String> fields, String subsetValue, Expression expression) {
-    /** 只读取治理修订中已落盘的闭合表达式，不接受模型携带公式。 */
+    /**
+     * 只读取治理修订中已落盘的闭合表达式，不接受模型携带公式。
+     */
     private static final JsonMapper TREE = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .build();
 
-    /** 原有不可变审批记录沿用原来的结构。 */
+    /**
+     * 原有不可变审批记录沿用原来的结构。
+     */
     public MetricFormula(String operation, List<String> fields, String subsetValue) {
         this(operation, fields, subsetValue, null);
     }
 
-    /** 只提取字段槽位，所有实际列仍由本版直接依赖解析。 */
+    /**
+     * 只提取字段槽位，所有实际列仍由本版直接依赖解析。
+     */
     private static MetricFormula structured(String rule) {
         if (rule.length() > 4000) {
             return null;
@@ -53,7 +59,9 @@ public record MetricFormula(String operation, List<String> fields, String subset
         }
     }
 
-    /** 封闭操作码、节点元数、深度和常量类型。未识别的指令不进入 SQL。 */
+    /**
+     * 封闭操作码、节点元数、深度和常量类型。未识别的指令不进入 SQL。
+     */
     private static boolean valid(Expression node, Set<String> names, int depth) {
         if (node == null || node.operator() == null || node.arguments() == null || depth > 12) {
             return false;
@@ -83,12 +91,16 @@ public record MetricFormula(String operation, List<String> fields, String subset
         return args.stream().allMatch(child -> valid(child, names, depth + 1));
     }
 
-    /** 将正式表列的槽位替换成当前发布的稳定编号，保留操作数顺序。 */
+    /**
+     * 将正式表列的槽位替换成当前发布的稳定编号，保留操作数顺序。
+     */
     public Expression bound(List<String> ids) {
         return bindNode(expression, ids);
     }
 
-    /** 递归替换列引用，不更改常量。 */
+    /**
+     * 递归替换列引用，不更改常量。
+     */
     private Expression bindNode(Expression node, List<String> ids) {
         return new Expression(
                 node.operator(),

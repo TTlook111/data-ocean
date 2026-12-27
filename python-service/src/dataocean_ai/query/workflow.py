@@ -1,4 +1,6 @@
-"""问数工作流在每次需要新权限、模型或数据库工具时交还控制，恢复不重放模型。"""
+"""
+问数工作流在每次需要新权限、模型或数据库工具时交还控制，恢复不重放模型。
+"""
 
 import json
 import logging
@@ -42,22 +44,31 @@ from dataocean_ai.query.understanding import (
 
 
 class State(TypedDict, total=False):
-    """仅保存当前获准步骤的业务判断，不持有提供方凭证。"""
+    """
+    仅保存当前获准步骤的业务判断，不持有提供方凭证。
+    """
 
+    # 当前工作流所处的处理阶段。
     phase: str
     # 同一原始时钟确定的时间操作，独立于指标本身的计算类型。
     comparison: bool
+    # 该阶段的业务决定或执行回执。
     result: Any
 
 
 class Context(TypedDict):
-    """各节点只能取得本次外发许可覆盖的配置和依据。"""
+    """
+    各节点只能取得本次外发许可覆盖的配置和依据。
+    """
 
+    # 平台按当前调用阶段授权的任务输入。
     job: ContextJob | ModelJob | Retrieval | RerankJob | ExplanationJob
 
 
 async def understand(state: State, runtime: Runtime[Context]) -> State:
-    """首问和补充单独记账，同一段原话仅理解一次。"""
+    """
+    首问和补充单独记账，同一段原话仅理解一次。
+    """
     job = runtime.context["job"]
     if (
         state["phase"] == "amend"
@@ -104,7 +115,9 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
 
 
 def merge_goal(job: ContextJob, amendment: Intent) -> Intent:
-    """增量合并已有目标。新值必须能在用户原话中定位，追问提示本身不算证据。"""
+    """
+    增量合并已有目标。新值必须能在用户原话中定位，追问提示本身不算证据。
+    """
     if job.prior is None or not job.originalQuestion or job.memberCount:
         return amendment
     source = "\n".join([job.originalQuestion, *job.prior.answers, job.question])
@@ -134,13 +147,17 @@ def merge_goal(job: ContextJob, amendment: Intent) -> Intent:
 
 
 def reconcile(state: State, runtime: Runtime[Context]) -> State:
-    """补充只处理新增目标，合并后的完整意图原样交给执行端保存。"""
+    """
+    补充只处理新增目标，合并后的完整意图原样交给执行端保存。
+    """
     job = runtime.context["job"]
     return {"result": accumulate(job, merge_goal(prepare_answer(job), state["result"]))}
 
 
 def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
-    """核实已有运算方向和展示尺度，补充不重新分类原问题。"""
+    """
+    核实已有运算方向和展示尺度，补充不重新分类原问题。
+    """
     job = runtime.context["job"]
     result = state["result"]
     if not isinstance(job, ContextJob) or job.workflowVersion not in (2, 3):
@@ -178,22 +195,30 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
 
 
 async def recall_evidence(state: State, runtime: Runtime[Context]) -> State:
-    """只在本轮已授权、已固定版本的集合上搜索。"""
+    """
+    只在本轮已授权、已固定版本的集合上搜索。
+    """
     return {"result": await recall(runtime.context["job"])}
 
 
 async def sort_evidence(state: State, runtime: Runtime[Context]) -> State:
-    """重排只产生片段次序，不增补授权范围。"""
+    """
+    重排只产生片段次序，不增补授权范围。
+    """
     return {"result": await rank_documents(runtime.context["job"])}
 
 
 async def summary(state: State, runtime: Runtime[Context]) -> State:
-    """历史摘要仅选择可追溯轮次。"""
+    """
+    历史摘要仅选择可追溯轮次。
+    """
     return {"result": await select_history(runtime.context["job"])}
 
 
 def route(state: State, runtime: Runtime[Context]) -> str:
-    """已明确的知识问题走独立选章，不进入数据计划和参数修正。"""
+    """
+    已明确的知识问题走独立选章，不进入数据计划和参数修正。
+    """
     job = runtime.context["job"]
     if (
         state["phase"] == "plan"
@@ -207,7 +232,9 @@ def route(state: State, runtime: Runtime[Context]) -> str:
 
 
 async def locate(state: State, runtime: Runtime[Context]) -> State:
-    """对完整正式片段进行一次受限选择，只返回 Java 签发的章节身份。"""
+    """
+    对完整正式片段进行一次受限选择，只返回 Java 签发的章节身份。
+    """
     job = runtime.context["job"]
     if not isinstance(job.model, ChatConfiguration):
         raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
@@ -238,7 +265,9 @@ async def locate(state: State, runtime: Runtime[Context]) -> State:
 
 
 async def propose(state: State, runtime: Runtime[Context]) -> State:
-    """规划、参数修正及独立复核沿用分开的实际模型修订。"""
+    """
+    规划、参数修正及独立复核沿用分开的实际模型修订。
+    """
     job = runtime.context["job"]
     # 只有计算范围明确且存在已发布运算树时才使用索引契约。复核使用完整原始证据。
     choices = expression_choices(job) if state["phase"] in ("plan", "repair-parameter") else None
@@ -272,7 +301,9 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
 
 
 def validate_plan(state: State, runtime: Runtime[Context]) -> State:
-    """已消解的澄清经一次受限校正后仍未能绑定，不能让用户重复作答。"""
+    """
+    已消解的澄清经一次受限校正后仍未能绑定，不能让用户重复作答。
+    """
     job = runtime.context["job"]
     result = state["result"]
     if job.goal and job.goal.answer and result.decision in ("READY", "KNOWLEDGE"):
@@ -314,12 +345,16 @@ def validate_plan(state: State, runtime: Runtime[Context]) -> State:
 
 
 async def explain(state: State, runtime: Runtime[Context]) -> State:
-    """交付后的解释只能使用已准入的事实。"""
+    """
+    交付后的解释只能使用已准入的事实。
+    """
     return {"result": await explain_result(runtime.context["job"])}
 
 
 def build_workflow():
-    """每次进入一个已重新核权的阶段，只有在阶段内才允许自主推进。"""
+    """
+    每次进入一个已重新核权的阶段，只有在阶段内才允许自主推进。
+    """
     graph = StateGraph(State, context_schema=Context)
     nodes = {
         "history": summary,
@@ -361,7 +396,9 @@ workflow = build_workflow()
 
 
 async def run(phase: str, job: ContextJob | ModelJob | Retrieval | RerankJob | ExplanationJob):
-    """仅由已登记首次派发调用，恢复直接读取脱敏结果。"""
+    """
+    仅由已登记首次派发调用，恢复直接读取脱敏结果。
+    """
     with tracing_context(enabled=False):
         result = await workflow.ainvoke({"phase": phase}, context={"job": job})
         return result["result"]

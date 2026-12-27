@@ -1190,7 +1190,9 @@ async def verify_reference_ambiguity(
 
 
 def normalize_roles(result: QuestionIntent, clauses: list[str], question: str) -> QuestionIntent:
-    """合并各句交付要求，日历、输出维度和业务条件只能各占自己的角色。"""
+    """
+    合并各句交付要求，日历、输出维度和业务条件只能各占自己的角色。
+    """
     goal = result.goal
     if not goal or not goal.answer:
         raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))

@@ -52,6 +52,7 @@ import com.dataocean.module.iam.service.ReviewService;
 
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -318,7 +319,7 @@ public class SourceManagement {
                 // 核对实际状态、依赖及停止中的任务。
                 var proposal = json.mapper().treeToValue(input.getProposal(), SourceLifecycleDTO.Proposal.class);
                 validateLifecycle(source, action, proposal);
-                var impacts = new java.util.ArrayList<>(accessScopes.sourceImpact(id));
+                var impacts = new ArrayList<>(accessScopes.sourceImpact(id));
                 if (source.getActiveTaskId() != null) {
                     impacts.add(new ImpactCountVO("采集任务", 1));
                 }

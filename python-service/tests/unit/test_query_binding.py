@@ -1,4 +1,6 @@
-"""跨行业验证业务判断归属，所有用例直接运行生产绑定函数。"""
+"""
+跨行业验证业务判断归属，所有用例直接运行生产绑定函数。
+"""
 
 import asyncio
 import json
@@ -32,7 +34,9 @@ METRIC = "运费"
 
 
 def job(calculations=(), **parts):
-    """模拟已获准的意图和同一份绑定的确认事实。"""
+    """
+    模拟已获准的意图和同一份绑定的确认事实。
+    """
     goal = QueryGoal(
         measure=METRIC, answer={"mode": "DATA", "calculations": list(calculations)}, **parts
     )
@@ -65,7 +69,9 @@ def job(calculations=(), **parts):
 
 
 def proposal(**changes):
-    """模型不能通过调整列顺序或单位改写公式。"""
+    """
+    模型不能通过调整列顺序或单位改写公式。
+    """
     return Plan.model_validate(
         {"decision": "READY", "binding": "1", "operation": "SUM", "metric": METRIC, **changes}
     )
@@ -75,7 +81,9 @@ def proposal(**changes):
     "kind", ["PERCENT", "TENTHS", "PRODUCT", "AVERAGE", "DIVISION", "PARALLEL"]
 )
 def test_single_measure_cannot_replace_calculation(kind):
-    """单项数量无法代替需要额外分母或输入的运算。"""
+    """
+    单项数量无法代替需要额外分母或输入的运算。
+    """
     assert bind_metric(job([kind]), proposal()).decision == f"UNSUPPORTED_{kind}"
 
 
@@ -83,7 +91,9 @@ def test_single_measure_cannot_replace_calculation(kind):
     "operation", ["SUM_PER_DISTINCT", "SUM_RATIO", "SUM_PRODUCT", "SUM_DIFFERENCE"]
 )
 def test_confirmed_inputs_only(operation):
-    """绑定缺失输入，拒绝逆序与冲突公式，分母改正必须保持原字段次序。"""
+    """
+    绑定缺失输入，拒绝逆序与冲突公式，分母改正必须保持原字段次序。
+    """
     current = job()
     rule = current.evidence[0]["metrics"][0]["metricRules"]
     rule.update(operation=operation, fields=[AMOUNT, KEY])
@@ -118,7 +128,9 @@ def test_confirmed_inputs_only(operation):
     ],
 )
 def test_result_unit_is_separate_from_inputs(unit, expected):
-    """同一分母的写法可不同，量级、大小写和分母不得替换。"""
+    """
+    同一分母的写法可不同，量级、大小写和分母不得替换。
+    """
     current = job()
     current.evidence[0]["metrics"][0]["metricRules"]["unit"] = "元/吨"
     assert bind_metric(current, proposal(unit=unit)).decision == expected
@@ -126,7 +138,9 @@ def test_result_unit_is_separate_from_inputs(unit, expected):
 
 @pytest.mark.parametrize("kind,unit", [("TENTHS", "成"), ("PERCENT", "%")])
 def test_subset_is_not_a_population_filter(kind, unit):
-    """只消除确认的分子重复项，排除、另选分母、并列及未映射条件不能放行。"""
+    """
+    只消除确认的分子重复项，排除、另选分母、并列及未映射条件不能放行。
+    """
     current = job([kind], subset="退回")
     current.question = "退回占所有任务的比例"
     rule = current.evidence[0]["metrics"][0]["metricRules"]
@@ -168,7 +182,9 @@ def test_subset_is_not_a_population_filter(kind, unit):
 
 
 def test_preserve_same_named_values_and_other_revisions():
-    """同名真实值和冲突修订必须保留，原问限制不得静默消失。"""
+    """
+    同名真实值和冲突修订必须保留，原问限制不得静默消失。
+    """
     text = "未退回的任务数"
     intent = Intent(
         retrievalQuery=text,
@@ -197,7 +213,9 @@ def test_preserve_same_named_values_and_other_revisions():
     }
 
     def resolve(*columns):
-        """同版字段由本次请求提供。"""
+        """
+        同版字段由本次请求提供。
+        """
         return asyncio.run(bind_scope(ScopeBinding(question=text, intent=intent, domains=columns)))
 
     assert resolve(field).conditions[0].mode == "EXCLUDE"
@@ -210,7 +228,9 @@ def test_preserve_same_named_values_and_other_revisions():
 
 @pytest.mark.parametrize("by_unit", [True, False])
 def test_recall_window_never_creates_an_evidence_identity(by_unit):
-    """正式全名或明确结果单位可以保留低位召回，仍须返回全部原始序号。"""
+    """
+    正式全名或明确结果单位可以保留低位召回，仍须返回全部原始序号。
+    """
     result = Intent(retrievalQuery="按线路统计", goal=job().goal)
     if by_unit:
         result.goal.measure = None
@@ -236,7 +256,9 @@ def test_recall_window_never_creates_an_evidence_identity(by_unit):
 
 
 def test_measure_and_unit_require_independent_spans():
-    """同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。"""
+    """
+    同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。
+    """
 
     assert independent_unit("电量", "输入电量", "按机组统计输入电量") == ""
     assert independent_unit("安", "安全电流", "安全电流按安报告") == "安"
@@ -288,7 +310,9 @@ def test_column_unit_is_resolved_once_against_confirmed_unit_domain():
 
 
 def requirement(kind, expression="", **overrides):
-    """构造已定位的计算声明，测试不得从候选推断未声明的方向。"""
+    """
+    构造已定位的计算声明，测试不得从候选推断未声明的方向。
+    """
 
     return Requirement.model_validate(
         dict(kind=kind, expression=expression, numerator="UNKNOWN", denominator="", unit="")
@@ -297,7 +321,9 @@ def requirement(kind, expression="", **overrides):
 
 
 def count_catalog():
-    """使用同一个计数键和已核实的两种状态组成条件占比。"""
+    """
+    使用同一个计数键和已核实的两种状态组成条件占比。
+    """
     key = {"operator": "COLUMN", "value": "1"}
     test = {
         "operator": "WHEN_EQUAL",
@@ -368,7 +394,9 @@ def test_approved_weight_and_unit_are_independent_constraints():
 
 
 def test_result_unit_cannot_become_weight_during_role_review():
-    """唯一出现的结果单位不能追加一个用户未提出的加权计算。"""
+    """
+    唯一出现的结果单位不能追加一个用户未提出的加权计算。
+    """
     question = "实收运费是多少元"
     target = Intent(
         retrievalQuery=question,
@@ -512,7 +540,9 @@ def test_role_proof_rejects_unlocated_and_ambiguous_phrases():
 
 @pytest.mark.parametrize("problem", ["rule", "unit", "field", "filter", "scale", "weight", None])
 def test_published_expression_requires_complete_matching_evidence(problem):
-    """正式条件不能被额外推广到总体，缺少字段、单位或计算结构时禁止执行。"""
+    """
+    正式条件不能被额外推广到总体，缺少字段、单位或计算结构时禁止执行。
+    """
     current = job()
     metric = current.evidence[0]["metrics"][0]
     rules = metric["metricRules"]
@@ -561,7 +591,9 @@ def test_published_expression_requires_complete_matching_evidence(problem):
 @pytest.mark.parametrize("operation", ["SUM_RATIO", "EXPRESSION"])
 @pytest.mark.parametrize("variant", ["correct", "other", "ambiguous", "missing", "unquoted"])
 def test_weight_belongs_to_selected_denominator(operation, variant):
-    """相同运算结构的不同权重不能互换，其他版本的正确分母不能补足当前目录。"""
+    """
+    相同运算结构的不同权重不能互换，其他版本的正确分母不能补足当前目录。
+    """
     current = job(weight="件数")
     current.question = "按件数加权的运费" if variant != "unquoted" else "运费"
     current.goal.answer.requirement = requirement("WEIGHTED")

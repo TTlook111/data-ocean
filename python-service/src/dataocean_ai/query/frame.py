@@ -1,4 +1,6 @@
-"""执行前由 Python 统一确定话题、日历、表限定和历史承接，禁止通过模型扩展范围。"""
+"""
+执行前由 Python 统一确定话题、日历、表限定和历史承接，禁止通过模型扩展范围。
+"""
 
 import re
 from datetime import date
@@ -30,54 +32,82 @@ _WEEK_PROMPT = "请确认上周需要逐日查询的指标。"
 
 
 class TableName(BaseModel):
-    """表标识只是目录中的查找目标，不能直接进入 SQL。"""
+    """
+    表标识只是目录中的查找目标，不能直接进入 SQL。
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    # 当前来源中区分同名表的命名空间。
     namespace: str = Field(alias="schema", min_length=1, max_length=128)
+    # 用户明确限定的表名。
     table: str = Field(min_length=1, max_length=128)
 
 
 class MemoryEntry(BaseModel):
-    """由 Java 核验过的同一账号同一来源的执行事实。"""
+    """
+    由 Java 核验过的同一账号同一来源的执行事实。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 可引用的历史请求标识。
     requestId: str  # noqa: N815
+    # 历史轮次的原始问题。
     question: str | None = None
+    # 该轮最后确认的补答。
     supplement: str | None = None
+    # 上轮实际获准的查询计划。
     plan: Plan
 
 
 class Memory(BaseModel):
-    """有界上下文不包含源数据结果。"""
+    """
+    有界上下文不包含源数据结果。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 本轮冻结的时间基准。
     timeAnchor: str  # noqa: N815
+    # 允许直接引用的近期轮次。
     recent: list[MemoryEntry] = Field(max_length=5)
+    # 供历史裁剪的较早轮次。
     earlier: list[MemoryEntry] = Field(max_length=10)
 
 
 class FrameInput(BaseModel):
-    """本轮真实提问和已获授权的记忆。"""
+    """
+    本轮真实提问和已获授权的记忆。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 当前轮的用户原问。
     question: str = Field(min_length=1, max_length=600)
+    # 本轮针对追问给出的答复。
     supplement: str | None = None
+    # 上一轮需要用户补充的内容。
     prompt: str | None = None
+    # 本次获准使用的会话记忆。
     memory: Memory
 
 
 class Frame(BaseModel):
-    """跨阶段只能返回已有工具和冻结记忆中的一个连续后缀。"""
+    """
+    跨阶段只能返回已有工具和冻结记忆中的一个连续后缀。
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+    # 当前原问与补答共同确定的日历范围。
     calendar: CalendarScope
+    # 本轮与上一轮的承接关系。
     history: HistoryDecision
+    # 原话明确指定的查询对象。
     targets: list[TableName]
     # 只有明确的换题边界才截断上下文。
     first: int | None = None
+    # 历史裁剪后保留的较早请求编号。
     earlier: list[str] = Field(max_length=10)
     # 能力缺口使用明确的动作编码，将停止原因随 JSON 一并交给平台。
     action: Literal["UNDERSTAND", "RECALL", "WAIT", "UNSUPPORTED_TIME_WINDOWS"]
+    # 继续处理前还需要补充的问题。
     clarification: str | None = None
 
     @model_validator(mode="after")
@@ -92,10 +122,14 @@ class Frame(BaseModel):
 
 
 def tables(text: str | None) -> list[TableName]:
-    """按完整标识提取模式和表，参数、引号和点号都不参与任何 SQL 拼接。"""
+    """
+    按完整标识提取模式和表，参数、引号和点号都不参与任何 SQL 拼接。
+    """
 
     def identifier(value: str) -> str:
-        """恢复引用标识符内的双引号。"""
+        """
+        恢复引用标识符内的双引号。
+        """
         return value[1:-1].replace('""', '"') if value.startswith('"') else value
 
     return list(
@@ -107,10 +141,14 @@ def tables(text: str | None) -> list[TableName]:
 
 
 def compact(memory: Memory) -> list[str]:
-    """同一指标和运算只保留最近一次计划，已被近期条件替换的更早轮次不进入摘要。"""
+    """
+    同一指标和运算只保留最近一次计划，已被近期条件替换的更早轮次不进入摘要。
+    """
 
     def key(turn: MemoryEntry):
-        """物理列的顺序属于已确认的公式身份。"""
+        """
+        物理列的顺序属于已确认的公式身份。
+        """
         plan = turn.plan
         return (
             plan.binding,
@@ -140,7 +178,9 @@ def compact(memory: Memory) -> list[str]:
 
 
 async def frame(job: FrameInput) -> Frame:
-    """一次给出历史来源与日历结论。相邻日和换月不能借用其它会话。"""
+    """
+    一次给出历史来源与日历结论。相邻日和换月不能借用其它会话。
+    """
     turns = job.memory.recent
     first = (
         len(turns)

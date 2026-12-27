@@ -57,7 +57,9 @@ class QueryJdbc {
      */
     private final SourceJdbc jdbc;
 
-    /** 编译前取得已发布关联的确定性回执。 */
+    /**
+     * 编译前取得已发布关联的确定性回执。
+     */
     private final DefinitionReview review;
 
     /**

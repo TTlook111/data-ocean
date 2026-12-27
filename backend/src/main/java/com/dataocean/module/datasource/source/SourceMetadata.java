@@ -2,6 +2,9 @@ package com.dataocean.module.datasource.source;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
@@ -46,7 +49,7 @@ public interface SourceMetadata {
     /**
      * 数据库声明的键或索引成员，同名记录按顺序组成复合键。
      *
-     * @param name 键或索引名称
+     * @param name 键或索引名称，驱动可能未提供
      * @param field 字段名，表达式索引允许为空
      * @param ordinal 成员在键内的顺序
      * @param referencedObject 外键目标路径，其他键为空
@@ -54,7 +57,46 @@ public interface SourceMetadata {
      * @param unique 唯一索引或主键为真
      */
     record Key(
-            String name, String field, int ordinal, String referencedObject, String referencedField, boolean unique) {}
+            String name, String field, int ordinal, String referencedObject, String referencedField, boolean unique) {
+
+        /**
+         * 在单个对象的同类约束中按来源分组。未命名外键不能混入其他目标的字段。
+         * 保留采集顺序以便受限目录稳定选取候选，组内依照键成员序号排序。
+         */
+        public static List<List<Key>> groups(List<Key> keys) {
+            var grouped = new LinkedHashMap<Constraint, List<Key>>();
+            for (Key key : keys) {
+                // 只有匿名键需要额外区分目标，具名复合键始终整组交给调用方核验。
+                String target = key.name() == null || key.name().isBlank() ? key.referencedObject() : null;
+                grouped.computeIfAbsent(new Constraint(key.name(), target), ignored -> new ArrayList<>())
+                        .add(key);
+            }
+            var result = new ArrayList<List<Key>>();
+            for (var entry : grouped.entrySet()) {
+                // 仅当同一目标的匿名外键全部只有第一位成员时，才能确定它们是独立的单列约束。
+                var members = entry.getValue();
+                if (entry.getKey().anonymousTarget() != null
+                        && members.stream().allMatch(member -> member.ordinal() == 1)) {
+                    // 每条约束单独保留序号一，避免写入同一约束时冲突或误伤另一条依赖。
+                    members.forEach(member -> result.add(List.of(member)));
+                } else {
+                    // 具名约束和复合键只按原始序号排序，不能按列名或遍历顺序猜测成员归属。
+                    result.add(members.stream()
+                            .sorted(Comparator.comparingInt(Key::ordinal))
+                            .toList());
+                }
+            }
+            return List.copyOf(result);
+        }
+
+        /**
+         * 约束身份只在本次结构观察内有效。
+         *
+         * @param name 驱动返回的原始名称
+         * @param anonymousTarget 未命名外键对应的目标对象
+         */
+        private record Constraint(String name, String anonymousTarget) {}
+    }
 
     /**
      * 完成某对象必要属性读取后得到的候选结构。

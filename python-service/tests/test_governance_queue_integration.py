@@ -1,4 +1,6 @@
-"""在专用测试命名空间验证治理和知识任务的持久化交付。"""
+"""
+在专用测试命名空间验证治理和知识任务的持久化交付。
+"""
 
 import os
 from types import SimpleNamespace
@@ -13,7 +15,9 @@ from dataocean_ai.governance import queue, worker
 
 @pytest.fixture
 def isolated_queue(monkeypatch):
-    """仅连接显式测试地址，使用唯一前缀并按确切键清理。"""
+    """
+    仅连接显式测试地址，使用唯一前缀并按确切键清理。
+    """
     url = os.getenv("DO_QUERY_TEST_REDIS_URL")
     if not url:
         pytest.skip("缺少测试 Redis 地址")
@@ -37,7 +41,9 @@ def isolated_queue(monkeypatch):
 
 
 def test_deduplicated_tasks_keep_independent_family_receipts(isolated_queue, monkeypatch):
-    """同代次三种任务互不覆盖，重投仅确认消息，不重复执行工作流。"""
+    """
+    同代次三种任务互不覆盖，重投仅确认消息，不重复执行工作流。
+    """
     client, stream, task = isolated_queue
     with pytest.raises(HTTPException) as missing:
         queue.status(task, 1)
@@ -72,14 +78,18 @@ def test_deduplicated_tasks_keep_independent_family_receipts(isolated_queue, mon
 
 
 def test_transferred_lease_cannot_publish_or_acknowledge(isolated_queue, monkeypatch):
-    """模拟执行期间租约转移，原工作者的回执与确认均不能生效。"""
+    """
+    模拟执行期间租约转移，原工作者的回执与确认均不能生效。
+    """
     client, stream, task = isolated_queue
     queue.enqueue(task, 1)
     identity, entry = client.xreadgroup(worker.GROUP, "local", {stream: ">"})[0][1][0]
     key = queue.task_key(task, 1) + ":lease"
 
     def transfer(*args):
-        """新工作者接手时保留消息供重新核实。"""
+        """
+        新工作者接手时保留消息供重新核实。
+        """
         client.set(key, "replacement", ex=30)
         return queue.QueueState(runVersion=1, state="SUCCEEDED")
 
@@ -102,14 +112,18 @@ def test_transferred_lease_cannot_publish_or_acknowledge(isolated_queue, monkeyp
     ],
 )
 def test_failed_workflows_keep_only_safe_diagnostics(monkeypatch, error, code):
-    """可识别失败保留受控码，异常正文不进入队列。"""
+    """
+    可识别失败保留受控码，异常正文不进入队列。
+    """
     monkeypatch.setattr(worker, "execute_task", AsyncMock(side_effect=error))
     result = worker.process({"run": "1", "task": str(uuid4())}, None, "")
     assert result.state == "FAILED" and result.failureCode == code and result.result is None
 
 
 def test_queue_outage_is_not_a_missing_receipt(monkeypatch):
-    """无法读取或写入队列时不能误报任务丢失。"""
+    """
+    无法读取或写入队列时不能误报任务丢失。
+    """
     monkeypatch.setattr(queue, "connection", Mock(side_effect=queue.RedisError()))
     for action in (queue.enqueue, queue.status):
         with pytest.raises(HTTPException) as failure:
@@ -118,7 +132,9 @@ def test_queue_outage_is_not_a_missing_receipt(monkeypatch):
 
 
 def test_worker_recovers_pending_before_new_messages(monkeypatch):
-    """已有消费组按游标先恢复再读新任务。队列临时断开后退避并从原位置继续。"""
+    """
+    已有消费组按游标先恢复再读新任务。队列临时断开后退避并从原位置继续。
+    """
     client = Mock()
     client.xgroup_create.side_effect = worker.ResponseError("BUSYGROUP")
     client.xautoclaim.side_effect = [

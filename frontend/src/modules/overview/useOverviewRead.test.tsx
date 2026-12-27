@@ -55,11 +55,17 @@ function readToken(request: RequestInit | undefined) {
   return new Headers(request?.headers).get(header);
 }
 
+/**
+ * 本轮快照请求结束后还原全局网络接口。
+ */
 afterEach(() => {
   // 测试不得污染其他接口组件的网络适配。
   vi.unstubAllGlobals();
 });
 
+/**
+ * 区分携带历史快照的回读与用户主动刷新的完整请求。
+ */
 it('沿用已确认的快照，并在手动刷新时发起完整读取', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
@@ -83,6 +89,9 @@ it('沿用已确认的快照，并在手动刷新时发起完整读取', async (
   await waitFor(() => expect(result.current.query.data?.count).toBe(15));
 });
 
+/**
+ * 快照被服务端拒绝后，下一次请求必须重新获取有效数据。
+ */
 it('拒绝的快照不能用于后续条件回读', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()

@@ -45,9 +45,11 @@ class Definition(BaseModel):
 
     # 固定治理身份与确认修订。
     target: Target
+    # 主动依据或依赖的确认修订编号。
     revisionId: Identity  # noqa: N815
     # 可读名称和已确认的定义正文。
     label: str = Field(min_length=1, max_length=720)
+    # 该修订已确认的治理内容。
     content: JsonValue = Field(repr=False)
     # 已核对的源内关联身份。
     dependencies: list[Target]
@@ -114,14 +116,17 @@ class Suggestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # 建议文档名和职责。
     title: str = Field(min_length=1, max_length=120)
+    # 本篇建议解决的业务问题。
     purpose: str = Field(min_length=1, max_length=400)
     # 代表性问题、不适用条件及仍缺失的定义。
     questions: list[Annotated[str, StringConstraints(max_length=180)]] = Field(
         default_factory=list, max_length=5
     )
+    # 本篇明确不覆盖的使用范围。
     exclusions: list[Annotated[str, StringConstraints(max_length=180)]] = Field(
         default_factory=list, max_length=5
     )
+    # 正式资料尚不能支持的待治理事项。
     gaps: list[Annotated[str, StringConstraints(max_length=180)]] = Field(
         default_factory=list, max_length=5
     )
@@ -142,7 +147,9 @@ class PlanResult(BaseModel):
 
 
 def valid_references(result: PlanResult, planning: Planning) -> bool:
-    """模型只能引用本轮提供的序号与既有文档，防止成功回包包含虚构身份。"""
+    """
+    模型只能引用本轮提供的序号与既有文档，防止成功回包包含虚构身份。
+    """
     facts = {fact.number for fact in planning.facts}
     existing = {document.id for document in planning.existingDocuments}
     return all(

@@ -16,6 +16,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.GovernanceNotes;
 import com.dataocean.module.datasource.service.GovernanceNotes.Note;
+import com.dataocean.module.datasource.source.SourceMetadata.Key;
 import com.dataocean.module.governance.entity.dto.GovernanceCandidateDraftDTO;
 import com.dataocean.module.governance.entity.dto.GovernanceCandidateReviewDTO;
 import com.dataocean.module.governance.entity.dto.GovernanceTargetDTO;
@@ -62,6 +63,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -131,7 +133,9 @@ public class GovernanceDiscovery {
      */
     private final GovernanceSampleAccess sampleAccess;
 
-    /** 只按 Python 返回的引用核验依赖。 */
+    /**
+     * 只按 Python 返回的引用核验依赖。
+     */
     private final DefinitionReview review;
 
     /**
@@ -180,8 +184,7 @@ public class GovernanceDiscovery {
         for (Entry entry : peers) {
             // 外键必须在同一成功范围内逐对定位完整成员。
             var structure = entry.observation().structure();
-            var primary =
-                    structure.primaryKeys().stream().map(key -> key.field()).collect(Collectors.toSet());
+            var primary = structure.primaryKeys().stream().map(Key::field).collect(Collectors.toSet());
             var fields = entry.columns().stream()
                     .limit(48)
                     .map(column -> new Field(
@@ -191,12 +194,14 @@ public class GovernanceDiscovery {
                             column.sourceComment(),
                             primary.contains(column.name())))
                     .toList();
-            var grouped = structure.foreignKeys().stream().collect(Collectors.groupingBy(key -> key.name()));
             var keys = new ArrayList<List<Pair>>();
-            for (var group : grouped.values()) {
+            for (var group : Key.groups(structure.foreignKeys())) {
+                // 缺位或重号时不能将残缺的键或多组匿名键当作一条完整关联。
+                if (!completeKey(group)) {
+                    continue;
+                }
                 // 以采集键内的顺序产生完整配对。
                 var pairs = group.stream()
-                        .sorted(Comparator.comparingInt(key -> key.ordinal()))
                         .map(key -> {
                             // 源外目标或缺少任一成员时，这个键不进入发现范围。
                             var target = byName.get(key.referencedObject());
@@ -217,6 +222,21 @@ public class GovernanceDiscovery {
             tables.add(new Table(Long.toString(entry.id()), qualified(entry), fields, keys));
         }
         return new DiscoveryInput(new Scope(kind, Long.toString(anchor.id()), tables, List.of()), refs);
+    }
+
+    /**
+     * 已按键内序号排序的外键必须从一开始连续，且所有成员指向同一目标。
+     */
+    private boolean completeKey(List<Key> group) {
+        String target = group.get(0).referencedObject();
+        for (int i = 0; i < group.size(); i++) {
+            // 仅检查驱动回报的结构身份，不根据列名推断缺失成员。
+            var key = group.get(i);
+            if (key.ordinal() != i + 1 || target == null || !target.equals(key.referencedObject())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -688,7 +708,7 @@ public class GovernanceDiscovery {
         if (input.getFields() != null || input.getPairs() != null) {
             var refs = new LinkedHashMap<String, StructureRef>();
             var oldPairs = before.getPairs().stream()
-                    .flatMap(pair -> java.util.stream.Stream.of(pair.left(), pair.right()))
+                    .flatMap(pair -> Stream.of(pair.left(), pair.right()))
                     .collect(Collectors.toSet());
             if (input.getFields() == null) {
                 // 未提交替换时保留旧用途和筛选字段，旧连接字段由当前字段对提供。

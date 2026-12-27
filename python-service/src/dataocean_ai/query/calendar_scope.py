@@ -1,4 +1,6 @@
-"""将用户的时间表达相对于请求接受时刻归一。未知复合范围留给受约束的规划。"""
+"""
+将用户的时间表达相对于请求接受时刻归一。未知复合范围留给受约束的规划。
+"""
 
 import re
 from datetime import date, timedelta
@@ -17,12 +19,18 @@ from pydantic import (
 
 
 class CalendarInput(BaseModel):
-    """时间解析只能使用冻结时钟和本轮两段原话。"""
+    """
+    时间解析只能使用冻结时钟和本轮两段原话。
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 本轮日历换算使用的带时区基准时刻。
     anchor: AwareDatetime
+    # 用户原始问题，保留日期片段。
     question: str = Field(min_length=1, max_length=600, repr=False)
+    # 当前澄清轮收到的时间补答。
     supplement: str | None = Field(default=None, max_length=600, repr=False)
+    # 已核实的业务限定语，防止误作日期条件。
     qualifier: str | None = Field(default=None, max_length=120, repr=False)
     # 仅日期回指时使用已执行窗口唯一确定的年份。
     reference_year: int | None = Field(default=None, ge=1, le=9999)
@@ -41,16 +49,26 @@ class TimeIntent(BaseModel):
 
 
 class CalendarScope(BaseModel):
-    """返回闭区间；按月比较的两个日期分别表示基准月和目标月的首日。"""
+    """
+    返回闭区间；按月比较的两个日期分别表示基准月和目标月的首日。
+    """
 
     model_config = ConfigDict(extra="forbid")
+    # 计算相对日期的基准日。
     anchor: date
+    # 当前能确定的日期范围类型。
     kind: Literal["NONE", "MODEL", "DAY", "RANGE", "MONTH", "COMPARE", "INVALID"] = "NONE"
+    # 范围起始日或比较的基准月首日。
     start: date | None = None
+    # 范围截止日或比较的目标月首日。
     end: date | None = None
+    # 是否逐日交付结果。
     daily: bool = False
+    # 是否要求整个区间的汇总值。
     total: bool = False
+    # 是否仍需补充日号对应的月份。
     needsMonth: bool = False  # noqa: N815
+    # 本轮是否重新给出了日期信息。
     restated: bool = False
     # 旧回执未记录原话片段，续作时由 Python 核对其完整性。
     timeIntent: TimeIntent | None = None  # noqa: N815
@@ -265,7 +283,9 @@ DAY_SWITCH = re.compile(
 
 
 def date_only_question(text: str) -> bool:
-    """只改变统计日期的短问才允许沿用已执行窗口的年份和业务条件。"""
+    """
+    只改变统计日期的短问才允许沿用已执行窗口的年份和业务条件。
+    """
     value = re.sub(
         r"^\s*(?:那(?:么)?|回到|(?:把日期)?(?:改查|改为|改成|换成|换到|改到))?\s*", "", text
     )
@@ -278,7 +298,9 @@ def date_only_question(text: str) -> bool:
 
 
 def partial_days(text: str) -> list[re.Match]:
-    """排除已经包含在完整年月日中的局部匹配。"""
+    """
+    排除已经包含在完整年月日中的局部匹配。
+    """
     exact = list(_EXACT.finditer(text))
     return [
         part
@@ -288,13 +310,17 @@ def partial_days(text: str) -> list[re.Match]:
 
 
 def month_offset(value: date, offset: int) -> date:
-    """以月序号平移，跨年时不继承日号。"""
+    """
+    以月序号平移，跨年时不继承日号。
+    """
     year, index = divmod(value.year * 12 + value.month - 1 + offset, 12)
     return date(year, index + 1, 1)
 
 
 def full_day(match: re.Match) -> date:
-    """日期无效直接拒绝，不能由数据库隐式转换。"""
+    """
+    日期无效直接拒绝，不能由数据库隐式转换。
+    """
     year, month, day = (
         (match[1], match[3], match[4]) if match[1] else (match[5], match[6], match[7])
     )
@@ -302,7 +328,9 @@ def full_day(match: re.Match) -> date:
 
 
 def relative_day(text: str, anchor: date) -> date:
-    """按自然周周一计算相对星期。"""
+    """
+    按自然周周一计算相对星期。
+    """
     key = " ".join(text.lower().split())
     if key in _DELTA:
         return anchor + timedelta(days=_DELTA[key])
@@ -311,7 +339,9 @@ def relative_day(text: str, anchor: date) -> date:
 
 
 def compare_months(text: str, months: list[re.Match], anchor: date) -> tuple[date, date] | None:
-    """确定比较方向。没有明确基准时按自然先后，不能随意丢弃第三个月。"""
+    """
+    确定比较方向。没有明确基准时按自然先后，不能随意丢弃第三个月。
+    """
     year = anchor.year
     points = set()
     for ref in months:
@@ -338,7 +368,9 @@ def compare_months(text: str, months: list[re.Match], anchor: date) -> tuple[dat
 
 
 def completes_month(question: str, answer: str) -> bool:
-    """仅识别补齐单一日期或同月连续区间的答复，含其他条件时仍须理解用户的编辑。"""
+    """
+    仅识别补齐单一日期或同月连续区间的答复，含其他条件时仍须理解用户的编辑。
+    """
     if _EXACT.search(question) or _REL_MONTH.search(question) or _REL.search(question):
         return False
     supplied = answer.strip().rstrip("。！？!?")
@@ -367,7 +399,9 @@ def completes_month(question: str, answer: str) -> bool:
 
 
 def time_role(text: str | None) -> bool:
-    """独立时间轴不能再次被当作维度或全量对象。"""
+    """
+    独立时间轴不能再次被当作维度或全量对象。
+    """
     return bool(text and _DAILY.fullmatch(text))
 
 
@@ -412,7 +446,9 @@ def repeated_month_pair(value: str, calendar: CalendarScope) -> bool:
 
 
 def calendar_literal(text: str, value: str) -> bool:
-    """已从同一原话识别的完整日期或日号不重复绑定为普通订单、对象等筛选。"""
+    """
+    已从同一原话识别的完整日期或日号不再重复绑定为普通字段筛选。
+    """
     if not value or _BOUND.search(_REL.sub("", text)):
         return False
     # 仅承认完整的相对日期，不能把复合日期中的局部词当作单独条件。
@@ -420,7 +456,9 @@ def calendar_literal(text: str, value: str) -> bool:
         return True
 
     def normal(part: str) -> str:
-        """只忽略构成日历表达的空白。"""
+        """
+        只忽略构成日历表达的空白。
+        """
         return "".join(part.split())
 
     # 纯年月是时间范围而非业务成员。只处理唯一的完整年月，不能截短具体日期。
@@ -471,14 +509,18 @@ def temporal_only(text: str, token: str) -> bool:
 
 
 def has_date(text: str) -> bool:
-    """只有用户给出了时间证据，才允许模型绑定未被日历解析的日期。"""
+    """
+    只有用户给出了时间证据，才允许模型绑定未被日历解析的日期。
+    """
     return any(
         pattern.search(text) for pattern in (_EXACT, _ONLY, _MONTH, _REL_MONTH, _REL, _OTHER)
     )
 
 
 def parse(job: CalendarInput, anchor: date) -> CalendarScope:
-    """按原话证据裁决时间，不根据用户行业或字段名猜测。"""
+    """
+    按原话证据裁决时间，不根据用户行业或字段名猜测。
+    """
     combined = job.question + ("\n补充：" + job.supplement if job.supplement else "")
     text = job.supplement if job.supplement and has_date(job.supplement) else combined
     # 完整年月补充只能补齐原来唯一的月日，不能将其解释为新的整月。
@@ -647,7 +689,9 @@ def parse(job: CalendarInput, anchor: date) -> CalendarScope:
 
 
 async def calendar_scope(job: CalendarInput) -> CalendarScope:
-    """固定接受时刻与业务时区；越界和无效日期不参与规划。"""
+    """
+    固定接受时刻与业务时区；越界和无效日期不参与规划。
+    """
     anchor = job.anchor.astimezone(ZoneInfo("Asia/Shanghai")).date()
     try:
         original = time_intent(job.question) if job.supplement else None

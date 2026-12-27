@@ -59,6 +59,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -70,15 +71,17 @@ import tools.jackson.databind.json.JsonMapper;
  * 验证只有同源的可定位依据才能成为候选。
  */
 class GovernanceDiscoveryTest {
-    /** 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。 */
-    private final DefinitionReview review = org.mockito.Mockito.mock(DefinitionReview.class);
+    /**
+     * 模拟受认证的定义核验结果，正文解析由 Python 的契约用例独立覆盖。
+     */
+    private final DefinitionReview review = mock(DefinitionReview.class);
 
-    /** 真实修订及依赖检查在核验通过后继续执行。 */
-    @org.junit.jupiter.api.BeforeEach
+    /**
+     * 真实修订及依赖检查在核验通过后继续执行。
+     */
+    @BeforeEach
     void acknowledgeReview() {
-        org.mockito.Mockito.when(review.inspect(org.mockito.ArgumentMatchers.any(
-                        com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition.class)))
-                .thenReturn(new DefinitionReview.Decision(true, java.util.List.of()));
+        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(true, List.of()));
         when(discoverySource.id()).thenReturn(2L);
         when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"))).thenReturn(new Page<>());
         doAnswer(call -> {

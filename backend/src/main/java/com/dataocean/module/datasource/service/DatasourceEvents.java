@@ -4,6 +4,7 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.infrastructure.persistence.OutboxMapper;
 import com.dataocean.infrastructure.persistence.OutboxPO;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import org.springframework.context.ApplicationEventPublisher;
@@ -62,7 +63,7 @@ public class DatasourceEvents {
     /**
      * 记录本段目录陈旧的发现时间，来源状态由消费者按版本回读。
      */
-    public void stale(long source, int version, java.time.Instant since) {
+    public void stale(long source, int version, Instant since) {
         append("datasource.catalog.stale", source, version, null, new StaleRef(Long.toString(source), since));
     }
 
@@ -123,7 +124,7 @@ public class DatasourceEvents {
      * @param sourceId 来源标识
      * @param staleSince 陈旧开始时间
      */
-    private record StaleRef(String sourceId, java.time.Instant staleSince) {}
+    private record StaleRef(String sourceId, Instant staleSince) {}
 
     /**
      * 构造公共 Outbox 记录，调用者必须已开启对应业务事务。

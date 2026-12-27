@@ -1,4 +1,6 @@
-"""本人同源回指及日期变更的独立验证。"""
+"""
+本人同源回指及日期变更的独立验证。
+"""
 
 import asyncio
 
@@ -13,7 +15,9 @@ from dataocean_ai.query.history import (
 
 
 def resolve(question, year="2025", clause=None, supplement=None, reply="NONE"):
-    """以已授权的历史范围作为唯一可用的原计划。"""
+    """
+    以已授权的历史范围作为唯一可用的原计划。
+    """
     previous = (
         None
         if not year
@@ -59,14 +63,18 @@ def resolve(question, year="2025", clause=None, supplement=None, reply="NONE"):
     ],
 )
 def test_continuation(text, kind, offset):
-    """仅明确的承接可以绕过本轮重规划。"""
+    """
+    仅明确的承接可以绕过本轮重规划。
+    """
     result = resolve(text)
     assert (result.kind, result.offset) == (kind, offset)
     assert result.previousId == "one"
 
 
 def test_context_boundary():
-    """缺历史或跨年不明时禁止套用系统年份。"""
+    """
+    缺历史或跨年不明时禁止套用系统年份。
+    """
     assert resolve("那十月呢？", None).previousId is None
     assert resolve("11月", None).kind == "ASK_MONTH"
     assert resolve("11月", "2026").start.isoformat() == "2026-11-01"
@@ -81,10 +89,14 @@ def test_context_boundary():
 
 
 def test_only_one_positive_matching_filter():
-    """回指同名歧义、排除和不存在的字段时只允许澄清。"""
+    """
+    回指同名歧义、排除和不存在的字段时只允许澄清。
+    """
 
     def choose(*fields):
-        """按已核验的原物理字段序号选择。"""
+        """
+        按已核验的原物理字段序号选择。
+        """
         return asyncio.run(select_reference(ReferenceInput(dimension="设备", fields=fields))).index
 
     first = {"index": 0, "names": ["设备名称"], "excluded": False}

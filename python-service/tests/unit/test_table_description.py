@@ -93,7 +93,9 @@ def test_unannotated_table_does_not_accept_unsupported_business_fields() -> None
 
 
 def test_mappings_and_conflicts_need_actual_evidence():
-    """字段编码保留前导零，冲突项和无出处的推测不得进草稿。"""
+    """
+    字段编码保留前导零，冲突项和无出处的推测不得进草稿。
+    """
     context = SourceContext.model_validate(
         {
             "objectName": "tickets",
@@ -366,7 +368,9 @@ def test_note_sections_do_not_leak_between_sibling_columns():
 
 
 def test_inline_note_sentences_preserve_field_specific_evidence():
-    """一段连续业务说明中有多个字段时，仍应取得目标列所在的完整句子和后续说明。"""
+    """
+    一段连续业务说明中有多个字段时，仍应取得目标列所在的完整句子和后续说明。
+    """
     from dataocean_ai.governance.table_description import field_sections
 
     body = "invoice_id 是唯一编号。stage 编码 A 入库、B 出库；仅 A 纳入库存。amount 单位元。"
@@ -428,7 +432,9 @@ def test_derived_description_uses_only_approved_codes_and_never_overrides_confli
 def test_mapping_and_requirement_cannot_borrow_neighboring_evidence(
     separator, requirement, accepted
 ):
-    """同句相邻编码、否定标记和相似枚举不能充当字段依据。"""
+    """
+    同句相邻编码、否定标记和相似枚举不能充当字段依据。
+    """
     text = f"phase：01 到达{separator}02 离开。单位约束 {requirement}。不得对外公开。"
     context = SourceContext(
         objectName="events",
@@ -476,7 +482,9 @@ def test_mapping_and_requirement_cannot_borrow_neighboring_evidence(
 
 
 def test_wide_discovery_scope_prioritizes_keys_without_dangling_references():
-    """超宽主表保留主键，无法完整展示的复合键和不可见候选不能外发或落稿。"""
+    """
+    超宽主表保留主键，无法完整展示的复合键和不可见候选不能外发或落稿。
+    """
     from dataocean_ai.governance import table_description as workflow
 
     fields = [
@@ -515,7 +523,9 @@ def test_wide_discovery_scope_prioritizes_keys_without_dangling_references():
 
 
 def test_duplicate_codes_oversized_labels_and_conflicting_policy_are_not_drafted():
-    """编码重复、过长名称和互相冲突的政策语句需要独立保留缺口。"""
+    """
+    编码重复、过长名称和互相冲突的政策语句需要独立保留缺口。
+    """
     context = SourceContext(
         objectName="events",
         sourceComment="甲" * 4000,
@@ -561,7 +571,9 @@ def test_duplicate_codes_oversized_labels_and_conflicting_policy_are_not_drafted
 
 
 def test_attachment_segments_are_limited_per_original(monkeypatch):
-    """多段原件有固定取证上限，未实际发送的片段不能成为出处。"""
+    """
+    多段原件有固定取证上限，未实际发送的片段不能成为出处。
+    """
     from dataocean_ai.governance import table_description as workflow
 
     monkeypatch.setattr(

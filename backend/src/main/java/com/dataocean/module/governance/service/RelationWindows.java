@@ -44,12 +44,16 @@ public final class RelationWindows {
      */
     private RelationWindows() {}
 
-    /** 仅校验已经结构化的日期端点是否有效。 */
+    /**
+     * 仅校验已经结构化的日期端点是否有效。
+     */
     public static Window bounds(RelationWindowDTO input) {
         return input == null ? UNRESTRICTED : confirmed(input.getMode(), input.getValidFrom(), input.getValidThrough());
     }
 
-    /** 执行端不解释文字条件。 */
+    /**
+     * 执行端不解释文字条件。
+     */
     public static Window bounds(JsonNode content) {
         var input = content.path("relationWindow");
         return input.isMissingNode() || input.isNull() ? UNRESTRICTED : confirmed(input);
@@ -61,9 +65,9 @@ public final class RelationWindows {
     public static Window confirmed(JsonNode input) {
         return input.isObject()
                 ? confirmed(
-                        input.path("mode").asText(null),
-                        input.path("validFrom").asText(null),
-                        input.path("validThrough").asText(null))
+                        input.path("mode").asString(null),
+                        input.path("validFrom").asString(null),
+                        input.path("validThrough").asString(null))
                 : null;
     }
 

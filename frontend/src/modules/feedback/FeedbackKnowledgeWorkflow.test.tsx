@@ -174,6 +174,9 @@ const session: Session = {
   securityVersion: '1',
 };
 
+/**
+ * 重置知识修订的读写替身，确保每次办理使用本轮回执。
+ */
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(mutation).mockReset().mockResolvedValue({ targetId: '9', version: 9 });
