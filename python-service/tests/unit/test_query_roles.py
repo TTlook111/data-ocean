@@ -163,3 +163,49 @@ def test_aggregation_is_not_a_keyed_sum_without_separate_grain():
         kind="SUM_ONCE", expression=text, role="NONE", value="", multiplicity="按区域汇总"
     )
     assert apply_proof(intent, text, proof, None).goal.answer.requirement.kind == "MEASURE"
+
+
+@pytest.mark.parametrize(
+    ("question", "mode"),
+    [
+        ("说明用水量的定义，同时查2026年5月3日的实际数值", "MIXED"),
+        ("给出用水量的口径和2026年5月3日的实际用水量", "MIXED"),
+        ("说明用水量的口径，2026年5月3日不用查询实际数值", "KNOWLEDGE"),
+        ("解释用水量的定义和实际数值的区别", "KNOWLEDGE"),
+    ],
+)
+def test_answer_mode_requires_explicit_realtime_request(question, mode):
+    """
+    同句要求定义及实查仍须完整交付，否定查询和术语说明不能触发取数。
+    """
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import normalize_roles
+
+    intent = QuestionIntent(
+        retrievalQuery=question,
+        objectScope="QUERY",
+        conditions=[],
+        goal=QueryGoal(measure="用水量", answer={"mode": "KNOWLEDGE", "calculations": []}),
+    )
+    assert normalize_roles(intent, [question], question).goal.answer.mode == mode
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["不包括甲区吗？", "不包含甲区和乙区", "不是不含甲区", "排除甲区的占比", "不含甲区或乙区"],
+)
+def test_exclusion_fragment_cannot_override_a_question_or_a_list(suffix):
+    """
+    不把边界询问、复合范围或计算要求当作独立单值排除。
+    """
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import normalize_roles
+
+    text = "统计流量，" + suffix
+    ask = QuestionIntent(
+        retrievalQuery=text,
+        objectScope="QUERY",
+        conditions=[],
+        goal=QueryGoal(measure="流量", answer={"mode": "DATA", "calculations": []}),
+    )
+    assert not normalize_roles(ask, [text], text).conditions

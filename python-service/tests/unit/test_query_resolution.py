@@ -10,9 +10,11 @@ import pytest
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
-from dataocean_ai.query.contracts import Condition, Intent, Plan, RequestedTerm
+from dataocean_ai.query import planning
+from dataocean_ai.query.contracts import Condition, Intent, ModelJob, Plan, RequestedTerm
 from dataocean_ai.query.frame import FrameInput, frame, tables
-from dataocean_ai.query.resolution import Evidence, Input, resolve
+from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.terms import Evidence
 
 DAY = {"table": "line", "column": "day"}
 STATE = {"table": "line", "column": "state"}
@@ -1189,3 +1191,400 @@ def test_business_date_literal_is_not_an_additional_filter():
     result = decide("昨天运费", intent=intent(term("昨天")))
     assert result.action == "READY" and not result.plan.filters
     assert result.plan.time.start == "2026-11-21"
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("第二天呢？", "2026-11-13"),
+        ("次日呢？", "2026-11-13"),
+        ("翌日", "2026-11-13"),
+        ("再往后一天呢？", "2026-11-13"),
+        ("前一天呢？", "2026-11-11"),
+    ],
+)
+def test_relative_day_reference_has_a_fixed_direction(word, expected):
+    """
+    表达相邻自然日的独立短问不再由模型猜测正负方向，保留上轮已核实的筛选。
+    """
+    previous = decide("2026年11月12日东站的运费", intent=intent(term("东站"))).plan
+    after = decide(word, previous=previous, plan=None)
+    assert after.action == "READY" and after.plan.time.start == after.plan.time.end == expected
+    assert after.plan.filters == previous.filters and after.previousId == "old"
+
+
+def test_unmentioned_plan_members_must_cover_the_whole_declared_group():
+    """
+    分组字段的整域回声不得变成互斥的多项等值；仅列出部分编码时不能擅自补全。
+    """
+    question = "按站点统计运费"
+    request = intent(dimension="站点")
+    values = [Condition(field=SITE, value=v) for v in ("A", "B")]
+    plan = Plan.model_validate(BASE.model_dump() | {"filters": values, "grouping": {"field": SITE}})
+    result = decide(question, plan=plan, intent=request)
+    assert result.action == "READY" and result.plan.grouping.field == values[0].field
+    assert result.plan.filters == []
+    partial = plan.model_copy(update={"filters": values[:1]})
+    assert decide(question, plan=partial, intent=request).action == "GAP"
+
+
+@pytest.mark.parametrize("phrase", ["东站完成", "东站 完成", "东站的完成"])
+def test_two_approved_members_may_be_adjacent_when_both_are_bound(phrase):
+    """
+    两列都由获准映射和实际计划佐证才允许连写，已有完整命名成员时仍然禁止拆词。
+    """
+    conditions = [Condition(field=SITE, value="A"), Condition(field=STATE, value="F")]
+    draft = BASE.model_copy(update={"filters": conditions})
+    result = decide(phrase + "的运费", intent=intent(term(phrase)), plan=draft)
+    assert result.action == "READY" and result.plan.filters == conditions
+    unknown = decide(phrase + "的运费", intent=intent(term(phrase)), plan=BASE)
+    assert unknown.action != "READY"
+    for invalid in ["东站未完成", "东站或完成", "东站的未完成"]:
+        # 连接词以外的内容不能随拆分丢失。
+        result = decide(invalid + "的运费", intent=intent(term(invalid)), plan=draft)
+        assert result.action != "READY"
+
+
+@pytest.mark.parametrize("value", ["东站和西站两类合计", "东站的运"])
+def test_confirmed_value_fragments_are_not_a_requested_field(value, monkeypatch):
+    """
+    合写的清单及相邻指标前缀都不是另一个字段别名，仍需把完整原问题交给语义审核。
+    """
+    question = "东站的运费" if value.endswith("运") else value + "的运费"
+    items = [Condition(field=SITE, value="A")]
+    # 只有清单场景包含两个同列编码。
+    if "西站" in value:
+        items.append(Condition(field=SITE, value="B"))
+        items = [item.model_copy(update={"member": True}) for item in items]
+    job = ModelJob.model_construct(
+        model=None,
+        question=question,
+        evidence=[evidence().snippet],
+        plan=BASE.model_copy(update={"filters": items}),
+        requestedTerms=[term(value, phrase=question)],
+    )
+
+    async def unexpected(*args):
+        """
+        此处只测试初步的字段同义核对，不向提供方提交测试数据。
+        """
+        raise AssertionError("把清单或指标前缀送成了字段别名")
+
+    monkeypatch.setattr(planning, "generate", unexpected)
+    assert asyncio.run(planning.verify_scope_names(job)) is None
+
+
+def test_trend_value_is_not_an_unproven_ratio_operand():
+    """
+    逐日单一求和可按已授权成员筛选。存在比例、其他总体或不同值时不得据此补出筛选。
+    """
+    question = "2026年11月11日至13日每天的东站的运费是多少？"
+    condition = Condition(field=SITE, value="A")
+    draft = BASE.model_copy(update={"filters": [condition]})
+    goal = dict(measure="运费", axis="每天", subset="东站")
+    result = decide(question, plan=draft, intent=intent(**goal))
+    assert result.action == "READY" and result.plan.filters == [condition]
+    # 逐个引入冲突，避免分子条件错误限制总体。
+    for override in (
+        dict(population="所有站点"),
+        dict(subset="西站"),
+        dict(answer={"mode": "DATA", "calculations": ["PERCENT"]}),
+    ):
+        assert decide(question, plan=draft, intent=intent(**(goal | override))).action != "READY"
+
+
+@pytest.mark.parametrize("question", ["区域改为南区，沿用上次口径。", "换成甲类，时间不动。"])
+def test_unavailable_scope_cannot_become_a_definition(question):
+    """
+    没有可用的上一轮时，纯修改指令需要补齐上下文，不应根据“口径”一词回答无关知识。
+    """
+    result = asyncio.run(frame(context(question)))
+    assert result.action == "WAIT" and result.clarification
+    assert asyncio.run(frame(context("请解释时间不动时的统计口径。"))).action == "UNDERSTAND"
+
+
+def test_complete_window_and_named_member_preserve_their_distinct_roles():
+    """
+    合法的时间窗口可在模型条件中重复，不能覆盖独立业务成员或借用另一字段的名称。
+    """
+    window = "2026年11月11日至13日"
+    chosen = Condition(field=SITE, value="A")
+    state = Condition(field=STATE, value="F")
+    draft = BASE.model_copy(update={"filters": [chosen]})
+    question = window + "每天的东站的运费"
+    result = decide(
+        question, plan=draft, intent=intent(term(window), term("东站"), measure="运费", axis="每天")
+    )
+    assert result.action == "READY" and result.plan.filters == [chosen]
+    assert result.plan.time.mode == "TREND" and result.plan.time.end == "2026-11-13"
+    text = "2026-11-25 东站，限定运输状态为完成，统计运费。"
+    draft = BASE.model_copy(update={"filters": [chosen, state]})
+    ask = intent(term("东站"), measure="运费")
+    verified = decide(text, plan=draft, intent=ask)
+    assert verified.action == "READY" and verified.plan.filters == [chosen, state]
+    assert decide(text.replace("运输状态", "未知状态"), plan=draft, intent=ask).action != "READY"
+
+
+def test_exclusion_is_not_the_enumerated_complement():
+    """
+    原问排除一个值，规划只给出其余已知值时，执行仍以实际排除为准，避免遗漏未列出的取值。
+    """
+    chosen = Condition(field=SITE, value="A")
+    others = [Condition(field=STATE, value=code) for code in ("F", "N")]
+    draft = BASE.model_copy(update={"filters": [chosen, *others]})
+    ask = intent(term("东站"), measure="运费", qualifier="不包含退回")
+    question = "东站的运费，不包含退回。"
+    result = decide(question, plan=draft, intent=ask)
+    assert result.action == "READY"
+    assert result.plan.filters == [chosen, Condition(field=STATE, value="V", exclude=True)]
+    # 复合和双重否定不能通过单值恢复路径。
+    for changed in ("不包含退回和完成", "不是不包含退回", "不包含未登记", "仅含退回"):
+        assert decide("东站的运费，" + changed, plan=draft, intent=ask).action != "READY"
+    partial = BASE.model_copy(update={"filters": [chosen, others[0]]})
+    assert decide(question, plan=partial, intent=ask).action != "READY"
+
+
+@pytest.mark.parametrize("prefix", ["排除", "不含", "不包括", "不包含", "除去"])
+def test_explicit_exclusion_is_bound_before_the_model_can_pick_a_partial_complement(prefix):
+    """
+    末句排除一个值时依据原词和同版映射绑定，不能只执行规划猜出的某一项剩余类别。
+    """
+    from dataocean_ai.query.contracts import QuestionIntent
+    from dataocean_ai.query.understanding import normalize_roles
+
+    text = f"东站的运费，{prefix}退回。"
+    original = QuestionIntent(
+        retrievalQuery=text,
+        objectScope="QUERY",
+        conditions=[term("东站")],
+        goal={"measure": "运费", "answer": {"mode": "DATA", "calculations": []}},
+    )
+    restored = normalize_roles(original, [text], text)
+    assert [(c.value, c.mode) for c in restored.conditions] == [
+        ("东站", "INCLUDE"),
+        ("退回", "EXCLUDE"),
+    ]
+    assert normalize_roles(restored, [text], text).conditions == restored.conditions
+    chosen = Condition(field=SITE, value="A")
+    wrong = Condition(field=STATE, value="F")
+    result = decide(
+        text, plan=BASE.model_copy(update={"filters": [chosen, wrong]}), intent=restored
+    )
+    assert result.action == "READY" and result.plan.filters == [
+        chosen,
+        Condition(field=STATE, value="V", exclude=True),
+    ]
+    # 未登记的值仍然需要澄清，不能接受候选中的另一成员。
+    unknown = text.replace("退回", "待核")
+    missing = normalize_roles(original, [unknown], unknown)
+    assert (
+        decide(
+            unknown, plan=BASE.model_copy(update={"filters": [chosen, wrong]}), intent=missing
+        ).action
+        != "READY"
+    )
+
+
+def test_detail_cannot_substitute_a_different_output_column():
+    """
+    用户点名的技术字段缺失时，不得以另一编号代答。仅作为等值筛选的字段并非输出请求。
+    """
+    plan = Plan(decision="READY", binding="1", operation="VALUES", fields=[SITE])
+    for ask in (
+        "列出客户编号 customer_key 和站点",
+        "展示 partner.site 的值",
+        "返回 line.trace_id",
+        "请列出 line.site，trace_id。",
+        "Show line.site, partner.site",
+        "请返回 line.site、dept.line.access_key",
+    ):
+        # 多列、跨模式和英文列表中的后续技术列同样需要逐列核对。
+        assert decide(ask, plan=plan, intent=intent()).action == "GAP"
+    for ask in (
+        "请列出 line.site",
+        "以 event_key 为过滤条件，展示 line.site",
+        "列出站点名称",
+        "请列出 line.site，不返回 event_key",
+        "只显示 line.site，按 event_key 筛选",
+        "Show line.site, where source_id = 3",
+    ):
+        # 输出范围之外的筛选和明确排除项不属于缺失投影。
+        assert decide(ask, plan=plan, intent=intent()).action == "READY"
+
+
+def test_short_replacement_does_not_substitute_a_metric_for_a_value():
+    """
+    仅有取值的换词同时指向已发布指标时，不能无声沿用另一个指标。
+    """
+    previous = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    result = decide("再换成运费。", previous=previous, intent=intent(term("运费"), filterOnly=True))
+    assert result.action == "WAIT"
+
+
+def test_verified_member_must_be_literal_positive_and_not_a_group():
+    """
+    目录和提案都指向同一成员时，允许核对漏提的正向定语；否定或其他长名称不能截断。
+    """
+    chosen = Condition(field=SITE, value="A")
+    draft = BASE.model_copy(update={"filters": [chosen]})
+    result = decide("东站的运费", intent=intent(measure="运费"), plan=draft)
+    assert result.action == "READY" and result.plan.filters == [chosen]
+    for question in (
+        "非东站的运费",
+        "新东站的运费",
+        "不要东站的运费",
+        "西站的运费",
+        "东站和西站的运费",
+    ):
+        # 不能将含糊、冲突或并列条件降级成单个肯定成员。
+        assert decide(question, intent=intent(measure="运费"), plan=draft).action != "READY"
+    extra = Plan.model_validate(draft.model_dump() | {"grouping": {"field": SITE}})
+    result = decide(
+        "东站的运费", intent=intent(term("东站"), measure="运费", dimension="东站"), plan=extra
+    )
+    assert result.action == "READY" and not result.plan.grouping
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026年11月8日，东站的完成对应的运费",
+        "2026年11月8日东站完成的运费",
+    ],
+)
+def test_omitted_companion_requires_verified_neighbour(text):
+    """
+    规划多给出的条件须在已核实的成员旁找到明确证据，不能截取较长名称中的相似词。
+    """
+    chosen = [Condition(field=SITE, value="A"), Condition(field=STATE, value="F")]
+    plan = BASE.model_copy(update={"filters": chosen})
+    accepted = decide(text, plan=plan, intent=intent(term("东站"), measure="运费"))
+    assert accepted.action == "READY" and accepted.plan.filters == chosen
+    foreign = text.replace("完成", "预完成")
+    assert decide(foreign, plan=plan, intent=intent(term("东站"), measure="运费")).action != "READY"
+
+
+@pytest.mark.parametrize("prefix", ["各", "各个", "每个", "每一个"])
+def test_group_and_attached_qualifier_must_bind_to_separate_confirmed_fields(prefix):
+    """
+    理解层将取值提到限定语时，按已查证的分组与另一列真实值核实，不能把整串当作一个取值。
+    """
+    grouped = BASE.model_copy(update={"filters": [Condition(field=STATE, value="F")]})
+    plan = Plan.model_validate(grouped.model_dump() | {"grouping": {"field": SITE}})
+    ask = intent(measure="运费", dimension="站点", qualifier="完成")
+    text = "查2026年11月7日" + prefix + "站点完成的运费。"
+    result = decide(text, intent=ask, plan=plan)
+    assert result.action == "READY" and result.plan.filters == plan.filters
+    assert result.plan.grouping.field == plan.grouping.field
+    # 较长词、否定、未确认的分组列和错误的编码都不能借用本次提案。
+    for source in (
+        text.replace("完成", "未完成"),
+        text.replace("完成", "预完成"),
+        text.replace("站点", "站点别名"),
+    ):
+        assert decide(source, intent=ask, plan=plan).action != "READY"
+    assert decide(text, intent=ask, plan=grouped).action != "READY"
+
+
+@pytest.mark.parametrize("lead", ["各站点", "每个站点", "按站点分组，"])
+def test_group_omission_requires_exact_column_and_explicit_aggregation(lead):
+    """
+    规划遗漏明示的分组时，同版唯一列仍可随已核实筛选申请复核，不能覆盖冲突或猜测排序。
+    """
+    text = f"2026年11月7日{lead}完成的运费"
+    active = Condition(field=STATE, value="F")
+    draft = BASE.model_copy(update={"filters": [active]})
+    ask = intent(term("完成"), measure="运费", dimension="站点", ranking={"order": "NONE"})
+    result = decide(text, plan=draft, intent=ask)
+    assert result.action == "READY" and result.plan.grouping.field.model_dump() == SITE
+    assert result.plan.filters == [active] and draft.grouping is None
+    conflict = Plan.model_validate(draft.model_dump() | {"grouping": {"field": STATE}})
+    assert decide(text, plan=conflict, intent=ask).action == "GAP"
+    # 禁止从不完整或被否定的分组语句、其他维度和未声明的排行恢复分组。
+    for other in (
+        "不要按站点分组，完成的运费",
+        "各站点级别完成的运费",
+        "站点完成的运费",
+        "不区分各站点完成的运费",
+    ):
+        assert decide(other, plan=draft, intent=ask).action == "GAP"
+    ranked = intent(
+        term("完成"), measure="运费", dimension="站点", ranking={"order": "DESC", "limit": 2}
+    )
+    assert decide(text, plan=draft, intent=ranked).action == "GAP"
+    # 即使提案中只有一个候选，也不能从同名的不同列中任选其一。
+    ambiguous = evidence()
+    ambiguous.snippet["semantic"]["concepts"][0]["aliases"] = "站点"
+    assert decide(text, plan=draft, intent=ask, proof=ambiguous).action == "GAP"
+
+
+def test_only_a_named_group_can_be_restored_for_distinct_counts():
+    """
+    去重计数与普通合计使用相同的同版分组身份。不得将“按”引出的计算方式当分组。
+    """
+    selection = Condition(field=STATE, value="F")
+    draft = BASE.model_copy(
+        update={"operation": "COUNT_DISTINCT", "metric": "批次数", "filters": [selection]}
+    )
+    proof = evidence()
+    proof.snippet["metrics"][0]["name"] = "批次数"
+    ask = intent(term("完成"), measure="批次数", dimension="站点")
+    chosen = decide("查2026年11月7日各站点完成的批次数", plan=draft, intent=ask, proof=proof)
+    assert chosen.action == "READY" and chosen.plan.grouping.field.model_dump() == SITE
+    assert chosen.plan.filters == [selection] and chosen.plan.operation == "COUNT_DISTINCT"
+    # 计算方法和单独时间轴不等价于按列分组。
+    assert decide("按站点计算完成的批次数", plan=draft, intent=ask, proof=proof).action == "GAP"
+    assert (
+        decide(
+            "各站点完成的批次数，每天分列",
+            plan=draft,
+            intent=intent(term("完成"), measure="批次数", dimension="站点", axis="每天"),
+            proof=proof,
+        ).action
+        == "GAP"
+    )
+
+
+def test_business_date_echo_cannot_erase_an_independent_column():
+    """
+    仅原问中明确的业务日可去重，存在同名枚举列时仍要按正式值域核实。
+    """
+    question = "东站的运费，日期取2026-11-16"
+    request = intent(
+        term("东站的", phrase=question),
+        term("2026-11-16", phrase=question, field="日期"),
+        measure="运费",
+    )
+    result = decide(question, intent=request)
+    assert result.action == "READY"
+    assert result.plan.time.start == "2026-11-16" and result.plan.filters == [
+        Condition(field=SITE, value="A")
+    ]
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["aliases"] = "日期"
+    assert decide(question, intent=request, proof=proof).action != "READY"
+
+
+def test_complete_pair_binds_as_a_set_and_not_as_one_ambiguous_member():
+    """
+    同列两项必须完整保留，只有一个有据的值不足以证明整份名单。
+    """
+    pair = [Condition(field=SITE, value="A"), Condition(field=SITE, value="B")]
+    plan = BASE.model_copy(update={"filters": pair})
+    text = "东站和西站两组合计"
+    outcome = decide(text + "的运费", intent=intent(term(text)), plan=plan)
+    assert outcome.action == "READY"
+    assert [x.value for x in outcome.plan.filters] == ["A", "B"]
+    assert all(x.member for x in outcome.plan.filters)
+
+
+def test_same_value_cannot_be_imported_from_an_unrelated_mapping():
+    """
+    同名跨列的附加成员、带否定和未证实编码的提案都不能通过猜测补齐。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][0]["mappings"].append(dict(code="X", meaning="东站"))
+    draft = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    assert (
+        decide("东站的运费", plan=draft, intent=intent(measure="运费"), proof=proof).action == "GAP"
+    )

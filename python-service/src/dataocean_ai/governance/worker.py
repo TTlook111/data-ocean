@@ -6,6 +6,7 @@ import asyncio
 import logging
 import socket
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Event, Thread
 from uuid import uuid4
 
@@ -30,6 +31,9 @@ GROUP = "governance-workers"
 
 # 租约在任务总时限内失效，活跃工作者定期续租。
 LEASE_SECONDS = 30
+
+# 同进程最多领取三条在途消息，独立任务可以并发等待模型，同一任务仍须独占原租约。
+MAX_IN_FLIGHT = 3
 
 
 async def execute_task(workflow, task: str, run: int, base: str) -> GenerationResult:
@@ -180,10 +184,32 @@ def main() -> None:
         # 已存在的组沿用原消费进度。
         if "BUSYGROUP" not in str(error):
             raise
+    with ThreadPoolExecutor(max_workers=MAX_IN_FLIGHT, thread_name_prefix="governance") as pool:
+        # 队列与实际执行容量对齐，退出时等待已领取任务回写。
+        consume_available(client, key, consumer, base, pool)
+
+
+def consume_available(
+    client: Redis, key: str, consumer: str, base: str, pool: ThreadPoolExecutor
+) -> None:
+    """
+    只在有空闲执行槽时取回一条消息，避免在本地积压、消耗任务时限或提前触发接管。
+    """
     workflow = graph()
     cursor = "0-0"
+    active = set()
     while True:
         try:
+            if active:
+                # 收集已完成任务的异常，满载时等待一个槽位，不提前领取下一条。
+                done, active = wait(
+                    active,
+                    timeout=None if len(active) >= MAX_IN_FLIGHT else 0,
+                    return_when=FIRST_COMPLETED,
+                )
+                # 逐项读取执行结果，让连接异常进入原有退避逻辑。
+                for future in done:
+                    future.result()
             # 恢复候选消息后再查执行租约，留出原任务剩余时间完成回写。
             cursor, claimed, *_ = client.xautoclaim(
                 key, GROUP, consumer, LEASE_SECONDS * 1000, cursor, count=1
@@ -193,8 +219,8 @@ def main() -> None:
                 incoming = client.xreadgroup(GROUP, consumer, {key: ">"}, count=1, block=1500)
                 claimed = incoming[0][1] if incoming else []
             for entry_id, entry in claimed:
-                # 成功执行和终态重投均沿用同一持久化规则。
-                consume(client, key, entry_id, entry, workflow, base)
+                # 一次只领取一条。租约、工作流运行上下文和事务管道在任务内创建。
+                active.add(pool.submit(consume, client, key, entry_id, entry, workflow, base))
         except RedisError:
             # 结果未写入时保持队列待接管，连接故障有界退避且不输出配置。
             logger.warning("治理工作者暂时无法读取 Redis 队列")

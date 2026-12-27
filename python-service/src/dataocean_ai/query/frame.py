@@ -16,7 +16,13 @@ from dataocean_ai.query.calendar_scope import (
     date_only_question,
 )
 from dataocean_ai.query.contracts import Plan
-from dataocean_ai.query.history import HistoryDecision, HistoryInput, Prior, resolve_history
+from dataocean_ai.query.history import (
+    REPLACEMENT,
+    HistoryDecision,
+    HistoryInput,
+    Prior,
+    resolve_history,
+)
 
 # 沿用原有话题切换语法。只有明确声明换题才截断已获准的历史。
 _TOPIC = re.compile(
@@ -256,6 +262,9 @@ async def frame(job: FrameInput) -> Frame:
         clarification = "上周你想查什么指标？请说明要统计的范围。"
     elif history.kind == "ADJACENT" and not prior:
         clarification = "你想查什么数据？请说明统计对象和时间范围。"
+    elif not prior and not job.supplement and REPLACEMENT.fullmatch(job.question):
+        # 纯替换不能在缺失上文时改答知识或按系统默认日期执行。
+        clarification = "请补充要沿用的统计指标、时间和筛选范围。"
     elif (
         not prior
         and not job.supplement

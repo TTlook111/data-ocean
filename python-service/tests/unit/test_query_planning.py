@@ -407,6 +407,29 @@ def test_explicit_replacement_bypasses_second_classification(monkeypatch):
     call.assert_not_awaited()
 
 
+def test_subsequent_value_change_cannot_become_an_unrelated_topic(monkeypatch):
+    """
+    已批准的上一轮刚调整了范围，下一句只提供另一个值时仍须转交原绑定核对。
+    """
+    item = followup("再换成乙站。")
+    previous = item.memory["recent"][-1]
+    previous["plan"].update(binding="1", metric="运费", filters=[FIXED])
+    previous["question"] = "站点改为甲站。"
+    current = QuestionIntent(
+        retrievalQuery=item.question,
+        objectScope="QUERY",
+        goal={"measure": "乙站", "answer": {"mode": "KNOWLEDGE", "calculations": []}},
+        ambiguous=True,
+        ambiguity="SCOPE",
+        conditions=[],
+    )
+    call = AsyncMock(side_effect=AssertionError("不应让新分类丢失已注明的替换关系"))
+    monkeypatch.setattr(turns, "generate", call)
+    result = asyncio.run(turns.choose_turn(item, {}, current))
+    assert result.goal.filterOnly and result.conditions[0].value == "乙站"
+    assert result.conditions[0].action == "REPLACE" and not result.ambiguous
+
+
 @pytest.mark.parametrize(
     "failure", [TimeoutError(), understanding.ModelFailure("MODEL_UNAVAILABLE")]
 )

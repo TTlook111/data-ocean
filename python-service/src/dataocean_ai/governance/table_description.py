@@ -31,7 +31,9 @@ from dataocean_ai.governance.discovery import (
     DiscoveryAnswer,
     DiscoveryScope,
     catalog_relations,
+    discovery_excerpt,
     metric_fields,
+    negated_declaration,
     relation_candidates,
 )
 from dataocean_ai.governance.security import worker_token
@@ -417,8 +419,8 @@ def source_sections(raw: str, context: SourceContext) -> list[tuple[int, str]]:
     先识别按技术路径分段的资料，再处理普通叙述。明确指向其他表的段落不能成为同名列的证据。
     """
     if context.discovery is not None:
-        # 关联和指标发现需要同源多表上下文，继续由发现范围控制。
-        return [(0, raw)]
+        # 跨表依据保留完整原文；其他业务对象独有的资料不参与当前候选发现。
+        return [(0, raw)] if discovery_excerpt(raw, context.discovery) else []
     table = context.objectName.casefold()
     column = context.targetColumn
     columns = {col.name for col in context.columns}
@@ -665,23 +667,41 @@ async def propose_column(
         return await generate_with_evidence(config, prompt, ModelAnswer, recheck, sample)
     combined = None
     samples = []
+    repair = False
     for attempt in range(MAX_SAMPLE_ROUNDS + 1):
         # 每次外发都先核验原权限、任务和模型修订。收尾请求不再提供取样入口。
         await recheck()
-        may_read = sample is not None and attempt < MAX_SAMPLE_ROUNDS
+        may_read = not repair and sample is not None and attempt < MAX_SAMPLE_ROUNDS
         schema = FieldProposal if may_read else ModelAnswer
         system = FIELD_SYSTEM_PROMPT + "只输出满足下列结构的 JSON。"
         if may_read:
             system += "已有资料能解释字段时不取样。仅含义或格式确需真实取值验证时填 sampleReason。"
         if samples:
             system += "sampleExcerpts 是授权样本，只能辅助理解和格式核对。不得照抄或推断完整枚举。"
-        answer, receipt = await generate(
-            config, system + compact_json(schema.model_json_schema()), compact_json(payload), schema
-        )
+        # 纠正轮只允许直接提交结构化建议。
+        if repair:
+            system += "上一轮返回的字段结构无效。依据原资料重新生成完整 JSON，不请求样本。"
+        # 每次调用都使用同一份授权输入和固定模型。
+        try:
+            answer, receipt = await generate(
+                config,
+                system + compact_json(schema.model_json_schema()),
+                compact_json(payload),
+                schema,
+            )
+        # 只处理提供方已明确完成的格式问题。
+        except StructuredOutputError as error:
+            # 缺少完成证据或没有剩余额度时保持原失败。
+            if repair or not error.receipt or attempt >= MAX_SAMPLE_ROUNDS:
+                raise
+            # 已收到明确回执才允许在剩余额度内收尾一次。下一轮仍先核验权限，不回传错误正文。
+            combined = combine_receipts(combined, error.receipt) if combined else error.receipt
+            repair = True
+            continue
         combined = combine_receipts(combined, receipt) if combined else receipt
         if not may_read or not answer.sampleReason:
             result = ModelAnswer(fields=answer.fields, issues=answer.issues)
-            if attempt < MAX_SAMPLE_ROUNDS:
+            if not repair and attempt < MAX_SAMPLE_ROUNDS:
                 # 资料已经定位且无需取样时，允许在原任务预算内补查缺失的结构化编码。
                 result, extra = await complete_mappings(config, payload, result, recheck)
                 if extra:
@@ -1037,6 +1057,62 @@ def supported_mapping(rows: list[Mapping], excerpts: list[str]) -> bool:
     return True
 
 
+# 不同特殊值的声明必须各有对应主体；零不能从任意数字或空值处理规则里截取。
+_VALUE_SUBJECTS = {
+    "nullMeaning": r"空值|缺失值|NULL",
+    "emptyMeaning": r"空字符串|空串|''|\"\"",
+    "zeroMeaning": r"零值|数值\s*0|0\s*值|0|零",
+}
+
+
+def supported_value_meaning(key: str, quote: str, sources: list[str]) -> bool:
+    """
+    只接受有明确主语的原句或完整释义，防止将空值、空串和数值零的处理要求混用。
+    """
+    declaration = re.compile(
+        rf"(?:^|[：:])\s*((?:{_VALUE_SUBJECTS[key]})(?:的?含义)?"
+        r"\s*(?:表示|代表|指|意味着|意为|视为|解释为|为|是|[:：=])\s*(.+))$",
+        re.IGNORECASE,
+    )
+    submitted = quote.strip().rstrip("。；;").strip()
+    for text in sources:
+        # 保留逗号后的补充条件和否定，不能只引用一个结论片段。
+        for clause in re.split(r"[。；;\n]", text):
+            match = declaration.search(clause.strip())
+            if match and submitted in (match[1].strip(), match[2].strip()):
+                # 只使用当前字段本次可回读的原始声明。
+                return True
+    return False
+
+
+def supported_unit(value: str, sources: list[str]) -> bool:
+    """
+    仅接受声明给原字段的完整单位。统计结果的单位不能反推给标识符或输入列。
+    """
+    unit = re.escape(value)
+    declaration = re.compile(
+        rf"(?:计量单位|单位|(?i:units?)\b)\s*(?:是|为|采用|[:：=])?\s*"
+        rf"(?:{unit}|（{unit}）|\({unit}\))(?=\s*[,，、。；;]|$)"
+    )
+    # 不跨企业资料拼接字段的计量语义。
+    for text in sources:
+        # 单句之外的独立汇总口径不影响本句的声明。
+        for sentence in re.split(r"[。；;\n]", text):
+            sentence = sentence.strip()
+            for match in declaration.finditer(sentence):
+                # 保留前面的分句，防止把“去重计数，单位……”拆成原列声明。
+                prefix = sentence[: match.start()]
+                # 禁止示例和聚合结果不构成原始值的计量依据。
+                if not negated_declaration(prefix) and not re.search(
+                    r"去重|计数|汇总|合计|求和|统计结果|平均|聚合|换算|无$|没有$|不是$|"
+                    r"\b(?:count|sum|avg|distinct|aggregate|converted)\b",
+                    prefix,
+                    re.I,
+                ):
+                    return True
+    return False
+
+
 def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> bool:
     """
     结构允许起草名称和含义。其它限制必须与已获准原文一致，不能从没有标识推断可公开。
@@ -1048,6 +1124,12 @@ def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> b
     if key == "format" and value.casefold() == target["type"].casefold():
         return True
     sources = [*excerpts, target.get("comment") or ""]
+    # 单位要检查完整声明，不能使用普通的子串命中。
+    if key == "unit":
+        return supported_unit(value, sources)
+    if key in _VALUE_SUBJECTS:
+        # 特殊值需要同时核对所述对象和含义，不能只看答案是否出现过。
+        return supported_value_meaning(key, value, sources)
     return any(value in text for text in sources)
 
 
@@ -1076,6 +1158,21 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
             proposals = relation_candidates(
                 DiscoveryScope.model_validate(scope), proposals, excerpts
             )
+        else:
+            # 指标必须实际引用本轮发起对象。不能混入关联候选或仅依赖其他表的计算。
+            primary = {
+                field["id"]
+                for table in scope["tables"]
+                if table["id"] == scope["anchor"]
+                for field in table["fields"]
+            }
+            proposals = [
+                item
+                for item in proposals
+                if not item.pairs
+                and item.relationWindow is None
+                and primary.intersection(item.fields)
+            ]
         for candidate in proposals:
             # 模型参考可能不完整，保留候选交给入库时的正式指标核对。
             # 在每个候选内保存实际采用的证据集合。

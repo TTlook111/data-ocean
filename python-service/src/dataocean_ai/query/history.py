@@ -84,7 +84,8 @@ class HistoryDecision(BaseModel):
 
 # 短问必须完整匹配。句中出现同一片段不能抹掉其它指标或范围。
 _ADJACENT = re.compile(
-    r"\s*(?:那(?:么)?|再)?\s*([前后上下])(?:一|1)天\s*(?:呢|的呢)?[？?。.!！\s]*"
+    r"\s*(?:那(?:么)?|再)?\s*(?:(?:往|向)?([前后上下])(?:一|1)天|次日|翌日|第(?:二|2)天)"
+    r"\s*(?:呢|的呢)?[？?。.!！\s]*"
 )
 _WEEK = re.compile(r"\s*(?:那(?:么)?\s*)?上(?:周|个星期)(?:的)?(?:呢)?[？?。.!！\s]*")
 _MONTH_SHIFT = re.compile(
@@ -92,6 +93,12 @@ _MONTH_SHIFT = re.compile(
     r"(?:再)?(?:向|往)?([前后])(?:移|挪)(?:动)?(?:一|1)个(?:自然)?月(?:呢)?[？?。.!！\s]*"
 )
 _SHORT = re.compile(r"\s*(?:那(?:么)?|换成)\s*([\w -]{1,40}?)\s*呢[？?。\s]*")
+# 纯替换短问只提供候选值，须由原历史列和本次正式值域共同核定。
+REPLACEMENT = re.compile(
+    r"\s*(?:再|只把|把)?(?P<field>\w{1,16}?)?(?:换成|换为|改为|改成|改回)"
+    r"(?P<value>[\w-]{1,40}?)(?:[，,]\s*(?:时间不动|日期不变|时间不变|沿用上次口径|其他不变))?"
+    r"(?:呢)?[。？！?!\s]*"
+)
 _KEEP = re.compile(r"(?:其他|其余|剩下的)条件(?:照旧|沿用|一样|不变)")
 _DATE = re.compile(
     r"(?:同一|相同|原|之前的|上次的|刚才的)(?:天|日期|业务日|时间段|日期区间)|时间不变|日期不变|还是那天"
@@ -222,9 +229,13 @@ async def resolve_history(job: HistoryInput) -> HistoryDecision:
         return result.model_copy(
             update={"kind": "KEEP_SCOPE" if keep else "KEEP_DATE", "continuation": True}
         )
-    if not dated and not job.supplement and prior.filtered and (short := _SHORT.fullmatch(text)):
-        # 仅提供原话候选值，必须命中原物理维度的确认映射。
-        result.shortValue = short[1].strip() or None
+    if not dated and not job.supplement and prior.filtered:
+        # 有明确字段时须在轮次选择中核对，避免把另一维度的值沿用到旧列。
+        if (edit := REPLACEMENT.fullmatch(text)) and not edit["field"]:
+            result.shortValue = edit["value"]
+        # 沿用原有疑问句的取值位置，不截短包含空格的业务编码。
+        elif short := _SHORT.fullmatch(text):
+            result.shortValue = short[1].strip() or None
     result.continuation = bool(result.shortValue or _CONTINUE.search(combined))
     return result
 
