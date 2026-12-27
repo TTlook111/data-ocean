@@ -49,9 +49,11 @@ Administrators [assign models to tasks](docs/frontend/pages/models.md) and use [
 <details>
 <summary>Explore the query workflow and access checks</summary>
 
+For a definition alone, DataOcean verifies and returns the published passage without running SQL. The diagram below shows the data path. When a question asks for both a definition and a number, both use the same published section.
+
 [![Query workflow covering access checks, published knowledge retrieval, business definition verification, clarification, SQL compilation and validation, read-only execution after Python semantic review passes, and result delivery.](docs/assets/query-workflow.en.svg)](docs/assets/query-workflow.en.svg)
 
-[Query design and verification](docs/backend/query/设计与验收.md) · [Execution controls and auditing](docs/architecture/安全执行与审计.md)
+[Interactive workflow](prototypes/项目运行图.html#query) · [Query design and verification](docs/backend/query/设计与验收.md) · [Execution controls and auditing](docs/architecture/安全执行与审计.md)
 
 </details>
 
@@ -61,7 +63,7 @@ Administrators [assign models to tasks](docs/frontend/pages/models.md) and use [
 
 Download the repository and open any of these HTML files in a desktop browser. The prototypes use sample data and run without the backend.
 
-[Seven-day inventory example](prototypes/inventory-story.html) &nbsp;·&nbsp; [Query workbench](prototypes/app/index.html) &nbsp;·&nbsp; [Admin console](prototypes/后台管理/index.html) &nbsp;·&nbsp; [Prototype coverage](docs/frontend/原型状态.md)
+[System workflows](prototypes/项目运行图.html#overview) &nbsp;·&nbsp; [Seven-day inventory example](prototypes/inventory-story.html) &nbsp;·&nbsp; [Query workbench](prototypes/app/index.html) &nbsp;·&nbsp; [Admin console](prototypes/后台管理/index.html) &nbsp;·&nbsp; [Prototype coverage](docs/frontend/原型状态.md)
 
 ### Run locally on Windows
 
@@ -81,7 +83,7 @@ Open the [local workbench](http://127.0.0.1:5173) in a desktop browser. Start th
 
 ## System architecture
 
-The browser connects to the Java backend. For a single-source query, Python is solely responsible for interpreting the question, selecting and verifying business definitions, and semantic review. Python retrieves published knowledge and returns a structured JSON plan. Java validates the protocol, permissions, versions, physical references, and output restrictions, compiles the plan into parameterized SQL, and executes it through read-only JDBC after Python semantic review passes. Only Java holds the business database credentials.
+The browser connects to the Java backend. Python interprets, selects, and verifies business definitions across automated governance, knowledge drafting, and querying. For each question, Python retrieves authorized published knowledge and returns a section reference or a query plan as structured JSON. Java checks the protocol, permissions, versions, physical references, and output restrictions. When data is needed, Java compiles parameterized SQL and uses read-only JDBC after Python completes semantic review and any required disclosure review. Only Java holds the business database credentials.
 
 [![The React workbench connects through Java. The Python API and worker handle knowledge retrieval, business planning, semantic review, and model calls.](docs/assets/system-architecture.en.svg)](docs/assets/system-architecture.en.svg)
 

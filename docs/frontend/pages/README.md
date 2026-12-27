@@ -31,6 +31,6 @@
 
 ## 项目运行图
 
-[运行总览](../../../prototypes/项目运行图.html#overview)、[知识发布](../../../prototypes/项目运行图.html#knowledge)、[员工问数](../../../prototypes/项目运行图.html#query)、[访问申请](../../../prototypes/项目运行图.html#access)和[反馈处理](../../../prototypes/项目运行图.html#feedback)按当前实现展示业务流程。问数的九步用于顺序阅读，同一计划的意图复核与按需输出复核可以并行。
+[运行总览](../../../prototypes/项目运行图.html#overview)、[知识发布](../../../prototypes/项目运行图.html#knowledge)、[员工问数](../../../prototypes/项目运行图.html#query)、[访问申请](../../../prototypes/项目运行图.html#access)和[反馈处理](../../../prototypes/项目运行图.html#feedback)按当前实现展示业务流程。问数的九步主线用于顺序阅读取数和混合问题。只问定义时核验并交付正式章节，无法表达完整时间要求时停止取数。同一计划的意图复核与按需输出复核可以并行。
 
 图形与依据维护在 [flows](../../../prototypes/flows/) 内各图同名的 JSON 文件中。业务变化时核对受影响的节点、连线和源码版本。五张图共用[画布样式](../../../prototypes/flows/运行图.css)和[详情定位](../../../prototypes/flows/运行图.js)。使用本机 Archify 在仓库根目录运行 [`node tools/build-flow-diagrams.mjs`](../../../tools/build-flow-diagrams.mjs) 重建全部页面，或在命令后加图名（如 `发布流程`）单独重建。原生图和回执保留在 `output/diagrams`，离线页面和 `.page-build.json` 随结构源维护。

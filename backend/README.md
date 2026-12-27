@@ -75,11 +75,15 @@
 
 ## 表说明与字段治理
 
+[SourceMetadata.Key](src/main/java/com/dataocean/module/datasource/source/SourceMetadata.java) 统一组织同一目录对象的约束成员。[GovernanceDiscovery](src/main/java/com/dataocean/module/governance/service/impl/GovernanceDiscovery.java) 提供当次同源结构并检查候选引用，[GovernanceImpacts](src/main/java/com/dataocean/module/governance/service/impl/GovernanceImpacts.java) 按实际列映射定位受影响的依赖。候选的业务条件与日期证据由 Python 核验，详见[同源关联发现](../docs/backend/governance/设计.md#同源关联发现)。
+
 治理工作台由 `module/governance` 承接，B 批成功目录及资料读取通过 `GovernanceCatalog` 和 `GovernanceNotes` 提供。来源事务同步投影治理影响，Flyway V10 建立条目、修订、证据与复核，V11 建立表说明生成任务和实际调用记录。接口及验收见[C 批详细设计](../docs/backend/governance/设计.md)。
 
 通过 `dataocean.governance-ai.enabled` 启用内部模型调用通道。配置 Python 服务地址 `python-url`、Java 签名文件 `java-private-key-file`、Java 和 Python 的可信公钥文件 `java-public-key-file`。实际文件和端点按机器配置保存。治理建议按人员的治理、资料及数据访问权限取用相应依据。治理草稿、确认和来源复核可独立运行。
 
 ## 知识文档与发布验证
+
+[KnowledgeDraftGenerations](src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java) 固定文档修订与可引用范围，接收 Python 生成的章节建议，核对权限、版本及引用后按用户选择保存草稿。详见[正文生成与采纳](../docs/backend/knowledge/设计.md#正文生成与采纳)。
 
 业务指标题由 [KnowledgeMetricComparison](src/main/java/com/dataocean/module/knowledge/service/KnowledgeMetricComparison.java) 核对独立期望，[CandidateMetricExecutor](src/main/java/com/dataocean/module/query/service/CandidateMetricExecutor.java) 使用实际命中的候选章节复用受控编译与只读 JDBC。V61 保存逐日实测，接口见[标准题单](../docs/backend/knowledge/接口.md#标准题单)。
 
