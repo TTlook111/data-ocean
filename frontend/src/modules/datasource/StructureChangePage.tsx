@@ -83,6 +83,7 @@ export function StructureChanges({
     enabled: Boolean(id),
   });
   const field = detail.data && changedField(detail.data);
+  const successor = detail.data?.successorChangeId;
   const size = Number(params.get('pageSize') ?? 10);
   const taskId = params.get('taskId');
   const objectId = params.get('objectId');
@@ -191,7 +192,13 @@ export function StructureChanges({
               aria-label="处理阶段"
               placeholder="处理阶段"
               allowClear
-              options={datasourceOptions(['PENDING_REVIEW', 'PENDING_GOVERNANCE', 'COMPLETED'])}
+              options={datasourceOptions([
+                'PENDING_REVIEW',
+                'PENDING_GOVERNANCE',
+                'GOVERNANCE_IN_PROGRESS',
+                'KNOWLEDGE_IN_PROGRESS',
+                'COMPLETED',
+              ])}
             />
           </Form.Item>
           <div className="query-tail-actions">
@@ -282,7 +289,7 @@ export function StructureChanges({
             {
               title: '变化类型',
               width: 150,
-              render: (_, item) => datasourceLabel(item.changeType),
+              render: (_, item) => changeTypeLabel(item),
             },
             { title: '发现时间', width: 145, render: (_, item) => displayTime(item.discoveredAt) },
             {
@@ -318,23 +325,41 @@ export function StructureChanges({
           actions={
             detail.data && (
               <>
-                <Button
-                  onClick={() =>
-                    navigate(
-                      '/collections?' +
-                        queryString({
-                          source,
-                          task: detail.data?.sourceTaskId,
-                        }),
-                    )
-                  }
-                >
-                  查看来源采集
-                </Button>
-                {detail.data.factState === 'PENDING' && allowed(session, 'collections.review') && (
-                  <Button type="primary" onClick={() => setChecking(detail.data ?? null)}>
-                    核实变化
+                {allowed(session, 'collections.view') && (
+                  <Button
+                    onClick={() =>
+                      navigate(
+                        '/collections?' +
+                          queryString({
+                            source,
+                            task: detail.data?.sourceTaskId,
+                          }),
+                      )
+                    }
+                  >
+                    查看来源采集
                   </Button>
+                )}
+                {successor ? (
+                  <Button
+                    type="primary"
+                    onClick={() => {
+                      // 保留当前筛选、目录入口和来源，只用服务端返回的接续编号定位下一份证据。
+                      const next = new URLSearchParams(params);
+                      next.set('change', successor);
+                      setId(successor);
+                      setParams(next, { replace: true, state });
+                    }}
+                  >
+                    查看后续变化
+                  </Button>
+                ) : (
+                  detail.data.factState === 'PENDING' &&
+                  allowed(session, 'collections.review') && (
+                    <Button type="primary" onClick={() => setChecking(detail.data ?? null)}>
+                      核实变化
+                    </Button>
+                  )
                 )}
               </>
             )
@@ -354,7 +379,7 @@ export function StructureChanges({
                     {
                       key: 'type',
                       label: '变化类型',
-                      children: datasourceLabel(detail.data.changeType),
+                      children: changeTypeLabel(detail.data),
                     },
                     {
                       key: 'attribute',
@@ -364,7 +389,11 @@ export function StructureChanges({
                     {
                       key: 'fact',
                       label: '事实状态',
-                      children: <DatasourceStatus value={detail.data.factState} />,
+                      children: successor ? (
+                        '已接续'
+                      ) : (
+                        <DatasourceStatus value={detail.data.factState} />
+                      ),
                     },
                     {
                       key: 'stage',
@@ -378,6 +407,12 @@ export function StructureChanges({
                     },
                     ...(detail.data.latestReview
                       ? [
+                          {
+                            key: 'decision',
+                            label: '核实结论',
+                            children: datasourceLabel(detail.data.latestReview.decision),
+                            span: 2,
+                          },
                           {
                             key: 'evidence',
                             label: '核实依据',
@@ -393,14 +428,14 @@ export function StructureChanges({
                   <section>
                     <h3>变化前</h3>
                     <ChangeSnapshot
-                      value={detail.data.before}
+                      value={changeValue(detail.data, detail.data.before)}
                       absent={detail.data.changeType === 'COLUMN_ADDED' ? '字段尚不存在' : '—'}
                     />
                   </section>
                   <section>
                     <h3>变化后</h3>
                     <ChangeSnapshot
-                      value={detail.data.after}
+                      value={changeValue(detail.data, detail.data.after)}
                       absent={detail.data.changeType === 'COLUMN_REMOVED' ? '字段已移除' : '—'}
                     />
                   </section>
@@ -538,6 +573,21 @@ function changedField(change: StructureChange) {
   ) {
     return snapshot.name;
   }
+}
+
+/** 只翻译平台声明的读取能力，来源业务值和用户注释按原文呈现。 */
+function changeValue(change: StructureChange, value: unknown) {
+  return change.attributeKind === 'INDEX_CAPABILITY' && typeof value === 'string'
+    ? datasourceLabel(value)
+    : value;
+}
+
+/** 已确认或已接续的身份观察保留来源类型，避免继续显示为待核实。 */
+function changeTypeLabel(item: StructureChange) {
+  return item.changeType === 'IDENTITY_UNCERTAIN' &&
+    (item.successorChangeId || item.factState !== 'PENDING')
+    ? '对象身份核实'
+    : datasourceLabel(item.changeType);
 }
 
 /** 结构事实的显示顺序与标签，用于阅读实际采集值。 */

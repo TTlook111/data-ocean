@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAppFeedback } from '../../shared/controlAccessibility';
 import { api } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
+import { Status } from '../../shared/Records';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
@@ -43,10 +45,14 @@ export function CredentialDialog({
   const [busy, setBusy] = useState(false);
   const { message } = useAppFeedback();
   const path = '/datasources/' + source.source.id;
+  // 再次打开时通过来源保存的操作编号继续核实，不能让另一次输入覆盖待处理操作。
+  const pending = source.pendingCredentialChangeId;
+  const tracking = Boolean(command || pending);
+  const receipt = command ? 'by-command/' + command : pending;
   const result = useQuery({
-    queryKey: ['credential-change', source.source.id, command],
-    queryFn: () => api<CredentialChange>(path + '/credential-changes/by-command/' + command),
-    enabled: Boolean(command),
+    queryKey: ['credential-change', source.source.id, receipt],
+    queryFn: pollingRead<CredentialChange>(path + '/credential-changes/' + receipt),
+    enabled: tracking,
     refetchInterval: (query) => (query.state.data?.state === 'PENDING_STOP' ? 1200 : false),
   });
 
@@ -119,7 +125,7 @@ export function CredentialDialog({
         onCancel={close}
         width={640}
         footer={
-          command ? (
+          tracking ? (
             <Button onClick={close}>关闭</Button>
           ) : (
             <Space>
@@ -135,18 +141,21 @@ export function CredentialDialog({
         }
       >
         {/* 实际处理状态替代凭据输入，等待时仍然允许关闭并保留后台操作。 */}
-        {command ? (
+        {tracking ? (
           <Descriptions
             column={1}
             items={[
               {
                 key: 'state',
                 label: '更换状态',
-                children: result.data ? (
-                  <DatasourceStatus value={result.data.state} />
-                ) : (
-                  (result.error?.message ?? <LoadingStatus>正在读取回执</LoadingStatus>)
-                ),
+                children:
+                  result.data?.state === 'FAILED' ? (
+                    <Status value="FAILED" label="更换失败" />
+                  ) : result.data ? (
+                    <DatasourceStatus value={result.data.state} />
+                  ) : (
+                    (result.error?.message ?? <LoadingStatus>正在读取回执</LoadingStatus>)
+                  ),
               },
               ...(result.data?.blockingTaskId
                 ? [{ key: 'task', label: '原采集任务', children: result.data.blockingTaskId }]

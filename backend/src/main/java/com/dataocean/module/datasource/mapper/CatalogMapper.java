@@ -146,6 +146,10 @@ public class CatalogMapper {
         row.setFailureCode(errorCode);
         row.setFailureMessage(errorMessage);
         observations.insert(row);
+        if (structure != null) {
+            // 不从读取失败的候选臆造索引覆盖状态。
+            observations.recordIndexes(row, structure.indexStatus(), structure.indexLimitation());
+        }
     }
 
     /**

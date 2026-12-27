@@ -261,6 +261,21 @@ public class CollectionMapper {
     }
 
     /**
+     * 记录当前代次中断前的发现数。复读中断不覆盖已经完成的枚举，重试也不重复累加。
+     */
+    public void recordPartialEnumeration(CollectionTaskPO task, int size) {
+        taskRecords.update(Wrappers.<CollectionTaskPO>lambdaUpdate()
+                .eq(CollectionTaskPO::getId, task.getId())
+                .eq(CollectionTaskPO::getState, "RUNNING")
+                .eq(CollectionTaskPO::getRunVersion, task.getRunVersion())
+                .eq(CollectionTaskPO::getLeaseOwner, task.getLeaseOwner())
+                .eq(CollectionTaskPO::isEnumerationComplete, false)
+                .isNull(CollectionTaskPO::getTotalCount)
+                .set(CollectionTaskPO::getDiscoveredCount, size)
+                .setIncrBy(CollectionTaskPO::getVersion, 1));
+    }
+
+    /**
      * 枚举完成后同步总数，工作代次变更后的旧执行器不能继续推进。
      */
     public boolean enumerated(CollectionTaskPO task, int size) {

@@ -614,7 +614,10 @@ export function CatalogObjectPage() {
                     {
                       key: 'indexes',
                       label: '索引',
-                      children: formatKeys(detail.data.indexes),
+                      children:
+                        detail.data.indexReadStatus === 'UNSUPPORTED'
+                          ? '驱动不支持读取索引'
+                          : formatKeys(detail.data.indexes),
                     },
                   ]}
                 />

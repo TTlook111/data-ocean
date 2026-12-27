@@ -420,6 +420,7 @@ public class CollectionServiceImpl {
                 structure.primaryKeys(),
                 structure.foreignKeys(),
                 structure.indexes(),
+                structure.indexStatus(),
                 structure.object().parent());
     }
 

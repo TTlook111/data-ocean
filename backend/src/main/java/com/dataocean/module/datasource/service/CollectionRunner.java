@@ -250,6 +250,10 @@ public class CollectionRunner {
                 readSource(task, target, password);
                 return;
             } catch (SQLException error) {
+                if (error instanceof SourceJdbc.PartialEnumeration partial) {
+                    // 只保留已发现计数，正式总数和目录切换仍须等待一次完整采集。
+                    tasks.recordPartialEnumeration(task, partial.getDiscovered());
+                }
                 var current = tasks.task(task.getId(), false);
                 if (retries >= retryLimit
                         || !"SOURCE_NETWORK".equals(probe.failureCode(error))

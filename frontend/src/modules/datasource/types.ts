@@ -585,6 +585,8 @@ export interface CatalogDetail {
    * 适用物理索引。
    */
   indexes: CatalogKey[];
+  /** 从同一快照回读索引覆盖，无法读取时不将其展示为无索引。 */
+  indexReadStatus?: 'READ_VALUE' | 'READ_EMPTY' | 'NOT_APPLICABLE' | 'UNSUPPORTED';
   /**
    * 分区父表。
    */
@@ -599,6 +601,8 @@ export interface StructureChange {
    * 变化编号。
    */
   changeId: string;
+  /** 证据有新观察时，旧变化仅可回看并转入后续记录。 */
+  successorChangeId?: string | null;
   /**
    * 实际来源任务。
    */

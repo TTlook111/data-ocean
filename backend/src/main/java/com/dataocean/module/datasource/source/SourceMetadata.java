@@ -1,5 +1,7 @@
 package com.dataocean.module.datasource.source;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 
 /**
@@ -62,9 +64,37 @@ public interface SourceMetadata {
      * @param primaryKeys 主键成员
      * @param foreignKeys 外键成员
      * @param indexes 适用的物理索引成员
+     * @param indexLimitation 驱动明确不支持时的原因。通常省略，保持原结构摘要不变
      */
     record Structure(
-            ObjectRef object, List<Field> fields, List<Key> primaryKeys, List<Key> foreignKeys, List<Key> indexes) {}
+            ObjectRef object,
+            List<Field> fields,
+            List<Key> primaryKeys,
+            List<Key> foreignKeys,
+            List<Key> indexes,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String indexLimitation) {
+
+        /**
+         * 正常读取和普通视图不带驱动异常。
+         */
+        public Structure(
+                ObjectRef object, List<Field> fields, List<Key> primaryKeys, List<Key> foreignKeys, List<Key> indexes) {
+            this(object, fields, primaryKeys, foreignKeys, indexes, null);
+        }
+
+        /**
+         * 物理索引不适用、适配器缺少能力与读到空集合是不同的采集事实。
+         */
+        public String indexStatus() {
+            if ("VIEW".equals(object.type())) {
+                return "NOT_APPLICABLE";
+            }
+            if (indexLimitation != null) {
+                return "UNSUPPORTED";
+            }
+            return indexes.isEmpty() ? "READ_EMPTY" : "READ_VALUE";
+        }
+    }
 
     /**
      * 可用于观察原会话的身份。会话号复用时还须比对随机标记和启动时刻。

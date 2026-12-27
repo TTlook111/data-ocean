@@ -630,7 +630,8 @@ public class SourceManagement {
                 || config.getName().isBlank()) {
             throw BizIllegalException.invalid("请填写数据源名称和配置");
         }
-        connections.validateLimits(config, proposal.runtimePolicy());
+        // 预览和写入都按实际生命周期检查，禁止已接入的来源通过普通编辑移除所有 Schema。
+        DatasourceServiceImpl.validateLimits(config, proposal.runtimePolicy(), !"DRAFT".equals(source.getLifecycle()));
         SourceConfigurationDTO prior = current.configuration();
         if (!"DRAFT".equals(source.getLifecycle())) {
             if (!List.of(

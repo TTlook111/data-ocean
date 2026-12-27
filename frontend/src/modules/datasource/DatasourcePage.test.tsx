@@ -62,6 +62,34 @@ it('数据源列表精简版本与重复时间，详情保留完整发行版', a
   );
 });
 
+/** 刷新来源后仍须回到原更换编号，不应允许再次输入凭据。 */
+it('重新进入切换中的来源只读取已提交的凭据操作', async () => {
+  const source = { id: '19', name: '测试来源', databaseType: 'MYSQL', lifecycle: 'ENABLED' };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/datasources/19') {
+      // 新页面没有发起时的命令，但来源详情保留实际变更编号。
+      return {
+        source,
+        configuration: { databaseType: 'MYSQL' },
+        schedule: { state: 'BUSY' },
+        pendingCredentialChangeId: 'change-9',
+      };
+    }
+    if (path === '/datasources/19/credential-changes/change-9') {
+      return { state: 'PENDING_STOP', blockingTaskId: 'collection-9' };
+    }
+    return { items: [source], pageNum: 1, pageSize: 10, total: 1 };
+  });
+  renderPage(<DatasourcePage />, '/datasources', ['sources.view', 'sources.edit']);
+  fireEvent.click(await screen.findByText('测试来源'));
+  fireEvent.click(await screen.findByRole('button', { name: '查看更换进度' }));
+  // 详情抽屉和回执弹窗依次出现，等待第二层完成展示。
+  await waitFor(() => expect(screen.getByText('collection-9')).toBeVisible());
+  expect(screen.queryByLabelText('数据库密码')).toBeNull();
+  expect(screen.queryByText('编辑连接')).toBeNull();
+  expect(screen.queryByText('测试新凭据')).toBeNull();
+});
+
 /**
  * 进入新建连接，记录测试与预览提交的实际参数。
  */

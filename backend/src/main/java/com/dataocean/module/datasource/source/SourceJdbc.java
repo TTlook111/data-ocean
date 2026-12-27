@@ -18,6 +18,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +31,7 @@ import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Component;
 
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -359,6 +361,22 @@ public class SourceJdbc {
      */
     public List<ObjectRef> enumerate(Connection connection, SourceConnection source) throws SQLException {
         List<ObjectRef> objects = new ArrayList<>();
+        try {
+            return readDirectory(connection, source, objects);
+        } catch (SQLException failure) {
+            // 已经读出的行只能计为已发现，不能当成完整目录交给后续比较。
+            if (!objects.isEmpty()) {
+                throw new PartialEnumeration(objects.size(), failure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * 两种驱动只累计各自范围内完整读出的对象。
+     */
+    private List<ObjectRef> readDirectory(Connection connection, SourceConnection source, List<ObjectRef> objects)
+            throws SQLException {
         if (source.type() == Type.MYSQL) {
             // MySQL 目录没有跨库发现，使用等值绑定保留数据库名称字面含义。
             String sql =
@@ -426,6 +444,26 @@ public class SourceJdbc {
             }
         }
         return List.copyOf(objects);
+    }
+
+    /**
+     * 枚举中断只向任务报告发现数量，原 SQL 状态继续用于错误归类与重试。
+     */
+    public static final class PartialEnumeration extends SQLException {
+
+        /**
+         * 出错前已完整识别的目录行数。
+         */
+        @Getter
+        private final int discovered;
+
+        /**
+         * 不将半份清单保存在异常内。
+         */
+        private PartialEnumeration(int discovered, SQLException cause) {
+            super("目录枚举未完成", cause.getSQLState(), cause.getErrorCode(), cause);
+            this.discovered = discovered;
+        }
     }
 
     /**
@@ -540,7 +578,20 @@ public class SourceJdbc {
                         false));
             }
         }
-        try (ResultSet rows = metadata.getIndexInfo(object.catalog(), schema, object.name(), false, true)) {
+        ResultSet indexRows;
+        try {
+            // 仅索引元数据接口本身明确不受驱动支持时记录能力限制。权限、迭代和连接异常仍阻断采集。
+            indexRows = metadata.getIndexInfo(object.catalog(), schema, object.name(), false, true);
+        } catch (SQLFeatureNotSupportedException unsupported) {
+            return new Structure(
+                    object,
+                    List.copyOf(fields),
+                    ordered(primary),
+                    ordered(foreign),
+                    List.of(),
+                    "DRIVER_INDEX_UNSUPPORTED");
+        }
+        try (ResultSet rows = indexRows) {
             while (rows.next()) {
                 // JDBC 表统计行没有索引身份，不作为索引成员。
                 if (rows.getShort("TYPE") != DatabaseMetaData.tableIndexStatistic) {

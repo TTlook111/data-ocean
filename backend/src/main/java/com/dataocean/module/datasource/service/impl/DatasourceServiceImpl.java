@@ -329,7 +329,7 @@ public class DatasourceServiceImpl implements DatasourceService {
             // 草稿也需要一个可识别的数据源名称。
             throw BizIllegalException.invalid("请填写数据源名称");
         }
-        validateLimits(config, proposal.getRuntimePolicy());
+        validateLimits(config, proposal.getRuntimePolicy(), "ENABLED".equals(proposal.getTargetLifecycle()));
         if ("ENABLED".equals(proposal.getTargetLifecycle())) {
             // 启用必须同时具备启用权限和真实连接测试编号。
             permissions.require("sources.enable");
@@ -430,9 +430,9 @@ public class DatasourceServiceImpl implements DatasourceService {
     }
 
     /**
-     * 检查已填写的范围，不要求草稿补齐连接资料。
+     * 新建、更新和实际连接共享范围校验，草稿和首次探测允许尚未选择 Schema。
      */
-    void validateLimits(SourceConfigurationDTO configuration, RuntimePolicyDTO limits) {
+    static void validateLimits(SourceConfigurationDTO configuration, RuntimePolicyDTO limits, boolean requireScope) {
         List<String> schemas = configuration.getSchemas();
         if (schemas == null
                 || schemas.stream().anyMatch(schema -> schema == null || schema.isBlank() || schema.length() > 160)
@@ -440,6 +440,10 @@ public class DatasourceServiceImpl implements DatasourceService {
                 || ("MYSQL".equals(configuration.getDatabaseType()) && !schemas.isEmpty())) {
             // MySQL 不能接收 Schema 选择，PostgreSQL 使用实际集合校验。
             throw BizIllegalException.invalid("Schema 范围无效");
+        }
+        if (requireScope && "POSTGRESQL".equals(configuration.getDatabaseType()) && schemas.isEmpty()) {
+            // 已启用源即使只是收窄已验证集合，也不能清空全部可读范围。
+            throw BizIllegalException.invalid("至少选择一个已验证的 Schema");
         }
         if (limits.getCollectionConcurrency() > limits.getMaxConnections()
                 || limits.getWindowStart().equals(limits.getWindowEnd())) {
@@ -453,7 +457,7 @@ public class DatasourceServiceImpl implements DatasourceService {
      */
     SourceConnection connection(
             SourceConfigurationDTO config, RuntimePolicyDTO limits, String password, boolean enable) {
-        validateLimits(config, limits);
+        validateLimits(config, limits, enable);
         if (List.of(
                                 Objects.toString(config.getDatabaseType(), ""),
                                 Objects.toString(config.getHost(), ""),
@@ -468,10 +472,6 @@ public class DatasourceServiceImpl implements DatasourceService {
             throw BizIllegalException.invalid("请补齐数据库类型、连接地址、端口、数据库、只读账号和密码");
         }
         Type type = Type.valueOf(config.getDatabaseType());
-        if (enable && type == Type.POSTGRESQL && config.getSchemas().isEmpty()) {
-            // PostgreSQL 必须明确选择本次接入的数据范围。
-            throw BizIllegalException.invalid("至少选择一个已验证的 Schema");
-        }
         return new SourceConnection(
                 type,
                 config.getHost(),

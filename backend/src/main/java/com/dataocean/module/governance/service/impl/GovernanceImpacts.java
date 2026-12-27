@@ -373,6 +373,10 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
         if (before == null || after == null) {
             return false;
         }
+        if ("INDEX_CAPABILITY".equals(fact.attributeKind())) {
+            // 索引读取能力的变化没有证明任何键被删除，不能因此创建表说明复核。
+            return true;
+        }
         if ("CONSTRAINT".equals(fact.attributeKind())) {
             // 键名称和排列差异独立于真实业务键成员。
             projectKeys(source, fact, before, after);

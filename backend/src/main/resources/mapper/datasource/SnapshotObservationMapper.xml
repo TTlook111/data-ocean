@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.datasource.mapper.SnapshotObservationMapper">
+    <!-- 能力属于当前观察，不能从当前目录推断历史采集是否读取过索引。 -->
+    <insert id="recordIndexes">
+        INSERT INTO ds_attribute_result
+            (snapshot_object_id,target_key,target_name,attribute_kind,read_status,reason_code,reason_message)
+        VALUES (#{row.id},#{row.objectPathKey},#{row.sourceName},'INDEX',#{status},#{reason},
+                CASE WHEN #{status}='UNSUPPORTED' THEN '驱动不支持读取索引元数据' ELSE NULL END)
+    </insert>
+</mapper>
