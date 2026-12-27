@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { api } from '../../shared/api';
+import { pollHeaders } from '../../shared/polling';
 import { useSession } from '../../shared/session';
 
 // 保持可见页面的原有权限核对节奏，统计周期由权威范围校验决定。
@@ -35,7 +36,11 @@ export function useOverviewRead<T>(endpoint: string, search: string) {
       const response = { token: null as string | null };
       const data = await api<T | null>(endpoint + '?' + search, {
         signal,
-        headers: { [validationHeader]: known?.token ?? '-' },
+        headers: {
+          [validationHeader]: known?.token ?? '-',
+          // 自动核对快照不刷新用户活动，主动刷新仍按完整读处理。
+          ...(known ? pollHeaders : {}),
+        },
         onHeaders: (headers) => {
           response.token = headers.get(validationHeader);
         },

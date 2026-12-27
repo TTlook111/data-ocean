@@ -2,6 +2,7 @@ import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Spin } from 'antd';
 import { Fragment, type ComponentProps } from 'react';
 import { api, ApiError } from '../../shared/api';
+import { pollHeaders } from '../../shared/polling';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { QueryAnswer, activeState, statusText } from './QueryAnswer';
 import { TURN_UNVERIFIED, turnKey, turnSnapshot, type TurnRead } from './workbenchRefresh';
@@ -15,7 +16,12 @@ import styles from './query.module.css';
 export function queryTurnOptions(source: string, id: string) {
   return queryOptions({
     queryKey: turnKey(source, id),
-    queryFn: ({ signal }): Promise<TurnRead> => api<Snapshot>('/query/requests/' + id, { signal }),
+    queryFn: ({ signal, client, queryKey }): Promise<TurnRead> =>
+      api<Snapshot>('/query/requests/' + id, {
+        signal,
+        // 断线后的轮次核对不能替用户续期。
+        headers: client.getQueryData(queryKey) === undefined ? undefined : pollHeaders,
+      }),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,

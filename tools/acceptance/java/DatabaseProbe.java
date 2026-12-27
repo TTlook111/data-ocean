@@ -1,3 +1,7 @@
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.dataocean.infrastructure.persistence.OutboxMapper;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -8,8 +12,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
-import org.apache.ibatis.annotations.Update;
+
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -38,26 +41,18 @@ public class DatabaseProbe {
             }
             String sql = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
             if (args.length > 1 && args[1].equals("outbox-delivered")) {
-                // 租约验收直接执行生产 Mapper 注解中的 SQL，不复制另一份条件造成假通过。
+                // 在已核实的隔离连接上执行正式 Mapper，覆盖实际的 MyBatis-Plus 租约条件。
                 var json = JsonMapper.builder().build();
-
                 var input = json.readTree(sql);
-
-                var mapper = Class.forName("com.dataocean.module.iam.mapper.OutboxMapper");
-
-                String source = String.join(" ", mapper.getMethod("delivered", String.class, String.class).getAnnotation(Update.class).value());
-
-                var names = new ArrayList<String>();
-
-                var parameters = Pattern.compile("#\\{([a-zA-Z]+)}").matcher(source);
-                while (parameters.find()) {
-                    names.add(parameters.group(1));
-                }
-                try (var statement = connection.prepareStatement(parameters.replaceAll("?"))) {
-                    for (int index = 0; index < names.size(); index++) {
-                        statement.setString(index + 1, input.path(names.get(index)).asString());
-                    }
-                    output.put("updated", statement.executeUpdate());
+                var mybatis = new MybatisConfiguration();
+                mybatis.addMapper(OutboxMapper.class);
+                var factory = new MybatisSqlSessionFactoryBuilder().build(mybatis);
+                try (var session = factory.openSession(connection)) {
+                    // 确认只接收本次事件和租约，未命中时必须保留零更新结果。
+                    var mapper = session.getMapper(OutboxMapper.class);
+                    int updated = mapper.delivered(input.path("id").asString(), input.path("lease").asString());
+                    session.commit();
+                    output.put("updated", updated);
                 }
                 System.out.println(json.writeValueAsString(output));
                 return;

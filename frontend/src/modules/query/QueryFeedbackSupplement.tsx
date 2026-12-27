@@ -2,7 +2,8 @@ import { MessageOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Form, Input, Modal, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api, ApiError } from '../../shared/api';
+import { ApiError } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import { displayTime } from '../../shared/Records';
 import { isSupplementPending, statusLabels, type FeedbackSupplementEntry } from '../feedback/types';
 import styles from './query.module.css';
@@ -64,7 +65,7 @@ export function QueryFeedbackSupplement({
   const [error, setError] = useState<string | null>(null);
   const state = useQuery({
     queryKey: key,
-    queryFn: () => api<SupplementState | null>(path),
+    queryFn: pollingRead<SupplementState | null>(path),
     retry: false,
     refetchOnWindowFocus: 'always',
     refetchInterval: (query) => {

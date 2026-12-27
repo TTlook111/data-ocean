@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Form, Input } from 'antd';
 import { useEffect, useId, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { api, ApiError } from '../../shared/api';
+import { pollingRead } from '../../shared/polling';
 import type { FeedbackNotice } from '../feedback/types';
 import { FeedbackNoticeLine } from './FeedbackNotices';
 import { QueryIconButton } from './QueryIconButton';
@@ -76,7 +77,7 @@ export function AnswerRating({
   const path = '/query/requests/' + answerId + '/answers/' + answerRevision + '/rating';
   const rating = useQuery({
     queryKey: ['answer-rating', answerId, answerRevision],
-    queryFn: () => api<Rating>(path),
+    queryFn: pollingRead<Rating>(path),
     enabled,
     // 暂时读失败时暂停轮询，由用户恢复读取。
     refetchInterval: ({ state }) => {

@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { RefObject } from 'react';
 import { api, queryString } from '../../shared/api';
+import { pollHeaders } from '../../shared/polling';
 import type { Snapshot, Source } from './types';
 
 /**
@@ -63,7 +64,8 @@ export async function refreshWorkbench(
 ) {
   const scope = windowRef.current;
   if (!scope) {
-    return api<Source[]>('/query/sources');
+    // 没有打开轮次时也会定期复核来源权限，不能仅因工作台保持打开就续期。
+    return api<Source[]>('/query/sources', { signal, headers: pollHeaders });
   }
   const query = queryString({
     sourceId: scope.source,
