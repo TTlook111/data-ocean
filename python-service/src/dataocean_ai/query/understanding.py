@@ -1372,6 +1372,8 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
         "calculationHint 只标记原文运算。保留分子和分母方向及范围，分子独有的条件不列为全局筛选。"
         "平均每个对象要保留该对象与统计粒度。并列请求不做除法，成数和百分数不能混用。"
         "conditions 提取本轮原话中明确包含或排除的业务等值范围，保留区分目标对象所需的限定。"
+        "逐句检查点名的具体对象，特别是时间粒度前的主语。即使后一句另有状态筛选，"
+        "前句点名的对象也要单独写入 conditions，不能只出现在 retrievalQuery 里。"
         "每项包括 phrase、value、field、mode。phrase 要逐字复制 clauses 中的一整句，保留否定语义；"
         "逗号和换行属于原句，列表引导语及其否定范围一起复制。"
         "value 只复制业务取值本身，不要把品类、区域、状态等维度词或中、下等方位词附到值上。"

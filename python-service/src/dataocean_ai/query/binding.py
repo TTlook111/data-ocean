@@ -589,9 +589,12 @@ async def prioritize(job: Priority) -> RerankOrder:
         not reason
         and not named
         and units
-        and goal.measure
         and requested.kind == "MEASURE"
-        and goal.measure in requested.expression
+        and (
+            goal.measure in requested.expression
+            if goal.measure
+            else requested.unit in requested.expression
+        )
         and goal.answer.mode == "DATA"
     ):
         # 关系文本可能使指标落后。只在同一条定义上核对单位和完整的度量名，
@@ -601,7 +604,7 @@ async def prioritize(job: Priority) -> RerankOrder:
             for i in units
             if any(
                 len(name := m.get("name") or "") >= 2
-                and goal.measure.endswith(name)
+                and (goal.measure or requested.expression).endswith(name)
                 and (m.get("metricRules") or {}).get("unit") == requested.unit
                 for m in job.metrics[i]
             )

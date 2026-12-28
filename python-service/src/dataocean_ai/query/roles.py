@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.chat import generate
-from dataocean_ai.query.calendar_scope import has_date, temporal_only
+from dataocean_ai.query.calendar_scope import daily_subject, has_date, temporal_only
 from dataocean_ai.query.contracts import (
     ContextJob,
     Intent,
@@ -134,6 +134,60 @@ _SCOPE_PROMPT = (
     "period 逐字复制完整的统计日期短语，保留时间范围修饰，不包含组织、状态、名称或其它条件。"
     "没有对应证据的字符串都用空字符串。"
 )
+
+
+def series_member(
+    statement: str, goal: QueryGoal | None, terms: list[RequestedTerm] | None
+) -> RequestedTerm | None:
+    """
+    逐日计量中的单一主体必须独立于业务状态。只提供有原话位置的候选，不指定物理字段。
+    """
+    if (
+        not goal
+        or not goal.axis
+        or not goal.answer
+        or goal.answer.mode != "DATA"
+        or goal.answer.calculations
+        or goal.filterOnly
+        or goal.link
+        or goal.population
+        or goal.subset
+        or goal.memberCount
+        or goal.dimension not in (None, goal.axis)
+        or goal.whole
+    ):
+        # 不把其他角色、名单或上轮条件改写成一个等值限制。
+        return None
+    need = goal.answer.requirement
+    if not need or need.kind not in ("MEASURE", "COUNT_KEYS"):
+        # 复合运算继续由各自的操作数规则核验。
+        return None
+    name = daily_subject(statement, need.expression)
+    if (
+        not name
+        or covers_all(name)
+        or name in (goal.measure, goal.axis, goal.qualifier)
+        or goal.measure
+        and name in goal.measure
+        or any(term.value and term.value != name and term.value in name for term in terms or [])
+    ):
+        # 全量、已明确的度量和已有条件所在的复合短语不能再整体当作另一个成员。
+        return None
+    for term in terms or []:
+        # 原始意图已经给出这个条件时，保留其原文、方向与字段。
+        if term.value == name and name in term.phrase:
+            return term
+    if (
+        statement.count(name) != 1
+        or len(name) > 120
+        or re.search(
+            r"排除|除了|除去|不含|不包括|以外|之外|以及|或者|[与和或、]|^(?:非|不|未)", name
+        )
+        or name.startswith(("按", "各", "每", "请", "查询", "查看", "统计"))
+    ):
+        # 缺失的复合或反向范围不能被简化为单值包含，更不能放行无条件总量。
+        return RequestedTerm(phrase=statement, mode="INCLUDE")
+    return RequestedTerm(phrase=statement, value=name, mode="INCLUDE")
 
 
 def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | None) -> Intent:
@@ -340,9 +394,62 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         )
     fields["answer"] = answer
     changes = {"goal": goal.model_copy(update=fields), "conditions": terms}
+    member = series_member(statement, changes["goal"], terms)
+    if member and member not in terms and not result.scopeReference and not result.ambiguous:
+        # 保留其他分句中的筛选。待确认的对象不由规划静默省略。
+        if not member.value or len(terms) >= 16:
+            return result.model_copy(update={**changes, "ambiguous": True, "ambiguity": "SCOPE"})
+        changes["conditions"] = [member, *terms]
     if resolved and result.ambiguity == "SCOPE":
         changes.update(ambiguous=False, ambiguity=None)
     return retain_measure(result.model_copy(update=changes), statement)
+
+
+def retrieval_roles(result: Intent, statement: str) -> str:
+    """
+    关系描述和相似口径可能稀释单个度量。只用原问中已核实的度量、单位和独立包含项辅助检索。
+    """
+    goal = result.goal
+    need = goal.answer.requirement if goal and goal.answer else None
+    if (
+        not need
+        or need.kind != "MEASURE"
+        or goal.answer.mode != "DATA"
+        or goal.answer.calculations
+        or goal.link
+        or goal.filterOnly
+        or goal.subset
+        or goal.population
+        or not need.unit
+        or need.unit not in statement
+        or not need.expression
+        or need.expression not in statement
+        or not result.conditions
+        or result.scopeReference
+        or result.ambiguous
+    ):
+        # 回指、公式计算与证据不足沿用原改写，不推断度量或单位。
+        return ""
+    measure = goal.measure or need.expression
+    if measure not in need.expression:
+        # 截取的原话和模型产生的近义词不能拼成新的指标。
+        return ""
+    members = []
+    for term in result.conditions:
+        # 方向、来源或编辑语义不能丢，混合条件沿用完整原句。
+        if (
+            term.mode != "INCLUDE"
+            or term.source == "SUPPLEMENT"
+            or term.action
+            or not term.value
+            or term.value not in term.phrase
+            or term.phrase not in statement
+        ):
+            return ""
+        if term.value not in members:
+            # 保持原词首次出现的次序，避免重复列举占用检索预算。
+            members.append(term.value)
+    return f"指标名称：{measure}。单位：{need.unit}。筛选条件：{'、'.join(members)}"
 
 
 def retain_measure(result: Intent, statement: str) -> Intent:
@@ -351,18 +458,23 @@ def retain_measure(result: Intent, statement: str) -> Intent:
     """
     goal = result.goal
     query = result.retrievalQuery
-    if not goal or not goal.measure or goal.measure not in statement or goal.measure in query:
-        # 不添加推断出的同义词，也不重复已有的度量。
-        return result
-    need = goal.answer.requirement if goal.answer else None
-    phrase = goal.measure
-    if need and goal.measure in need.expression and need.expression in statement:
-        # 较完整的连续表达还能保留时间粒度和计量对象。
-        phrase = need.expression
-    if len(query) + len(phrase) >= 600:
-        # 不能为了补度量删掉原改写末尾的筛选，原始问题仍独立参与检索。
-        return result
-    return result.model_copy(update={"retrievalQuery": query + "，" + phrase})
+    if goal and goal.measure and goal.measure in statement and goal.measure not in query:
+        # 漏掉的计量短语优先于附加角色，不能截断已有改写中的日期或条件。
+        need = goal.answer.requirement if goal.answer else None
+        phrase = goal.measure
+        if need and goal.measure in need.expression and need.expression in statement:
+            phrase = need.expression
+        if len(query) + len(phrase) < 600:
+            query += "，" + phrase
+    roles = retrieval_roles(result, statement)
+    if roles and roles not in query and len(query) + len(roles) < 600:
+        # 只改变同一次编码和可选重排的检索表述，不向计划增加字段或过滤值。
+        query += "\n" + roles
+    return (
+        result
+        if query == result.retrievalQuery
+        else result.model_copy(update={"retrievalQuery": query})
+    )
 
 
 async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> Intent:
@@ -381,7 +493,15 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
         or goal.link
         and goal.link.repeat
         or not (
-            hint or result.conditions or goal.subset or goal.whole or goal.dimension or goal.weight
+            hint
+            or result.conditions
+            or goal.subset
+            or goal.whole
+            or goal.dimension
+            or goal.weight
+            or goal.axis
+            and goal.measure
+            and daily_subject(job.question, goal.measure)
         )
     ):
         # 不额外调用模型，旧请求及历史筛选回执保持不变。

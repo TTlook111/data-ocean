@@ -405,6 +405,32 @@ def time_role(text: str | None) -> bool:
     return bool(text and _DAILY.fullmatch(text))
 
 
+def daily_subject(statement: str, expression: str) -> str | None:
+    """
+    只定位与计量短语紧邻的逐日主体，日期窗口、展示指令及其他分句不充当主体。
+    """
+    if not expression or statement.count(expression) != 1:
+        # 不能跨多处同名表达确定筛选的作用域。
+        return None
+    start = statement.index(expression)
+    candidates = []
+    for match in _DAILY.finditer(statement):
+        # 只接受紧挨已核实计量动作的日粒度，不把句末趋势、图表或排序要求当作边界。
+        if match[0] not in ("每天", "每日", "逐日") or not (
+            start <= match.start() and match.end() < start + len(expression) or match.end() == start
+        ):
+            continue
+        head = re.split(r"[，,。？！!?；;\n]", statement[: match.start()])[-1].strip()
+        # 提问引导语不属于具体名称。按某时间列列出结果是展示要求。
+        head = re.sub(r"^(?:请问|请帮我|请)?(?:查询|查看|统计|查一下|查)?\s*", "", head)
+        if re.fullmatch(r"按.+(?:列出|展示|显示|查看|统计)", head):
+            continue
+        if head and not has_date(head):
+            # 不从日期、并列词或长名称内部猜测一个短名称。
+            candidates.append(head)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def annotated_date(text: str) -> str | None:
     """
     把紧邻单独月日或同月区间的括注年份还原到句首。其他文字和附加条件一律不改写。

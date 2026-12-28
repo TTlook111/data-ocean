@@ -24,6 +24,7 @@ from dataocean_ai.query.roles import (
     bind_scope,
     independent_unit,
     negated_atom,
+    retain_measure,
     unavailable,
 )
 
@@ -331,6 +332,76 @@ def test_marginal_metric_precedes_relationship_neighbours(measure, name, unit):
     order = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order
     assert {4, 11} <= set(order[:MAX_PLAN_EVIDENCE])
     assert sorted(order) == list(range(12))
+
+
+@pytest.mark.parametrize(
+    "subject,measure,unit",
+    [("甲仓", "入库费用", "元"), ("南线", "托运多少件", "件"), ("北厂", "累计用电", "千瓦时")],
+)
+def test_retrieval_keeps_confirmed_roles_separate(subject, measure, unit):
+    """
+    只在有原话依据时附上计量与筛选角色，保留日期、原有检索表述、条件方向及顺序。
+    """
+    statement = f"本月，{subject}的{measure}，单位为{unit}，只看已完成"
+    goal = QueryGoal(
+        measure=measure,
+        answer={
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": requirement("MEASURE", measure, unit=unit),
+        },
+    )
+    terms = [
+        {"phrase": statement, "mode": "INCLUDE", "value": word}
+        for word in (subject, "已完成", subject)
+    ]
+    old = Intent(retrievalQuery=f"本月{subject}已完成的{measure}", goal=goal, conditions=terms)
+    enriched = retain_measure(old, statement)
+    assert enriched.retrievalQuery.startswith(old.retrievalQuery)
+    assert enriched.retrievalQuery.endswith(
+        f"指标名称：{measure}。单位：{unit}。筛选条件：{subject}、已完成"
+    )
+    assert enriched.conditions == old.conditions and enriched.goal == old.goal
+    assert retain_measure(enriched, statement) == enriched
+    # 不把无原话定位的量级、排除项或旧上下文转写为正向条件。
+    for change in (
+        {"mode": "EXCLUDE"},
+        {"value": "外部值"},
+        {"action": "REPLACE"},
+        {"source": "SUPPLEMENT"},
+    ):
+        term = old.conditions[0].model_copy(update=change)
+        other = old.model_copy(update={"conditions": [term]})
+        assert retain_measure(other, statement) == other
+    long = old.model_copy(update={"retrievalQuery": old.retrievalQuery.ljust(600, "甲")})
+    assert retain_measure(long, statement) == long
+    old.goal.answer.requirement.unit = "未知单位"
+    assert retain_measure(old, statement) == old
+
+
+def test_single_governed_unit_can_retain_a_measure_with_no_short_label():
+    """
+    理解没有单独输出度量简称，但原文明确给出单位时，保护唯一命中的同单位定义。
+    """
+    phrase = "累计运输多少箱"
+    intent = Intent(
+        retrievalQuery=phrase,
+        goal={
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": requirement("MEASURE", phrase, unit="箱"),
+            }
+        },
+    )
+    options = [[{"name": "运输单价", "metricRules": {"unit": "元/箱"}}] for _ in range(12)]
+    options[10] = [{"name": "运输量", "metricRules": {"unit": "箱"}}]
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=options))).order
+    assert order[0] == 10 and sorted(order) == list(range(12))
+    # 另一个同单位指标不能靠前后次序成为唯一口径。
+    options[9] = [{"name": "退回量", "metricRules": {"unit": "箱"}}]
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=options))).order
+    assert order[0] == 0 and {9, 10} <= set(order[:8])
 
 
 def test_measure_and_unit_require_independent_spans():

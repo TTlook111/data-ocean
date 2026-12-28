@@ -1210,6 +1210,40 @@ def test_echoed_member_and_field_prefix_keep_direction(name, member, suffix, cap
     }
 
 
+@pytest.mark.parametrize("mode", ["RANGE", "MONTH_COMPARE"])
+def test_monthly_axis_consumes_only_the_verified_redundant_day(mode):
+    """
+    跨月比较与同列逐日分组互斥。只消除重复的日期列，独立筛选和分组不受影响。
+    """
+    question = "2026年9月和2026年11月，东站的已完成运费分别是多少元"
+    proof = evidence()
+    fixed = Condition(field=STATE, value="F")
+    proof.snippet["metrics"][0]["metricRules"]["fixedFilters"] = [fixed.model_dump()]
+    ask = intent(term("东站"), term("已完成"), measure="运费", ranking={"order": "NONE"})
+    draft = Plan.model_validate(
+        BASE.model_dump()
+        | {
+            "grouping": {"field": DAY},
+            "time": {"mode": mode, "field": DAY, "start": "2026-09-01", "end": "2026-09-30"},
+            "filters": [fixed.model_dump(), {"field": SITE, "value": "A"}],
+        }
+    )
+    result = decide(question, plan=draft, intent=ask, proof=proof)
+    assert result.action == "READY" and result.plan.grouping is None
+    assert result.plan.time.mode == "MONTH_COMPARE"
+    assert (result.plan.time.start, result.plan.time.end) == ("2026-09-01", "2026-11-30")
+    assert result.plan.filters == [Condition(field=SITE, value="A"), fixed]
+    # 业务维度、另一时间列、排序和截断不得借此路径消失。
+    for group in (
+        {"field": AMOUNT},
+        {"field": DAY, "order": "DESC", "limit": 3},
+        {"field": {"table": "line", "column": "finish_day"}},
+    ):
+        other = Plan.model_validate(draft.model_dump() | {"grouping": group})
+        resolved = decide(question, plan=other, intent=ask, proof=proof)
+        assert resolved.action != "READY" or resolved.plan.grouping == other.grouping
+
+
 def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
     """
     口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。
