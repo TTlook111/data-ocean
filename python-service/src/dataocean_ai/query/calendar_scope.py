@@ -445,14 +445,20 @@ def annotated_date(text: str) -> str | None:
     return f"{note[1]}年{text[:end]}" if note else None
 
 
-def repeated_month_pair(value: str, calendar: CalendarScope) -> bool:
+def repeats_comparison_period(value: str, calendar: CalendarScope) -> bool:
     """
-    只识别已由日历核实的两个月份。模型将同一时间轴再列为普通成员时，不把它编译成第三个筛选。
+    完整双月或其中一个独立月份已经由日历确认，不把同一段时间重复编译成记录筛选。
     """
     if calendar.kind != "COMPARE" or not calendar.start or not calendar.end:
+        # 未确认的时间范围不授权消除任何条件。
         return False
     parts = re.split(r"\s*(?:和|与|及|、)\s*", value.strip())
-    if len(parts) != 2:
+    if len(parts) == 1:
+        # 单个回声必须与唯一完整时间片段一致。拒绝从日期、跨年同月或业务编号截取月份。
+        windows = calendar.timeIntent.windows if calendar.timeIntent else []
+        if windows.count(value) != 1:
+            return False
+    elif len(parts) != 2:
         # 不移除带额外业务限定、比较基准或第三个月的词组。
         return False
     expected = {calendar.start, calendar.end}
@@ -468,7 +474,8 @@ def repeated_month_pair(value: str, calendar: CalendarScope) -> bool:
         if len(found) != 1:
             return False
         expected -= found
-    return not expected
+    # 每个片段都已对应唯一月份，双月表达还必须覆盖两个不同的比较端点。
+    return len(parts) == 1 or not expected
 
 
 def calendar_literal(text: str, value: str) -> bool:

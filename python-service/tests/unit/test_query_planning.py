@@ -12,6 +12,7 @@ import pytest
 from dataocean_ai.query import planning, turns, understanding
 from dataocean_ai.query.contracts import (
     Check,
+    Condition,
     ContextJob,
     ExpressionSelection,
     ModelJob,
@@ -132,6 +133,189 @@ def test_projection_never_reuses_previous_filter_as_output(monkeypatch):
     sent = json.loads(call.await_args.args[2])
     assert sent["sameMetric"] and "memory" not in sent
     assert sent["plan"]["grouping"] == {"field": SITE}
+
+
+def member_review_job(grouped=True):
+    """
+    模拟同一批成员在绑定、已编译计划与用户条件三处重复出现的审核输入。
+    """
+    field = {"table": "line", "column": "state"}
+    picks = [("已发出", "S"), ("待调度", "P"), ("已到达", "D")]
+    filters = [{"field": field, "value": code, "member": True} for _, code in picks]
+    statement = "2026年10月，已发出、待调度、已到达三种状态" + (
+        "各有多少笔运单" if grouped else "一共有多少笔运单"
+    )
+    terms = [
+        {"value": name, "phrase": statement, "mode": "INCLUDE", "source": "QUESTION"}
+        for name, _ in picks
+    ]
+    plan = Plan(
+        decision="READY",
+        binding="1",
+        operation="COUNT_DISTINCT",
+        metric="运单数",
+        fields=[{"table": "line", "column": "id"}],
+        filters=[*filters, FIXED],
+        grouping={"field": field} if grouped else None,
+    )
+    snippet = {
+        "binding": "1",
+        "tables": {"line": {"state": "运输状态"}},
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                {
+                    "kind": "COLUMN",
+                    "objectId": "2",
+                    "id": "3",
+                    "revision": "6",
+                    "label": "line.state",
+                    "businessName": "运输状态",
+                    "mappings": [{"code": code, "meaning": name} for name, code in picks],
+                }
+            ],
+        },
+    }
+    selection = {
+        "terms": terms,
+        "conditions": filters,
+        "excluded": [],
+        "selected": {
+            "observedPlan": plan,
+            "actualObjects": ["2"],
+            "columns": [],
+            "boundDates": [],
+            "snippet": snippet,
+        },
+    }
+    item = job(
+        plan=plan,
+        selection=selection,
+        requestedTerms=terms,
+        evidence=[snippet],
+        goal={"ranking": {"order": "NONE"}},
+    )
+    return item.model_copy(update={"question": statement})
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+@pytest.mark.parametrize("step", ["semantic", "semantic-retry"])
+def test_members_reach_review_as_one_set_without_mutating_receipts(grouped, step, monkeypatch):
+    """
+    审核看到集合与实际分组，普通筛选仍在。模型的任一否决都不得被替换为允许。
+    """
+    item = member_review_job(grouped)
+    before = item.model_dump_json()
+    call = provider(monkeypatch, Check(decision="MISMATCH"))
+    assert asyncio.run(planning.decide(step, item)).decision == "MISMATCH"
+    _, _, payload, schema = call.await_args.args
+    sent = json.loads(payload)
+    condition = {
+        "field": {"table": "line", "column": "state"},
+        "operator": "IN",
+        "values": ["S", "P", "D"],
+    }
+    assert sent["plan"]["filters"] == [condition, FIXED]
+    assert sent["selection"]["conditions"] == [condition]
+    assert sent["selection"]["selected"]["observedPlan"]["filters"] == [condition, FIXED]
+    assert ("grouping" in sent["plan"]) == grouped
+    assert sent["question"] == item.question and item.model_dump_json() == before
+    assert set(schema.model_fields) == {"filters", "metric", "period", "evidence", "grouping"}
+    # 每个检查维度都能独立阻断，日志只包含受控结论。
+    approved = dict.fromkeys(schema.model_fields, "ALLOW")
+    for dimension in approved:
+        # 任一维度不符合都要保留真实的拒绝决定。
+        assert (
+            schema.model_validate(approved | {dimension: "MISMATCH"}).verdict().decision
+            == "MISMATCH"
+        )
+    assert schema.model_validate(approved).verdict().decision == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["omitted", "reversed", "other_column", "observed", "duplicate", "lost", "repeated_code"],
+)
+def test_inconsistent_members_stop_before_semantic_approval(monkeypatch, tamper):
+    """
+    编译依据、用户清单和实际计划不一致时不能由模型弥补差异。
+    """
+    item = member_review_job()
+    terms = item.selection.conditions
+    if tamper == "lost":
+        # 计划只剩一个成员，不能把集合查询变成单值查询。
+        item.plan.filters = item.plan.filters[:1]
+    elif tamper == "repeated_code":
+        # 即使两个输入同时带有重复项，仍然不能改变清单的真实数量。
+        item.plan.filters[1] = item.plan.filters[0]
+        terms[1] = terms[0]
+    elif tamper == "observed":
+        # 只篡改观察到的执行范围。
+        item.selection.selected.observedPlan = item.plan.model_copy(
+            update={"filters": item.plan.filters[1:]}
+        )
+    elif tamper == "omitted":
+        # 少一个单值仍不是相同集合。
+        terms.pop()
+    elif tamper == "duplicate":
+        # 重复编码不得充当另一名成员。
+        terms[-1] = terms[0]
+    elif tamper == "other_column":
+        # 同表不同字段也不允许代替。
+        terms[0] = terms[0].model_copy(update={"field": item.plan.fields[0]})
+    else:
+        # 模型不能把排除反转为正向成员。
+        terms[0] = terms[0].model_copy(update={"exclude": True})
+    call = provider(monkeypatch, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == "MISMATCH"
+    call.assert_not_awaited()
+
+
+def test_grouped_member_review_keeps_other_constraints_and_negative_verdict(monkeypatch):
+    """
+    分组列的多个选值同样会编译为 IN。逐项审核的拒绝仍然生效，不能靠重试改变决定。
+    """
+    item = member_review_job()
+    for conditions in (item.plan.filters, item.selection.conditions):
+        # 模拟没有显式清单标志的分组取值。
+        for condition in conditions:
+            condition.member = None
+    # 另一个同名字段及反向限制必须仍然是独立条件。
+    extra = {"field": {"table": "vehicle", "column": "state"}, "value": "S", "exclude": True}
+    item.plan.filters.append(Condition.model_validate(extra))
+
+    async def review(_model, _prompt, text, schema):
+        """
+        依据本次真实审核契约生成不通过的回复。
+        """
+        sent = json.loads(text)
+        assert sent["plan"]["filters"][-1] == extra
+        assert sent["plan"]["filters"][0]["values"] == ["S", "P", "D"]
+        return schema.model_validate(
+            dict.fromkeys(schema.model_fields, "ALLOW") | {"grouping": "DENY"}
+        ), None
+
+    monkeypatch.setattr(planning, "generate", review)
+    assert asyncio.run(planning.decide("semantic", item)).decision == "DENY"
+
+
+@pytest.mark.parametrize("legacy", ["no_selection", "no_observation"])
+def test_member_review_preserves_the_limits_of_older_evidence(legacy, monkeypatch):
+    """
+    缺少旧版观察记录时不能伪造编译证据或免去独立复核。
+    """
+    item = member_review_job()
+    if legacy == "no_selection":
+        # 旧任务只有计划与原问。
+        item.selection = None
+    else:
+        # 中间版本保留用户绑定，没有实际选中候选快照。
+        item.selection.selected = None
+    call = provider(monkeypatch, Check(decision="INSUFFICIENT"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == "INSUFFICIENT"
+    sent = json.loads(call.await_args.args[2])
+    assert sent["plan"]["filters"][0]["operator"] == "IN"
+    assert "selected" not in sent.get("selection", {})
 
 
 def test_explicit_unit_preserves_frozen_catalog(monkeypatch):
