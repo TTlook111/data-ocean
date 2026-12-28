@@ -1421,6 +1421,55 @@ def test_short_replacement_does_not_substitute_a_metric_for_a_value():
     assert result.action == "WAIT"
 
 
+@pytest.mark.parametrize(
+    "prefix,metric,alias",
+    [("已取消", "订单数", "取消；已取消订单"), ("已停机", "设备数", "停机；已停机设备")],
+)
+def test_same_code_inside_measure_keeps_monthly_scope(prefix, metric, alias, caplog):
+    """
+    同一处业务状态可有短名与连写别名，不能因月份连接词或重复映射丢弃状态。
+    """
+    proof = evidence()
+    proof.snippet["metrics"][0]["name"] = metric
+    state, site = proof.snippet["semantic"]["concepts"]
+    value = {"code": "C", "meaning": prefix, "queryAliases": alias}
+    state["mappings"].append(value)
+    chosen = Condition(field=STATE, value="C")
+    proposal = BASE.model_copy(
+        update={"operation": "COUNT_DISTINCT", "metric": metric, "filters": [chosen]}
+    )
+    question = "请对比2026年9月和2026年10月的" + prefix + metric + "，分别列出两个月的数量。"
+    ask = intent(measure=prefix + metric)
+    result = decide(question, plan=proposal, intent=ask, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [chosen]
+    assert result.plan.time.mode == "MONTH_COMPARE"
+    assert (result.plan.time.start, result.plan.time.end) == ("2026-09-01", "2026-10-31")
+    total = proposal.model_copy(update={"filters": []})
+    # 没有提议或存在同名冲突时，不能静默交付总体。
+    with caplog.at_level("INFO"):
+        assert decide(question, plan=total, intent=ask, proof=proof).action == "GAP"
+        assert "MODIFIER_MISSING" in caplog.text
+        for column, code in ((site, "C"), (state, "X")):
+            # 同一原词对应其他列或同列不同编码都不能继续。
+            column["mappings"].append({"code": code, "meaning": prefix})
+            assert decide(question, plan=proposal, intent=ask, proof=proof).action == "GAP"
+            column["mappings"].pop()
+        assert "MODIFIER_AMBIGUOUS" in caplog.text and prefix not in caplog.text
+    for negative in ("未" + prefix[1:], "不含" + prefix, "未完成和" + prefix):
+        # 其他状态、否定和多成员不接受单个正向状态。
+        other = question.replace(prefix, negative)
+        assert (
+            decide(
+                other, plan=proposal, intent=intent(measure=negative + metric), proof=proof
+            ).action
+            != "READY"
+        )
+    all_rows = decide(
+        question.replace(prefix, "全部"), plan=total, intent=intent(measure=metric), proof=proof
+    )
+    assert all_rows.action == "READY" and not all_rows.plan.filters
+
+
 def test_verified_member_must_be_literal_positive_and_not_a_group():
     """
     目录和提案都指向同一成员时，允许核对漏提的正向定语；否定或其他长名称不能截断。

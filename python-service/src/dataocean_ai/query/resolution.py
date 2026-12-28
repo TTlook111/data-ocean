@@ -2,6 +2,7 @@
 组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -46,9 +47,12 @@ from dataocean_ai.query.terms import (
     fields,
     identities,
     mapped_words,
+    measure_modifier,
     missing_projection,
     paired_values,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class Input(BaseModel):
@@ -1307,6 +1311,39 @@ async def resolve(job: Input) -> Resolution:
         return (
             gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
         )
+    if (
+        goal
+        and goal.measure
+        and plan.metric
+        and plan.operation in ("SUM", "COUNT_DISTINCT")
+        and not (
+            reuse
+            or link
+            or goal.subset
+            or goal.population
+            or goal.memberCount
+            or job.context.supplement
+            or intent.conditions
+        )
+    ):
+        # 度量前的限定未单独提取时，必须与计划或固定范围相互印证。
+        modifier = measure_modifier(job.context.question, goal.measure, plan.metric, words)
+        if modifier is None:
+            # 仅保留封闭原因，禁止输出用户原词和业务编码。
+            logger.info("问数绑定拒绝，原因=MODIFIER_AMBIGUOUS")
+            return gap
+        if modifier:
+            # 经唯一性校验后只可能剩下一个列和编码。
+            table, column, value = next(iter(modifier))
+            field = Column(table=table, column=column)
+            candidates = [c for c in plan.filters + fixed if c.field == field]
+            if not candidates or any(c.value != value or c.exclude or c.member for c in candidates):
+                # 不补造计划中没有的限制，也不允许以无条件总量代替。
+                logger.info("问数绑定拒绝，原因=MODIFIER_MISSING")
+                return gap
+            if not any(c.field == field for c in fixed + conditions):
+                # 固定范围只执行一次。
+                conditions.append(candidates[0])
     # 显式承接时只有已核验的用户条件、所引用的筛选和新指标的固定条件可以生效。
     # 规划复述的旧固定条件不能再次加入。旧协议仍只接受原来的范围。
     for item in plan.filters if not reuse and not link else []:
