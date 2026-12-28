@@ -11,7 +11,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
 from dataocean_ai.query import planning
-from dataocean_ai.query.contracts import Condition, Intent, ModelJob, Plan, RequestedTerm
+from dataocean_ai.query.binding import bind_metric
+from dataocean_ai.query.contracts import Column, Condition, Intent, ModelJob, Plan, RequestedTerm
 from dataocean_ai.query.frame import FrameInput, frame, tables
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.terms import Evidence
@@ -1522,6 +1523,104 @@ def test_same_code_inside_measure_keeps_monthly_scope(prefix, metric, alias, cap
         question.replace(prefix, "全部"), plan=total, intent=intent(measure=metric), proof=proof
     )
     assert all_rows.action == "READY" and not all_rows.plan.filters
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_count_binding_not_affected_by_nearby_metrics_or_duplicate_references(grouped, caplog):
+    """
+    固定同版候选，交换顺序或增加相同定义，单一计数引用、全量和分组范围均须保持。
+    """
+    key = {"table": "line", "column": "shipment_id"}
+    proof = evidence()
+    proof.fields["5"] = Column.model_validate(key)
+    rules = {"operation": "COUNT_DISTINCT", "fields": [key], "dateField": DAY, "fixedFilters": []}
+    count = {"name": "运单数", "metricRules": rules}
+    complete = Condition(field=STATE, value="F")
+    restricted = {
+        "name": "完成运单数",
+        "metricRules": rules | {"fixedFilters": [complete.model_dump()]},
+    }
+    ratio = {"name": "完成率", "metricRules": {"operation": "COUNT_SHARE", "fields": [key, STATE]}}
+    average = {
+        "name": "每单运费",
+        "metricRules": {"operation": "SUM_PER_DISTINCT", "fields": [AMOUNT, key]},
+    }
+    # 模拟按字段去重但规划遗漏指标名的提案，不能拿附近的比率或单均值替代。
+    text = (
+        "2026年9月，各站点已完成的运单分别有多少笔"
+        if grouped
+        else "2026年9月，东站有多少笔运单，所有运输状态都算"
+    )
+    terms = [term("已完成")] if grouped else [term("东站"), term("所有运输状态")]
+    ask = intent(
+        *terms,
+        dimension="站点" if grouped else None,
+        whole=None if grouped else "所有运输状态",
+        answer={
+            "mode": "DATA",
+            "calculations": ["PARALLEL"] if grouped else [],
+            "requirement": {
+                "kind": "COUNT_KEYS",
+                "expression": "多少笔",
+                "unit": "",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    draft = Plan(
+        decision="READY",
+        binding="1",
+        operation="COUNT_DISTINCT",
+        fields=[key],
+        grouping={"field": SITE} if grouped else None,
+    )
+    for ordered in (
+        [ratio, count, average, count],
+        [count, average, count, ratio],
+        [count, average],
+    ):
+        # 对照成员集合与顺序，不改变原始意图和计划。
+        proof.snippet["metrics"] = ordered
+        job = ModelJob.model_construct(
+            model=None, question=text, goal=ask.goal, requestedTerms=terms, evidence=[proof.snippet]
+        )
+        plan = bind_metric(job, draft)
+        assert plan.metric == "运单数"
+        resolved = decide(text, plan=plan, proof=proof, intent=ask)
+        assert resolved.action == "READY"
+        assert resolved.plan.filters == (
+            [complete] if grouped else [Condition(field=SITE, value="A")]
+        )
+        assert resolved.plan.grouping == draft.grouping
+    with caplog.at_level("INFO"):
+        # 不得用同名但范围冲突的定义、其他统计操作或不完整的依据完成计数。
+        proof.snippet["metrics"] = [count, restricted | {"name": "运单数"}]
+        named = draft.model_copy(update={"metric": "运单数"})
+        assert bind_metric(job, named).decision == "NO_KNOWLEDGE"
+        assert "METRIC_CONFLICT" in caplog.text
+        proof.snippet["metrics"] = [ratio, average]
+        assert bind_metric(job, draft).decision == "NO_KNOWLEDGE"
+        assert "METRIC_NOT_RECALLED" in caplog.text
+        for nearby in (ratio, average):
+            # 另一种已登记的计算也不能替代对象去重。
+            alternative = draft.model_copy(
+                update={
+                    "metric": nearby["name"],
+                    "operation": nearby["metricRules"]["operation"],
+                    "fields": [],
+                }
+            )
+            assert bind_metric(job, alternative).decision == "NO_KNOWLEDGE"
+        proof.snippet["metrics"] = [count, restricted]
+        assert bind_metric(job, draft).decision == "NO_KNOWLEDGE"
+        assert "PLAN_INCOMPLETE" in caplog.text
+        if not grouped:
+            # 明确要求全部状态时，不能隐式采用固定为完成的口径。
+            narrow = draft.model_copy(update={"metric": "完成运单数"})
+            assert decide(text, plan=narrow, proof=proof, intent=ask).action == "GAP"
+            assert "SCOPE_CONFLICT" in caplog.text
+        assert "东站" not in caplog.text and "运单数" not in caplog.text
 
 
 def test_verified_member_must_be_literal_positive_and_not_a_group():

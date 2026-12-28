@@ -1126,9 +1126,13 @@ async def resolve(job: Input) -> Resolution:
         for metric in item.snippet.get("metrics") or []
         if metric.get("name") == plan.metric and metric.get("metricRules")
     ]
-    if plan.operation != "VALUES" and (
-        not definitions or any(d != definitions[0] for d in definitions)
-    ):
+    if plan.operation != "VALUES" and not definitions:
+        # 区分计划未指定口径和所选发布确实没有可用定义。
+        reason = "PLAN_INCOMPLETE" if not plan.metric else "METRIC_NOT_RECALLED"
+        logger.info("问数范围绑定拒绝，原因=%s", reason)
+        return gap
+    if plan.operation != "VALUES" and any(d != definitions[0] for d in definitions):
+        logger.info("问数范围绑定拒绝，原因=METRIC_CONFLICT")
         return gap
     rules = definitions[0] if definitions else {}
     if link and link.grouping and not reuse:
@@ -1160,10 +1164,12 @@ async def resolve(job: Input) -> Resolution:
             grouping = explicit_grouping(job, plan, groups)
             if not grouping:
                 # 原话或同版证据有歧义时不能降级交付未分组的总数。
+                logger.info("问数范围绑定拒绝，原因=GROUP_MISSING")
                 return gap
             plan = plan.model_copy(update={"grouping": grouping})
         elif groups and plan.grouping.field not in groups:
             # 规划给出不同列时不擅自替换。
+            logger.info("问数范围绑定拒绝，原因=GROUP_CONFLICT")
             return gap
         if goal.memberCount and not goal.dimension and plan.grouping:
             return gap
@@ -1331,6 +1337,21 @@ async def resolve(job: Input) -> Resolution:
         return gap
     # 每次计划只建立一份授权目录索引，所有范围检查使用同一组候选。
     words = mapped_words(evidence)
+    if fixed and intent and not reuse:
+        # 用户明确覆盖全部取值时，不能用带同列固定限制的计数或其他指标代替。
+        whole = [goal.whole] if goal and goal.whole else []
+        whole.extend(t.value for t in intent.conditions or [] if t.mode == "INCLUDE" and t.value)
+        for value in whole:
+            # 真实值优先，只有原话中已确认的整列范围才与固定限制互斥。
+            if (
+                value not in words
+                and covers_all(value)
+                and len(value) > 2
+                and value in job.context.question
+                and any(c.field in identities(evidence, value[2:]) for c in fixed)
+            ):
+                logger.info("问数范围绑定拒绝，原因=SCOPE_CONFLICT")
+                return gap
     conditions = apply_terms(job, plan, evidence, fixed, base, operands, words)
     if conditions is None:
         # 不记录用户的筛选原词、业务值或具体规划内容。
@@ -1448,6 +1469,8 @@ async def resolve(job: Input) -> Resolution:
             # 旧回执缺少条件列表时只接受独立的完整字面量。
             conditions.append(item)
         elif not (goal and goal.whole and plan.grouping and item.field == plan.grouping.field):
+            # 只保留拒绝阶段及封闭原因，不记录具体原词和参数。
+            logger.info("问数范围绑定拒绝，原因=UNVERIFIED_FILTER")
             return gap
     filters = [item for item in conditions if item not in fixed] + fixed
     if len(filters) > 8:
@@ -1496,6 +1519,14 @@ async def resolve(job: Input) -> Resolution:
         members = [item for item in conditions if item.field == plan.grouping.field]
         if len(members) == 1 and not members[0].exclude and not members[0].member:
             result = result.model_copy(update={"grouping": None})
+    # 只保存可对比的结构信息，不输出业务名称、具体取值或原始模型响应。
+    logger.info(
+        "问数范围绑定完成，operation=%s，fixed=%d，conditions=%d，grouped=%s",
+        result.operation,
+        len(fixed),
+        len(conditions),
+        result.grouping is not None,
+    )
     return Resolution(
         action="READY",
         plan=result,

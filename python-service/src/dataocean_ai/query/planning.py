@@ -91,6 +91,9 @@ FIXED 使用已确认的 unit，COLUMN 按 unitField 的确认编码与别名核
 已确认的单位名称和对应编码表示同一计量单位，不是量级换算。没有确认对应关系不得自行换算。
 历史说明与 metricRules 不一致时以确认规则为准。
 单独去重计数用 COUNT_DISTINCT，fields 为唯一键，filters 保留完整条件。
+同一发布的重复引用只核对一次。核对计数对象、固定条件和用户范围，不以出现次数选指标。
+用户指定全量时不能采用限定单个状态的指标。限定某成员时可用无固定限制的计数加该成员筛选。
+按维度分别计数必须同时保留分组字段和去重键，不能改用比率或单均值。
 SUM 只接受一个字段。已确认公式需要两个字段相减后求和时，按被减数、减数的顺序填入 SUM_DIFFERENCE。
 已确认可加的预计算列按其 SUM 口径复用。显式复合计算只选同名同义的已发布公式，metric 填完整名称。
 SUM_PRODUCT 用 SUM(a*b)，SUM_PER_DISTINCT 用 SUM(a)/COUNT(DISTINCT b)，SUM_RATIO 用 SUM(a)/SUM(b)。
