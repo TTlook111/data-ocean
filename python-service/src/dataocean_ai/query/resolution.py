@@ -17,7 +17,7 @@ from dataocean_ai.query.calendar_scope import (
     calendar_scope,
     month_offset,
     partial_days,
-    repeated_month_pair,
+    repeats_comparison_period,
 )
 from dataocean_ai.query.contracts import (
     Column,
@@ -25,6 +25,7 @@ from dataocean_ai.query.contracts import (
     Grouping,
     Intent,
     Plan,
+    QueryGoal,
     RequestedTerm,
     TimeSelection,
 )
@@ -367,6 +368,79 @@ def locate(
     )
 
 
+def narrowed_counts(
+    question: str,
+    goal: QueryGoal | None,
+    terms: list[RequestedTerm] | None,
+    evidence: list[Evidence],
+    words: WordIndex,
+) -> set[str]:
+    """
+    用户仅排除若干成员时，同列固定为单一成员的计数无法代表余下总体。
+    点名口径、显式包含、历史条件和公式限定仍按原有的专门规则复核。
+    """
+    need = goal.answer.requirement if goal and goal.answer else None
+    if (
+        not need
+        or need.kind != "COUNT_KEYS"
+        or not need.expression
+        or need.expression not in question
+        or goal.answer.mode != "DATA"
+        or goal.subset
+        or goal.population
+        or goal.qualifier
+        or goal.link
+        or goal.filterOnly
+        or not terms
+        or not any(t.mode == "EXCLUDE" for t in terms)
+    ):
+        # 仅核实原问中明确的普通对象计数。
+        return set()
+    excluded = set()
+    included = set()
+    for term in terms:
+        # 只有完整、可定位且在本版值域中唯一的原词才确定排除对应的列。
+        if (
+            term.action
+            or term.replyDimension
+            or term.source == "SUPPLEMENT"
+            or not term.value
+            or term.value not in term.phrase
+            or term.phrase not in question
+        ):
+            return set()
+        targets = words.get(term.value, set())
+        if term.mode == "EXCLUDE" and len(targets) == 1:
+            # 显式指定列时还须核对实际字段身份。
+            table, column, _ = next(iter(targets))
+            if not term.field or Column(table=table, column=column) in identities(
+                evidence, term.field
+            ):
+                excluded.add((table, column))
+        else:
+            # 明确的正向限制不能因同列另有排除而被撤销。
+            included.update(key[:2] for key in targets)
+    open_fields = excluded - included
+    if not open_fields:
+        # 别名不唯一或另有肯定范围时不能按补集收窄候选。
+        return set()
+    blocked = set()
+    for item in evidence:
+        # 同名指标不跨发布处理，禁止用固定值列表代替原问的补集。
+        for metric in item.snippet.get("metrics") or []:
+            rules = metric.get("metricRules") or {}
+            name = metric.get("name")
+            if not name or name in question or rules.get("operation") != "COUNT_DISTINCT":
+                # 用户点名的完整指标不能被普通计数替换。
+                continue
+            for fixed in rules.get("fixedFilters") or []:
+                # 其他列上的固定条件与本次排除独立。
+                field = fixed["field"]
+                if (field["table"], field["column"]) in open_fields:
+                    blocked.add(name)
+    return blocked
+
+
 def series_filter(term: RequestedTerm, evidence: list[Evidence], plan: Plan) -> Condition | None:
     """
     点名对象必须来自本版可见列与原始条件。自由文本不从相似名称或其他枚举猜物理列。
@@ -678,13 +752,6 @@ def apply_terms(
                 and value not in words
             ):
                 # 仅消除和已确认整段闭区间逐字一致的时间回声，不能拆掉业务限定或明确枚举。
-                continue
-            if (
-                not term.replyDimension
-                and value in term.phrase
-                and repeated_month_pair(value, job.frame.calendar)
-            ):
-                # 仅正向、无指定业务字段的确切时间回声可跳过，其他条件逐一绑定。
                 continue
             structural = goal and (
                 value in (goal.whole, goal.dimension, goal.axis)
@@ -1053,6 +1120,12 @@ async def resolve(job: Input) -> Resolution:
         )
         if checked.multiple_windows:
             return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
+        if checked.kind == calendar.kind == "COMPARE" and (checked.start, checked.end) == (
+            calendar.start,
+            calendar.end,
+        ):
+            # 旧回执仅在比较月份及顺序均一致时使用重新核实的原话位置。
+            calendar = checked
     if calendar.multiple_windows:
         # 即使模型已返回合法单区间或历史可以复用，也不能把它当作整题计划。
         return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
@@ -1365,7 +1438,42 @@ async def resolve(job: Input) -> Resolution:
         return gap
     # 每次计划只建立一份授权目录索引，所有范围检查使用同一组候选。
     words = mapped_words(evidence)
+    if (
+        time
+        and time.mode == "MONTH_COMPARE"
+        and calendar.kind == "COMPARE"
+        and intent
+        and intent.conditions
+        and not (reuse or link or job.context.supplement)
+    ):
+        # 先确定比较轴已承担的原词，再核对真正的业务条件和度量中的状态。
+        # 同名编码、明确业务字段、排除与编辑仍须逐项绑定，不能因为碰巧像月份就删去。
+        terms = [
+            term
+            for term in intent.conditions
+            if not (
+                term.mode == "INCLUDE"
+                and not (term.field or term.replyDimension or term.action or term.through)
+                and term.source != "SUPPLEMENT"
+                and term.value
+                and term.value not in words
+                and term.value in term.phrase
+                and term.phrase in job.context.question
+                and not any(c.field != time.field and c.value == term.value for c in plan.filters)
+                and repeats_comparison_period(term.value, calendar)
+            )
+        ]
+        if len(terms) != len(intent.conditions):
+            # 限定在本次解析副本，保持意图回执及原始问句不变。
+            intent = intent.model_copy(update={"conditions": terms})
+            job = job.model_copy(update={"intent": intent})
     if fixed and intent and not reuse:
+        # 校验冻结提案，不能只在首次生成的模型输入中限制计数范围。
+        if plan.metric in narrowed_counts(
+            job.context.question, goal, intent.conditions, evidence, words
+        ):
+            logger.info("问数绑定拒绝，原因=EXCLUSION_SCOPE_CONFLICT")
+            return gap
         # 用户明确覆盖全部取值时，不能用带同列固定限制的计数或其他指标代替。
         whole = [goal.whole] if goal and goal.whole else []
         whole.extend(t.value for t in intent.conditions or [] if t.mode == "INCLUDE" and t.value)
@@ -1400,9 +1508,13 @@ async def resolve(job: Input) -> Resolution:
             or goal.memberCount
             or job.context.supplement
             or intent.conditions
+            and (
+                calendar.kind != "COMPARE"
+                or any(term.value and term.value in goal.measure for term in intent.conditions)
+            )
         )
     ):
-        # 度量前的限定未单独提取时，必须与计划或固定范围相互印证。
+        # 双月比较中独立的其他筛选不能遮住度量里的状态，已显式提取的限制沿用原方向。
         modifier = measure_modifier(job.context.question, goal.measure, plan.metric, words)
         if modifier is None:
             # 仅保留封闭原因，禁止输出用户原词和业务编码。

@@ -292,14 +292,12 @@ class Check(BaseModel):
     decision: CheckDecision
 
 
-class ReferenceAudit(BaseModel):
+class PlanAudit(BaseModel):
     """
-    局部引用时分别复核每项证据，不能用某一维度的全量结论替代其他维度的检查。
+    分项复核共用日期、范围、指标与发布依据的判断，任意一项未通过都不能派发。
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    # 原问是否指向被选中的历史轮次和维度。
-    reference: CheckDecision
     # 新日期或原日期窗口是否与原话相符。
     period: CheckDecision
     # 用户限制、指标固定条件与全量说明是否全部落实。
@@ -318,6 +316,24 @@ class ReferenceAudit(BaseModel):
             if state in states:
                 return Check(decision=state)
         return Check(decision="ALLOW")
+
+
+class ReferenceAudit(PlanAudit):
+    """
+    局部历史引用须另行核对前序轮次。
+    """
+
+    # 原问是否指向被选中的历史轮次和维度。
+    reference: CheckDecision
+
+
+class MemberAudit(PlanAudit):
+    """
+    同列成员的取值范围与结果分组分别核实，集合不能证明是否应当分组。
+    """
+
+    # 分组列、合计或逐组返回的要求，以及排序和截断是否一致。
+    grouping: CheckDecision
 
 
 class ContextRevisionReference(RevisionReference):

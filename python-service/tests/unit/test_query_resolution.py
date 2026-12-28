@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from dataocean_ai.query import planning
 from dataocean_ai.query.binding import bind_metric
+from dataocean_ai.query.calendar_scope import repeats_comparison_period
 from dataocean_ai.query.contracts import Column, Condition, Intent, ModelJob, Plan, RequestedTerm
 from dataocean_ai.query.frame import FrameInput, frame, tables
 from dataocean_ai.query.resolution import Input, resolve
@@ -154,6 +155,184 @@ def test_month_pair_as_explicit_filter_is_not_removed(change):
     question = "2026年10月和11月分别统计运费，以10月为基准"
     proposed = intent(term("10月和11月", phrase=question, **change))
     assert decide(question, intent=proposed).action != "READY"
+
+
+@pytest.mark.parametrize(
+    "months,echoes,expected",
+    [
+        ("2026年9月和2026年10月", ["2026年10月"], ("2026-09-01", "2026-10-31")),
+        ("2026年9月和11月", ["2026年9月", "11月"], ("2026-09-01", "2026-11-30")),
+        ("2025年10月和2026年10月", ["2025年10月"], ("2025-10-01", "2026-10-31")),
+    ],
+)
+def test_single_comparison_month_echo_does_not_mask_embedded_scope(months, echoes, expected):
+    """
+    已由比较轴覆盖的月份不能遮住度量内的状态，也不能让缺少状态的总量通过。
+    """
+    proof = evidence()
+    proof.snippet["metrics"][0]["name"] = "运单数"
+    question = f"请对比{months}的已完成运单数，分别列出两个月的笔数。"
+    selected = Condition(field=STATE, value="F")
+    plan = BASE.model_copy(
+        update={"operation": "COUNT_DISTINCT", "metric": "运单数", "filters": [selected]}
+    )
+    request = intent(*(term(month, phrase=question) for month in echoes), measure="已完成运单数")
+    result = decide(question, plan=plan, intent=request, proof=proof)
+    assert result.action == "READY" and result.plan.time.mode == "MONTH_COMPARE"
+    assert (result.plan.time.start, result.plan.time.end) == expected
+    assert result.plan.filters == result.conditions == [selected]
+    assert [t.value for t in request.conditions] == echoes
+    for changed in ([], [Condition(field=STATE, value="N")]):
+        # 删除时间回声不能成为更换或删除已限定状态的依据。
+        other = plan.model_copy(update={"filters": changed})
+        assert decide(question, plan=other, intent=request, proof=proof).action == "GAP"
+
+
+@pytest.mark.parametrize("changes", [{"mode": "EXCLUDE"}, {"field": "账期"}, {"action": "REPLACE"}])
+def test_comparison_month_with_separate_role_stays_a_condition(changes):
+    """
+    排除、明确业务列和编辑动作不属于可归并的时间回声。
+    """
+    question = "对比2026年9月和2026年10月的运费"
+    request = intent(term("2026年10月", phrase=question, **changes), measure="运费")
+    assert decide(question, intent=request).action != "READY"
+
+
+def test_month_reference_requires_a_complete_unambiguous_comparison_window():
+    """
+    跨年同月不能用简写猜测年份，复合标签、重复基准和第三个月也不能冒充已覆盖的窗口。
+    """
+    request = context("对比2025年10月和2026年10月的运费")
+    calendar = asyncio.run(frame(request)).calendar
+    assert repeats_comparison_period("2026年10月", calendar)
+    for value in (
+        "10月",
+        "2026年10月和东区",
+        "2025年10月和2025年10月",
+        "2025年10月和2026年10月和2026年11月",
+    ):
+        # 不完整、跨角色或额外的时间条件都必须继续绑定或拒绝。
+        assert not repeats_comparison_period(value, calendar)
+    one = asyncio.run(frame(context("2026年10月的运费"))).calendar
+    assert not repeats_comparison_period("2026年10月", one)
+
+
+def test_comparison_keeps_other_conditions_and_rejects_lost_modifier():
+    """
+    额外站点与比较月份均不能替代状态。保留站点时仍需拦截未限定状态的提议。
+    """
+    question = "东站，请对比2026年9月和2026年10月的已完成运费，分别列出两个月的金额。"
+    request = intent(term("东站"), term("2026年10月", phrase=question), measure="已完成运费")
+    state = Condition(field=STATE, value="F")
+    site = Condition(field=SITE, value="A")
+    assert decide(question, intent=request).action == "GAP"
+    plan = BASE.model_copy(update={"filters": [site, state]})
+    resolved = decide(question, plan=plan, intent=request)
+    assert resolved.action == "READY" and resolved.plan.filters == [site, state]
+
+
+def test_excluding_one_state_does_not_authorize_another_fixed_state(monkeypatch):
+    """
+    去掉某一状态后仍要保留其他所有状态。限定子集的同键计数不能代替普通计数。
+    """
+    proof = evidence()
+    key = {"table": "line", "column": "shipment"}
+    base = {"operation": "COUNT_DISTINCT", "fields": [key], "dateField": DAY, "fixedFilters": []}
+    limited = base | {"fixedFilters": [{"field": STATE, "value": "F"}]}
+    proof.snippet["metrics"] = [
+        {"name": "完结运单数", "metricRules": limited},
+        {"name": "运单数", "metricRules": base},
+    ]
+    question = "2026年11月3日至9日，去掉退回的运单，还剩多少笔？"
+    ask = intent(
+        term("退回", question, mode="EXCLUDE"),
+        measure="笔",
+        answer={
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "COUNT_KEYS",
+                "expression": "还剩多少笔",
+                "unit": "",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    narrow = Plan(
+        decision="READY", binding="1", operation="COUNT_DISTINCT", metric="完结运单数", fields=[key]
+    )
+    broad = narrow.model_copy(update={"metric": "运单数"})
+    assert decide(question, plan=narrow, intent=ask, proof=proof).action == "GAP"
+    answer = decide(question, plan=broad, intent=ask, proof=proof)
+    assert answer.action == "READY" and answer.plan.filters == [
+        Condition(field=STATE, value="V", exclude=True)
+    ]
+    # 明确点名特定口径或同时指定正向成员时不擅自去掉固定条件。
+    named = question + "其中完结运单数是多少？"
+    assert (
+        decide(
+            named,
+            plan=narrow,
+            intent=ask,
+            proof=proof,
+        ).action
+        == "READY"
+    )
+    active = ask.model_copy(update={"conditions": [term("完成"), term("退回", mode="EXCLUDE")]})
+    assert (
+        decide("完成的运单，去掉退回，还剩多少笔", plan=narrow, intent=active, proof=proof).action
+        == "READY"
+    )
+    # 验证规划只给本轮使用的视图剔除缩窄口径，原证据完整保留。
+    payload = []
+
+    async def generate(_model, _system, data, _schema):
+        """
+        先模拟选择已固定某个状态的错误指标，再模拟同一次预算内的普通计数提案。
+        """
+        payload.append(json.loads(data))
+        return (narrow if len(payload) == 1 else broad), None
+
+    monkeypatch.setattr(planning, "generate", generate)
+    # 使用完整的正式目录契约核验可见范围。
+    proof.snippet["semantic"]["version"] = 1
+    for concept in proof.snippet["semantic"]["concepts"]:
+        # 站点、状态均属于同一获准的业务表。
+        concept.update(objectId="1", revision="2")
+    job = ModelJob(
+        question=question,
+        goal=ask.goal,
+        requestedTerms=ask.conditions,
+        evidence=[proof.snippet],
+        model={
+            "protocol": "OPENAI_CHAT_COMPLETIONS",
+            "revisionId": "1",
+            "apiKey": "fixture-only",
+            "timeoutSeconds": 8,
+            "modelName": "test",
+            "endpoint": "https://test.invalid/v1",
+        },
+    )
+    assert asyncio.run(planning.decide("plan", job)) == broad
+    assert len(payload) == 2 and [m["name"] for m in payload[0]["evidence"][0]["metrics"]] == [
+        "运单数"
+    ]
+    assert len(job.evidence[0]["metrics"]) == 2
+
+
+def test_comparison_does_not_erase_a_published_month_label():
+    """
+    同名真实的档期取值按原有绑定规则保留。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["mappings"].append(
+        {"code": "Q", "meaning": "2026年10月"}
+    )
+    question = "对比2026年9月和2026年10月的运费"
+    request = intent(term("2026年10月", phrase=question), measure="运费")
+    result = decide(question, intent=request, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [Condition(field=SITE, value="Q")]
 
 
 @pytest.mark.parametrize(
