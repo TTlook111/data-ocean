@@ -255,6 +255,55 @@ def test_recall_window_never_creates_an_evidence_identity(by_unit):
     assert sorted(order) == list(range(12))
 
 
+@pytest.mark.parametrize(
+    "measure,metric,unit,operation,column",
+    [
+        ("卖出多少件", "商品销量", "件", "SUM", "quantity"),
+        ("托运多少件", "托运量", "件", "SUM", "packages"),
+        ("成交订单笔数", "成交订单数", "笔", "COUNT_DISTINCT", "order_id"),
+        ("商品种数", "商品种数", "种", "COUNT_DISTINCT", "product_id"),
+        ("运单数量", "运单数", "单", "COUNT_DISTINCT", "waybill_id"),
+        ("有多少件", "包裹数", "件", "COUNT_DISTINCT", "parcel_id"),
+    ],
+)
+def test_measured_quantities_use_published_grain(measure, metric, unit, operation, column):
+    """
+    口语数量保留原文，计量单位和相同问法都不能代替已发布的聚合操作及字段。
+    """
+    text = "甲区每天" + measure + "，按日期升序，只看完成的记录"
+    current = job(axis="日期")
+    current.goal.measure = measure
+    current.question = text
+    intent = Intent(retrievalQuery="甲区，按日期升序，只看完成的记录", goal=current.goal)
+    proof = RoleProof(kind="COUNT_KEYS", expression="甲区每天" + measure, role="NONE", value="")
+    result = apply_proof(intent, text, proof, None)
+    assert proof.expression in result.retrievalQuery
+    required = result.goal.answer.requirement
+    if "多少" in measure:
+        # 缺少键身份的计量问法不得强制认定为去重。
+        assert required.kind == "MEASURE" and required.unit == unit
+    else:
+        assert required.kind == "COUNT_KEYS"
+    current.goal = result.goal
+    target = {"table": "routes", "column": column}
+    item = current.evidence[0]["metrics"][0]
+    item["name"] = metric
+    item["metricRules"].update(operation=operation, fields=[target], unit=unit)
+    plan = proposal(metric=metric, operation=operation)
+    bound = bind_metric(current, plan)
+    assert bound.decision == "READY" and bound.fields[0].model_dump() == target
+    assert bound.unit == unit
+    wrong = "COUNT_DISTINCT" if operation == "SUM" else "SUM"
+    assert bind_metric(current, proposal(metric=metric, operation=wrong)).decision == "NO_KNOWLEDGE"
+    if required.unit:
+        # 明确单位能够从原召回集合保住低位候选。缺少对应单位时不得误用金额。
+        metrics = [[] for _ in range(12)]
+        metrics[10] = [item]
+        assert 10 in asyncio.run(prioritize(Priority(intent=result, metrics=metrics))).order[:8]
+        item["metricRules"]["unit"] = "元"
+        assert bind_metric(current, plan).decision == "MISSING_UNIT_SCALE"
+
+
 def test_measure_and_unit_require_independent_spans():
     """
     同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。
