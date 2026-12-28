@@ -450,13 +450,9 @@ final class QuerySql {
                         .toList());
             }
             for (var fact : metric.getDependencies()) {
+                // 指标可引用多种可选维度。全部引用都要核实，只有执行表达式使用的表才参与连接。
                 if ("COLUMN".equals(fact.getKind())) {
-                    // 只投影一列时也要保留已确认指标依赖的其他表，避免丢失关联约束。
-                    var field = basis.fields().get(fact.getTargetId());
-                    if (field == null) {
-                        throw QueryFailure.knowledge();
-                    }
-                    required.add(field.table());
+                    checkField(basis, basis.fields().get(fact.getTargetId()));
                 }
             }
             var rules = metricRules(basis, metric, plan.metric());
@@ -498,6 +494,7 @@ final class QuerySql {
             if ("COLUMN".equals(rules.getUnitMode())) {
                 // 同行币种值必须一致，实际 SQL 负责提供单位核验列。
                 unitField = basis.fields().get(rules.getUnitFieldId());
+                required.add(unitField.table());
                 projection.add(unitField);
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {

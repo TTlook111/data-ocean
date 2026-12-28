@@ -735,6 +735,81 @@ class QuerySqlTest {
     }
 
     /**
+     * 可用维度属于发布依赖，但不应让缺少维度记录的事实行从总计中消失。
+     */
+    @ParameterizedTest
+    @CsvSource({"COUNT_DISTINCT,103,COUNT(DISTINCT orders.order_id),笔", "SUM,102,SUM(orders.quantity),件"})
+    void requiresOnlyTablesUsedByTheBoundCalculation(String operation, String id, String formula, String unit) {
+        var basis = orderBasis(relation("81", "{\"pairs\":[{\"left\":\"14\",\"right\":\"31\"}]}"));
+        var plan = calculation(basis, formula, operation, unit, id);
+        var metric = basis.facts().get("80");
+        metric.setDependencies(
+                List.of(new GovernanceTargetVO("1", "COLUMN", id), new GovernanceTargetVO("3", "COLUMN", "32")));
+        var compiler = new QuerySql();
+        var total = compiler.compile(basis, plan, true, "sales");
+        assertThat(total.sql()).doesNotContain(" JOIN ").endsWith("FROM `sales`.`orders` t0");
+        assertThat(total.usage().objects())
+                .extracting(QueryUsage.ObjectRef::objectId)
+                .containsExactly("1");
+        assertThat(total.joinKeys()).isEmpty();
+
+        // 真实分组与筛选仍要引入完整的连接键，原守卫继续核验可用维度和权限范围。
+        var region = basis.fields().get("32");
+        var ruled = (ObjectNode) metric.getContent().path("metricRules");
+        ruled.putArray("dimensionFieldIds").add("32");
+        var grouped = new Plan(
+                "READY",
+                null,
+                "1",
+                operation,
+                plan.metric(),
+                unit,
+                plan.fields(),
+                List.of(),
+                null,
+                new Grouping(region, null, null));
+        var filtered = compiler.withTime(plan, List.of(new Condition(region, "甲区")), null);
+        for (var request : List.of(grouped, filtered)) {
+            // 引用维度的计划不能复用仅访问事实表的血缘。
+            var result = compiler.compile(basis, request, true, "sales");
+            assertThat(result.sql()).contains(" JOIN `sales`.`region`", "t0.`region_id` = t1.`id`");
+            assertThat(result.usage().objects())
+                    .extracting(QueryUsage.ObjectRef::objectId)
+                    .containsExactly("1", "3");
+        }
+        assertThat(compiler.compile(basis, plan, true, "sales").sql()).isEqualTo(total.sql());
+        // 缺失引用仍是发布完整性错误，未参与本次计算也不能越过。
+        metric.setDependencies(List.of(new GovernanceTargetVO("3", "COLUMN", "9999")));
+        assertThatThrownBy(() -> compiler.compile(basis, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 未直接展示的单位校验列和指标固定限制仍然需要参与关联。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retainsNonProjectedExecutionConstraints(boolean checksUnit) {
+        var basis = orderBasis(relation("81", "{\"pairs\":[{\"left\":\"14\",\"right\":\"31\"}]}"));
+        var metric = basis.facts().get("80");
+        metric.setDependencies(
+                List.of(new GovernanceTargetVO("1", "COLUMN", "13"), new GovernanceTargetVO("3", "COLUMN", "32")));
+        var rules = (ObjectNode) metric.getContent().path("metricRules");
+        if (checksUnit) {
+            // 单位列必须来自实际连接，不能只保留计量值。
+            rules.put("unitMode", "COLUMN").put("unitFieldId", "32");
+        } else {
+            // 固定条件同样会参与 WHERE，即使模型没有复述。
+            rules.putArray("fixedFilters").addObject().put("fieldId", "32").put("value", "甲区");
+        }
+        var plan = new Plan(
+                "READY", null, "1", "SUM", "订单金额", null, List.of(basis.fields().get("13")), List.of());
+        var result = new QuerySql().compile(basis, plan, true, "sales");
+        assertThat(result.sql()).contains(" JOIN `sales`.`region`", "t1.`name`");
+        assertThat(result.verifiesUnit()).isEqualTo(checksUnit);
+        assertThat(result.parameters()).isEqualTo(checksUnit ? List.of() : List.of("甲区"));
+    }
+
+    /**
      * 区域筛选可以通过已确认网点关联限定订单，网点字段只进入复合连接和血缘。
      */
     @Test
