@@ -519,4 +519,28 @@ async def prioritize(job: Priority) -> RerankOrder:
         raise ModelFailure("QUERY_RESOURCE_LIMIT")
     remaining = [i for i in ids if i not in preferred]
     window = preferred + remaining[: MAX_PLAN_EVIDENCE - len(preferred)]
-    return RerankOrder(order=sorted(ids, key=lambda i: (i not in window, i not in matching)))
+    first = matching
+    if (
+        not reason
+        and not named
+        and units
+        and goal.measure
+        and requested.kind == "MEASURE"
+        and goal.measure in requested.expression
+        and goal.answer.mode == "DATA"
+    ):
+        # 关系文本可能使指标落后。只在同一条定义上核对单位和完整的度量名，
+        # 不从一个片段的不同指标拼出依据，也不把相似单位当作等价。
+        grounded = [
+            i
+            for i in units
+            if any(
+                len(name := m.get("name") or "") >= 2
+                and goal.measure.endswith(name)
+                and (m.get("metricRules") or {}).get("unit") == requested.unit
+                for m in job.metrics[i]
+            )
+        ]
+        # 只前置第一份匹配依据，重复引用不挤走其他章节。唯一同单位候选仍须完整绑定。
+        first = grounded[:1] or (units if len(units) == 1 else [])
+    return RerankOrder(order=sorted(ids, key=lambda i: (i not in window, i not in first)))

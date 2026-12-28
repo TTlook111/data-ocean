@@ -304,6 +304,35 @@ def test_measured_quantities_use_published_grain(measure, metric, unit, operatio
         assert bind_metric(current, plan).decision == "MISSING_UNIT_SCALE"
 
 
+@pytest.mark.parametrize(
+    "measure,name,unit", [("已验收维修费用", "维修费用", "元"), ("托运多少件", "托运量", "件")]
+)
+def test_marginal_metric_precedes_relationship_neighbours(measure, name, unit):
+    """
+    同一候选集只调整已有依据的次序。关系相近、复合单位及同名冲突不应替代目标。
+    """
+    goal = job().goal
+    goal.measure = measure
+    goal.answer.requirement = requirement("MEASURE", measure, unit=unit)
+    intent = Intent(retrievalQuery=measure, goal=goal)
+    candidate = {"name": name, "metricRules": {"unit": unit, "operation": "SUM"}}
+    other = {"name": "平均值", "metricRules": {"unit": unit + "/次"}}
+    metrics = [[other] for _ in range(12)]
+    if measure.endswith(name):
+        # 另一个同单位口径不能靠单位取得相同的文本优先级。
+        metrics[0] = [{"name": "优惠", "metricRules": {"unit": unit}}]
+    metrics[4] = [candidate]
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order
+    assert order == [4, 0, 1, 2, 3, *range(5, 12)]
+    # 无可用目标时不得从外部补入片段。
+    missing = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics[:4]))).order
+    assert missing == list(range(4))
+    metrics[-1] = [candidate]
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order
+    assert {4, 11} <= set(order[:MAX_PLAN_EVIDENCE])
+    assert sorted(order) == list(range(12))
+
+
 def test_measure_and_unit_require_independent_spans():
     """
     同一原文位置不能同时解释为指标和单位，另行说明的单位必须保留。
