@@ -36,7 +36,7 @@ from dataocean_ai.query.history import (
     select_reference,
     shifted_month,
 )
-from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail
+from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail, series_member
 from dataocean_ai.query.terms import (
     Evidence,
     Predicate,
@@ -364,6 +364,20 @@ def locate(
     )
 
 
+def series_filter(term: RequestedTerm, evidence: list[Evidence], plan: Plan) -> Condition | None:
+    """
+    点名对象必须来自本版可见列与原始条件。自由文本不从相似名称或其他枚举猜物理列。
+    """
+    member = locate(term, evidence, plan)
+    if not member or not any(field == member.field for field, _ in fields(evidence)):
+        # 不接受未发布的提案字段。
+        return None
+    if member.field in plan.fields or plan.time and member.field == plan.time.field:
+        # 计量输入或时间范围不能代替业务对象的身份。
+        return None
+    return member
+
+
 def internal_roles(
     job: Input, plan: Plan, evidence: list[Evidence]
 ) -> dict[str, set[Predicate]] | None:
@@ -583,6 +597,17 @@ def apply_terms(
     context = job.context
     pending = []
     terms = (job.intent.conditions or []) if job.intent else []
+    if goal and goal.axis and not context.supplement and not job.intent.scopeReference:
+        # 冻结的旧意图也可能只提取了另一分句的状态，回放时必须核实点名对象。
+        member = series_member(context.question, goal, terms)
+        if member:
+            if not series_filter(member, evidence, plan):
+                # 发布证据或列绑定尚不明确时禁止退化成全部对象。
+                logger.info("问数范围绑定拒绝，原因=SUBJECT_UNBOUND")
+                return None
+            if member not in terms:
+                # 补回的原词仍须经过常规条件、方向与固定条件冲突检查。
+                terms = [member, *terms]
     # 按原始顺序执行新条件、替换和撤销。
     for term in exact_terms(terms, plan, words, context.question):
         source = context.supplement if term.source == "SUPPLEMENT" else context.question

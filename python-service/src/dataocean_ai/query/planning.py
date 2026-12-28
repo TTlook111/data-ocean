@@ -28,7 +28,8 @@ from dataocean_ai.query.contracts import (
     ReferenceAudit,
     TimeSelection,
 )
-from dataocean_ai.query.resolution import locate, proposed_enum
+from dataocean_ai.query.resolution import locate, proposed_enum, series_filter
+from dataocean_ai.query.roles import series_member
 from dataocean_ai.query.terms import Evidence, exact_terms, identities, mapped_words, paired_values
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,27 @@ def selected_evidence(job: ModelJob, plan: Plan) -> list[Evidence]:
                 columns[concept["id"]] = Column(table=table, column=field)
         evidence.append(Evidence(snippet=snippet, fields=columns, dates=[]))
     return evidence
+
+
+def covers_series_member(job: ModelJob, plan: Plan) -> bool:
+    """
+    核对本轮点名对象的真实列、参数和方向，固定状态不能替代另一列上的原话范围。
+    """
+    terms = job.selection.terms if job.selection else job.requestedTerms
+    member = series_member(job.question, job.goal, terms)
+    if not member or plan.decision != "READY":
+        # 旧回执或已有的拒绝不引入新决定。
+        return True
+    bound = series_filter(member, selected_evidence(job, plan), plan)
+    return bool(
+        bound
+        and any(
+            condition.field == bound.field
+            and condition.value == bound.value
+            and bool(condition.exclude) == bool(bound.exclude)
+            for condition in plan.filters
+        )
+    )
 
 
 async def verify_scope_names(job: ModelJob) -> Check | None:
@@ -816,6 +838,19 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    if planning:
+        # 规划和已有回执共用原话边界。没有合法提案列时禁止在本地猜一个字段。
+        member = series_member(job.question, job.goal, job.requestedTerms)
+        if member:
+            system += (
+                "时间粒度前点名的对象是独立筛选，必须核实同版名称字段。"
+                "没有字典的名称逐字保留完整原值，其他状态不能替代它。"
+            )
+            if member not in (job.requestedTerms or []):
+                data.setdefault("requestedTerms", []).append(member.model_dump(exclude_none=True))
+    if kind == "semantic" and job.plan and not covers_series_member(job, job.plan):
+        # 实际编译的计划未保留对象时，模型即使返回允许也不能进入执行。
+        return Check(decision="MISMATCH")
     if planning and job.goal and job.goal.answer and job.goal.answer.requirement:
         # 先按明确单位核对同名的可执行指标，不把另一量级的定义交给模型代换。
         unit = job.goal.answer.requirement.unit
@@ -964,6 +999,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         text = json.dumps(data, ensure_ascii=False)
                     try:
                         result, _receipt = await generate(job.model, system, text, schema)
+                        if not covers_series_member(job, result):
+                            # 与格式和分组冲突共用一次修正，不能在重试时悄悄省略对象。
+                            raise StructuredOutputError("MODEL_FORMAT", ("filters.subject",))
                         if result.decision == "CLARIFY" and job.resolvedClarification:
                             # 与其他结构异常共用一次纠正预算，不重新派发问题理解。
                             raise StructuredOutputError("MODEL_FORMAT", ("resolvedClarification",))
@@ -1022,6 +1060,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             correction += (
                                 "用户没有指定成员，删除分组列上的枚举筛选，保留分组和完整时间范围。"
                             )
+                        if "filters.subject" in failure.issues:
+                            # 不在反馈中复制原始业务值。
+                            correction += (
+                                "请按 requestedTerms 补齐 filters 中遗漏的点名对象，"
+                                "不能只保留固定状态。无法确认字段请返回 NO_KNOWLEDGE。"
+                            )
                         if (
                             "grouping.order/limit" in failure.issues
                             and job.goal
@@ -1060,6 +1104,10 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                 logger.info("局部引用未通过复核，维度=%s", rejected)
             return result.verdict()
         if isinstance(result, Plan):
+            if not covers_series_member(job, result):
+                # 已用完唯一修正预算或仅校正参数时，缺少真实范围直接停止。
+                logger.info("问数规划拒绝，原因=SUBJECT_UNBOUND")
+                return Plan(decision="NO_KNOWLEDGE")
             # 只归一新规划的重复日期轴，不更改已有回执或参数修复输入。
             result = finalize_grouping(job, result) if step == "plan" else bind_ranking(job, result)
             # 诊断仅使用封闭状态及结构数量，不写入用户内容、筛选值或字段名称。
