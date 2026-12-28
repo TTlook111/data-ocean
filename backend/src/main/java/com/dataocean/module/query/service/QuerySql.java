@@ -450,13 +450,9 @@ final class QuerySql {
                         .toList());
             }
             for (var fact : metric.getDependencies()) {
+                // 指标可引用多种可选维度。全部引用都要核实，只有执行表达式使用的表才参与连接。
                 if ("COLUMN".equals(fact.getKind())) {
-                    // 只投影一列时也要保留已确认指标依赖的其他表，避免丢失关联约束。
-                    var field = basis.fields().get(fact.getTargetId());
-                    if (field == null) {
-                        throw QueryFailure.knowledge();
-                    }
-                    required.add(field.table());
+                    checkField(basis, basis.fields().get(fact.getTargetId()));
                 }
             }
             var rules = metricRules(basis, metric, plan.metric());
@@ -498,6 +494,7 @@ final class QuerySql {
             if ("COLUMN".equals(rules.getUnitMode())) {
                 // 同行币种值必须一致，实际 SQL 负责提供单位核验列。
                 unitField = basis.fields().get(rules.getUnitFieldId());
+                required.add(unitField.table());
                 projection.add(unitField);
                 usage.field(unitField, "UNIT_CHECK");
             } else if ("FIXED".equals(rules.getUnitMode())) {
@@ -531,7 +528,9 @@ final class QuerySql {
             plan.fields().forEach(field -> columns.add(detailColumn(basis, field)));
         }
 
-        boolean trend = time != null && "TREND".equals(time.mode());
+        // 顺序由已核验的时间模式指定，不能拿聚合值的排序替代日历顺序。
+        boolean descendingDays = time != null && "TREND_DESC".equals(time.mode());
+        boolean trend = descendingDays || time != null && "TREND".equals(time.mode());
         var grouping = plan.grouping();
         if (grouping != null) {
             // 使用同一发布的已确认列，并继续执行正常的关联基数与输出权限检查。
@@ -565,7 +564,8 @@ final class QuerySql {
             if (time.start() == null
                     || time.end() == null
                     || time.mode() == null
-                    || !Set.of("DAY", "TREND", "RANGE", "MONTH_COMPARE").contains(time.mode())) {
+                    || !Set.of("DAY", "TREND", "TREND_DESC", "RANGE", "MONTH_COMPARE")
+                            .contains(time.mode())) {
                 throw QueryFailure.invalidParameter();
             }
             var start = parseDay(time.start());
@@ -726,7 +726,12 @@ final class QuerySql {
             dimension = "group_value";
         }
         if (trend) {
+            // 两种方向使用完全相同的日期键与过滤参数。
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
+            if (descendingDays) {
+                // SQL 方向只从封闭模式生成。
+                sql.append(" DESC");
+            }
         } else if (comparison != null) {
             sql.append(" GROUP BY 1 ORDER BY 1");
         } else if (grouping != null) {

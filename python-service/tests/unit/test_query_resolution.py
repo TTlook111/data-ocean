@@ -11,7 +11,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
 from dataocean_ai.query import planning
-from dataocean_ai.query.contracts import Condition, Intent, ModelJob, Plan, RequestedTerm
+from dataocean_ai.query.binding import bind_metric
+from dataocean_ai.query.contracts import Column, Condition, Intent, ModelJob, Plan, RequestedTerm
 from dataocean_ai.query.frame import FrameInput, frame, tables
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.terms import Evidence
@@ -1155,6 +1156,60 @@ def test_cross_year_history_cannot_guess_partial_date_year():
     assert result.action == "WAIT" and result.calendar.needsMonth
 
 
+@pytest.mark.parametrize(
+    "name,member,suffix", [("类目名称", "零食饮料", "类"), ("仓区名称", "冷藏", "仓")]
+)
+def test_echoed_member_and_field_prefix_keep_direction(name, member, suffix, caplog):
+    """
+    规划原样复述口语取值时，只有本列成员与字段前缀完整覆盖原词才可绑定。
+    """
+    proof = evidence()
+    state, site = proof.snippet["semantic"]["concepts"]
+    site.update(businessName=name, aliases="", mappings=[{"code": "A", "meaning": member}])
+    raw = member + suffix
+    plan = BASE.model_copy(update={"filters": [Condition(field=SITE, value=raw)]})
+    text = "2026年9月和2026年11月，" + raw + "的运费分别是多少"
+    selected = intent(term(raw, phrase=text))
+    result = decide(text, plan=plan, intent=selected, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [Condition(field=SITE, value="A")]
+    assert result.plan.time.mode == "MONTH_COMPARE" and result.plan.time.end == "2026-11-30"
+    question = "2026年10月，除" + raw + "以外，其余" + name[:2] + "的运费合计"
+    # 复现带排除语句时规划提供的完整自然月窗口。
+    plan = Plan.model_validate(
+        plan.model_dump()
+        | {"time": {"field": DAY, "mode": "RANGE", "start": "2026-10-01", "end": "2026-10-31"}}
+    )
+    exclusion = intent(term(raw, phrase=question, mode="EXCLUDE", field=name[:2]))
+    result = decide(question, plan=plan, intent=exclusion, proof=proof)
+    assert result.action == "READY" and result.plan.time.mode == "RANGE", result
+    assert result.plan.filters == [Condition(field=SITE, value="A", exclude=True)]
+    # 双重否定、未知词及同名异列都不能按单项补全。
+    double = question.replace("除", "不排除")
+    assert (
+        decide(
+            double, plan=plan, intent=intent(term(raw, phrase=double, mode="EXCLUDE")), proof=proof
+        ).action
+        != "READY"
+    )
+    state["mappings"].append({"code": "Z", "meaning": member})
+    with caplog.at_level("INFO"):
+        assert decide(text, plan=plan, intent=selected, proof=proof).action != "READY"
+        assert "TERM_UNBOUND" in caplog.text and member not in caplog.text
+    state["mappings"].pop()
+    site["mappings"] = [{"code": "A", "meaning": "其他"}]
+    assert decide(text, plan=plan, intent=selected, proof=proof).action != "READY"
+    # 已登记的完整值优先于任何拆分方案，多个排除项逐个绑定。
+    site["mappings"] = [{"code": raw, "meaning": raw}, {"code": "A", "meaning": member}]
+    assert decide(text, plan=plan, intent=selected, proof=proof).plan.filters[0].value == raw
+    phrase = "排除" + raw + "和" + member
+    multiple = intent(*(term(word, phrase=phrase, mode="EXCLUDE") for word in (raw, member)))
+    result = decide(phrase, plan=plan, intent=multiple, proof=proof)
+    assert result.action == "READY" and {c.value for c in result.plan.filters if c.exclude} == {
+        raw,
+        "A",
+    }
+
+
 def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
     """
     口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。
@@ -1419,6 +1474,153 @@ def test_short_replacement_does_not_substitute_a_metric_for_a_value():
     previous = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
     result = decide("再换成运费。", previous=previous, intent=intent(term("运费"), filterOnly=True))
     assert result.action == "WAIT"
+
+
+@pytest.mark.parametrize(
+    "prefix,metric,alias",
+    [("已取消", "订单数", "取消；已取消订单"), ("已停机", "设备数", "停机；已停机设备")],
+)
+def test_same_code_inside_measure_keeps_monthly_scope(prefix, metric, alias, caplog):
+    """
+    同一处业务状态可有短名与连写别名，不能因月份连接词或重复映射丢弃状态。
+    """
+    proof = evidence()
+    proof.snippet["metrics"][0]["name"] = metric
+    state, site = proof.snippet["semantic"]["concepts"]
+    value = {"code": "C", "meaning": prefix, "queryAliases": alias}
+    state["mappings"].append(value)
+    chosen = Condition(field=STATE, value="C")
+    proposal = BASE.model_copy(
+        update={"operation": "COUNT_DISTINCT", "metric": metric, "filters": [chosen]}
+    )
+    question = "请对比2026年9月和2026年10月的" + prefix + metric + "，分别列出两个月的数量。"
+    ask = intent(measure=prefix + metric)
+    result = decide(question, plan=proposal, intent=ask, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [chosen]
+    assert result.plan.time.mode == "MONTH_COMPARE"
+    assert (result.plan.time.start, result.plan.time.end) == ("2026-09-01", "2026-10-31")
+    total = proposal.model_copy(update={"filters": []})
+    # 没有提议或存在同名冲突时，不能静默交付总体。
+    with caplog.at_level("INFO"):
+        assert decide(question, plan=total, intent=ask, proof=proof).action == "GAP"
+        assert "MODIFIER_MISSING" in caplog.text
+        for column, code in ((site, "C"), (state, "X")):
+            # 同一原词对应其他列或同列不同编码都不能继续。
+            column["mappings"].append({"code": code, "meaning": prefix})
+            assert decide(question, plan=proposal, intent=ask, proof=proof).action == "GAP"
+            column["mappings"].pop()
+        assert "MODIFIER_AMBIGUOUS" in caplog.text and prefix not in caplog.text
+    for negative in ("未" + prefix[1:], "不含" + prefix, "未完成和" + prefix):
+        # 其他状态、否定和多成员不接受单个正向状态。
+        other = question.replace(prefix, negative)
+        assert (
+            decide(
+                other, plan=proposal, intent=intent(measure=negative + metric), proof=proof
+            ).action
+            != "READY"
+        )
+    all_rows = decide(
+        question.replace(prefix, "全部"), plan=total, intent=intent(measure=metric), proof=proof
+    )
+    assert all_rows.action == "READY" and not all_rows.plan.filters
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_count_binding_not_affected_by_nearby_metrics_or_duplicate_references(grouped, caplog):
+    """
+    固定同版候选，交换顺序或增加相同定义，单一计数引用、全量和分组范围均须保持。
+    """
+    key = {"table": "line", "column": "shipment_id"}
+    proof = evidence()
+    proof.fields["5"] = Column.model_validate(key)
+    rules = {"operation": "COUNT_DISTINCT", "fields": [key], "dateField": DAY, "fixedFilters": []}
+    count = {"name": "运单数", "metricRules": rules}
+    complete = Condition(field=STATE, value="F")
+    restricted = {
+        "name": "完成运单数",
+        "metricRules": rules | {"fixedFilters": [complete.model_dump()]},
+    }
+    ratio = {"name": "完成率", "metricRules": {"operation": "COUNT_SHARE", "fields": [key, STATE]}}
+    average = {
+        "name": "每单运费",
+        "metricRules": {"operation": "SUM_PER_DISTINCT", "fields": [AMOUNT, key]},
+    }
+    # 模拟按字段去重但规划遗漏指标名的提案，不能拿附近的比率或单均值替代。
+    text = (
+        "2026年9月，各站点已完成的运单分别有多少笔"
+        if grouped
+        else "2026年9月，东站有多少笔运单，所有运输状态都算"
+    )
+    terms = [term("已完成")] if grouped else [term("东站"), term("所有运输状态")]
+    ask = intent(
+        *terms,
+        dimension="站点" if grouped else None,
+        whole=None if grouped else "所有运输状态",
+        answer={
+            "mode": "DATA",
+            "calculations": ["PARALLEL"] if grouped else [],
+            "requirement": {
+                "kind": "COUNT_KEYS",
+                "expression": "多少笔",
+                "unit": "",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    draft = Plan(
+        decision="READY",
+        binding="1",
+        operation="COUNT_DISTINCT",
+        fields=[key],
+        grouping={"field": SITE} if grouped else None,
+    )
+    for ordered in (
+        [ratio, count, average, count],
+        [count, average, count, ratio],
+        [count, average],
+    ):
+        # 对照成员集合与顺序，不改变原始意图和计划。
+        proof.snippet["metrics"] = ordered
+        job = ModelJob.model_construct(
+            model=None, question=text, goal=ask.goal, requestedTerms=terms, evidence=[proof.snippet]
+        )
+        plan = bind_metric(job, draft)
+        assert plan.metric == "运单数"
+        resolved = decide(text, plan=plan, proof=proof, intent=ask)
+        assert resolved.action == "READY"
+        assert resolved.plan.filters == (
+            [complete] if grouped else [Condition(field=SITE, value="A")]
+        )
+        assert resolved.plan.grouping == draft.grouping
+    with caplog.at_level("INFO"):
+        # 不得用同名但范围冲突的定义、其他统计操作或不完整的依据完成计数。
+        proof.snippet["metrics"] = [count, restricted | {"name": "运单数"}]
+        named = draft.model_copy(update={"metric": "运单数"})
+        assert bind_metric(job, named).decision == "NO_KNOWLEDGE"
+        assert "METRIC_CONFLICT" in caplog.text
+        proof.snippet["metrics"] = [ratio, average]
+        assert bind_metric(job, draft).decision == "NO_KNOWLEDGE"
+        assert "METRIC_NOT_RECALLED" in caplog.text
+        for nearby in (ratio, average):
+            # 另一种已登记的计算也不能替代对象去重。
+            alternative = draft.model_copy(
+                update={
+                    "metric": nearby["name"],
+                    "operation": nearby["metricRules"]["operation"],
+                    "fields": [],
+                }
+            )
+            assert bind_metric(job, alternative).decision == "NO_KNOWLEDGE"
+        proof.snippet["metrics"] = [count, restricted]
+        assert bind_metric(job, draft).decision == "NO_KNOWLEDGE"
+        assert "PLAN_INCOMPLETE" in caplog.text
+        if not grouped:
+            # 明确要求全部状态时，不能隐式采用固定为完成的口径。
+            narrow = draft.model_copy(update={"metric": "完成运单数"})
+            assert decide(text, plan=narrow, proof=proof, intent=ask).action == "GAP"
+            assert "SCOPE_CONFLICT" in caplog.text
+        assert "东站" not in caplog.text and "运单数" not in caplog.text
 
 
 def test_verified_member_must_be_literal_positive_and_not_a_group():

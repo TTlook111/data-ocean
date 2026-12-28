@@ -2,6 +2,8 @@
 将已理解的业务目标绑定到授权指标。规划与参数修复共用同一入口。
 """
 
+import logging
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.query.contracts import (
@@ -22,6 +24,8 @@ from dataocean_ai.query.roles import (
     unavailable,
 )
 from dataocean_ai.semantics import Expression
+
+logger = logging.getLogger(__name__)
 
 
 def compatible(kind: str, plan: Plan) -> bool:
@@ -310,6 +314,34 @@ def expression_choices(job: ModelJob) -> list[dict] | Plan | None:
     return choices or gap
 
 
+def count_reference(plan: Plan, selected: list[dict]) -> str | None:
+    """
+    只补同版、同一去重键的唯一指标名。重复章节不能投票，也不能引入隐藏的固定筛选。
+    """
+    if not plan.binding or plan.operation != "COUNT_DISTINCT" or len(plan.fields) != 1:
+        # 物理身份不完整时不靠名称相似度猜测。
+        logger.info("问数指标绑定拒绝，原因=PLAN_INCOMPLETE")
+        return None
+    key = plan.fields[0].model_dump()
+    candidates = set()
+    for snippet in selected:
+        # 在本次已经授权的同一发布内查找。
+        for metric in snippet.get("metrics") or []:
+            rules = metric.get("metricRules") or {}
+            if rules.get("operation") == "COUNT_DISTINCT" and rules.get("fields") == [key]:
+                # 固定条件不同的同名定义由下游完整规则比较拒绝。
+                candidates.add(metric.get("name"))
+    if not candidates:
+        # 相同字段出现在其他运算中也不能补齐度量。
+        logger.info("问数指标绑定拒绝，原因=METRIC_NOT_RECALLED")
+        return None
+    if len(candidates) != 1 or None in candidates:
+        # 多个不同口径使用同一去重键时必须明确选择。
+        logger.info("问数指标绑定拒绝，原因=PLAN_INCOMPLETE")
+        return None
+    return candidates.pop()
+
+
 def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     """
     只接受同版唯一物理定义，按显式引用填入字段，不替换模型已经给出的相反选择。
@@ -319,6 +351,32 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         return plan
     gap = Plan(decision="NO_KNOWLEDGE")
     selected = [item for item in job.evidence if item.get("binding") == plan.binding]
+    required = goal.answer.requirement
+    count_keys = bool(
+        required
+        and required.kind == "COUNT_KEYS"
+        and required.expression
+        and required.expression in job.question
+        and goal.answer.mode == "DATA"
+        and not goal.subset
+        and not goal.population
+    )
+    if count_keys and plan.operation in ("COUNT_SHARE", "SUM_PER_DISTINCT", "SUM_RATIO"):
+        # 比率与每对象均值即使引用同一键也不能替代计数。
+        logger.info("问数指标绑定拒绝，原因=COUNT_GRAIN_CONFLICT")
+        return gap
+    inferred = count_keys and plan.operation == "COUNT_DISTINCT" and not plan.metric
+    if inferred:
+        # 模型没有选择其他指标时才可按确切键补齐名称。
+        name = count_reference(plan, selected)
+        if not name:
+            # 缺少或存在多份候选时，上游已记下具体原因。
+            return gap
+        if goal.measure and goal.measure != name:
+            # 不能因去重键相同覆盖用户明确指定的其他度量。
+            logger.info("问数指标绑定拒绝，原因=METRIC_CONFLICT")
+            return gap
+        plan = plan.model_copy(update={"metric": name})
     rules = [
         item["metricRules"]
         for snippet in selected
@@ -326,8 +384,14 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
         if item.get("name") == plan.metric and item.get("metricRules")
     ]
     if rules and any(item != rules[0] for item in rules):
+        # 同名冲突不能用片段的先后顺序消解。
+        logger.info("问数指标绑定拒绝，原因=METRIC_CONFLICT")
         return gap
     rule = rules[0] if rules else {}
+    if inferred and rule.get("fixedFilters"):
+        # 缺少显式指标选择时，禁止按一个键补出带隐含范围的口径。
+        logger.info("问数指标绑定拒绝，原因=SCOPE_CONFLICT")
+        return gap
     operation = rule.get("operation")
     fields = [Column.model_validate(f) for f in rule.get("fields") or []]
     if operation and fields:
@@ -337,6 +401,7 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
             and (plan.operation, operation)
             in {("SUM_RATIO", "SUM_PER_DISTINCT"), ("SUM", "SUM_DIFFERENCE")}
         ):
+            logger.info("问数指标绑定拒绝，原因=OPERATION_CONFLICT")
             return gap
         if (
             plan.fields
@@ -345,9 +410,9 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
                 plan.grouping and [f for f in plan.fields if f != plan.grouping.field] == fields
             )
         ):
+            logger.info("问数指标绑定拒绝，原因=FIELD_CONFLICT")
             return gap
         plan = plan.model_copy(update={"operation": operation, "fields": fields})
-    required = goal.answer.requirement
     catalog = [
         c for snippet in selected for c in (snippet.get("semantic") or {}).get("concepts", [])
     ]
@@ -411,6 +476,11 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     if goal.memberCount and not goal.dimension and plan.grouping:
         return gap
     groups = [f for snippet in selected for f in snippet.get("groupFields") or []]
+    if goal.axis and plan.time and plan.time.mode in ("TREND", "TREND_DESC"):
+        # 日期分组归一为时间轴后仍核验同一物理列。
+        if any(field != plan.time.field.model_dump() for field in groups):
+            return gap
+        groups = []
     if groups and (not plan.grouping or plan.grouping.field.model_dump() not in groups):
         return gap
     if plan.operation == "COUNT_SHARE":
@@ -514,4 +584,28 @@ async def prioritize(job: Priority) -> RerankOrder:
         raise ModelFailure("QUERY_RESOURCE_LIMIT")
     remaining = [i for i in ids if i not in preferred]
     window = preferred + remaining[: MAX_PLAN_EVIDENCE - len(preferred)]
-    return RerankOrder(order=sorted(ids, key=lambda i: (i not in window, i not in matching)))
+    first = matching
+    if (
+        not reason
+        and not named
+        and units
+        and goal.measure
+        and requested.kind == "MEASURE"
+        and goal.measure in requested.expression
+        and goal.answer.mode == "DATA"
+    ):
+        # 关系文本可能使指标落后。只在同一条定义上核对单位和完整的度量名，
+        # 不从一个片段的不同指标拼出依据，也不把相似单位当作等价。
+        grounded = [
+            i
+            for i in units
+            if any(
+                len(name := m.get("name") or "") >= 2
+                and goal.measure.endswith(name)
+                and (m.get("metricRules") or {}).get("unit") == requested.unit
+                for m in job.metrics[i]
+            )
+        ]
+        # 只前置第一份匹配依据，重复引用不挤走其他章节。唯一同单位候选仍须完整绑定。
+        first = grounded[:1] or (units if len(units) == 1 else [])
+    return RerankOrder(order=sorted(ids, key=lambda i: (i not in window, i not in first)))

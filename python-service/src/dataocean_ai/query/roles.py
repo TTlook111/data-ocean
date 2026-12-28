@@ -122,7 +122,9 @@ _SCOPE_PROMPT = (
     "仅表示某动作没有发生时，role 必须为 EXCLUDE，value 为该动作原词，禁止自行改为枚举其它状态。"
     "未指定额外筛选的全量条件 role=ALL，value 留空。"
     "multiplicity 仅抄录说明同一对象重复出现时如何处理的原话。若没有重复处理要求，"
-    "必须留空且不得选择 COUNT_ROWS 或 SUM_ONCE。普通的对象数量一律 COUNT_KEYS。"
+    "必须留空且不得选择 COUNT_ROWS 或 SUM_ONCE。"
+    "计量动作发生的数量用 MEASURE，保留数量原词、时间粒度和结果单位，"
+    "只有明确在数不同对象时用 COUNT_KEYS。同一单位可对应累计数量或对象数量。"
     "分子是排除某个集合后余下的全部对象时用 EXCLUDE，不能把补集标为单一等值。"
     "并列多个不同状态作为占比分子是 UNION，不能简化为 EQUAL。"
     "numerator 填 EQUAL、EXCLUDE、UNION 或 UNKNOWN。denominator 只填分母限定的状态原词。"
@@ -142,6 +144,14 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
     if not goal or not goal.answer:
         return result
     kind = proof.kind if proof.expression and proof.expression in statement else "UNKNOWN"
+    unit = proof.unit if proof.unit and proof.unit in statement else ""
+    if goal.measure and goal.measure in proof.expression and proof.expression in statement:
+        # 量词紧跟疑问词且位于度量末尾时保留原词，不由量词决定求和或去重。
+        quantity = re.search(r"多少([\u4e00-\u9fff])$", goal.measure)
+        if quantity and kind in ("COUNT_KEYS", "MEASURE") and not proof.multiplicity:
+            # 计量短语本身无法证明唯一键，由后续正式计算定义提供粒度。
+            kind = "MEASURE"
+            unit = unit or quantity[1]
     share = bool(hint and hint["operation"] == "share")
     if share and kind != "SEQUENCE":
         # 已定位的两端操作数不能因复核回包变成普通计数。
@@ -311,9 +321,7 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
         denominator=proof.denominator
         if share and proof.denominator in (goal.population or "")
         else "",
-        unit=independent_unit(proof.unit, goal.measure, statement)
-        if proof.unit in statement
-        else "",
+        unit=independent_unit(unit, goal.measure, statement),
     )
     if (
         kind == "SHARE"
@@ -334,7 +342,27 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
     changes = {"goal": goal.model_copy(update=fields), "conditions": terms}
     if resolved and result.ambiguity == "SCOPE":
         changes.update(ambiguous=False, ambiguity=None)
-    return result.model_copy(update=changes)
+    return retain_measure(result.model_copy(update=changes), statement)
+
+
+def retain_measure(result: Intent, statement: str) -> Intent:
+    """
+    同时覆盖有无独立角色核验的检索改写，补回原话中可以逐字定位的计量要求。
+    """
+    goal = result.goal
+    query = result.retrievalQuery
+    if not goal or not goal.measure or goal.measure not in statement or goal.measure in query:
+        # 不添加推断出的同义词，也不重复已有的度量。
+        return result
+    need = goal.answer.requirement if goal.answer else None
+    phrase = goal.measure
+    if need and goal.measure in need.expression and need.expression in statement:
+        # 较完整的连续表达还能保留时间粒度和计量对象。
+        phrase = need.expression
+    if len(query) + len(phrase) >= 600:
+        # 不能为了补度量删掉原改写末尾的筛选，原始问题仍独立参与检索。
+        return result
+    return result.model_copy(update={"retrievalQuery": query + "，" + phrase})
 
 
 async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> Intent:
@@ -356,6 +384,9 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
             hint or result.conditions or goal.subset or goal.whole or goal.dimension or goal.weight
         )
     ):
+        # 不额外调用模型，旧请求及历史筛选回执保持不变。
+        if job.workflowVersion == 3 and not goal.filterOnly and not goal.link:
+            return retain_measure(result, job.question)
         return result
     payload = {
         "statement": job.question,
@@ -549,6 +580,9 @@ def independent_unit(unit: str, measure: str | None, text: str) -> str:
     """
     if temporal_only(text, unit):
         return ""
+    if unit and measure and measure in text and measure.endswith("多少" + unit):
+        # 疑问词后是明确的计量位置，与指标名称中碰巧含有的同字区分。
+        return unit
     if unit and measure and unit in measure and measure in text and text.count(unit) == 1:
         return ""
     return unit

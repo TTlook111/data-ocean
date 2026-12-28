@@ -2,6 +2,7 @@
 组装最终可执行计划。模型选择业务角色，绑定只读取获准证据，失败不降级。
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -46,9 +47,12 @@ from dataocean_ai.query.terms import (
     fields,
     identities,
     mapped_words,
+    measure_modifier,
     missing_projection,
     paired_values,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class Input(BaseModel):
@@ -156,6 +160,7 @@ def proposed_enum(
         return None
     exact = set()
     composed = set()
+    echoed = set()
     requested = {}
     confirmed = {}
     for field, fact in fields(evidence):
@@ -183,6 +188,15 @@ def proposed_enum(
                     phrase = label if term.field else term.value.replace(alias, "[取值]", 1)
                     requested.setdefault(identity, set()).add(phrase)
                     confirmed.setdefault(identity, set()).update(labels)
+                    # 仅允许“完整成员 + 本列业务名开头”，不从任意原词中删除尾字。
+                    suffix = object_tail(term.value, alias)
+                    if (
+                        len(alias) >= 2
+                        and suffix
+                        and any(name.startswith(suffix) for name in names(fact))
+                        and (not term.field or term.field.startswith(suffix))
+                    ):
+                        echoed.add(identity)
     matches = exact or composed
     if len(matches) != 1 or not matches <= requested.keys():
         return None
@@ -193,13 +207,24 @@ def proposed_enum(
         value=code,
         exclude=True if term.mode == "EXCLUDE" else None,
     )
-    # 这里只核实提议引用的编码和物理列，不替模型发明一个新筛选。
-    if any(
-        candidate.field == condition.field
-        and candidate.value == condition.value
-        and bool(candidate.exclude) == bool(condition.exclude)
-        for candidate in draft.filters
-    ):
+    # 方向来自用户原词，规划阶段会移除模型给出的排除标记，显式的反向条件仍拒绝。
+    proposed = [c for c in draft.filters if c.field == condition.field]
+    if any(c.exclude and not condition.exclude for c in proposed):
+        # 不将排除提案静默翻为包含。
+        return None
+    verified = any(c.value == code and bool(c.exclude) == bool(condition.exclude) for c in proposed)
+    if identity in echoed and not exact:
+        # 模型复述的原词不能授权其他列、另一个编码、未确认的后缀或含糊的否定。
+        before = term.phrase.partition(term.value)[0]
+        clause = re.split(r"[，,。；;]", before)[-1]
+        negatives = re.findall(r"不包含|不包括|不含|排除|除去|除|非|不|未", clause)
+        verified = (
+            term.phrase.count(term.value) == 1
+            and term.mode in ("INCLUDE", "EXCLUDE")
+            and len(negatives) == int(bool(condition.exclude))
+            and any(c.value in (code, term.value) and not c.member for c in proposed)
+        )
+    if verified:
         # 成员集合标志由本地绑定添加，不影响同一字段、值及方向的语义复核身份。
         return ScopeProposal(
             condition,
@@ -816,12 +841,18 @@ def bind_period(
         start, end = date.fromisoformat(time.start), date.fromisoformat(time.end)
         mode = time.mode
     else:
-        if not registered and not (time and time.mode == "TREND"):
+        if not registered and not (time and time.mode in ("TREND", "TREND_DESC")):
             return None
         defaulted = True
         end = calendar.anchor
-        mode = "TREND" if calendar.daily or time and time.mode == "TREND" else "DAY"
+        mode = "TREND" if calendar.daily or time and time.mode in ("TREND", "TREND_DESC") else "DAY"
         start = end - timedelta(days=6 if mode == "TREND" else 0)
+    if mode == "TREND" and plan.grouping and plan.grouping.field == field and plan.grouping.order:
+        # 按数值排日期时，时间只提供区间，日期仍是排名的分组键。
+        mode = "RANGE"
+    elif mode == "TREND" and time and time.mode == "TREND_DESC":
+        # 日期边界重算不改变已绑定的倒序。
+        mode = "TREND_DESC"
     return TimeSelection(
         field=field, mode=mode, start=start.isoformat(), end=end.isoformat(), defaulted=defaulted
     )
@@ -943,7 +974,7 @@ def explicit_grouping(job: Input, plan: Plan, columns: list[Column]) -> Grouping
         or goal.memberCount
         or job.context.supplement
         or (goal.ranking and goal.ranking.order != "NONE")
-        or (plan.time and plan.time.mode in ("TREND", "MONTH_COMPARE"))
+        or (plan.time and plan.time.mode in ("TREND", "TREND_DESC", "MONTH_COMPARE"))
         or job.frame.calendar.daily
         or job.frame.calendar.kind == "COMPARE"
         or plan.operation not in ("COUNT_DISTINCT", "SUM")
@@ -1086,6 +1117,8 @@ async def resolve(job: Input) -> Resolution:
         return gap
     evidence = [item for item in job.evidence if item.snippet.get("binding") == plan.binding]
     if not evidence:
+        # 区分缺少所选发布与已有片段的取值校验失败。
+        logger.info("问数绑定拒绝，原因=EVIDENCE_MISSING")
         return gap
     definitions = [
         metric["metricRules"]
@@ -1093,9 +1126,13 @@ async def resolve(job: Input) -> Resolution:
         for metric in item.snippet.get("metrics") or []
         if metric.get("name") == plan.metric and metric.get("metricRules")
     ]
-    if plan.operation != "VALUES" and (
-        not definitions or any(d != definitions[0] for d in definitions)
-    ):
+    if plan.operation != "VALUES" and not definitions:
+        # 区分计划未指定口径和所选发布确实没有可用定义。
+        reason = "PLAN_INCOMPLETE" if not plan.metric else "METRIC_NOT_RECALLED"
+        logger.info("问数范围绑定拒绝，原因=%s", reason)
+        return gap
+    if plan.operation != "VALUES" and any(d != definitions[0] for d in definitions):
+        logger.info("问数范围绑定拒绝，原因=METRIC_CONFLICT")
         return gap
     rules = definitions[0] if definitions else {}
     if link and link.grouping and not reuse:
@@ -1110,15 +1147,29 @@ async def resolve(job: Input) -> Resolution:
     if not reuse and goal:
         # 只约束确有同版身份的分组。其它口语映射交给独立的语义复核。
         groups = identities(evidence, goal.dimension)
+        if (
+            goal.axis
+            and plan.time
+            and plan.time.mode in ("TREND", "TREND_DESC")
+            and not plan.grouping
+        ):
+            # 时间轴已经投影业务日，重名或跨列的维度不能随之消失。
+            if any(field != plan.time.field for field in groups) or (
+                rules.get("dateField") and rules["dateField"] != plan.time.field.model_dump()
+            ):
+                return gap
+            groups = []
         if groups and not plan.grouping:
             # 补齐后的列仍需经过完整语义复核和平台投影权限检查。
             grouping = explicit_grouping(job, plan, groups)
             if not grouping:
                 # 原话或同版证据有歧义时不能降级交付未分组的总数。
+                logger.info("问数范围绑定拒绝，原因=GROUP_MISSING")
                 return gap
             plan = plan.model_copy(update={"grouping": grouping})
         elif groups and plan.grouping.field not in groups:
             # 规划给出不同列时不擅自替换。
+            logger.info("问数范围绑定拒绝，原因=GROUP_CONFLICT")
             return gap
         if goal.memberCount and not goal.dimension and plan.grouping:
             return gap
@@ -1249,6 +1300,8 @@ async def resolve(job: Input) -> Resolution:
                 and any(f in candidates and fact.get("mappings") for f, fact in fields(evidence))
                 and not locate(term, evidence, plan)
             ):
+                # 已知字段且原词无法定位时，与未召回指标分开记录。
+                logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
                 return gap
     if (
         goal
@@ -1284,11 +1337,61 @@ async def resolve(job: Input) -> Resolution:
         return gap
     # 每次计划只建立一份授权目录索引，所有范围检查使用同一组候选。
     words = mapped_words(evidence)
+    if fixed and intent and not reuse:
+        # 用户明确覆盖全部取值时，不能用带同列固定限制的计数或其他指标代替。
+        whole = [goal.whole] if goal and goal.whole else []
+        whole.extend(t.value for t in intent.conditions or [] if t.mode == "INCLUDE" and t.value)
+        for value in whole:
+            # 真实值优先，只有原话中已确认的整列范围才与固定限制互斥。
+            if (
+                value not in words
+                and covers_all(value)
+                and len(value) > 2
+                and value in job.context.question
+                and any(c.field in identities(evidence, value[2:]) for c in fixed)
+            ):
+                logger.info("问数范围绑定拒绝，原因=SCOPE_CONFLICT")
+                return gap
     conditions = apply_terms(job, plan, evidence, fixed, base, operands, words)
     if conditions is None:
+        # 不记录用户的筛选原词、业务值或具体规划内容。
+        logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
         return (
             gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
         )
+    if (
+        goal
+        and goal.measure
+        and plan.metric
+        and plan.operation in ("SUM", "COUNT_DISTINCT")
+        and not (
+            reuse
+            or link
+            or goal.subset
+            or goal.population
+            or goal.memberCount
+            or job.context.supplement
+            or intent.conditions
+        )
+    ):
+        # 度量前的限定未单独提取时，必须与计划或固定范围相互印证。
+        modifier = measure_modifier(job.context.question, goal.measure, plan.metric, words)
+        if modifier is None:
+            # 仅保留封闭原因，禁止输出用户原词和业务编码。
+            logger.info("问数绑定拒绝，原因=MODIFIER_AMBIGUOUS")
+            return gap
+        if modifier:
+            # 经唯一性校验后只可能剩下一个列和编码。
+            table, column, value = next(iter(modifier))
+            field = Column(table=table, column=column)
+            candidates = [c for c in plan.filters + fixed if c.field == field]
+            if not candidates or any(c.value != value or c.exclude or c.member for c in candidates):
+                # 不补造计划中没有的限制，也不允许以无条件总量代替。
+                logger.info("问数绑定拒绝，原因=MODIFIER_MISSING")
+                return gap
+            if not any(c.field == field for c in fixed + conditions):
+                # 固定范围只执行一次。
+                conditions.append(candidates[0])
     # 显式承接时只有已核验的用户条件、所引用的筛选和新指标的固定条件可以生效。
     # 规划复述的旧固定条件不能再次加入。旧协议仍只接受原来的范围。
     for item in plan.filters if not reuse and not link else []:
@@ -1323,7 +1426,7 @@ async def resolve(job: Input) -> Resolution:
                     and goal.measure == plan.metric
                     and plan.operation in ("SUM", "COUNT_DISTINCT")
                     and time
-                    and time.mode == "TREND"
+                    and time.mode in ("TREND", "TREND_DESC")
                     and not goal.population
                     and not goal.whole
                     and not (goal.answer and goal.answer.calculations)
@@ -1366,6 +1469,8 @@ async def resolve(job: Input) -> Resolution:
             # 旧回执缺少条件列表时只接受独立的完整字面量。
             conditions.append(item)
         elif not (goal and goal.whole and plan.grouping and item.field == plan.grouping.field):
+            # 只保留拒绝阶段及封闭原因，不记录具体原词和参数。
+            logger.info("问数范围绑定拒绝，原因=UNVERIFIED_FILTER")
             return gap
     filters = [item for item in conditions if item not in fixed] + fixed
     if len(filters) > 8:
@@ -1414,6 +1519,14 @@ async def resolve(job: Input) -> Resolution:
         members = [item for item in conditions if item.field == plan.grouping.field]
         if len(members) == 1 and not members[0].exclude and not members[0].member:
             result = result.model_copy(update={"grouping": None})
+    # 只保存可对比的结构信息，不输出业务名称、具体取值或原始模型响应。
+    logger.info(
+        "问数范围绑定完成，operation=%s，fixed=%d，conditions=%d，grouped=%s",
+        result.operation,
+        len(fixed),
+        len(conditions),
+        result.grouping is not None,
+    )
     return Resolution(
         action="READY",
         plan=result,

@@ -208,6 +208,55 @@ def exact_terms(
     return result
 
 
+def measure_modifier(
+    question: str, measure: str, metric: str, words: WordIndex
+) -> set[Predicate] | None:
+    """
+    核对连在度量前的单一成员。无映射返回空集，有冲突时返回未决。
+    """
+    if not metric or not measure.endswith(metric) or measure == metric or measure not in question:
+        # 不从其他指标或未出现在原话的改写推导用户条件。
+        return set()
+    prefix = measure.removesuffix(metric).removesuffix("的")
+    matches = {word: ids for word, ids in words.items() if len(word) >= 2 and word in prefix}
+    if not matches:
+        # 非枚举修饰语仍走原有口径核验。
+        return set()
+    before, _, after = question.partition(measure)
+    if (
+        prefix not in matches
+        or question.count(measure) != 1
+        or not re.search(r"(?:^|[，,。；;\s]|的|\d[月日号]|只看|仅看|只统计)$", before)
+        or re.match(r"(?:以外|之外|除外)", after)
+        or re.search(r"不|未|非|排除|除去|除了|以及|[与和或、]", prefix)
+    ):
+        # 否定、并列或只有部分词命中时，不能用正向单值覆盖。
+        return None
+    keys = matches[prefix]
+    if len(keys) != 1:
+        # 完整原词也不得跨列或跨编码任选。
+        return None
+    table, column, _ = next(iter(keys))
+    start = len(before)
+    for word, targets in words.items():
+        # 同码的长短别名必须共享同一原文位置，且不得与另一列或另一状态冲突。
+        if len(word) < 2 or word not in question:
+            continue
+        pos = question.index(word)
+        overlaps = pos < start + len(prefix) and pos + len(word) > start
+        if overlaps or any(key[:2] == (table, column) for key in targets):
+            # 另一处相同编码也可能具有不同的作用域。
+            if (
+                targets != keys
+                or question.count(word) != 1
+                or not overlaps
+                or pos < start
+                or pos + len(word) > start + len(measure)
+            ):
+                return None
+    return keys
+
+
 def confirmed_modifier(
     item: Condition,
     question: str,
