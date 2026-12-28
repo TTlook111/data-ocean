@@ -405,24 +405,76 @@ def apply_proof(result: Intent, statement: str, proof: RoleProof, hint: dict | N
     return retain_measure(result.model_copy(update=changes), statement)
 
 
+def retrieval_roles(result: Intent, statement: str) -> str:
+    """
+    关系描述和相似口径可能稀释单个度量。只用原问中已核实的度量、单位和独立包含项辅助检索。
+    """
+    goal = result.goal
+    need = goal.answer.requirement if goal and goal.answer else None
+    if (
+        not need
+        or need.kind != "MEASURE"
+        or goal.answer.mode != "DATA"
+        or goal.answer.calculations
+        or goal.link
+        or goal.filterOnly
+        or goal.subset
+        or goal.population
+        or not need.unit
+        or need.unit not in statement
+        or not need.expression
+        or need.expression not in statement
+        or not result.conditions
+        or result.scopeReference
+        or result.ambiguous
+    ):
+        # 回指、公式计算与证据不足沿用原改写，不推断度量或单位。
+        return ""
+    measure = goal.measure or need.expression
+    if measure not in need.expression:
+        # 截取的原话和模型产生的近义词不能拼成新的指标。
+        return ""
+    members = []
+    for term in result.conditions:
+        # 方向、来源或编辑语义不能丢，混合条件沿用完整原句。
+        if (
+            term.mode != "INCLUDE"
+            or term.source == "SUPPLEMENT"
+            or term.action
+            or not term.value
+            or term.value not in term.phrase
+            or term.phrase not in statement
+        ):
+            return ""
+        if term.value not in members:
+            # 保持原词首次出现的次序，避免重复列举占用检索预算。
+            members.append(term.value)
+    return f"指标名称：{measure}。单位：{need.unit}。筛选条件：{'、'.join(members)}"
+
+
 def retain_measure(result: Intent, statement: str) -> Intent:
     """
     同时覆盖有无独立角色核验的检索改写，补回原话中可以逐字定位的计量要求。
     """
     goal = result.goal
     query = result.retrievalQuery
-    if not goal or not goal.measure or goal.measure not in statement or goal.measure in query:
-        # 不添加推断出的同义词，也不重复已有的度量。
-        return result
-    need = goal.answer.requirement if goal.answer else None
-    phrase = goal.measure
-    if need and goal.measure in need.expression and need.expression in statement:
-        # 较完整的连续表达还能保留时间粒度和计量对象。
-        phrase = need.expression
-    if len(query) + len(phrase) >= 600:
-        # 不能为了补度量删掉原改写末尾的筛选，原始问题仍独立参与检索。
-        return result
-    return result.model_copy(update={"retrievalQuery": query + "，" + phrase})
+    if goal and goal.measure and goal.measure in statement and goal.measure not in query:
+        # 漏掉的计量短语优先于附加角色，不能截断已有改写中的日期或条件。
+        need = goal.answer.requirement if goal.answer else None
+        phrase = goal.measure
+        if need and goal.measure in need.expression and need.expression in statement:
+            phrase = need.expression
+        if len(query) + len(phrase) < 600:
+            query += "，" + phrase
+    roles = retrieval_roles(result, statement)
+    if roles and roles not in query and len(query) + len(roles) < 600:
+        # 只改变同一次编码和可选重排的检索表述，不向计划增加字段或过滤值。
+        query += "\n" + roles
+    return (
+        result
+        if query == result.retrievalQuery
+        else result.model_copy(update={"retrievalQuery": query})
+    )
 
 
 async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> Intent:
