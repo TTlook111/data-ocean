@@ -160,6 +160,7 @@ def proposed_enum(
         return None
     exact = set()
     composed = set()
+    echoed = set()
     requested = {}
     confirmed = {}
     for field, fact in fields(evidence):
@@ -187,6 +188,15 @@ def proposed_enum(
                     phrase = label if term.field else term.value.replace(alias, "[取值]", 1)
                     requested.setdefault(identity, set()).add(phrase)
                     confirmed.setdefault(identity, set()).update(labels)
+                    # 仅允许“完整成员 + 本列业务名开头”，不从任意原词中删除尾字。
+                    suffix = object_tail(term.value, alias)
+                    if (
+                        len(alias) >= 2
+                        and suffix
+                        and any(name.startswith(suffix) for name in names(fact))
+                        and (not term.field or term.field.startswith(suffix))
+                    ):
+                        echoed.add(identity)
     matches = exact or composed
     if len(matches) != 1 or not matches <= requested.keys():
         return None
@@ -197,13 +207,24 @@ def proposed_enum(
         value=code,
         exclude=True if term.mode == "EXCLUDE" else None,
     )
-    # 这里只核实提议引用的编码和物理列，不替模型发明一个新筛选。
-    if any(
-        candidate.field == condition.field
-        and candidate.value == condition.value
-        and bool(candidate.exclude) == bool(condition.exclude)
-        for candidate in draft.filters
-    ):
+    # 方向来自用户原词，规划阶段会移除模型给出的排除标记，显式的反向条件仍拒绝。
+    proposed = [c for c in draft.filters if c.field == condition.field]
+    if any(c.exclude and not condition.exclude for c in proposed):
+        # 不将排除提案静默翻为包含。
+        return None
+    verified = any(c.value == code and bool(c.exclude) == bool(condition.exclude) for c in proposed)
+    if identity in echoed and not exact:
+        # 模型复述的原词不能授权其他列、另一个编码、未确认的后缀或含糊的否定。
+        before = term.phrase.partition(term.value)[0]
+        clause = re.split(r"[，,。；;]", before)[-1]
+        negatives = re.findall(r"不包含|不包括|不含|排除|除去|除|非|不|未", clause)
+        verified = (
+            term.phrase.count(term.value) == 1
+            and term.mode in ("INCLUDE", "EXCLUDE")
+            and len(negatives) == int(bool(condition.exclude))
+            and any(c.value in (code, term.value) and not c.member for c in proposed)
+        )
+    if verified:
         # 成员集合标志由本地绑定添加，不影响同一字段、值及方向的语义复核身份。
         return ScopeProposal(
             condition,
@@ -1096,6 +1117,8 @@ async def resolve(job: Input) -> Resolution:
         return gap
     evidence = [item for item in job.evidence if item.snippet.get("binding") == plan.binding]
     if not evidence:
+        # 区分缺少所选发布与已有片段的取值校验失败。
+        logger.info("问数绑定拒绝，原因=EVIDENCE_MISSING")
         return gap
     definitions = [
         metric["metricRules"]
@@ -1271,6 +1294,8 @@ async def resolve(job: Input) -> Resolution:
                 and any(f in candidates and fact.get("mappings") for f, fact in fields(evidence))
                 and not locate(term, evidence, plan)
             ):
+                # 已知字段且原词无法定位时，与未召回指标分开记录。
+                logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
                 return gap
     if (
         goal
@@ -1308,6 +1333,8 @@ async def resolve(job: Input) -> Resolution:
     words = mapped_words(evidence)
     conditions = apply_terms(job, plan, evidence, fixed, base, operands, words)
     if conditions is None:
+        # 不记录用户的筛选原词、业务值或具体规划内容。
+        logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
         return (
             gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
         )

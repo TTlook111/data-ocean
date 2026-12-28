@@ -1155,6 +1155,60 @@ def test_cross_year_history_cannot_guess_partial_date_year():
     assert result.action == "WAIT" and result.calendar.needsMonth
 
 
+@pytest.mark.parametrize(
+    "name,member,suffix", [("类目名称", "零食饮料", "类"), ("仓区名称", "冷藏", "仓")]
+)
+def test_echoed_member_and_field_prefix_keep_direction(name, member, suffix, caplog):
+    """
+    规划原样复述口语取值时，只有本列成员与字段前缀完整覆盖原词才可绑定。
+    """
+    proof = evidence()
+    state, site = proof.snippet["semantic"]["concepts"]
+    site.update(businessName=name, aliases="", mappings=[{"code": "A", "meaning": member}])
+    raw = member + suffix
+    plan = BASE.model_copy(update={"filters": [Condition(field=SITE, value=raw)]})
+    text = "2026年9月和2026年11月，" + raw + "的运费分别是多少"
+    selected = intent(term(raw, phrase=text))
+    result = decide(text, plan=plan, intent=selected, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [Condition(field=SITE, value="A")]
+    assert result.plan.time.mode == "MONTH_COMPARE" and result.plan.time.end == "2026-11-30"
+    question = "2026年10月，除" + raw + "以外，其余" + name[:2] + "的运费合计"
+    # 复现带排除语句时规划提供的完整自然月窗口。
+    plan = Plan.model_validate(
+        plan.model_dump()
+        | {"time": {"field": DAY, "mode": "RANGE", "start": "2026-10-01", "end": "2026-10-31"}}
+    )
+    exclusion = intent(term(raw, phrase=question, mode="EXCLUDE", field=name[:2]))
+    result = decide(question, plan=plan, intent=exclusion, proof=proof)
+    assert result.action == "READY" and result.plan.time.mode == "RANGE", result
+    assert result.plan.filters == [Condition(field=SITE, value="A", exclude=True)]
+    # 双重否定、未知词及同名异列都不能按单项补全。
+    double = question.replace("除", "不排除")
+    assert (
+        decide(
+            double, plan=plan, intent=intent(term(raw, phrase=double, mode="EXCLUDE")), proof=proof
+        ).action
+        != "READY"
+    )
+    state["mappings"].append({"code": "Z", "meaning": member})
+    with caplog.at_level("INFO"):
+        assert decide(text, plan=plan, intent=selected, proof=proof).action != "READY"
+        assert "TERM_UNBOUND" in caplog.text and member not in caplog.text
+    state["mappings"].pop()
+    site["mappings"] = [{"code": "A", "meaning": "其他"}]
+    assert decide(text, plan=plan, intent=selected, proof=proof).action != "READY"
+    # 已登记的完整值优先于任何拆分方案，多个排除项逐个绑定。
+    site["mappings"] = [{"code": raw, "meaning": raw}, {"code": "A", "meaning": member}]
+    assert decide(text, plan=plan, intent=selected, proof=proof).plan.filters[0].value == raw
+    phrase = "排除" + raw + "和" + member
+    multiple = intent(*(term(word, phrase=phrase, mode="EXCLUDE") for word in (raw, member)))
+    result = decide(phrase, plan=plan, intent=multiple, proof=proof)
+    assert result.action == "READY" and {c.value for c in result.plan.filters if c.exclude} == {
+        raw,
+        "A",
+    }
+
+
 def test_lexical_scope_variant_requires_unique_confirmed_value_and_plan():
     """
     口语维度由规划提出，绑定不发明编码，跨列同名仍不能放行。
