@@ -889,6 +889,104 @@ def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, 
         assert generate.await_count == 1
 
 
+@pytest.mark.parametrize("qualified", [True, False])
+def test_complete_metric_and_member_outrank_short_name_and_foreign_key(monkeypatch, qualified):
+    """
+    计量短语有更完整的已发布指标，不能仅因状态或金额单位相同选择主表金额。
+    """
+    name = {"table": "areas", "column": "name"}
+    foreign = {"table": "items", "column": "area_id"}
+    detail = {"table": "items", "column": "fee"}
+    total = {"table": "runs", "column": "fee"}
+    raw = "冷藏仓"
+    text = "2026年9月和2026年11月，冷藏仓的分拣费用分别是多少元？按已完成任务统计。"
+    goal = {
+        "measure": "费用",
+        "qualifier": "按已完成任务统计" if qualified else None,
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "冷藏仓的分拣费用",
+                "unit": "元",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    metrics = [
+        {
+            "name": label,
+            "metricRules": {"operation": "SUM", "fields": [col], "unit": "元", "unitMode": "FIXED"},
+        }
+        for label, col in [("费用", total), ("分拣费用", detail)]
+    ]
+    snippet = {
+        "binding": "1",
+        "metrics": metrics,
+        "tables": {"areas": {"name": "仓区名称"}, "items": {"area_id": "仓区编号"}},
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                {
+                    "id": "1",
+                    "objectId": "2",
+                    "revision": "4",
+                    "kind": "COLUMN",
+                    "label": "areas.name",
+                    "businessName": "仓区名称",
+                    "mappings": [{"code": "C", "meaning": "冷藏"}],
+                }
+            ],
+        },
+    }
+    job = contracts.ModelJob(
+        question=text,
+        model=model_config("OPENAI_CHAT_COMPLETIONS"),
+        goal=goal,
+        requestedTerms=[{"phrase": text, "mode": "INCLUDE", "value": raw}],
+        evidence=[snippet, snippet],
+    )
+    wrong = contracts.Plan(
+        decision="READY",
+        binding="1",
+        operation="SUM",
+        metric="费用",
+        fields=[total],
+        filters=[{"field": foreign, "value": "冷藏"}],
+    )
+    correct = contracts.Plan(
+        decision="READY",
+        binding="1",
+        operation="SUM",
+        metric="分拣费用",
+        fields=[detail],
+        filters=[{"field": name, "value": "C"}],
+    )
+    attempts = []
+
+    async def generate(_model, _system, payload, schema):
+        """
+        第一份提议同时选错粒度与字段，第二份只能在原有预算内修正。
+        """
+        data = json.loads(payload)
+        if schema is contracts.MetricChoice:
+            # 同名短口径不能靠同一个固定状态重新取得优先级。
+            assert [v["name"] for v in data["choices"]] == ["分拣费用"]
+            return contracts.MetricChoice(index=0), None
+        attempts.append(data)
+        return (wrong if len(attempts) == 1 else correct), None
+
+    monkeypatch.setattr(planning, "generate", generate)
+    assert asyncio.run(planning.decide("plan", job)) == correct
+    assert len(attempts) == 2
+    assert attempts[0]["confirmedMembers"] == [
+        {"binding": "1", "field": name, "value": "C", "mode": "INCLUDE"}
+    ]
+    assert attempts[0]["selectedMetric"]["name"] == "分拣费用"
+
+
 def test_whole_scope_cannot_invent_members(monkeypatch):
     """
     分组列没有明确列举的成员时，生成的额外筛选只能走一次结构纠错。

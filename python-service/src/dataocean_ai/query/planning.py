@@ -270,14 +270,14 @@ def reference_evidence(data: dict, position: int) -> dict:
     }
 
 
-def selected_evidence(job: ModelJob, plan: Plan) -> list[Evidence]:
+def selected_evidence(job: ModelJob, binding: str | None) -> list[Evidence]:
     """
     仅从选中的发布还原物理字段身份。
     """
     evidence = []
     for snippet in job.evidence:
         # 日期和筛选均不得借用其他发布的别名。
-        if snippet.get("binding") != plan.binding:
+        if snippet.get("binding") != binding:
             continue
         columns = {}
         for concept in (snippet.get("semantic") or {}).get("concepts", []):
@@ -298,7 +298,7 @@ def covers_series_member(job: ModelJob, plan: Plan) -> bool:
     if not member or plan.decision != "READY":
         # 旧回执或已有的拒绝不引入新决定。
         return True
-    bound = series_filter(member, selected_evidence(job, plan), plan)
+    bound = series_filter(member, selected_evidence(job, plan.binding), plan)
     return bool(
         bound
         and any(
@@ -316,7 +316,7 @@ async def verify_scope_names(job: ModelJob) -> Check | None:
     """
     if not job.plan or not (terms := job.selection.terms if job.selection else job.requestedTerms):
         return None
-    evidence = selected_evidence(job, job.plan)
+    evidence = selected_evidence(job, job.plan.binding)
     comparisons = []
     words = mapped_words(evidence)
     # 按与计划绑定相同的边界区分真实字段名和清单成员。
@@ -527,7 +527,7 @@ def calendar_order(job: ModelJob, plan: Plan) -> bool:
     ):
         # 截断、跨列或方向矛盾均须保留原排名核验。
         return False
-    evidence = selected_evidence(job, plan)
+    evidence = selected_evidence(job, plan.binding)
     dates = [
         (metric.get("metricRules") or {}).get("dateField")
         for item in evidence
@@ -594,23 +594,107 @@ def bind_ranking(job: ModelJob, plan: Plan) -> Plan:
     return plan.model_copy(update={"grouping": grouping})
 
 
+def member_hints(job: ModelJob) -> list[dict]:
+    """
+    只提示逐字可核的组合成员。在同一发布内检查全部列和编码，防止把名称送到编号列。
+    """
+    hints = []
+    if not job.requestedTerms or not job.goal or job.goal.link or job.goal.filterOnly:
+        # 补答和历史替换按已核实的旧列处理。
+        return hints
+    for binding in dict.fromkeys(s.get("binding") for s in job.evidence if s.get("binding")):
+        # 同一发布的重复片段不增加候选权重。
+        evidence = selected_evidence(job, binding)
+        for term in job.requestedTerms:
+            # 没有完整原话时不生成提示。
+            if term.phrase not in job.question or term.source == "SUPPLEMENT":
+                continue
+            match = proposed_enum(term, evidence, None)
+            if match:
+                # 只提供原先可见的确切列和值，不外发整份值域。
+                item = match.condition
+                hint = {
+                    "binding": binding,
+                    "field": item.field.model_dump(),
+                    "value": item.value,
+                    "mode": term.mode,
+                }
+                if hint not in hints:
+                    hints.append(hint)
+    return hints
+
+
+def conflicts_with_members(plan: Plan, hints: list[dict]) -> bool:
+    """
+    有提示时按所选发布逐个核对字段和编码。方向由原意图绑定，初始提案只给候选值。
+    """
+    return plan.decision == "READY" and any(
+        h["binding"] == plan.binding
+        and not any(
+            c.field.model_dump() == h["field"]
+            and c.value == h["value"]
+            and (not c.exclude or h["mode"] == "EXCLUDE")
+            for c in plan.filters
+        )
+        for h in hints
+    )
+
+
 async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
     """
     有调整口径时将业务含义和物理列规划分开核对。只允许选择已有绑定里的完整定义。
     """
-    if not job.goal or not job.goal.qualifier:
+    goal = job.goal
+    if not goal:
         return None
-    if job.goal.qualifier not in job.question:
+    if goal.qualifier and goal.qualifier not in job.question:
         # 无原话依据的限定不能决定业务口径。
         return Plan(decision="NO_KNOWLEDGE")
+    need = goal.answer.requirement if goal.answer else None
+    expression = (
+        need.expression
+        if need
+        and need.kind == "MEASURE"
+        and need.expression in job.question
+        and goal.measure
+        and need.expression.endswith(goal.measure)
+        and not goal.link
+        and not goal.filterOnly
+        else ""
+    )
+    if not goal.qualifier and not expression:
+        # 没有原话对应的计量短语时，不额外解释已冻结的普通指标。
+        return None
     choices = []
     for snippet in job.evidence:
         # 同一发布中的同一确认定义可能出现在多个章节，重复召回不增加选中机会。
+        if not snippet.get("binding"):
+            # 缺少发布身份的片段不能参与绑定选择。
+            continue
         for metric in snippet.get("metrics") or []:
             if metric.get("metricRules"):
                 choice = {"binding": snippet["binding"], **metric}
                 if choice not in choices:
                     choices.append(choice)
+    if expression:
+        # 原话中完整的已发布指标被截成同名尾词时，只核对完整名称的定义。
+        literals = [
+            c
+            for c in choices
+            if c.get("name") and c["name"].endswith(goal.measure) and expression.endswith(c["name"])
+        ]
+        if literals:
+            # 只在同一处存在长短名称竞争时限定候选，仍保留所有同名口径核验冲突。
+            name = max((c["name"] for c in literals), key=len)
+            if name != goal.measure or any(
+                c["name"] != name and name.endswith(c["name"]) for c in choices if c.get("name")
+            ):
+                choices = [c for c in literals if c["name"] == name]
+                if not goal.qualifier and len(choices) == 1:
+                    # 完整名称唯一时直接锁定，任一后续提议冲突仍须拒绝。
+                    return choices[0]
+    if not goal.qualifier:
+        return None
     if not choices:
         return Plan(decision="NO_KNOWLEDGE")
     prompt = (
@@ -838,6 +922,14 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    hints = member_hints(job) if step == "plan" else []
+    if hints:
+        # 不将相同展示词用作关联键的实际值。
+        data["confirmedMembers"] = hints
+        system += (
+            "按所选 binding 的 confirmedMembers 核对 filters，用给出的完整 field 与真实编码，"
+            "不能把名称写入编号列。比较月份时只用时间窗口，不能额外按日分组。"
+        )
     if planning:
         # 规划和已有回执共用原话边界。没有合法提案列时禁止在本地猜一个字段。
         member = series_member(job.question, job.goal, job.requestedTerms)
@@ -999,6 +1091,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         text = json.dumps(data, ensure_ascii=False)
                     try:
                         result, _receipt = await generate(job.model, system, text, schema)
+                        if conflicts_with_members(result, hints):
+                            # 本轮唯一结构纠正也适用于错把成员名称放入另一列的提案。
+                            raise StructuredOutputError(
+                                "MODEL_FORMAT", ("filters.confirmedMembers",)
+                            )
                         if not covers_series_member(job, result):
                             # 与格式和分组冲突共用一次修正，不能在重试时悄悄省略对象。
                             raise StructuredOutputError("MODEL_FORMAT", ("filters.subject",))
@@ -1066,6 +1163,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                                 "请按 requestedTerms 补齐 filters 中遗漏的点名对象，"
                                 "不能只保留固定状态。无法确认字段请返回 NO_KNOWLEDGE。"
                             )
+                        if "filters.confirmedMembers" in failure.issues:
+                            # 修正时不改变原先选定的度量与字段依据。
+                            correction += (
+                                "逐项复制本发布 confirmedMembers 的 field 和 value 到 filters，"
+                                "遵守 selectedMetric 的完整名称、计算列和粒度。"
+                            )
                         if (
                             "grouping.order/limit" in failure.issues
                             and job.goal
@@ -1104,6 +1207,10 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                 logger.info("局部引用未通过复核，维度=%s", rejected)
             return result.verdict()
         if isinstance(result, Plan):
+            if conflicts_with_members(result, hints):
+                # 冲突再次出现时禁止把同名编号当作用户要求的成员。
+                logger.info("问数规划拒绝，原因=MEMBER_COLUMN_CONFLICT")
+                return Plan(decision="NO_KNOWLEDGE")
             if not covers_series_member(job, result):
                 # 已用完唯一修正预算或仅校正参数时，缺少真实范围直接停止。
                 logger.info("问数规划拒绝，原因=SUBJECT_UNBOUND")

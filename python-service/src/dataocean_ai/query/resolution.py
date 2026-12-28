@@ -150,11 +150,11 @@ class ScopeProposal:
 
 
 def proposed_enum(
-    term: RequestedTerm, evidence: list[Evidence], draft: Plan
+    term: RequestedTerm, evidence: list[Evidence], draft: Plan | None
 ) -> ScopeProposal | None:
     """
-    对未登记的口语字段表达，只接受规划已选择且值域唯一的正式编码。
-    最终语义复核仍须独立确认原词与字段含义的对应关系。
+    规划前仅提示成员与同列字段名能完整还原的唯一编码。
+    绑定时必须核对真实提案，最终语义复核仍须独立核对该字段。
     """
     if term.action or term.replyDimension or not term.value or term.value not in term.phrase:
         return None
@@ -208,7 +208,7 @@ def proposed_enum(
         exclude=True if term.mode == "EXCLUDE" else None,
     )
     # 方向来自用户原词，规划阶段会移除模型给出的排除标记，显式的反向条件仍拒绝。
-    proposed = [c for c in draft.filters if c.field == condition.field]
+    proposed = [c for c in draft.filters if c.field == condition.field] if draft else []
     if any(c.exclude and not condition.exclude for c in proposed):
         # 不将排除提案静默翻为包含。
         return None
@@ -222,7 +222,10 @@ def proposed_enum(
             term.phrase.count(term.value) == 1
             and term.mode in ("INCLUDE", "EXCLUDE")
             and len(negatives) == int(bool(condition.exclude))
-            and any(c.value in (code, term.value) and not c.member for c in proposed)
+            and (
+                draft is None
+                or any(c.value in (code, term.value) and not c.member for c in proposed)
+            )
         )
     if verified:
         # 成员集合标志由本地绑定添加，不影响同一字段、值及方向的语义复核身份。
@@ -1542,7 +1545,16 @@ async def resolve(job: Input) -> Resolution:
     ):
         # 自然月是比较轴。已限定唯一成员的列不再额外分组，显式维度、排名或多值均保留。
         members = [item for item in conditions if item.field == plan.grouping.field]
-        if len(members) == 1 and not members[0].exclude and not members[0].member:
+        same_date = (
+            time
+            and not calendar.daily
+            and time.mode == "MONTH_COMPARE"
+            and time.field == plan.grouping.field
+            and rules.get("dateField") == time.field.model_dump()
+            and (not plan.time or plan.time.field == time.field)
+        )
+        if same_date or (len(members) == 1 and not members[0].exclude and not members[0].member):
+            # 月份投影已使用同一业务日，不能再按每天分组。其他列仍须独立核实。
             result = result.model_copy(update={"grouping": None})
     # 只保存可对比的结构信息，不输出业务名称、具体取值或原始模型响应。
     logger.info(
