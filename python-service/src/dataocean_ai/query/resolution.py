@@ -816,12 +816,18 @@ def bind_period(
         start, end = date.fromisoformat(time.start), date.fromisoformat(time.end)
         mode = time.mode
     else:
-        if not registered and not (time and time.mode == "TREND"):
+        if not registered and not (time and time.mode in ("TREND", "TREND_DESC")):
             return None
         defaulted = True
         end = calendar.anchor
-        mode = "TREND" if calendar.daily or time and time.mode == "TREND" else "DAY"
+        mode = "TREND" if calendar.daily or time and time.mode in ("TREND", "TREND_DESC") else "DAY"
         start = end - timedelta(days=6 if mode == "TREND" else 0)
+    if mode == "TREND" and plan.grouping and plan.grouping.field == field and plan.grouping.order:
+        # 按数值排日期时，时间只提供区间，日期仍是排名的分组键。
+        mode = "RANGE"
+    elif mode == "TREND" and time and time.mode == "TREND_DESC":
+        # 日期边界重算不改变已绑定的倒序。
+        mode = "TREND_DESC"
     return TimeSelection(
         field=field, mode=mode, start=start.isoformat(), end=end.isoformat(), defaulted=defaulted
     )
@@ -943,7 +949,7 @@ def explicit_grouping(job: Input, plan: Plan, columns: list[Column]) -> Grouping
         or goal.memberCount
         or job.context.supplement
         or (goal.ranking and goal.ranking.order != "NONE")
-        or (plan.time and plan.time.mode in ("TREND", "MONTH_COMPARE"))
+        or (plan.time and plan.time.mode in ("TREND", "TREND_DESC", "MONTH_COMPARE"))
         or job.frame.calendar.daily
         or job.frame.calendar.kind == "COMPARE"
         or plan.operation not in ("COUNT_DISTINCT", "SUM")
@@ -1110,6 +1116,18 @@ async def resolve(job: Input) -> Resolution:
     if not reuse and goal:
         # 只约束确有同版身份的分组。其它口语映射交给独立的语义复核。
         groups = identities(evidence, goal.dimension)
+        if (
+            goal.axis
+            and plan.time
+            and plan.time.mode in ("TREND", "TREND_DESC")
+            and not plan.grouping
+        ):
+            # 时间轴已经投影业务日，重名或跨列的维度不能随之消失。
+            if any(field != plan.time.field for field in groups) or (
+                rules.get("dateField") and rules["dateField"] != plan.time.field.model_dump()
+            ):
+                return gap
+            groups = []
         if groups and not plan.grouping:
             # 补齐后的列仍需经过完整语义复核和平台投影权限检查。
             grouping = explicit_grouping(job, plan, groups)
@@ -1323,7 +1341,7 @@ async def resolve(job: Input) -> Resolution:
                     and goal.measure == plan.metric
                     and plan.operation in ("SUM", "COUNT_DISTINCT")
                     and time
-                    and time.mode == "TREND"
+                    and time.mode in ("TREND", "TREND_DESC")
                     and not goal.population
                     and not goal.whole
                     and not (goal.answer and goal.answer.calculations)

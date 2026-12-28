@@ -29,7 +29,7 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.resolution import locate, proposed_enum
-from dataocean_ai.query.terms import Evidence, exact_terms, mapped_words, paired_values
+from dataocean_ai.query.terms import Evidence, exact_terms, identities, mapped_words, paired_values
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,8 @@ PLAN_PROMPT = """你是单数据源查询规划节点。只返回符合 Plan 的
 goal 是理解节点提取的原话目标。优先核对完整 measure 对应的已发布指标及其输入列，不能改选短名称。
 有 selectedMetric 时只按它的 binding 和 name 规划，严格使用其确认公式及有序字段。
 goal.dimension 是分组属性，绑定为 grouping.field。平均值中的分母对象不能取代该维度。
-goal.axis 表示时间序列，绑定到已发布业务日期的 time、mode=TREND，不把时间轴填入 grouping。
+goal.axis 表示时间序列，使用已发布的业务日期，日历升序为 TREND，倒序为 TREND_DESC。
+按聚合值排名的日期使用 RANGE 和日期分组。日历顺序不再填写 grouping。
 goal.weight 是加权平均的权重，核对已发布的分母。用户简写分子单位时，仍按确认的完整复合单位规划。
 filters 只能提供实际用户条件的候选字段或绑定。
 不抄写任何发布的固定筛选。排除方向沿用 requestedTerms，计划只提议等值业务条件。
@@ -263,22 +264,32 @@ def reference_evidence(data: dict, position: int) -> dict:
     }
 
 
+def selected_evidence(job: ModelJob, plan: Plan) -> list[Evidence]:
+    """
+    仅从选中的发布还原物理字段身份。
+    """
+    evidence = []
+    for snippet in job.evidence:
+        # 日期和筛选均不得借用其他发布的别名。
+        if snippet.get("binding") != plan.binding:
+            continue
+        columns = {}
+        for concept in (snippet.get("semantic") or {}).get("concepts", []):
+            # 只接受正式的表列引用。
+            if concept["kind"] == "COLUMN" and "." in concept["label"]:
+                table, field = concept["label"].rsplit(".", 1)
+                columns[concept["id"]] = Column(table=table, column=field)
+        evidence.append(Evidence(snippet=snippet, fields=columns, dates=[]))
+    return evidence
+
+
 async def verify_scope_names(job: ModelJob) -> Check | None:
     """
     口语字段映射使用独立的字段语义核验，避免因取值或已选计划产生确认偏差。
     """
     if not job.plan or not (terms := job.selection.terms if job.selection else job.requestedTerms):
         return None
-    evidence = []
-    for snippet in job.evidence:
-        if snippet.get("binding") != job.plan.binding:
-            continue
-        columns = {}
-        for concept in (snippet.get("semantic") or {}).get("concepts", []):
-            if concept["kind"] == "COLUMN" and "." in concept["label"]:
-                table, field = concept["label"].rsplit(".", 1)
-                columns[concept["id"]] = Column(table=table, column=field)
-        evidence.append(Evidence(snippet=snippet, fields=columns, dates=[]))
+    evidence = selected_evidence(job, job.plan)
     comparisons = []
     words = mapped_words(evidence)
     # 按与计划绑定相同的边界区分真实字段名和清单成员。
@@ -381,7 +392,7 @@ def _output_review_input(data: dict) -> dict:
     projected = {key: plan[key] for key in ("operation", "metric", "fields", "unit") if key in plan}
     fields = list(plan["fields"])
     time = plan.get("time")
-    if time and time["mode"] in {"TREND", "MONTH_COMPARE"}:
+    if time and time["mode"] in {"TREND", "TREND_DESC", "MONTH_COMPARE"}:
         # 趋势与分月比较会输出由业务日期派生的维度。
         projected["time"] = {"field": time["field"], "mode": time["mode"]}
         fields.append(time["field"])
@@ -455,6 +466,58 @@ def normalize_daily_axis(plan: Plan, question: str, axis: str | None = None) -> 
     )
 
 
+def finalize_grouping(job: ModelJob, plan: Plan) -> Plan:
+    """
+    有排序要求时先核对原始分组，避免提前删除确认排名所需的字段。
+    """
+    goal = job.goal
+    if not goal or not goal.ranking or goal.ranking.order == "NONE":
+        # 无排名的计划继续合并重复的日期轴。
+        plan = normalize_daily_axis(plan, job.question, goal.axis if goal else None)
+    return bind_ranking(job, plan)
+
+
+def calendar_order(job: ModelJob, plan: Plan) -> bool:
+    """
+    时间轴和维度表述不同时，核实同版指标日期与分组均指向同一列。
+    """
+    goal, time, group = job.goal, plan.time, plan.grouping
+    if (
+        not goal.axis
+        or not goal.measure
+        or not goal.dimension
+        or not time
+        or plan.operation in (None, "VALUES")
+        or time.mode not in ("RANGE", "TREND", "TREND_DESC")
+        or goal.ranking.limit is not None
+        or group
+        and (
+            group.field != time.field
+            or group.limit is not None
+            or group.order
+            and group.order != goal.ranking.order
+        )
+    ):
+        # 截断、跨列或方向矛盾均须保留原排名核验。
+        return False
+    evidence = selected_evidence(job, plan)
+    dates = [
+        (metric.get("metricRules") or {}).get("dateField")
+        for item in evidence
+        for metric in item.snippet.get("metrics") or []
+        if metric.get("name") == plan.metric
+    ]
+    dimensions = identities(evidence, goal.dimension)
+    axes = identities(evidence, goal.axis)
+    # 缺少正式别名时，必须同时有同列分组和目录确认的业务日。
+    return bool(
+        dates
+        and all(day == time.field.model_dump() for day in dates)
+        and (dimensions or group)
+        and all(field == time.field for field in dimensions + axes)
+    )
+
+
 def bind_ranking(job: ModelJob, plan: Plan) -> Plan:
     """
     只将意图中的排序和数量绑定给已选维度。规划显式冲突时不改写它的提议。
@@ -469,6 +532,17 @@ def bind_ranking(job: ModelJob, plan: Plan) -> Plan:
     if rank.order == "NONE":
         # 普通合计、分档筛选和无排序的逐组汇总均不得擅自截取结果。
         return clarify if group and (group.order or group.limit is not None) else plan
+    if rank.order in ("ASC", "DESC") and calendar_order(job, plan):
+        # 同列日历顺序只落在时间轴上，保留度量和全部筛选。
+        if plan.time.mode == "TREND_DESC" and rank.order != "DESC":
+            return clarify
+        mode = "TREND_DESC" if rank.order == "DESC" else "TREND"
+        return plan.model_copy(
+            update={"grouping": None, "time": plan.time.model_copy(update={"mode": mode})}
+        )
+    if goal.axis and not rank.limit and group and plan.time and group.field == plan.time.field:
+        # 同日分组无法证明日历顺序时，不能默认改为按数值排名。
+        return clarify
     if (
         not goal.measure
         or not goal.dimension
@@ -639,7 +713,7 @@ async def select_expression(job: ModelJob, choices: list[dict]) -> Plan:
                     if selected.covered and "fixed" in payload["choices"][selected.index]
                     else [],
                 )
-                return bind_ranking(job, normalize_daily_axis(plan, job.question, job.goal.axis))
+                return finalize_grouping(job, plan)
             except StructuredOutputError:
                 # 只更正结构问题，网络结果未知时不得再次调用。
                 if attempt or job.plan:
@@ -982,12 +1056,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             return result.verdict()
         if isinstance(result, Plan):
             # 只归一新规划的重复日期轴，不更改已有回执或参数修复输入。
-            if step == "plan":
-                result = normalize_daily_axis(
-                    result, job.question, job.goal.axis if job.goal else None
-                )
-            # 初次规划和受控参数修正共用同一个方向与组数。
-            result = bind_ranking(job, result)
+            result = finalize_grouping(job, result) if step == "plan" else bind_ranking(job, result)
             # 诊断仅使用封闭状态及结构数量，不写入用户内容、筛选值或字段名称。
             logger.info(
                 "问数规划，decision=%s，operation=%s，fields=%d，filters=%d",

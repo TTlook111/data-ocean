@@ -1421,6 +1421,40 @@ class QuerySqlTest {
     }
 
     /**
+     * 逐日顺序只作用于时间列，保留绑定的状态与日期范围。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"TREND", "TREND_DESC"})
+    void ordersBusinessDaysWithoutRankingCounts(String mode) {
+        var basis = orderBasis();
+        var metric = basis.facts().get("80");
+        metric.setLabel("订单数");
+        metric.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "16")));
+        var content = (ObjectNode) metric.getContent();
+        content.put("rule", "COUNT(DISTINCT orders.order_id)");
+        ((ObjectNode) content.path("metricRules"))
+                .put("dateMode", "BUSINESS_DAY")
+                .put("dateFieldId", "16");
+        var time = new TimeSelection(basis.fields().get("16"), mode, "2026-10-12", "2026-10-18", false);
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "COUNT_DISTINCT",
+                "订单数",
+                null,
+                List.of(basis.fields().get("103")),
+                List.of(new Condition(basis.fields().get("18"), "PENDING")),
+                time);
+        var result = new QuerySql().compile(basis, plan, true, "sales");
+        assertThat(result.sql())
+                .contains("COUNT(DISTINCT", "GROUP BY", "ORDER BY")
+                .endsWith("`business_day`" + ("TREND_DESC".equals(mode) ? " DESC" : ""))
+                .doesNotContain("LIMIT", "PENDING");
+        assertThat(result.parameters()).contains("PENDING");
+    }
+
+    /**
      * 窗口闭区间和类型必须有效，比较窗口不能吞掉同列的独立限制。
      */
     @ParameterizedTest

@@ -411,6 +411,11 @@ def bind_metric(job: ModelJob, plan: Plan) -> Plan:
     if goal.memberCount and not goal.dimension and plan.grouping:
         return gap
     groups = [f for snippet in selected for f in snippet.get("groupFields") or []]
+    if goal.axis and plan.time and plan.time.mode in ("TREND", "TREND_DESC"):
+        # 日期分组归一为时间轴后仍核验同一物理列。
+        if any(field != plan.time.field.model_dump() for field in groups):
+            return gap
+        groups = []
     if groups and (not plan.grouping or plan.grouping.field.model_dump() not in groups):
         return gap
     if plan.operation == "COUNT_SHARE":

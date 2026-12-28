@@ -1250,6 +1250,100 @@ def test_invalid_or_negated_window_remains_in_scope(text):
     assert not understanding.repeats_date_range(term, text)
 
 
+@pytest.mark.parametrize(
+    "order,limit,mode", [("ASC", None, "TREND"), ("DESC", None, "TREND_DESC"), ("DESC", 3, "RANGE")]
+)
+def test_calendar_order_and_rank_survive_resolution(http, monkeypatch, order, limit, mode):
+    """
+    借助内部规划与绑定接口验证同一日期的两种提法，日期顺序不改变状态和计数粒度。
+    """
+    day = {"table": "events", "column": "day"}
+    key = {"table": "events", "column": "id"}
+    state = {"table": "events", "column": "state"}
+    direction = "故障数最高的三天" if limit else "按日期" + ("升序" if order == "ASC" else "倒序")
+    question = "2026年10月12日至18日，按发生日期列出每天待处理的故障数，" + direction
+    goal = {
+        "measure": "故障数",
+        "axis": "日期",
+        "dimension": "发生日期",
+        "ranking": {"order": order, "limit": limit},
+        "answer": {"mode": "DATA", "calculations": []},
+    }
+    terms = [{"phrase": question, "value": "待处理", "mode": "INCLUDE"}]
+    rule = {"operation": "COUNT_DISTINCT", "fields": [key], "dateField": day}
+    # 同一个发布给出业务日、状态字典及去重计数列。
+    snippet = {
+        "binding": "1",
+        "tables": {"events": {"day": "发生日期", "id": "编号", "state": "状态"}},
+        "metrics": [{"name": "故障数", "metricRules": rule}],
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                {
+                    "kind": "COLUMN",
+                    "objectId": "8",
+                    "revision": "1",
+                    "id": "1",
+                    "label": "events.day",
+                    "businessName": "发生日期",
+                },
+                {
+                    "kind": "COLUMN",
+                    "objectId": "8",
+                    "revision": "1",
+                    "id": "2",
+                    "label": "events.state",
+                    "mappings": [{"code": "PENDING", "meaning": "待处理"}],
+                },
+            ],
+        },
+    }
+    plan = contracts.Plan(
+        decision="READY",
+        binding="1",
+        operation="COUNT_DISTINCT",
+        metric="故障数",
+        fields=[key],
+        filters=[{"field": state, "value": "PENDING"}],
+        time={"field": day, "mode": "RANGE"},
+        grouping={"field": day, "order": order},
+    )
+    monkeypatch.setattr(planning, "generate", AsyncMock(return_value=(plan, None)))
+    job = {
+        "model": model_config("OPENAI_CHAT_COMPLETIONS"),
+        "question": question,
+        "goal": goal,
+        "requestedTerms": terms,
+        "evidence": [snippet],
+    }
+    draft = http.post("/internal/v1/query/model/plan", json=job).json()
+    assert draft.get("decision") == "READY", draft
+    if not limit:
+        # 另一个发布的同名日期不能消解本次排序，当前版缺少日期定义时须停下。
+        other = {**snippet, "binding": "2"}
+        incomplete = {**snippet, "metrics": [{"name": "故障数"}]}
+        ambiguous = contracts.ModelJob.model_validate({**job, "evidence": [incomplete, other]})
+        assert planning.bind_ranking(ambiguous, plan).decision == "CLARIFY"
+    context = {
+        "question": question,
+        "memory": {"timeAnchor": "2026-11-22T00:00:00Z", "recent": [], "earlier": []},
+    }
+    body = {
+        "context": context,
+        "frame": http.post("/internal/v1/query/frame", json=context).json(),
+        "draft": draft,
+        "intent": {"goal": goal, "conditions": terms, "retrievalQuery": question},
+        "evidence": [{"snippet": snippet, "fields": {"1": day, "2": state}, "dates": [day]}],
+    }
+    result = http.post("/internal/v1/query/resolve", json=body).json()
+    assert result["action"] == "READY"
+    bound = result["plan"]
+    assert bound["time"]["mode"] == mode
+    assert (bound["time"]["start"], bound["time"]["end"]) == ("2026-10-12", "2026-10-18")
+    assert bound["filters"][0]["value"] == "PENDING" and bound["fields"] == [key]
+    assert bound.get("grouping") == ({"field": day, "order": order, "limit": 3} if limit else None)
+
+
 @pytest.mark.parametrize("mode", ["RANGE", "TREND"])
 def test_daily_plan_uses_one_date_axis(monkeypatch, mode):
     """

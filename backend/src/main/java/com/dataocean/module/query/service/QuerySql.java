@@ -531,7 +531,9 @@ final class QuerySql {
             plan.fields().forEach(field -> columns.add(detailColumn(basis, field)));
         }
 
-        boolean trend = time != null && "TREND".equals(time.mode());
+        // 顺序由已核验的时间模式指定，不能拿聚合值的排序替代日历顺序。
+        boolean descendingDays = time != null && "TREND_DESC".equals(time.mode());
+        boolean trend = descendingDays || time != null && "TREND".equals(time.mode());
         var grouping = plan.grouping();
         if (grouping != null) {
             // 使用同一发布的已确认列，并继续执行正常的关联基数与输出权限检查。
@@ -565,7 +567,8 @@ final class QuerySql {
             if (time.start() == null
                     || time.end() == null
                     || time.mode() == null
-                    || !Set.of("DAY", "TREND", "RANGE", "MONTH_COMPARE").contains(time.mode())) {
+                    || !Set.of("DAY", "TREND", "TREND_DESC", "RANGE", "MONTH_COMPARE")
+                            .contains(time.mode())) {
                 throw QueryFailure.invalidParameter();
             }
             var start = parseDay(time.start());
@@ -726,7 +729,12 @@ final class QuerySql {
             dimension = "group_value";
         }
         if (trend) {
+            // 两种方向使用完全相同的日期键与过滤参数。
             sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
+            if (descendingDays) {
+                // SQL 方向只从封闭模式生成。
+                sql.append(" DESC");
+            }
         } else if (comparison != null) {
             sql.append(" GROUP BY 1 ORDER BY 1");
         } else if (grouping != null) {

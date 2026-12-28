@@ -154,8 +154,8 @@ class TimeSelection(BaseModel):
 
     # 统计窗口使用的业务日期列。
     field: Column
-    # 区分单日、趋势、区间与月份比较。
-    mode: Literal["DAY", "TREND", "RANGE", "MONTH_COMPARE"]
+    # 趋势按日期升序，显式倒序独立于聚合值的排名。
+    mode: Literal["DAY", "TREND", "TREND_DESC", "RANGE", "MONTH_COMPARE"]
     # 已确定的起始业务日。
     start: str | None = Field(default=None, min_length=10, max_length=10)
     # 已确定的结束业务日。
