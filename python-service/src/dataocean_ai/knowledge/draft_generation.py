@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.core.text import utf16_units
+from dataocean_ai.governance.definition import consistent_metric
 from dataocean_ai.governance.discovery import MetricRules, Pair, RelationWindow
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.planning import Definition, Identity
@@ -192,6 +193,9 @@ def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> li
     except (ValueError, TypeError):
         # 无法还原执行条件时拒绝该建议，避免只保留公式。
         raise ModelFailure("MODEL_FORMAT") from None
+    if not consistent_metric(rules, content.get("meaning") or "", content.get("usage") or ""):
+        # 旧修订若存在冲突，拒绝生成相互矛盾的章节。
+        raise ModelFailure("MODEL_FORMAT")
     if rules.grain:
         lines.append(("统计粒度", rules.grain))
     if rules.dateMode == "BUSINESS_DAY":

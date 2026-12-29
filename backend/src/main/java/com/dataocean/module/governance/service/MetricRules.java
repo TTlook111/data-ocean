@@ -84,6 +84,7 @@ public final class MetricRules {
                                 && required.stream()
                                         .allMatch(id -> !absent(id)
                                                 && !id.equals(rules.getDateFieldId())
+                                                && filters.stream().noneMatch(filter -> id.equals(filter.getFieldId()))
                                                 && filterType(type.apply(id)))
                                 && required.stream().distinct().count() == required.size());
     }

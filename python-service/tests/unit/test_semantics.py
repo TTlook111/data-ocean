@@ -23,6 +23,14 @@ def test_semantic_catalog_rejects_unbound_inputs():
     }
     catalog = SemanticCatalog(version=1, concepts=[column, metric])
     assert catalog.concepts[1].dimensions == []
+    # 同版使用条件只接受获准路径，同一项目不能有多条互相覆盖的结论。
+    usage = {"path": "zeroMeaning", "value": "尚未登记"}
+    fact = column | {"usageFacts": [usage]}
+    assert SemanticCatalog(version=1, concepts=[fact]).concepts[0].usageFacts[0].value == "尚未登记"
+    for invalid in ([usage, usage], [{"path": "rawSample", "value": "x"}]):
+        # 结构错误必须在模型之前被拒绝。
+        with pytest.raises(ValidationError):
+            SemanticCatalog(version=1, concepts=[column | {"usageFacts": invalid}])
     for replacement in (
         {"dependencies": []},
         {"missing": ["COLUMN:1:2"]},

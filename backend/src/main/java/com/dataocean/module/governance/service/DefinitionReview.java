@@ -1,6 +1,7 @@
 package com.dataocean.module.governance.service;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricDefinition;
@@ -53,7 +54,13 @@ public class DefinitionReview {
     /**
      * 只传递待核验的定义，不携带业务连接、样本、查询历史或模型密钥。
      */
-    public record Input(String meaning, String rule, String usage, RelationWindows.Window window) {}
+    public record Input(
+            String kind,
+            String meaning,
+            String rule,
+            String usage,
+            RelationWindows.Window window,
+            MetricRulesDTO metricRules) {}
 
     /**
      * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
@@ -64,11 +71,15 @@ public class DefinitionReview {
      * 正文解释统一使用 Python 的结构化结果。
      */
     public Decision inspect(Definition value) {
+        // 键对和指标规则来自互斥的候选协议，不能把关联正文当公式树送审。
+        boolean relation = value.getPairs() != null && !value.getPairs().isEmpty();
         return inspect(new Input(
+                relation ? "RELATION" : "METRIC",
                 value.getMeaning(),
                 value.getRule(),
                 value.getUsage(),
-                RelationWindows.bounds(value.getRelationWindow())));
+                relation ? RelationWindows.bounds(value.getRelationWindow()) : null,
+                value.getMetricRules()));
     }
 
     /**

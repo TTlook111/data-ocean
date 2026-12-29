@@ -245,6 +245,28 @@ def test_exact_metric_scope_includes_confirmed_limits_and_preserves_string_codes
         draft_generation.ground_changes(proposed_section(), brief)
 
 
+def test_conflicting_metric_usage_cannot_be_rendered():
+    """
+    遗留确认说明和结构化单位有冲突时不能拼成一节正式依据。
+    """
+    brief = measurement_brief(
+        "METRIC",
+        {
+            "meaning": "称量合计",
+            "usage": "以千克为单位，包含全部阶段",
+            "metricRules": {
+                "unitMode": "FIXED",
+                "unit": "克",
+                "dateMode": "NONE",
+                "fixedFilters": [{"fieldId": "4", "value": "01"}],
+            },
+        },
+    )
+    with pytest.raises(draft_generation.ModelFailure, match="MODEL_FORMAT"):
+        # 必须在写入文档前停止，不能截去冲突的一侧。
+        draft_generation.ground_changes(proposed_section(), brief)
+
+
 def test_exact_relation_uses_direction_and_confirmed_window():
     """
     同名字段保留所属表，关系的生效范围不可从模型口述中推断。

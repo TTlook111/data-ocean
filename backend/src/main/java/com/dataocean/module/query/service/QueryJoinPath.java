@@ -307,7 +307,7 @@ final class QueryJoinPath {
         var allowed = checked.computeIfAbsent(
                 relation.fact().getRevisionId(),
                 id -> review != null
-                        && review.inspect(new DefinitionReview.Input(meaning, rule, usage, window))
+                        && review.inspect(new DefinitionReview.Input("RELATION", meaning, rule, usage, window, null))
                                 .allowed());
         return allowed ? window : null;
     }

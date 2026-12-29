@@ -104,3 +104,36 @@ def test_role_drives_content_requirements(role, native, extra, missing):
         check_content(ContentInput(column=True, nativeType=native, content=content)).missing
         == missing
     )
+
+
+@pytest.mark.parametrize("purpose", ["用于设备归属和维修跟踪", "不仅用于设备归属，也用于维修跟踪"])
+def test_relation_separates_usage_from_join_purpose(purpose):
+    """
+    关联用途同义改写不改变键组，任何额外的未支持条件都要回治理。
+    """
+    job = DefinitionInput(kind="RELATION", meaning=purpose, rule="多对一", window={})
+    assert inspect_definition(job).allowed
+    for extra in ("仅匹配已验收的工单", "匹配范围为已验收的工单", "行程分段后再连接", "x=1"):
+        # 不借助行业词判断额外条件是否能跳过。
+        assert not inspect_definition(job.model_copy(update={"usage": extra})).allowed
+    assert not inspect_definition(job.model_copy(update={"window": None})).allowed
+    assert not inspect_definition(job.model_copy(update={"rule": "{}"})).allowed
+
+
+def test_metric_and_rendering_share_scope_checks():
+    """
+    不允许文字指定另一单位，或让固定值静默代替本次请求的独立条件。
+    """
+    rules = {
+        "dateMode": "NONE",
+        "unitMode": "FIXED",
+        "unit": "克",
+        "fixedFilters": [{"fieldId": "7", "value": "01"}],
+    }
+    job = DefinitionInput(kind="METRIC", rule="SUM(t.mass)", metricRules=rules, usage="以克为单位")
+    assert inspect_definition(job).allowed
+    job.usage = "以千克为单位，包含全部阶段"
+    assert not inspect_definition(job).allowed
+    job.usage = "有效计量"
+    job.metricRules.requiredFilterFieldIds = ["7"]
+    assert not inspect_definition(job).allowed
