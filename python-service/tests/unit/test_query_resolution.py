@@ -748,6 +748,29 @@ def test_grouped_order_count_reuses_confirmed_member_instead_of_foreign_key(monk
             }
         )
     assert draft.filters[1].field == foreign and ask.conditions[0].value == raw
+    # 另一份真实回执将去重说明也作为独立范围。完整计数规则必须由实际采用的两列共同证明。
+    snippet["semantic"]["concepts"].extend(
+        [
+            dict(
+                domain, id="3", label="retail_order.order_id", businessName="订单编号", mappings=[]
+            ),
+            dict(
+                domain,
+                id="19",
+                label="retail_product.product_name",
+                businessName="商品名称",
+                mappings=[],
+            ),
+        ]
+    )
+    repeated = ask.model_copy(
+        update={
+            "conditions": [term("水果蔬菜类", text), term("同一订单中的同一商品只算一笔", text)]
+        }
+    )
+    result = decide(text, plan=planned, intent=repeated, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [member, paid]
+    assert result.plan.grouping == draft.grouping and result.plan.fields == [key]
     # 即使跳过正常规划，独立复核仍须阻断错误外键和丢失范围的计划。
     for filters in (draft.filters, [paid], [paid, member.model_copy(update={"exclude": True})]):
         # 去重键、时间和排名正确不能弥补物理条件错误。
@@ -873,6 +896,55 @@ def test_grouped_member_cannot_shorten_unknown_or_negated_restrictions(phrase, r
     draft = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
     ask = intent(term(raw, phrase, mode=mode), dimension="线路", whole=raw)
     assert decide(phrase, plan=draft, intent=ask, proof=proof).action != "READY"
+
+
+@pytest.mark.parametrize(
+    "clause,accepted",
+    [
+        ("每个站点内同一运单仅计1次", True),
+        ("同一运单中的同一站点只算一票", True),
+        ("同一运单中的同一站点只算两票", False),
+        ("同一运单中的同一客户只算一票", False),
+        ("同一客户中的同一站点只算一票", False),
+        ("同一运单中的同一站点只算一件", False),
+        ("同一运单中的同一站点只算一票且仅限已结算", False),
+    ],
+)
+def test_grouped_count_clause_requires_both_confirmed_columns(clause, accepted):
+    """
+    计次约束不能掩盖其他单位、对象、次数或业务范围，去重键缺失时不可按口头要求猜测。
+    """
+    proof = evidence()
+    key = Column(table="line", column="shipment_id")
+    proof.fields["5"] = key
+    concepts = proof.snippet["semantic"]["concepts"]
+    concepts.append(
+        {"id": "5", "kind": "COLUMN", "label": "line.shipment_id", "businessName": "运单编号"}
+    )
+    rules = {"fields": [key.model_dump()], "operation": "COUNT_DISTINCT", "fixedFilters": []}
+    proof.snippet["metrics"] = [{"name": "运单数", "metricRules": rules}]
+    draft = Plan(
+        decision="READY",
+        binding="1",
+        operation="COUNT_DISTINCT",
+        fields=[key],
+        unit="票",
+        metric="运单数",
+        grouping={"field": SITE},
+    )
+    text = "按站点统计已完成运单数，" + clause
+    ask = intent(term("已完成", text), term(clause, text), dimension="站点", measure="运单数")
+    result = decide(text, plan=draft, intent=ask, proof=proof)
+    assert (result.action == "READY") == accepted
+    if accepted:
+        # 真实业务筛选仍在，且同名的枚举短语不能被删掉。
+        assert result.conditions == [Condition(field=STATE, value="F")]
+        concepts[1]["mappings"].append({"code": "K", "meaning": clause})
+        same = decide(text, plan=draft, intent=ask, proof=proof)
+        assert Condition(field=SITE, value="K") in same.conditions
+        concepts[1]["mappings"].pop()
+        concepts.pop()
+        assert decide(text, plan=draft, intent=ask, proof=proof).action != "READY"
 
 
 def test_filter_edit_preserves_the_bound_period():
