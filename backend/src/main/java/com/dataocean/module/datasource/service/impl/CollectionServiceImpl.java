@@ -42,9 +42,7 @@ import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
 
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
@@ -315,29 +313,14 @@ public class CollectionServiceImpl {
             permission.require(DatasourceRequestPermission.collectionOperation(task.getParentTaskId() != null));
             return new PageVO<>(List.of(view(task)), 1, 1, size);
         }
-        LocalDateTime from = null;
-        LocalDateTime until = null;
-        if (query.getFromDate() != null || query.getToDate() != null) {
-            if (query.getFromDate() == null || query.getToDate() == null) {
-                throw BizIllegalException.invalid("请同时填写开始和结束日期");
-            }
-            ZoneId zone = ZoneId.of(query.getTimeZone());
-            from = LocalDateTime.ofInstant(
-                    LocalDate.parse(query.getFromDate()).atStartOfDay(zone).toInstant(), ZoneOffset.UTC);
-            until = LocalDateTime.ofInstant(
-                    LocalDate.parse(query.getToDate())
-                            .plusDays(1)
-                            .atStartOfDay(zone)
-                            .toInstant(),
-                    ZoneOffset.UTC);
-            if (!until.isAfter(from)) {
-                throw BizIllegalException.invalid("开始日期不得晚于结束日期");
-            }
+        if ((query.getFromDate() == null) != (query.getToDate() == null)) {
+            throw BizIllegalException.invalid("请同时填写开始和结束日期");
         }
+        var range = DatasourceDateRange.parse(query.getFromDate(), query.getToDate(), query.getTimeZone());
         String number = normalize(query.getTaskNoKeyword());
         String kind = normalize(query.getTriggerKind());
         String state = normalize(query.getState());
-        var page = tasks.page(sourceId, number, kind, state, from, until, query);
+        var page = tasks.page(sourceId, number, kind, state, range.from(), range.until(), query);
 
         // 只批量补充当前页的历史修订和成功快照，任务排序与计数保持原口径。
         var revisions = sources.revisions(
