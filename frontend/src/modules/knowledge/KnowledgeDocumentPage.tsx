@@ -658,13 +658,17 @@ function DocumentEditor({
                       {/* 仅把本节事实送审，编辑原稿不会作为新的正式依据。 */}
                       <Button
                         type="link"
+                        // 当前按钮用加载态防止重复核对，保留焦点供对照弹窗关闭后返回。
                         loading={preview.isPending && preview.variables === name}
+                        aria-busy={preview.isPending && preview.variables === name}
                         disabled={
                           save.isPending ||
-                          preview.isPending ||
+                          (preview.isPending && preview.variables !== name) ||
                           !draftSections?.[name]?.referenceKeys?.length
                         }
-                        onClick={() => preview.mutate(name)}
+                        onClick={() => {
+                          if (!preview.isPending) preview.mutate(name);
+                        }}
                       >
                         核对治理正文
                       </Button>

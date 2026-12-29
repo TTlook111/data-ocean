@@ -486,7 +486,7 @@ export function ValidationQuestionDialog({
    */
   function discard() {
     if (command.busy) return;
-    if (administrable && form.isFieldsTouched()) {
+    if (!command.pending && administrable && form.isFieldsTouched()) {
       modal.confirm({
         ...discardChangesOptions,
         title: '放弃本次裁定？',
@@ -630,6 +630,8 @@ export function ValidationQuestionDialog({
           layout="vertical"
           disabled={!!command.pending}
           className="knowledge-validation-decision"
+          // 原命令未核实前只读展示当时选择的结论和依据。
+          initialValues={command.pending?.body}
           scrollToFirstError={{ focus: true }}
           onFinish={({ decision, reason }) =>
             command.submit({ expectedVersion: baseline, decision, reason: reason.trim() })

@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { mutation, queryString } from '../../shared/api';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
@@ -125,6 +125,7 @@ export function KnowledgeDraftGeneration({
     enabled: Boolean(taskId),
     queryFn: pollingRead<Generation>(`${endpoint}/${taskId}`),
     refetchInterval: ({ state }) => {
+      if (pollingDenied(state.error)) return false;
       // 仅任务未终结时轮询，响应查询不会发起新的模型调用。
       const status = state.data?.state;
       return status === 'QUEUED' || status === 'RUNNING' ? 1500 : false;
@@ -160,7 +161,7 @@ export function KnowledgeDraftGeneration({
       started(id);
     },
   });
-  const report = generation.data;
+  const report = generation.isSuccess ? generation.data : undefined;
   const inProgress = report?.state === 'QUEUED' || report?.state === 'RUNNING';
   const canGenerate = (!suggestion.existingDocumentId || mayEdit) && !report?.appliedDocumentId;
   const documentURL = '/knowledge/' + report?.appliedDocumentId + '?' + queryString({ source });

@@ -1,7 +1,7 @@
 import { Alert, App, Button, Dropdown, Form, Input, Modal, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { discardChangesOptions } from '../../shared/discardChangesDialog';
@@ -67,7 +67,10 @@ export function useVersionUse(path: string, enabled: boolean) {
     enabled,
     queryFn: pollingRead<VersionUse>(path + '/controls'),
     refetchInterval: (query) =>
-      ['QUEUED', 'RUNNING'].includes(query.state.data?.recovery?.state ?? '') ? 1200 : false,
+      !pollingDenied(query.state.error) &&
+      ['QUEUED', 'RUNNING'].includes(query.state.data?.recovery?.state ?? '')
+        ? 1200
+        : false,
   });
 }
 
@@ -469,6 +472,8 @@ function VersionControlDialog({
         form={form}
         layout="vertical"
         className="knowledge-version-control-form"
+        // 核实待定命令时仅回显原提交的原因，不能用空白或新输入替换。
+        initialValues={{ reason: command.pending?.body.reason }}
         scrollToFirstError={{ focus: true }}
         onFinish={({ reason }) =>
           command.submit({

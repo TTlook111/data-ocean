@@ -93,6 +93,8 @@ async function editChapter(preview: () => Promise<typeof approved>, editorNote =
  */
 it('按原修订核对，取消不动稿，采纳后保留原稿和人工备注', async () => {
   const button = await editChapter(async () => approved);
+  // fireEvent.click 不会像桌面按键那样先把焦点移到按钮上。
+  button.focus();
   fireEvent.click(button);
   const dialog = within(await screen.findByRole('dialog'));
   await waitFor(() => expect(dialog.getByText('原始说明')).toBeVisible());
@@ -106,6 +108,8 @@ it('按原修订核对，取消不动稿，采纳后保留原稿和人工备注'
   expect(JSON.stringify(request)).not.toContain('人工备注');
   fireEvent.click(dialog.getByRole('button', { name: '保留当前稿' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  // 键盘离开对照窗口后应该能接着操作当前章，不能从页面顶部重新导航。
+  await waitFor(() => expect(button).toHaveFocus());
   expect(screen.getByLabelText('章节正文')).toHaveValue('原始说明');
   expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
 
@@ -113,6 +117,7 @@ it('按原修订核对，取消不动稿，采纳后保留原稿和人工备注'
   fireEvent.click(button);
   fireEvent.click(await screen.findByRole('button', { name: '采用治理正文' }));
   await waitFor(() => expect(screen.getByLabelText('章节正文')).toHaveValue(approved.body));
+  await waitFor(() => expect(button).toHaveFocus());
   expect(screen.getByLabelText('章节名称')).toHaveValue(approved.title);
   expect(screen.getByLabelText('编辑备注（不参与问数）')).toHaveValue(
     '人工备注\n\n旧编号\n原始说明',

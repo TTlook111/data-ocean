@@ -82,6 +82,8 @@ export function KnowledgeEffectiveVersionPage() {
   const content = detail.data?.content;
   const previousContent = detail.data?.previousContent;
   const controls = useVersionUse(path, Boolean(content && !reading));
+  // 最新可用性读取失败时，不再依据缓存开放暂停、恢复与撤下动作。
+  const controlData = controls.isSuccess ? controls.data : undefined;
   const bindingId = current?.id;
   const returnedFromReading = useRef(false);
 
@@ -197,7 +199,7 @@ export function KnowledgeEffectiveVersionPage() {
               title={current.title}
               revision={current.revision}
               runId={recoveryRun}
-              data={controls.data}
+              data={controlData}
               back={() => readRecovery()}
               openRun={readRecovery}
             />
@@ -266,8 +268,8 @@ export function KnowledgeEffectiveVersionPage() {
                           </div>
                         </dl>
                       </section>
-                      {controls.data && (
-                        <VersionPauseSummary title={current.title} data={controls.data} />
+                      {controlData && (
+                        <VersionPauseSummary title={current.title} data={controlData} />
                       )}
                       {content && source && <RollbackHistory path={path} source={source} />}
                       {content && current.availability === 'WITHDRAWN' && (
@@ -295,9 +297,9 @@ export function KnowledgeEffectiveVersionPage() {
                           <span className="muted">首次发布</span>
                         )}
                       </section>
-                      {controls.data && (
+                      {controlData && (
                         <VersionRecoverySummary
-                          data={controls.data}
+                          data={controlData}
                           bindingId={current.id}
                           openRun={readRecovery}
                         />
@@ -320,7 +322,7 @@ export function KnowledgeEffectiveVersionPage() {
                       path={path}
                       batch={current.batchId}
                       source={source ?? undefined}
-                      data={controls.data}
+                      data={controlData}
                       available={Boolean(
                         current.verifiedAt &&
                         !['SUPERSEDED', 'WITHDRAWN'].includes(current.availability),

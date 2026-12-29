@@ -433,3 +433,60 @@ it('留在发布弹窗内重新核对索引，成功后仍等待明确确认', a
   });
   expect(mutation).not.toHaveBeenCalled();
 });
+
+/** 未收到回执再进入时回显该次写入原因，不能改字或发起第二次提交。 */
+it.each(['撤下', '暂停'])('恢复%s窗口时锁定原原因并仅核实原命令', async (mode) => {
+  const withdraw = mode === '撤下';
+  const permission = withdraw ? 'releases.withdraw' : 'versions.pause';
+  const mount = () =>
+    renderPage(
+      withdraw ? (
+        <KnowledgeWithdrawalDialog path={path} close={vi.fn()} />
+      ) : (
+        <VersionControlActions
+          title="站点读数"
+          path={path}
+          data={{ active: null, recovery: null, history: [] }}
+          available
+          openRun={vi.fn()}
+        >
+          {null}
+        </VersionControlActions>
+      ),
+      '/',
+      [permission],
+    );
+  const show = async () => {
+    if (!withdraw) {
+      fireEvent.click(screen.getByText('更多'));
+      fireEvent.click(await screen.findByText('暂停知识'));
+    } else await screen.findByText('撤下目标');
+    return screen.findByLabelText(mode + '原因');
+  };
+  const receipts = vi.fn().mockResolvedValue({ state: 'COMMITTED', target: { id: '27' } });
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url.startsWith('/commands/')) return receipts(url);
+    return {
+      members: [{ bindingId: '24', title: '站点读数', revision: 3, depth: 0 }],
+      reviewToken: 'reviewed',
+    };
+  });
+  vi.mocked(mutation).mockRejectedValueOnce(new Error('等待核实'));
+  const first = mount();
+  fireEvent.change(await show(), { target: { value: ' 核查引用 ' } });
+  if (withdraw) {
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(await screen.findByText('继续填写'));
+  }
+  fireEvent.click(screen.getByRole('button', { name: '确认' + mode }));
+  await screen.findByText('核实原提交');
+  first.unmount();
+  mount();
+  const original = await show();
+  expect(original).toBeDisabled();
+  expect(original).toHaveValue('核查引用');
+  fireEvent.click(await screen.findByText('核实原提交'));
+  await waitFor(() => expect(receipts).toHaveBeenCalledOnce());
+  expect(receipts.mock.calls[0][0]).toContain(vi.mocked(mutation).mock.calls[0][4]);
+  expect(mutation).toHaveBeenCalledOnce();
+});

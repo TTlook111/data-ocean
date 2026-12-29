@@ -308,7 +308,8 @@ export function RollbackHistory({
     queryKey: ['knowledge-rollback-history', path],
     queryFn: () => api<PublicationBatch | null>(path + '/rollback-history'),
   });
-  return result.data ? (
+  // 重新核权失败时优先反馈读取状态，不能沿用历史批次的缓存。
+  return result.isSuccess && result.data ? (
     <section className="knowledge-build-section" aria-label="整批回退记录">
       <h2>整批回退记录</h2>
       <BatchRecord source={source} data={result.data} />
@@ -485,6 +486,8 @@ export function BatchRollbackDialog({
             form={form}
             layout="vertical"
             className="knowledge-version-control-form"
+            // 恢复原回执时回显当时提交的原因，核实期间不可修改。
+            initialValues={{ reason: command.pending?.body.reason }}
             scrollToFirstError={{ focus: true }}
             onFinish={({ reason }) => {
               if (token) command.submit({ reason: reason.trim(), reviewToken: token });
@@ -671,7 +674,14 @@ export function BatchPublishDialog({
             placeholder="选择其他已通过验证的任务"
             loading={eligible.isPending}
             disabled={Boolean(command.pending) || preview.isPending}
-            value={selected.map((row) => row.id)}
+            // 核实待定回执时还原原批成员编号，不从当前候选列表重新推导范围。
+            value={
+              command.pending
+                ? command.pending.body.members
+                    .filter((member) => member.taskId !== task.id)
+                    .map((member) => member.taskId)
+                : selected.map((row) => row.id)
+            }
             options={others.map((row) => ({
               value: row.id,
               label: row.title + ' · ' + row.id,

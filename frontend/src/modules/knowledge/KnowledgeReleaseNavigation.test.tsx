@@ -244,3 +244,84 @@ it('来源有歧义不读取绑定', async () => {
   await screen.findByText('请从当前生效列表选择版本');
   expect(vi.mocked(api).mock.calls.some(([url]) => url.includes('/bindings/'))).toBe(false);
 });
+
+/** 当前生效和原任务列表各自持有查询，选择历史绑定时带回原搜索与页码。 */
+it('生效版本列表恢复读取后可翻页查看，原任务的查询条件保持独立', async () => {
+  const read = vi.mocked(api).getMockImplementation()!;
+  const versions = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('列表暂时不可用'))
+    .mockResolvedValue({ items: [version], pageSize: 10, total: 14 });
+  vi.mocked(api).mockImplementation((url, options) =>
+    url.includes('/bindings?') ? versions(url) : read(url, options),
+  );
+  open('/releases?source=1&tab=active&keyword=9&versionKeyword=旧条件');
+  fireEvent.click(await screen.findByRole('button', { name: '重新加载' }));
+  await screen.findByText('采集表');
+  expect(screen.getByText('r2')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await waitFor(() => expect(screen.getByLabelText('文档名称')).toHaveValue(''));
+  fireEvent.change(screen.getByLabelText('来源对象'), { target: { value: 'station' } });
+  fireEvent.click(screen.getByRole('button', { name: '查询' }));
+  await waitFor(() => expect(versions.mock.calls.at(-1)![0]).toContain('object=station'));
+  fireEvent.click(await screen.findByText('2'));
+  await waitFor(() => expect(versions.mock.calls.at(-1)![0]).toContain('pageNum=2'));
+  fireEvent.click(await screen.findByRole('button', { name: '查看版本' }));
+  await screen.findByText('查看文档修订');
+  expect(screen.getByLabelText('目标地址')).toHaveTextContent('versionPageNum=2');
+  expect(screen.getByLabelText('目标地址')).toHaveTextContent('keyword=9');
+  fireEvent.click(screen.getByText('查看文档修订'));
+  await screen.findByText('文档历史修订');
+  expect(screen.getByLabelText('目标地址')).toHaveTextContent('revisionId=21');
+});
+
+/** 预检失败只重读所选目标，切换发布页签后不污染原任务筛选。 */
+it('选择发布文档后核对范围，重读失败不开放提交，可回到对应模型节点', async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  let fail = true;
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (url.includes('/release-preflight?') && fail) {
+      fail = false;
+      throw new Error('暂时不可读');
+    }
+    return original(url, options);
+  });
+  open('/releases?source=1');
+  await screen.findByText('继续构建');
+  fireEvent.click(screen.getByRole('tab', { name: '当前生效' }));
+  await screen.findByText('查看版本');
+  fireEvent.click(screen.getByRole('tab', { name: '发布任务' }));
+  fireEvent.mouseDown(await screen.findByLabelText('发布文档'));
+  fireEvent.click(await screen.findByText('站点', { selector: '.ant-select-item-option-content' }));
+  await waitFor(() => expect(screen.getByLabelText('目标地址')).toHaveTextContent('documentId=8'));
+  fireEvent.click(screen.getByRole('button', { name: '创建发布任务' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(await dialog.findByRole('button', { name: '重新加载' }));
+  await dialog.findByLabelText('发布准备核对');
+  expect(mutation).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByText('打开模型配置'));
+  await waitFor(() =>
+    expect(screen.getByLabelText('目标地址')).toHaveTextContent(
+      '/models?tab=nodes&node=rag-embedding',
+    ),
+  );
+});
+
+it('发布任务列表读取失败后进入原任务，页码和发布编号不丢失', async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  let failed = false;
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (url.includes('/releases?') && !failed) {
+      failed = true;
+      throw new Error('列表中断');
+    }
+    return original(url, options);
+  });
+  open('/releases?source=1&keyword=9&pageNum=2');
+  fireEvent.click(await screen.findByRole('button', { name: '重新加载' }));
+  fireEvent.click(await screen.findByRole('button', { name: '站点' }));
+  await screen.findByText('发布任务详情');
+  expect(screen.getByLabelText('目标地址')).toHaveTextContent(
+    '/releases/9?source=1&keyword=9&pageNum=2',
+  );
+});

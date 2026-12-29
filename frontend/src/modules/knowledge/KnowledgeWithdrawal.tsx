@@ -235,6 +235,8 @@ export function KnowledgeWithdrawalDialog({
         form={form}
         layout="vertical"
         className="knowledge-version-control-form"
+        // 核实待定命令时仅回显原提交的原因，不能用空白或新输入替换。
+        initialValues={{ reason: command.pending?.body.reason }}
         scrollToFirstError={{ focus: true }}
         onFinish={({ reason }) => {
           // 回调也使用用户看到的同一凭据和实际可提交状态。

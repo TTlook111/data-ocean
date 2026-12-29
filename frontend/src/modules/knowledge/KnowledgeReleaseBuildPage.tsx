@@ -16,7 +16,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
 import { api, queryString } from '../../shared/api';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { renderStepIcon } from '../../shared/controlAccessibility';
 import { LoadingIndicator } from '../../shared/LoadingIndicator';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -150,8 +150,12 @@ export function KnowledgeReleaseBuildPage() {
     refetchOnMount: 'always',
     refetchInterval: (query) => {
       // 构建使用事件回读，逐题验证使用同一任务的有界轮询。
+      if (pollingDenied(query.state.error)) return false;
       const stage = query.state.data?.task.status;
-      return stage === 'VALIDATING' || (stage === 'BUILDING' && connected !== path) ? 2500 : false;
+      return stage === 'VALIDATING' ||
+        (stage === 'BUILDING' && (query.state.error || connected !== path))
+        ? 2500
+        : false;
     },
   });
   const active = detail.data?.task.status === 'BUILDING' && !detail.error;
@@ -160,17 +164,25 @@ export function KnowledgeReleaseBuildPage() {
     // 进度事件只触发授权详情回读。断线不重新提交原任务。
     if (!active || typeof EventSource === 'undefined') return;
     const stream = new EventSource('/api/v1' + path + '/events');
+    let closed = false;
     stream.addEventListener('knowledge-build.updated', () => {
+      // 关闭过的订阅不再发起详情读取。
+      if (closed) return;
       setConnected(path);
       void refetch();
     });
     stream.onerror = () => {
       // 由同一任务的查询快照承接丢失的阶段，终态则停止轮询。
+      if (closed) return;
+      closed = true;
       setConnected(undefined);
       stream.close();
       void refetch();
     };
-    return () => stream.close();
+    return () => {
+      closed = true;
+      stream.close();
+    };
   }, [active, path, refetch]);
   const focus = (
     location.state as {
@@ -359,8 +371,10 @@ function BuildWorkspace({
     enabled: publicationPhase,
     queryFn: () => api<PublicationOutcome>(path + '/publication'),
   });
-  const activeVersion = publication.data?.active;
-  const resultVisible = Boolean(publication.data?.published);
+  // 重新核权失败时，不能基于旧绑定显示生效入口或继续核实。
+  const outcome = publication.isSuccess ? publication.data : undefined;
+  const activeVersion = outcome?.active;
+  const resultVisible = Boolean(outcome?.published);
   useEffect(() => {
     // 发布或核实完成后只定位一次结果首屏，回看历史修订时保持原链接位置。
     if (
@@ -376,7 +390,7 @@ function BuildWorkspace({
       preventScroll: true,
     });
   }, [focus, resultVisible, row.status]);
-  const canReconcile = awaitingResult && publishRole && publication.data?.canReconcile;
+  const canReconcile = awaitingResult && publishRole && outcome?.canReconcile;
 
   const validationPath = path + '/validations';
   const hasValidationArea =
@@ -385,17 +399,24 @@ function BuildWorkspace({
   const validation = useQuery({
     queryKey: ['release-validation', source, row.id, row.version, selectedRun],
     // 问数阶段不会为每题单独变更候选版本，当前页只轮询仍在验证的任务。
-    refetchInterval: !selectedRun && row.status === 'VALIDATING' ? 3000 : false,
+    refetchInterval: ({ state }) =>
+      !selectedRun && row.status === 'VALIDATING' && !pollingDenied(state.error) ? 3000 : false,
     enabled: hasValidationArea,
     placeholderData: keepPreviousData,
     queryFn: () =>
       api<ValidationDetail>(validationPath + '?' + queryString({ runId: selectedRun })),
   });
-  const report = validation.data;
+  // 逐题结果读取失败或被撤权时清空旧操作，恢复后须重新选择题目。
+  const report = validation.isSuccess ? validation.data : undefined;
+  if (questionDialog && (validation.isError || report?.canReadResults === false))
+    openQuestion(undefined);
   const currentRun = report?.history.find((item) => item.candidateId === row.candidateId)?.id;
   const actingOnCurrent = !selectedRun || selectedRun === currentRun;
   const activeQuestions =
-    actingOnCurrent && !validation.isPlaceholderData && report?.run?.id === currentRun
+    actingOnCurrent &&
+    !validation.isPlaceholderData &&
+    report?.canReadResults &&
+    report.run?.id === currentRun
       ? (report?.questions ?? [])
       : [];
   const pendingAnswers = activeQuestions.filter(
