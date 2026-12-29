@@ -17,6 +17,7 @@ from dataocean_ai.query.contracts import (
     MetricChoice,
     ModelJob,
     Plan,
+    SubjectChoice,
 )
 from dataocean_ai.query.frame import FrameInput, frame
 from dataocean_ai.query.resolution import Input, resolve
@@ -264,3 +265,48 @@ def test_bare_name_with_no_unit_still_requires_a_unique_binding():
         item.setdefault("mappings", []).append({"code": item["id"], "meaning": "北港快线"})
     field_plan = plan.model_copy(update={"filters": [ACTIVE, Condition(field=NAME, value="1")]})
     assert bind(job, intent, field_plan).action != "READY"
+
+
+@pytest.mark.parametrize(
+    "choice,expected", [(0, "READY"), (None, "NO_KNOWLEDGE"), (5, "NO_KNOWLEDGE")]
+)
+def test_rank_protocol_repairs_only_missing_subject(monkeypatch, choice, expected):
+    """
+    v4 已经选择正式计量并形成合法日期、状态提议时，缺失主体只用一次列选择修复。
+    不能重新生成整份条件，更不能由模型改变原词或其他业务条件。
+    """
+    job, intent, plan = scenario("西港快线", "托运多少件")
+    # 本轮发布身份索引存在；角色表达是否含“每天”不改变已经提取的主体。
+    job.evidence[0]["publishedMetricNames"] = [plan.metric]
+    intent.goal.answer.requirement.expression = "托运多少件"
+    job.goal.answer.requirement.expression = "托运多少件"
+    checked = apply_proof(
+        intent,
+        job.question,
+        RoleProof(
+            kind="MEASURE", expression="托运多少件", role="FILTER", value="已验收", unit="件"
+        ),
+        None,
+    )
+    job.requestedTerms = checked.conditions
+    call = AsyncMock(
+        side_effect=[
+            (MetricChoice(index=0), None),
+            (plan, None),
+            (SubjectChoice(index=choice), None),
+        ]
+    )
+    monkeypatch.setattr(planning, "generate", call)
+    result = asyncio.run(planning.decide("plan", job))
+    assert result.decision == expected
+    assert call.await_count == 3
+    assert call.await_args.args[3] is SubjectChoice
+    payload = json.loads(call.await_args.args[2])
+    assert payload["subject"]["value"] == "西港快线"
+    assert payload["columns"] == [
+        {"index": 0, "field": NAME.model_dump(), "confirmedNames": ["设备名称"]}
+    ]
+    if expected == "READY":
+        assert result.metric == plan.metric and result.time == plan.time
+        assert result.filters == [ACTIVE, Condition(field=NAME, value="西港快线")]
+        assert bind(job, checked, result).action == "READY"

@@ -12,6 +12,7 @@ import pytest
 from dataocean_ai.query import planning, turns, understanding
 from dataocean_ai.query.contracts import (
     Check,
+    Column,
     Condition,
     ContextJob,
     ExpressionSelection,
@@ -1355,3 +1356,52 @@ def test_non_ranked_count_does_not_enter_rank_identity_path():
     item.question = text
     assert planning.explicit_measure(item) == ""
     assert planning.metric_choice_payload(item, [])["question"] == text
+
+
+def test_named_metric_semantic_review_does_not_choose_identity_again(monkeypatch):
+    """
+    当前发布的完整名称已经唯一确认，实际公式仍须核对。
+    语义复核检查范围和口径，但不再次选择已冻结的指标身份。
+    """
+    text = "已验收入库净重是多少千克"
+    metric = {
+        "name": "入库净重",
+        "metricRules": {"unit": "千克", "operation": "SUM", "fields": [FIELD]},
+    }
+    plan = Plan(decision="READY", binding="1", metric="入库净重", operation="SUM", fields=[FIELD])
+    item = job(
+        goal={
+            "measure": "已验收入库净重",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "已验收入库净重",
+                    "unit": "千克",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[
+            {"binding": "1", "publishedMetricNames": ["入库净重", "毛重"], "metrics": [metric]}
+        ],
+        plan=plan,
+    )
+    item.question = text
+    call = provider(monkeypatch, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == "ALLOW"
+    call.assert_awaited_once()
+    assert call.await_args.args[3] is Check
+    payload = json.loads(call.await_args.args[2])
+    assert payload["plan"]["metric"] == "入库净重"
+    # 执行前实际条件与公式仍然受到独立语义核验；原计划错误不调用模型。
+    item.plan = plan.model_copy(update={"fields": [Column.model_validate(SITE)]})
+    call = provider(monkeypatch, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == "MISMATCH"
+    call.assert_not_awaited()
+    item.plan = plan
+    item.evidence[0]["metrics"] = []
+    assert asyncio.run(planning.decide("semantic", item)).decision == "INSUFFICIENT"
+    call.assert_not_awaited()
