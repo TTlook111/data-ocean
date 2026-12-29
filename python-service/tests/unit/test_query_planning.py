@@ -15,6 +15,7 @@ from dataocean_ai.query.contracts import (
     Condition,
     ContextJob,
     ExpressionSelection,
+    MetricChoice,
     ModelJob,
     Plan,
     QuestionIntent,
@@ -835,3 +836,162 @@ def test_current_member_takes_priority_over_historical_set(monkeypatch):
     monkeypatch.setattr(turns, "generate", call)
     assert asyncio.run(turns.select_turn(item, {"4": 4}, current)) is None
     call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("phrase", ["净入库重量", "已验收净入库重量"])
+def test_missing_net_measure_never_substitutes_gross(monkeypatch, restored, phrase):
+    """
+    同单位且共享输入的毛重不能代替净重。独立选择和实际计划复核都需完整证据。
+    """
+    net = {
+        "name": "净入库重量",
+        "meaning": "扣除包装后的实际净重",
+        "metricRules": {"unit": "千克", "operation": "SUM", "fields": [FIELD]},
+    }
+    gross = {
+        "name": "毛重",
+        "meaning": "含包装的总重",
+        "metricRules": {"unit": "千克", "operation": "SUM", "fields": [SITE]},
+    }
+    goal = {
+        "measure": phrase,
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": phrase,
+                "unit": "千克",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    item = job(
+        goal=goal, evidence=[{"binding": "1", "metrics": [gross, *([net] if restored else [])]}]
+    )
+    item.question = "本月" + phrase + "是多少千克？"
+    wrong = Plan(decision="READY", binding="1", metric="毛重", operation="SUM", fields=[SITE])
+    correct = Plan(
+        decision="READY", binding="1", metric="净入库重量", operation="SUM", fields=[FIELD]
+    )
+    if not restored:
+        call = provider(monkeypatch, MetricChoice(index=None))
+        assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_awaited_once()
+    else:
+        # 完整名称确定时不必再次选择；状态限定的别名必须独立核验。
+        answers = [correct] if phrase == net["name"] else [MetricChoice(index=0), correct]
+        provider(monkeypatch, *answers)
+        assert asyncio.run(planning.decide("plan", item)).metric == net["name"]
+    item.plan = wrong
+    # 即使后续普通语义审核本来会放行，完全缺失或不匹配的度量不能通过。
+    answers = (
+        [] if restored and phrase == net["name"] else [MetricChoice(index=0 if restored else None)]
+    )
+    call = provider(monkeypatch, *answers, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == (
+        "MISMATCH" if restored else "INSUFFICIENT"
+    )
+    assert call.await_count == len(answers)
+    if restored:
+        item.plan = correct
+        provider(monkeypatch, *answers, Check(decision="ALLOW"))
+        assert asyncio.run(planning.decide("semantic", item)).decision == "ALLOW"
+
+
+def test_absent_quantity_is_knowledge_gap_not_unit_conversion(monkeypatch):
+    """
+    只检索到金额、均值或对象数时没有累计件数的依据，不进入字段规划或复核。
+    """
+    text = "每天入库多少箱"
+    goal = {
+        "axis": "日期",
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "每天入库多少箱",
+                "unit": "箱",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    metrics = [
+        {"name": "每单入库量", "metricRules": {"unit": "箱/单", "operation": "SUM_PER_DISTINCT"}},
+        {"name": "入库单数", "metricRules": {"unit": "单", "operation": "COUNT_DISTINCT"}},
+        {"name": "入库费用", "metricRules": {"unit": "元", "operation": "SUM"}},
+    ]
+    item = job(goal=goal, evidence=[{"binding": "1", "metrics": metrics}])
+    item.question = text
+    call = provider(monkeypatch)
+    assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+    call.assert_not_awaited()
+    item.plan = Plan(
+        decision="READY",
+        binding="1",
+        metric="每单入库量",
+        operation="SUM_PER_DISTINCT",
+        fields=[FIELD, SITE],
+    )
+    assert asyncio.run(planning.decide("semantic", item)).decision == "INSUFFICIENT"
+    call.assert_not_awaited()
+    # 补回同版累计量，独立选择节点只接收相同量纲，不用单位代替口径。
+    metrics.append(
+        {"name": "入库量", "metricRules": {"unit": "箱", "operation": "SUM", "fields": [FIELD]}}
+    )
+    item.plan = None
+    item.evidence[0]["metrics"] = metrics
+    valid = Plan(decision="READY", binding="1", metric="入库量", operation="SUM", fields=[FIELD])
+    call = provider(monkeypatch, MetricChoice(index=0), valid)
+    assert asyncio.run(planning.decide("plan", item)) == valid
+    assert [c["name"] for c in json.loads(call.await_args_list[0].args[2])["choices"]] == ["入库量"]
+
+
+@pytest.mark.parametrize(
+    "metric,op,field,verdict",
+    [
+        ("毛重", "SUM", SITE, "ALLOW"),
+        ("净重", "SUM", FIELD, "MISMATCH"),
+        ("毛重", "SUM_PRODUCT", [FIELD, SITE], "MISMATCH"),
+    ],
+)
+def test_named_gross_measure_remains_valid_and_wrong_formula_is_rejected(
+    monkeypatch, metric, op, field, verdict
+):
+    """
+    明确询问调整前指标时仍允许原有口径；同名但不同运算或计算列必须阻断。
+    """
+    choices = [
+        {"name": "毛重", "metricRules": {"unit": "千克", "operation": "SUM", "fields": [SITE]}},
+        {"name": "净重", "metricRules": {"unit": "千克", "operation": "SUM", "fields": [FIELD]}},
+    ]
+    goal = {
+        "measure": "毛重",
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "毛重",
+                "unit": "千克",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    item = job(goal=goal, evidence=[{"binding": "1", "metrics": choices}])
+    item.question = "本月毛重为多少千克"
+    item.plan = Plan(
+        decision="READY",
+        binding="1",
+        metric=metric,
+        operation=op,
+        fields=field if isinstance(field, list) else [field],
+    )
+    call = provider(monkeypatch, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == verdict
+    assert call.await_count == (1 if verdict == "ALLOW" else 0)

@@ -9,7 +9,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from dataocean_ai.query import planning
-from dataocean_ai.query.contracts import Check, Column, Condition, Intent, ModelJob, Plan
+from dataocean_ai.query.contracts import (
+    Check,
+    Column,
+    Condition,
+    Intent,
+    MetricChoice,
+    ModelJob,
+    Plan,
+)
 from dataocean_ai.query.frame import FrameInput, frame
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.roles import RoleProof, apply_proof
@@ -27,6 +35,8 @@ def scenario(subject="东线二号机", measure="加工多少件"):
     重建理解只提取状态、规划也可能只留下固定条件的两种回执。
     """
     expression = "每天" + measure
+    # 不同计量动作分别使用自己的正式定义，避免测试用另一行业的指标代答。
+    metric = measure.removesuffix("多少件") + "量"
     question = f"2026年11月1日至7日，{subject}{expression}？只看已验收记录，按日期升序。"
     intent = Intent(
         retrievalQuery=question,
@@ -59,7 +69,7 @@ def scenario(subject="东线二号机", measure="加工多少件"):
     }
     snippet = {
         "binding": "1",
-        "metrics": [{"name": "加工量", "metricRules": rules}],
+        "metrics": [{"name": metric, "metricRules": rules}],
         "tables": {
             "asset": {"label": "设备名称"},
             "runs": {"state": "验收状态", "quantity": "加工数量", "day": "加工日期"},
@@ -104,7 +114,7 @@ def scenario(subject="东线二号机", measure="加工多少件"):
     proposal = Plan(
         decision="READY",
         binding="1",
-        metric="加工量",
+        metric=metric,
         operation="SUM",
         unit="件",
         fields=[QUANTITY],
@@ -164,23 +174,25 @@ def test_subject_never_disappears_with_fixed_status(subject, measure, monkeypatc
     # 纠正以原文与获准列为据，不能把状态映射或业务日期当成主体列。
     named = Condition(field=NAME, value=subject)
     corrected = omitted.model_copy(update={"filters": [named, ACTIVE]})
-    model.side_effect = [(omitted, None), (corrected, None)]
+    # 先从正式定义选指标，再给原有的两次字段提议，不能增加字段纠错预算。
+    model.side_effect = [(MetricChoice(index=0), None), (omitted, None), (corrected, None)]
     proposal = asyncio.run(planning.decide("plan", job))
-    assert model.await_count == 2
+    assert model.await_count == 3
+    assert model.await_args_list[0].args[3] is MetricChoice
     payload = json.loads(model.await_args.args[2])
     assert subject in [term["value"] for term in payload["requestedTerms"]]
     result = bind(job, intent, proposal)
     assert result.action == "READY" and result.plan.filters == [named, ACTIVE]
     assert result.plan.time.mode == "TREND" and result.plan.fields == [QUANTITY]
     # 独立语义复核仍然执行，不能以原词匹配代替。
-    model.side_effect = None
+    model.side_effect = [(MetricChoice(index=0), None), (Check(decision="ALLOW"), None)]
     assert (
         asyncio.run(
             planning.decide("semantic", job.model_copy(update={"plan": result.plan}))
         ).decision
         == "ALLOW"
     )
-    assert model.await_count == 3
+    assert model.await_count == 5
 
 
 def test_subject_without_measure_name_and_repeated_omission(monkeypatch):
@@ -194,10 +206,10 @@ def test_subject_without_measure_name_and_repeated_omission(monkeypatch):
         update={"filters": [ACTIVE, Condition(field=NAME, value="东线二号机")]}
     )
     assert bind(job, intent, proposal).action == "READY"
-    generator = AsyncMock(return_value=(plan, None))
+    generator = AsyncMock(side_effect=[(MetricChoice(index=0), None), (plan, None), (plan, None)])
     monkeypatch.setattr(planning, "generate", generator)
     assert asyncio.run(planning.decide("plan", job)).decision != "READY"
-    assert generator.await_count == 2
+    assert generator.await_count == 3
     for field, value in (
         (NAME, "二号机"),
         (STATE, "东线二号机"),

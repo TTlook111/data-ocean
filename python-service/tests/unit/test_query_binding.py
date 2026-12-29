@@ -775,3 +775,30 @@ def test_weight_belongs_to_selected_denominator(operation, variant):
         )
     result = bind_metric(current, proposal(operation=operation))
     assert result.decision == ("READY" if variant == "correct" else "MISSING_WEIGHT_BASIS")
+
+
+@pytest.mark.parametrize("rank", [4, 5, 10])
+def test_confirmed_measure_beats_nearby_incompatible_units(rank):
+    """
+    原始固定前四不包含目标；仅在完整召回窗口内按单位保护低位候选。
+    """
+    text = "某站每天的处理量是多少箱"
+    intent = Intent(
+        retrievalQuery=text,
+        goal={
+            "measure": "处理量",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": requirement("MEASURE", text, unit="箱"),
+            },
+        },
+    )
+    metrics = [[{"name": "平均处理量", "metricRules": {"unit": "箱/次"}}] for _ in range(12)]
+    # 同名指标和不同单位不能挤占真实计量结果。
+    metrics[0] = [{"name": "处理量", "metricRules": {"unit": "次"}}]
+    metrics[rank] = [{"name": "累计处理量", "metricRules": {"unit": "箱", "operation": "SUM"}}]
+    narrow = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics[:4]))).order
+    assert sorted(narrow) == list(range(4))
+    order = asyncio.run(prioritize(Priority(intent=intent, metrics=metrics))).order
+    assert order[0] == rank and sorted(order) == list(range(12))
