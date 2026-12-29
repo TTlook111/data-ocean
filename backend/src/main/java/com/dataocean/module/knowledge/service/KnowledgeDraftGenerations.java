@@ -809,13 +809,16 @@ public class KnowledgeDraftGenerations {
             } else {
                 // 原有人工文字和既有备注均保留；若过长则先由作者整理，不截断。
                 var before = sections.get(change.sectionIndex());
-                String retained = String.join(
-                                "\n\n",
-                                Objects.toString(before.getEditorNote(), ""),
-                                before.getTitle() + "\n" + before.getBody())
-                        .strip();
-                if (retained.length() > 24000) {
-                    throw BizIllegalException.invalid("原稿和备注过长，请先整理本节的编辑备注");
+                var retained = before.getEditorNote();
+                if (!Objects.equals(before.getBody(), section.getBody())
+                        || !Objects.equals(before.getTitle(), section.getTitle())) {
+                    // 仅换绑依据不复制相同正文，保留原备注和真实版本差异。
+                    retained = String.join(
+                                    "\n\n", Objects.toString(retained, ""), before.getTitle() + "\n" + before.getBody())
+                            .strip();
+                    if (retained.length() > 24000) {
+                        throw BizIllegalException.invalid("原稿和备注过长，请先整理本节的编辑备注");
+                    }
                 }
                 section.setEditorNote(retained);
                 sections.set(change.sectionIndex(), section);

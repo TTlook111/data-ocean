@@ -203,12 +203,18 @@ class QuerySqlTest {
                 new Grouping(group, "DESC", 3));
         var compiler = new QuerySql();
         assertThat(QueryCorpus.scopeFields(plan)).containsExactly(group, filter);
-        assertThatThrownBy(() -> compiler.compile(metric, plan, true, "sales"))
-                .isInstanceOf(QueryFailure.class);
-        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(auxiliary), plan).get(0);
+        assertThatThrownBy(() -> compiler.compile(metric, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(auxiliary), plan)
+                .get(0);
         var compiled = compiler.compile(merged, plan, true, "sales");
         assertThat(compiled.sql())
-                .contains("COUNT(DISTINCT", "GROUP BY", "outlet_label", " JOIN `sales`.`region`", "`name` = ?", "LIMIT ?");
+                .contains(
+                        "COUNT(DISTINCT",
+                        "GROUP BY",
+                        "outlet_label",
+                        " JOIN `sales`.`region`",
+                        "`name` = ?",
+                        "LIMIT ?");
         assertThat(compiled.parameters()).contains("一区", 3);
         assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).knowledge())
                 .extracting(QueryUsage.KnowledgeRef::fragment)
@@ -219,7 +225,8 @@ class QuerySqlTest {
                 null, mock(Binding.class), 1, "其他发布", data.tables(), data.fields(), data.facts(), data.labels());
         assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(absent, foreign, merged), plan))
                 .isEmpty();
-        assertThat(QueryCorpus.scopedBases(List.of(merged), List.of(auxiliary), plan)).isEmpty();
+        assertThat(QueryCorpus.scopedBases(List.of(merged), List.of(auxiliary), plan))
+                .isEmpty();
     }
 
     /**
@@ -237,8 +244,7 @@ class QuerySqlTest {
         assertThat(Basis.evidenceSnippet(basis, 3).getPublishedMetricNames()).isNull();
         var evidence = Basis.evidenceSnippet(basis, 4);
         assertThat(evidence.getPublishedMetricNames()).containsExactly("订单金额", "另外一个已发布指标");
-        assertThat(evidence.getMetrics()).extracting(metric -> metric.getName())
-                .containsExactly("订单金额");
+        assertThat(evidence.getMetrics()).extracting(metric -> metric.getName()).containsExactly("订单金额");
         assertThat(QueryProtocol.dispatched(4)).isTrue();
     }
 
@@ -2070,8 +2076,7 @@ class QuerySqlTest {
         assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(metric, composed, foreign, missing), plan))
                 .isEmpty();
         var withoutFields = new Basis(null, binding, 2, "无度量", data.tables(), Map.of(), Map.of(), Map.of());
-        assertThat(QueryCorpus.scopedBases(
-                        List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
                 .isEmpty();
         var fact = data.facts().get("80");
         fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));

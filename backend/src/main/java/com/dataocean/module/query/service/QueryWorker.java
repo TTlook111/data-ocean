@@ -209,7 +209,10 @@ class QueryWorker {
             var rules = runAccess.checked(row).getRules();
             String signature = output.signature(rules);
             String question = row.supplement() == null ? row.question() : row.question() + "\n补充：" + row.supplement();
-            models.checkRequest(row.id(), question, output.requestPolicies(rules));
+            if (!row.validation()) {
+                // 普通问数在读取任何额外知识前执行原问检查。
+                models.checkRequest(row.id(), question, output.requestPolicies(rules));
+            }
             evidenceSignature = signature;
             var prepared = preparePlan(row, signature, question, rules);
             if (prepared == null) {
@@ -315,6 +318,10 @@ class QueryWorker {
         boolean onlyFieldRules =
                 rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
         var frozen = prepare(row, signature, onlyFieldRules);
+        if (row.validation()) {
+            // 验收要先固定候选和模型身份，再做同一个纯计算预检。拒答不进入模型或 JDBC。
+            models.checkRequest(row.id(), question, output.requestPolicies(rules));
+        }
         var round = frozen.clarifications().size();
         var run = new QueryModels.Run(
                 row.id(),

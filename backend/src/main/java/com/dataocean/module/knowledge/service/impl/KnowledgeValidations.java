@@ -727,6 +727,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         var questions = requirePassed(source, build.id(), candidate.getId(), candidate.getCurrentValidationId());
         var verified = checks.checks(candidate.getCurrentValidationId());
         if (!covered(questions, verified)
+                || questions.stream().anyMatch(question -> !eligibleForQuery(question))
                 || verified.stream().anyMatch(check -> !trials.current(check.requestId(), candidate.getId()))) {
             // 旧候选的固定对账和其他模型的问数成绩均不能代替本次检查。
             throw new BizIllegalException(ErrorCode.KNOWLEDGE_NOT_READY, "候选问数未通过或模型已变化，请重新验证");
@@ -774,6 +775,22 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     }
 
     /**
+     * 账号丧失问数资格属于测试条件失效，绝不能作为预期的业务拒答通过。
+     */
+    private boolean eligibleForQuery(Question question) {
+        try {
+            if (question.authenticationVersion() == null) {
+                return false;
+            }
+            actors.require(question.executorId(), question.authenticationVersion(), "query.view", "query.ask");
+            return true;
+        } catch (BizIllegalException denied) {
+            // 当前权限无法证明原审核人仍可执行此题。
+            return false;
+        }
+    }
+
+    /**
      * 观察当前候选在真实工作者中的逐题结果，不重发问数或直接修改执行记录。
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -807,6 +824,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
                 continue;
             }
             if (!authorizedQuestion(source, row)
+                    || !eligibleForQuery(row)
                     || !Objects.equals(source.configurationId(), run.connectionRevisionId())) {
                 // 撤权不能被判作预期拒答。
                 checks.finish(row.id(), "FAILED", "ACCESS_CHANGED");

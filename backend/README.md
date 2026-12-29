@@ -85,6 +85,8 @@
 
 [KnowledgeDraftGenerations](src/main/java/com/dataocean/module/knowledge/service/KnowledgeDraftGenerations.java) 固定文档修订与可引用范围，接收 Python 生成的章节建议，核对权限、版本及引用后按用户选择保存草稿。详见[正文生成与采纳](../docs/backend/knowledge/设计.md#正文生成与采纳)。
 
+[KnowledgeChapterProjection](src/main/java/com/dataocean/module/knowledge/service/KnowledgeChapterProjection.java) 将本节确切依据交给 Python。预览、确认和新建候选共用同一核对结果契约。V69 为新索引分别保存阅读与检索文本。V70 通过 [KnowledgeQueryCheckMapper](src/main/java/com/dataocean/module/knowledge/mapper/KnowledgeQueryCheckMapper.java) 关联验证题与 [QueryTrial](src/main/java/com/dataocean/module/query/service/QueryTrial.java) 发起的隔离问数。候选使用资格见 [KnowledgeVersionUse](src/main/java/com/dataocean/module/knowledge/service/impl/KnowledgeVersionUse.java)，验收边界见[候选问数复验](../docs/backend/knowledge/设计.md#候选问数复验)。
+
 业务指标题由 [KnowledgeMetricComparison](src/main/java/com/dataocean/module/knowledge/service/KnowledgeMetricComparison.java) 核对独立期望，[CandidateMetricExecutor](src/main/java/com/dataocean/module/query/service/CandidateMetricExecutor.java) 使用实际命中的候选章节复用受控编译与只读 JDBC。V61 保存逐日实测，接口见[标准题单](../docs/backend/knowledge/接口.md#标准题单)。
 
 [module/knowledge](src/main/java/com/dataocean/module/knowledge) 维护确认的知识文档、标准题、发布任务和生效版本。V24 至 V30 建立文档、题目、候选、构建和逐题验证。V31 至 V34 持久化生效绑定、暂停、撤下及整批发布与回退记录。构建、验证和发布读回复用内部 AI 服务身份，`collection-prefix` 区分 Milvus 部署，`validation-allowed-rule-revisions` 指定可兼容验证结果的规则修订。治理交接走 [GovernanceKnowledgeService](src/main/java/com/dataocean/module/governance/service/GovernanceKnowledgeService.java)。接口和当前覆盖见[首个事项](../docs/backend/knowledge/接口.md)。

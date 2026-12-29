@@ -161,6 +161,10 @@ public class QueryTrial {
                                 && test.getCountRule().getRelationId().equals(ref.targetId()))) {
             return new Result(false, "WRONG_RELATION");
         }
+        if (test.getCountRule() != null && !countScope(test, usage, reasoning.plan())) {
+            // 指标相同但分类值、方向或列不同，仍可能碰巧返回相同笔数。
+            return new Result(false, "PLAN_MISMATCH");
+        }
         if ("METRIC".equals(test.getMode())
                 && (reference == null
                         || row.executionFingerprint() == null
@@ -174,6 +178,27 @@ public class QueryTrial {
             return new Result(false, "RESULT_MISMATCH");
         }
         return new Result(true, row.state());
+    }
+
+    /**
+     * 旧计数题只支持一个确切分类等值条件和单键去重，逐项核对已登记的实际列身份。
+     */
+    static boolean countScope(Content test, QueryUsage usage, QueryProtocol.Plan plan) {
+        if (plan == null
+                || !"COUNT_DISTINCT".equals(plan.operation())
+                || plan.time() != null
+                || plan.filters() == null
+                || plan.filters().size() != 1) {
+            return false;
+        }
+        var filter = plan.filters().get(0);
+        var rule = test.getCountRule();
+        return !filter.excluded()
+                && Objects.equals(rule.getCategoryValue(), filter.value())
+                && usage.objects().stream()
+                        .flatMap(item -> item.columns().stream())
+                        .anyMatch(column -> rule.getCategoryId().equals(column.columnId())
+                                && column.usages().contains("FILTER"));
     }
 
     /**

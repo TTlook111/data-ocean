@@ -307,8 +307,8 @@ final class QueryJoinPath {
         var allowed = checked.computeIfAbsent(
                 relation.fact().getRevisionId(),
                 id -> review != null
-                        && review.inspect(new DefinitionReview.Input("RELATION", meaning, rule, usage, window, null,
-                                singlePair(basis, relation)))
+                        && review.inspect(new DefinitionReview.Input(
+                                        "RELATION", meaning, rule, usage, window, null, singlePair(basis, relation)))
                                 .allowed());
         return allowed ? window : null;
     }
@@ -329,8 +329,14 @@ final class QueryJoinPath {
             if (fact == null) {
                 return List.of();
             }
-            var primary = basis.tables().get(field.table()).entry().observation().structure().primaryKeys();
-            result.add(new DefinitionReview.JoinKey(fact.getContent().path("businessName").asString(""),
+            var primary = basis.tables()
+                    .get(field.table())
+                    .entry()
+                    .observation()
+                    .structure()
+                    .primaryKeys();
+            result.add(new DefinitionReview.JoinKey(
+                    fact.getContent().path("businessName").asString(""),
                     primary.size() == 1 && field.column().equals(primary.get(0).field())));
         }
         return result;

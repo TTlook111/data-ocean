@@ -11,11 +11,15 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO.Point;
+import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Input;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
+import com.dataocean.module.query.service.QueryProtocol.Condition;
+import com.dataocean.module.query.service.QueryProtocol.Field;
+import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
@@ -82,6 +86,32 @@ class QueryTrialTest {
         rows.setRows(List.of(
                 List.of(first.toString(), "0"), List.of(first.plusDays(1).toString(), "0")));
         assertThat(QueryTrial.matches(test, rows, time)).isFalse();
+    }
+
+    /**
+     * 计数碰巧一致时还要拒绝错列、错值和排除方向相反的查询。
+     */
+    @Test
+    void countRequiresTheApprovedFieldAndValue() {
+        var count = new CountRule();
+        count.setCategoryId("8");
+        count.setCategoryValue("01");
+        var test = new Content("NUMERIC", "CAPABILITY", "站点数", 3L, "", "", count, "1", null, null, null);
+        var plan = mock(Plan.class);
+        var field = new Field("station", "stage");
+        when(plan.operation()).thenReturn("COUNT_DISTINCT");
+        when(plan.filters()).thenReturn(List.of(new Condition(field, "01")));
+        var column = new QueryUsage.ColumnRef("8", "9", List.of("FILTER"));
+        var table = new QueryUsage.ObjectRef("5", 1, "7", List.of(column));
+        var usage = new QueryUsage(1, List.of(), List.of(table), List.of(), List.of());
+        assertThat(QueryTrial.countScope(test, usage, plan)).isTrue();
+        count.setCategoryId("10");
+        assertThat(QueryTrial.countScope(test, usage, plan)).isFalse();
+        count.setCategoryId("8");
+        when(plan.filters()).thenReturn(List.of(new Condition(field, "01", true)));
+        assertThat(QueryTrial.countScope(test, usage, plan)).isFalse();
+        when(plan.filters()).thenReturn(List.of(new Condition(field, "1")));
+        assertThat(QueryTrial.countScope(test, usage, plan)).isFalse();
     }
 
     /**

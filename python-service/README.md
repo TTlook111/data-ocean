@@ -42,6 +42,8 @@
 
 `dataocean_ai.knowledge` 复用上述队列、租约及内部身份，按 Java 固定的确认片段构建独立索引。Worker 从 `AI_MILVUS_URI` 与 `AI_MILVUS_TOKEN` 读取获准存储连接，按 Strong 回读正文和治理修订后交付结果。模型由候选固定，真实向量配置从 Java 当次领取。
 
+[章节核对](src/dataocean_ai/knowledge/draft_generation.py) 从本节确切治理修订派生正文和检索文本，复用[定义检查](src/dataocean_ai/governance/definition.py)核对计量限制。检索用[已发布索引](src/dataocean_ai/knowledge/index.py)的冻结表达，旧代次保留原输入。问数验证复用正式问数工作流，参考计划与审核期望不进入 Agent。
+
 在系统「模型配置」中新增模型，填写协议、服务 URL、型号和 API 凭据。保存后可在模型详情测试连接，或在「节点列表」给「表说明生成」分配模型。测试使用固定合成请求，结果绑定保存的配置修订。Java 在保存和调用时校验 HTTPS 地址，任务使用固定的配置修订。更换主机时须在后台重新填写对应凭据。工作者外发前以当前任务和执行代次取得凭据，LangChain 适配器按当次协议调用。服务身份文件和模型凭据按[私有配置约定](../docs/architecture/认证与身份上下文.md#凭据注入与保存)维护。
 
 ## 本地开发

@@ -86,7 +86,8 @@ public class DefinitionReview {
                 value.getRule(),
                 value.getUsage(),
                 relation ? RelationWindows.bounds(value.getRelationWindow()) : null,
-                value.getMetricRules(), List.of()));
+                value.getMetricRules(),
+                List.of()));
     }
 
     /**

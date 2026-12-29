@@ -79,6 +79,8 @@
 
 [KnowledgeTestPage](src/modules/knowledge/KnowledgeTestPage.tsx) 处理题单筛选、依据重绑与连续审核。[KnowledgeBatchActions](src/modules/knowledge/KnowledgeBatchActions.tsx) 处理同源待发布任务选择、整批预检和回退。
 
+[KnowledgeDocumentPage](src/modules/knowledge/KnowledgeDocumentPage.tsx) 逐节对照草稿和同版治理正文，并保存后台编辑备注。[ReleaseValidationPanel](src/modules/knowledge/ReleaseValidationPanel.tsx) 分列固定规则对账和问数复验，按可读权限展示判定依据。
+
 ### 问数与反馈
 
 | 入口 | 职责 |
