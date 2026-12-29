@@ -373,7 +373,7 @@ function DraftReview({
                 );
               }}
             >
-              采纳「{proposed.title}」
+              采纳「{proposed.title}」{original && '，原稿保留为编辑备注'}
             </Checkbox>
           )}
         </article>

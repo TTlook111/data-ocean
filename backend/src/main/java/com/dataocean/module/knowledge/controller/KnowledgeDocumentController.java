@@ -185,6 +185,16 @@ public class KnowledgeDocumentController {
     }
 
     /**
+     * 预览单节治理事实，调用者仅有自己可用的来源和同版依赖。
+     */
+    @PostMapping("/documents/section-preview")
+    @RequirePermission("knowledge.edit")
+    public Result<KnowledgeDocumentVO.Section> preview(
+            @PathVariable String source, @Valid @RequestBody KnowledgeDocumentDraftDTO.Section input) {
+        return Result.success(documents.preview(Ids.parse(source), input));
+    }
+
+    /**
      * 固定用户采纳的事实并保存首份草稿。
      */
     @PostMapping("/documents")

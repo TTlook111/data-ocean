@@ -41,6 +41,8 @@ type Draft = {
     title: string;
     /** 章节正文草稿。 */
     body: string;
+    /** 与正式依据分离的原稿和维护备注。 */
+    editorNote?: string;
     /** 与本节关联的已选治理依据。 */
     referenceKeys: string[];
   }[];
@@ -291,6 +293,100 @@ function DocumentEditor({
   };
   const path =
     '/knowledge/sources/' + source + '/documents' + (current ? '/' + current.document.id : '');
+  /**
+   * 预览和保存必须使用同一组真实治理修订，不能用不可见目标补数。
+   */
+  function sectionInput({ title, body, editorNote, referenceKeys }: Draft['sections'][number]) {
+    return {
+      title,
+      body,
+      editorNote,
+      facts: (referenceKeys ?? []).map((key) => {
+        // 已选修订失效时提示重新核对，禁止自动换成最新修订。
+        const fact = choices.get(key);
+        if (!fact) throw new Error('请重新核对章节依据');
+        return { ...fact.target, revisionId: fact.revisionId };
+      }),
+    };
+  }
+
+  const preview = useMutation({
+    mutationFn: async (index: number) => {
+      // 请求期间即使编辑内容变化也不覆盖新稿。
+      const before = form.getFieldValue(['sections', index]) as Draft['sections'][number];
+      const snapshot = JSON.stringify(before);
+      const result = await api<{ title: string; body: string }>(
+        '/knowledge/sources/' + source + '/documents/section-preview',
+        {
+          method: 'POST',
+          body: {
+            ...sectionInput(before),
+            title: before.title?.trim() || '未命名章节',
+            editorNote: undefined,
+          },
+        },
+      );
+      return { index, before, snapshot, result };
+    },
+    onSuccess: async ({ index, before, snapshot, result }) => {
+      // 核对结果只在当前章节仍以原版本编辑时可见。
+      const valid = () => JSON.stringify(form.getFieldValue(['sections', index])) === snapshot;
+      if (!valid()) return;
+      if (before.title === result.title && before.body === result.body) {
+        void message.success('本节与治理依据一致');
+        return;
+      }
+      const note = [
+        before.editorNote,
+        before.body?.trim() ? [before.title, before.body].join('\n') : undefined,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      if (note.length > 24000) {
+        void message.warning('原稿和备注过长，请先整理本节的编辑备注');
+        return;
+      }
+      const accepted = await modal.confirm({
+        className: 'app-confirm-dialog',
+        centered: true,
+        title: '核对本节治理正文',
+        width: 800,
+        content: (
+          <div className="knowledge-projection">
+            {/* 只替换明确核对的一节，原说明保留在编辑备注中。 */}
+            <div className="knowledge-generation-comparison">
+              <div>
+                <strong>当前稿</strong>
+                <p>{before.title}</p>
+                <p>{before.body}</p>
+              </div>
+              <div>
+                <strong>治理依据</strong>
+                <p>{result.title}</p>
+                <p>{result.body}</p>
+              </div>
+            </div>
+            <p>原稿保留在编辑备注中。新增业务口径须先回治理确认。</p>
+          </div>
+        ),
+        okText: '采用治理正文',
+        cancelText: '保留当前稿',
+        focusable: { autoFocusButton: 'cancel' },
+      });
+      if (accepted && valid()) {
+        // 程序化填表不会触发输入回调，需主动启用未保存保护。
+        form.setFieldValue(['sections', index], {
+          ...before,
+          title: result.title,
+          body: result.body,
+          editorNote: note,
+        });
+        draft.change(true);
+        setError(undefined);
+      }
+    },
+    onError: (failure) => setError(failure),
+  });
   const save = useMutation({
     onMutate: draft.startWrite,
     mutationFn: async ({
@@ -314,15 +410,7 @@ function DocumentEditor({
                 .split('\n')
                 .map((line) => line.trim())
                 .filter(Boolean),
-              sections: values?.sections.map(({ title, body: text, referenceKeys }) => ({
-                title,
-                body: text,
-                facts: (referenceKeys ?? []).map((key) => {
-                  const fact = choices.get(key);
-                  if (!fact) throw new Error('请重新核对章节依据');
-                  return { ...fact.target, revisionId: fact.revisionId };
-                }),
-              })),
+              sections: values?.sections.map(sectionInput),
               expectedVersion: current?.document.version,
             };
       const payload = JSON.stringify({ action, body });
@@ -552,6 +640,22 @@ function DocumentEditor({
                       <Form.Item name={[name, 'body']} label="章节正文">
                         <Input.TextArea rows={5} maxLength={6000} />
                       </Form.Item>
+                      {/* 仅把本节事实送审，编辑原稿不会作为新的正式依据。 */}
+                      <Button
+                        type="link"
+                        loading={preview.isPending && preview.variables === name}
+                        disabled={
+                          save.isPending ||
+                          preview.isPending ||
+                          !draftSections?.[name]?.referenceKeys?.length
+                        }
+                        onClick={() => preview.mutate(name)}
+                      >
+                        核对治理正文
+                      </Button>
+                      <Form.Item name={[name, 'editorNote']} label="编辑备注（不参与问数）">
+                        <Input.TextArea autoSize={{ minRows: 1, maxRows: 6 }} maxLength={24000} />
+                      </Form.Item>
                       <Form.Item name={[name, 'referenceKeys']} label="已确认治理依据">
                         <Select
                           mode="multiple"
@@ -590,7 +694,12 @@ function DocumentEditor({
                               name,
                             ]) as Draft['sections'][number];
                             // 已填写的章节先明确用户的移除决定。
-                            if (section.title || section.body || section.referenceKeys?.length) {
+                            if (
+                              section.title ||
+                              section.body ||
+                              section.editorNote ||
+                              section.referenceKeys?.length
+                            ) {
                               void modal.confirm({
                                 title: '移除本节？',
                                 content: section.title || '本节已有内容，移除后不会随草稿保存。',
@@ -754,6 +863,12 @@ function DocumentEditor({
                     >
                       <h2>{section.title}</h2>
                       <p>{section.body || '本节暂无正文'}</p>
+                      {section.editorNote && (
+                        <details>
+                          <summary>编辑备注（不参与问数）</summary>
+                          <p>{section.editorNote}</p>
+                        </details>
+                      )}
                     </section>
                     {/* 正文旁只展示本节实际引用，保留原有下钻范围。 */}
                     {sectionReferences.length > 0 && (
@@ -1052,6 +1167,11 @@ function draftKey(values: Draft) {
     values.exclusions,
     values.questions,
     [...(values.requiredDocuments ?? [])].sort(),
-    values.sections?.map(({ title, body, referenceKeys }) => [title, body, referenceKeys ?? []]),
+    values.sections?.map(({ title, body, editorNote, referenceKeys }) => [
+      title,
+      body,
+      editorNote ?? '',
+      referenceKeys ?? [],
+    ]),
   ]);
 }

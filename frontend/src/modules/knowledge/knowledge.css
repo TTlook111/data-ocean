@@ -1295,6 +1295,26 @@
 }
 
 /* 原文与建议并排，长文本可换行以适应桌面缩放。 */
+/* 对照长章节时保留弹窗操作区，完整原文仅在内容区滚动。 */
+.knowledge-projection {
+  max-height: 58vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* 在同一阅读轴上对齐两版内容和采纳后果。 */
+.knowledge-projection .knowledge-generation-comparison {
+  margin-block: 16px;
+  color: var(--do-text);
+}
+
+/* 对照变更中的段落保留原始换行。 */
+.knowledge-projection p {
+  margin: 4px 0 0;
+}
+
+/* 每节独立对照原稿和当前治理事实。 */
 .knowledge-generation-comparison {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

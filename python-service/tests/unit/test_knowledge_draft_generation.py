@@ -104,6 +104,29 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
     generate.assert_awaited_once()
 
 
+def test_human_notes_cannot_introduce_claims_into_confirmed_sections():
+    """
+    修订有效不能代替正文核实，只有当前主动事实能决定正式内容。
+    """
+    app = FastAPI()
+    app.include_router(draft_generation.router)
+    app.dependency_overrides[draft_generation.verify_java] = lambda: None
+    brief = measurement_brief("METRIC", {"name": "仪表", "meaning": "保留停机记录"})
+    original = {"title": "仪表", "body": "排除停机记录", "editorNote": "内部说明"}
+    job = {"original": original, "facts": [item.model_dump() for item in brief.facts]}
+    route = "/internal/v1/knowledge/chapter-review"
+    with TestClient(app) as client:
+        # 正反定义、正文私加同义词和未选择的依赖不能通过。
+        actual = client.post(route, json=[job]).json()[0]
+        assert actual == {"title": "仪表", "body": "保留停机记录", "consistent": False}
+        original["body"] = "保留停机记录"
+        assert client.post(route, json=[job]).json()[0]["consistent"]
+        original["body"] += "，也称故障停机"
+        assert not client.post(route, json=[job]).json()[0]["consistent"]
+        job["facts"][-1]["selected"] = False
+        assert client.post(route, json=[job]).status_code == 422
+
+
 def test_only_selected_roots_can_be_restored():
     """
     中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。

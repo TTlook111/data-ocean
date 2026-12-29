@@ -38,6 +38,7 @@ import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Progress;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Status;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Verified;
+import com.dataocean.module.knowledge.service.KnowledgeChapterProjection;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
@@ -148,6 +149,11 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     private final KnowledgeIndexProperties index;
 
     /**
+     * 历史确认稿新建候选时同样需要核对章节正文与固定治理依据。
+     */
+    private final KnowledgeChapterProjection projection;
+
+    /**
      * 用户提交使用统一许可、命令及审计链。
      */
     private final PermissionService permissions;
@@ -233,7 +239,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                         // 竞争失败时回滚本次候选、构建与片段。
                         throw BizIllegalException.conflict();
                     }
-                    saveChunks(build, row.documentId(), row.documentRevisionId());
+                    saveChunks(origin, build, row.documentId(), row.documentRevisionId());
                     audit.record(AuditWriteDTO.builder()
                             .actionCode(ACTION)
                             .targetType("knowledge_index_build")
@@ -646,9 +652,10 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     /**
      * 章节不是任意长度切分，业务用途和使用边界随每一段现有正文固定。
      */
-    private void saveChunks(String build, long document, long revision) {
+    private void saveChunks(Source source, String build, long document, long revision) {
         var body = content(document, revision);
         var references = documents.references(revision);
+        projection.requireConsistent(source, body.getSections(), references);
         for (int number = 0; number < body.getSections().size(); number++) {
             // 编号与原确认章节相同，必要依赖沿现有引用记录完整纳入。
             final int ordinal = number;

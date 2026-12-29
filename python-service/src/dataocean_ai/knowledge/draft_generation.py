@@ -267,16 +267,86 @@ def section_title(parts: list[tuple[str, str]]) -> str:
     return prefix + suffix
 
 
+class ChapterReview(BaseModel):
+    """
+    当前草稿的单节确认范围，不接受其他章节、模型配置或客户端宣称的有效性。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 文档章节原文，与所属审核修订一同核实。
+    original: OriginalSection
+    # 平台已验证确切修订的主动依据及依赖。
+    facts: list[Basis] = Field(min_length=1)
+
+
+class ChapterProjection(OriginalSection):
+    """
+    唯一正式事实文本与本节原文是否一致。
+    """
+
+    # 一致性仅针对本次输入的确切章节。
+    consistent: bool
+
+
+def render_section(selected: list[Definition], facts: list[Basis]) -> tuple[str, str]:
+    """
+    人工核对、自动生成和发布复用同一正式文本。引用次序不影响内容。
+    """
+    if not selected:
+        raise ModelFailure("MODEL_FORMAT")
+    columns = {
+        (item.fact.target.objectId, item.fact.target.targetId): item.fact.label
+        for item in facts
+        if item.fact.target.kind == "COLUMN"
+    }
+    ordered = sorted(
+        selected, key=lambda row: (row.target.objectId, row.target.kind, row.target.targetId)
+    )
+    parts = [confirmed_text(fact, columns) for fact in ordered]
+    body = (
+        parts[0][1] if len(parts) == 1 else "\n\n".join(f"{name}\n{text}" for name, text in parts)
+    )
+    if utf16_units(body) > 6000:
+        # 跨端上限以 UTF-16 为准，不能截断规则或例外。
+        raise ModelFailure("MODEL_FORMAT")
+    return section_title(parts), body
+
+
+def chapter_review(job: ChapterReview) -> ChapterProjection:
+    """
+    仅从本节固定依据生成核对稿。人工备注没有进入本服务的业务解释或索引。
+    """
+    try:
+        title, body = render_section([row.fact for row in job.facts if row.selected], job.facts)
+    except ModelFailure:
+        # 不向调用端回显业务原值。
+        raise HTTPException(status_code=422, detail="CHAPTER_FACTS_INCOMPLETE") from None
+    original = job.original
+    # 仅统一平台换行符，不删除编码空格、否定、单位或未知的人工增补。
+    consistent = original.title == title and original.body.replace("\r\n", "\n") == body
+    return ChapterProjection(title=title, body=body, consistent=consistent)
+
+
+@router.post("/chapter-review")
+async def review_chapters(request: Request) -> list[ChapterProjection]:
+    """
+    单节预览与整篇确认共用同一批量协议，不调用外部模型。
+    """
+    try:
+        jobs = await request.json()
+        if not isinstance(jobs, list) or not 1 <= len(jobs) <= 12:
+            raise ValueError
+        return [chapter_review(ChapterReview.model_validate(row)) for row in jobs]
+    except ValueError:
+        # 业务资料和输入内容不进入响应。
+        raise HTTPException(status_code=422, detail="CHAPTER_REVIEW_INPUT_INVALID") from None
+
+
 def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
     """
     模型负责章节组织与依据选择。标题和正文只能从本节获准的确认事实产生，原文档仍由人工按节采纳。
     """
     selected = {basis.number: basis.fact for basis in brief.facts if basis.selected}
-    columns = {
-        (basis.fact.target.objectId, basis.fact.target.targetId): basis.fact.label
-        for basis in brief.facts
-        if basis.fact.target.kind == "COLUMN"
-    }
     changes = []
     seen = set()
     for change in result.changes:
@@ -286,22 +356,9 @@ def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
             # 相同建议不能占用另一节的配额。
             continue
         seen.add(identity)
-        parts = [confirmed_text(selected[n], columns) for n in change.basis]
-        body = (
-            parts[0][1]
-            if len(parts) == 1
-            else "\n\n".join(f"{name}\n{text}" for name, text in parts)
-        )
-        if utf16_units(body) > 6000:
-            # 契约外的长文本不能截断后伪装为完整引用。
-            raise ModelFailure("MODEL_FORMAT")
+        title, body = render_section([selected[n] for n in change.basis], brief.facts)
         changes.append(
-            Change(
-                sectionIndex=change.sectionIndex,
-                title=section_title(parts),
-                body=body,
-                basis=change.basis,
-            )
+            Change(sectionIndex=change.sectionIndex, title=title, body=body, basis=change.basis)
         )
     return DraftResult(changes=changes)
 
@@ -332,8 +389,9 @@ async def document_drafts(request: Request) -> DraftResult:
         '只输出一个 JSON 对象，结构为 {"changes":[{"sectionIndex":null,"title":"章节标题",'
         '"body":"与依据一致的说明","basis":[1]}]}。每项必须有这四个字段，字段名保持一致。'
         "basis 仅填写 facts 中 selected 为 true 的实际 number，必要依赖随主动依据使用。"
-        "新建时每项 sectionIndex 为 null，至少写一节。已有正文仅提出真正有依据的最小更新，"
-        "替换原节时填原文数组的零起始序号，同一原节只给一项并保留其中无关的人工表述，"
+        "新建时每项 sectionIndex 为 null，至少写一节。仅对确有依据变化的章节提出更新。"
+        "替换原节时填原文数组的零起始序号，同一原节只给一项。标题与正文按所选事实整节渲染，"
+        "保留原节中仍适用的全部依据，原人工稿由平台另存，"
         "新增节填 null。无需更新时返回空 changes。"
     )
     module = "KNOWLEDGE"

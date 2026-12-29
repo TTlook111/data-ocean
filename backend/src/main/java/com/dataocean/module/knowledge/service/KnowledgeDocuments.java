@@ -74,6 +74,11 @@ public class KnowledgeDocuments {
     private final KnowledgeReferences references;
 
     /**
+     * 确认与预览共用同版章节核验，手工输入不能绕开。
+     */
+    private final KnowledgeChapterProjection projection;
+
+    /**
      * 文档间显式引用与治理依据分别保存。
      */
     private final KnowledgeDocumentLinks links;
@@ -217,6 +222,20 @@ public class KnowledgeDocuments {
     }
 
     /**
+     * 按当前编辑者选中的稳定治理修订预览一节正式正文，不保存任何内容。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public KnowledgeDocumentVO.Section preview(long source, KnowledgeDocumentDraftDTO.Section section) {
+        var origin = catalog.source(source, false);
+        var draft = new KnowledgeDocumentDraftDTO();
+        draft.setSections(List.of(section));
+        var refs = references.capture(origin, draft);
+        var original = new KnowledgeDocumentVO.Section(section.getTitle().strip(), value(section.getBody()));
+        var result = projection.review(origin, List.of(original), refs).get(0);
+        return new KnowledgeDocumentVO.Section(result.title(), result.body());
+    }
+
+    /**
      * 创建草稿使用同源固定引用和稳定命令。
      */
     public MutationVO create(long source, String command, KnowledgeDocumentDraftDTO input) {
@@ -323,7 +342,7 @@ public class KnowledgeDocuments {
                     throw BizIllegalException.invalid("每节正文至少选择一项已确认治理依据");
                 }
             }
-            references.verify(origin, captured);
+            projection.requireConsistent(origin, body.getSections(), captured);
             if (Objects.equals(current.confirmedRevisionId(), current.headRevisionId())) {
                 return mutation(command, id, expected);
             }
@@ -381,7 +400,11 @@ public class KnowledgeDocuments {
                         : body.getQuestions().stream().map(String::strip).toList(),
                 body.getSections().stream()
                         .map(section -> new KnowledgeDocumentVO.Section(
-                                section.getTitle().strip(), value(section.getBody())))
+                                section.getTitle().strip(),
+                                value(section.getBody()),
+                                value(section.getEditorNote()).isEmpty()
+                                        ? null
+                                        : section.getEditorNote().strip()))
                         .toList());
     }
 

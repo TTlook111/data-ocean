@@ -77,6 +77,12 @@ public class KnowledgeDocumentDraftDTO {
         private String body;
 
         /**
+         * 人工整理稿与更新前说明，仅供文档维护人员核对，不能作为问数依据。
+         */
+        @Size(max = 24000)
+        private String editorNote;
+
+        /**
          * 当前章节主动采用的实际确认。
          */
         @NotNull
