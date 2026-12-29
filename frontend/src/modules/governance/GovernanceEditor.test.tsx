@@ -55,27 +55,20 @@ const original: Item = {
 // 为对话框提供与当前表条目一致的目录信息。
 const object = { sourceName: '商品库', qualifiedName: 'products' };
 
-/**
- * 并发重读只接收未编辑字段的变化，同一字段的冲突留给用户核对。
- */
-it.each([false, true])('重读并发版本时保护已有改动（同字段冲突：%s）', async (overlap) => {
-  const path = '/fixture/item';
-  const writing = vi.mocked(mutation);
-  writing.mockReset();
-  writing.mockRejectedValueOnce(new ApiError(409001, '条目版本已变化')).mockResolvedValue({});
-  vi.mocked(api).mockResolvedValue({
-    ...original,
-    version: 2,
-    currentRevision: {
-      ...original.currentRevision,
-      content: { purpose: overlap ? '他人用途' : '原用途', rowGrain: '他人粒度' },
-    },
-  });
+/** 保留实际路由的离开保护和组件库对话框。 */
+function renderEditor(item: Item, next?: () => void) {
   const router = createMemoryRouter([
     {
       path: '/',
       element: (
-        <GovernanceEditor object={object} item={original} source="7" path={path} name="商品" />
+        <GovernanceEditor
+          object={object}
+          item={item}
+          source="7"
+          path="/fixture/item"
+          name="商品"
+          next={next}
+        />
       ),
     },
   ]);
@@ -88,6 +81,24 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
       </App>
     </ConfigProvider>,
   );
+}
+
+/**
+ * 并发重读只接收未编辑字段的变化，同一字段的冲突留给用户核对。
+ */
+it.each([false, true])('重读并发版本时保护已有改动（同字段冲突：%s）', async (overlap) => {
+  const writing = vi.mocked(mutation);
+  writing.mockReset();
+  writing.mockRejectedValueOnce(new ApiError(409001, '条目版本已变化')).mockResolvedValue({});
+  vi.mocked(api).mockResolvedValue({
+    ...original,
+    version: 2,
+    currentRevision: {
+      ...original.currentRevision,
+      content: { purpose: overlap ? '他人用途' : '原用途', rowGrain: '他人粒度' },
+    },
+  });
+  renderEditor(original);
 
   fireEvent.change(screen.getByLabelText('业务用途'), { target: { value: '我的用途' } });
   fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
@@ -112,7 +123,6 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
  * 确认后读取服务端状态，将焦点交给已有的下一项入口。
  */
 it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
-  const path = '/fixture/item';
   const next = vi.fn();
   vi.mocked(mutation).mockReset();
   vi.mocked(mutation).mockResolvedValue({});
@@ -122,30 +132,7 @@ it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
     state: 'CONFIRMED',
     actions: { ...original.actions, canConfirm: false, canEdit: false },
   });
-  const router = createMemoryRouter([
-    {
-      path: '/',
-      element: (
-        <GovernanceEditor
-          object={object}
-          item={{ ...original, actions: { ...original.actions, canConfirm: true } }}
-          source="7"
-          path={path}
-          name="商品"
-          next={next}
-        />
-      ),
-    },
-  ]);
-  render(
-    <ConfigProvider theme={{ token: { motion: false } }}>
-      <App>
-        <QueryClientProvider client={new QueryClient()}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>,
-  );
+  renderEditor({ ...original, actions: { ...original.actions, canConfirm: true } }, next);
 
   const confirm = screen.getByRole('button', { name: '确认治理' });
   confirm.focus();
@@ -156,4 +143,70 @@ it('确认回读后保留当前内容并聚焦下一待处理项', async () => {
   expect(next).not.toHaveBeenCalled();
   fireEvent.click(nextEntry);
   expect(next).toHaveBeenCalledTimes(1);
+});
+
+/**
+ * 空编码表不能算成已确认，疑点优先于不适用，修改后不沿用保存前的核对结果。
+ */
+it('核对按同版修订逐项显示，保留疑点和真实物理键', async () => {
+  const saved = original.currentRevision!;
+  const column: Item = {
+    ...original,
+    state: 'CONFIRMED',
+    target: { objectId: '1', kind: 'COLUMN', targetId: '6' },
+    physical: { primaryKey: ['site', 'id'], uniqueKeys: [['code', 'edition']], nullable: false },
+    currentRevision: {
+      ...saved,
+      content: { fieldRole: 'IDENTIFIER', meaning: '档案编号', valueMappings: [] },
+    },
+    gaps: [{ gapId: '11', contentPath: 'unit', state: 'OPEN', question: '是否按份计量' }],
+  };
+  vi.mocked(api)
+    .mockReset()
+    .mockResolvedValue({
+      revisionId: saved.revisionId,
+      missing: ['businessName'],
+      notApplicable: ['unit', 'nullMeaning'],
+    });
+  renderEditor(column);
+  expect(screen.getByText('唯一索引 code + edition')).toBeVisible();
+  expect(screen.getByText('主键 site + id')).toBeVisible();
+  expect(screen.getByText('是否按份计量')).toBeVisible();
+  expect(api).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('逐项核对'));
+  const row = await screen.findByText('编码与含义', { selector: 'dt' });
+  expect(row.parentElement).toHaveTextContent('未填写');
+  expect(screen.getByText('业务含义', { selector: 'dt' }).parentElement).toHaveTextContent(
+    '已确认',
+  );
+  expect(screen.getByText('单位', { selector: 'dt' }).parentElement).toHaveTextContent('待核清');
+  expect(screen.getByText('空值含义', { selector: 'dt' }).parentElement).toHaveTextContent(
+    '不适用',
+  );
+  expect(screen.getByText('业务名称', { selector: 'dt' }).parentElement).toHaveTextContent(
+    '待补充',
+  );
+  fireEvent.click(screen.getByRole('button', { name: '显示其他项' }));
+  fireEvent.click(screen.getByRole('button', { name: '添加编码' }));
+  expect(screen.getByText('保存修改后可核对新修订')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '移除编码 1' }));
+  // 还原为空表后没有未保存差异，重新显示当前修订的核对记录。
+  expect(await screen.findByText('编码与含义', { selector: 'dt' })).toBeVisible();
+});
+
+/** 请求失败可以重新核对，过期的修订只能提示刷新，不能挪用新状态。 */
+it('核对失败重试后仍拒绝混用其他修订', async () => {
+  vi.mocked(api)
+    .mockReset()
+    .mockRejectedValueOnce(new Error('不可用'))
+    .mockResolvedValueOnce({ revisionId: '6', missing: [], notApplicable: [] })
+    .mockResolvedValue({ ...original, version: 2 });
+  renderEditor(original);
+  fireEvent.click(screen.getByText('逐项核对'));
+  fireEvent.click(await screen.findByRole('button', { name: '核对失败，重试' }));
+  fireEvent.click(await screen.findByRole('button', { name: '修订已变化，重新读取' }));
+  await waitFor(() =>
+    expect(vi.mocked(api).mock.calls.some(([path]) => path === '/fixture/item')).toBe(true),
+  );
+  expect(screen.queryByText('待补充')).toBeNull();
 });

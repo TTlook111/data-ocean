@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
@@ -15,6 +18,7 @@ import com.dataocean.module.governance.mapper.GovernanceControlMapper;
 import com.dataocean.module.governance.mapper.GovernanceGapMapper;
 import com.dataocean.module.governance.mapper.GovernanceKnowledgeMapper;
 import com.dataocean.module.governance.mapper.GovernanceRevisionMapper;
+import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.impl.GovernanceEntries.Context;
 import com.dataocean.module.iam.service.PermissionService;
@@ -25,7 +29,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 核验知识只读取当前确认，页面办理权限和展示证据不参与生产核验。
@@ -67,6 +74,49 @@ class GovernanceQueriesTest {
      */
     @Mock
     private PermissionService permissions;
+
+    /**
+     * 授权后按当前目录读取对应目标。
+     */
+    @Mock
+    private GovernanceCatalog catalog;
+
+    /**
+     * 包含未物化条目的实际业务视图。
+     */
+    @Mock
+    private GovernanceEntries entries;
+
+    /**
+     * 缺项和不适用状态沿用 Python 回执。
+     */
+    @Mock
+    private GovernanceContent content;
+
+    /**
+     * 未有修订时提供明确空对象。
+     */
+    @Spy
+    private JsonCodec json = new JsonCodec(JsonMapper.builder().build());
+
+    /**
+     * 目录字段还没有草稿时，也须沿用条目读取权限并给出可追踪的反馈。
+     */
+    @Test
+    void reportsCoverageWithoutInventingARevision() {
+        var current = GovernanceGenerationTasksTest.columnContext(null);
+        var source = mock(Source.class);
+        when(catalog.source(1, false)).thenReturn(source);
+        when(entries.get(source, current.target())).thenReturn(current);
+        when(content.assess(true, "varchar", json.mapper().createObjectNode(), "编号", false))
+                .thenReturn(new DefinitionReview.ContentDecision(
+                        List.of(DefinitionReview.Missing.meaning), List.of("nullMeaning")));
+        var result = queries.coverage(current.target());
+        verify(permissions).require("governance.view");
+        assertThat(result.getRevisionId()).isNull();
+        assertThat(result.getMissing()).containsExactly("meaning");
+        assertThat(result.getNotApplicable()).containsExactly("nullMeaning");
+    }
 
     /**
      * 每次批量核验都要读取现行资格，缺失或已切换的正文不得沿用旧确认。

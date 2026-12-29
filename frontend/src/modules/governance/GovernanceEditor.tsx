@@ -151,6 +151,13 @@ function fieldValue(content: Definition, key: keyof Definition) {
 }
 
 /**
+ * 编码表为空时与省略该表相同，编辑区和逐项核对采用同一个填写判断。
+ */
+function hasFieldValue(value: Definition[keyof Definition]) {
+  return Array.isArray(value) ? value.length > 0 : Boolean(value);
+}
+
+/**
  * 对比单个业务字段，避免将未填内容识别为人工修改。
  */
 function differs(left: Definition, right: Definition, key: keyof Definition) {
@@ -293,18 +300,25 @@ export function GovernanceEditor({
   const content = watched ?? base.currentRevision?.content ?? {};
   const role = content.fieldRole;
   const physicalTime = /TIME|^DATE$/i.test(nativeType ?? '');
+  const openGaps = base.gaps.filter((gap) => gap.state === 'OPEN');
+  const disputed = new Set(openGaps.map((gap) => gap.contentPath));
+
+  /**
+   * 只显示当前保存修订的核对结果。显式疑点优先于自动判定。
+   */
+  function fieldStatus(key: keyof Definition) {
+    if (disputed.has(key)) return <Tag color="orange">待核清</Tag>;
+    if (coverage.data?.missing.includes(key)) return <Tag color="orange">待补充</Tag>;
+    if (coverage.data?.notApplicable.includes(key)) return '不适用';
+    if (!hasFieldValue(base.currentRevision?.content[key])) return '未填写';
+    return base.state === 'CONFIRMED' ? '已确认' : '待确认';
+  }
 
   /**
    * 按人工选择整理空白输入，已有定义、人工疑点和技术类型强制项始终可见。
    */
   function visible(key: keyof Definition) {
-    const value = content[key];
-    if (
-      expanded ||
-      (Array.isArray(value) ? value.length : value) ||
-      base.gaps.some((gap) => gap.contentPath === key && gap.state === 'OPEN')
-    )
-      return true;
+    if (expanded || hasFieldValue(content[key]) || disputed.has(key)) return true;
     if (base.target.kind === 'TABLE') {
       // 运营说明和已知质量问题可按需展开。
       return !['updatePolicy', 'qualityNotes', 'usageNotes'].includes(key);
@@ -689,8 +703,8 @@ export function GovernanceEditor({
           )}
         </Form.Item>
         {/* 实际存在的疑点直接展示在对应说明下方。 */}
-        {base.gaps
-          .filter((gap) => gap.contentPath === field.key && gap.state === 'OPEN')
+        {openGaps
+          .filter((gap) => gap.contentPath === field.key)
           .map((gap) => (
             <div className="gov-gap" key={gap.gapId}>
               <strong>{gap.question}</strong>
@@ -902,26 +916,10 @@ export function GovernanceEditor({
                       ? [{ key: 'valueMappings' as const, label: '编码与含义' }]
                       : []),
                   ].map(({ key, label }) => {
-                    const open = base.gaps.some(
-                      (gap) => gap.contentPath === key && gap.state === 'OPEN',
-                    );
-                    const required = coverage.data.missing.includes(key);
-                    const present = base.currentRevision?.content[key];
-                    const state = open
-                      ? '待核清'
-                      : required
-                        ? '待补充'
-                        : coverage.data.notApplicable.includes(key)
-                          ? '不适用'
-                          : present
-                            ? base.state === 'CONFIRMED'
-                              ? '已确认'
-                              : '待确认'
-                            : '未填写';
                     return (
                       <div key={key}>
                         <dt>{label}</dt>
-                        <dd>{open || required ? <Tag color="orange">{state}</Tag> : state}</dd>
+                        <dd>{fieldStatus(key)}</dd>
                       </div>
                     );
                   })}
