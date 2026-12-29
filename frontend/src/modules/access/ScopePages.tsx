@@ -852,10 +852,15 @@ export function AccessScopes({
       {selected && !requestId && (
         <DetailDialog
           title={
-            <div className="access-dialog-title">
-              <span>{current?.source.name ?? selected.source.name}</span>
-              <AccessStatus value={current ? 'EFFECTIVE' : 'ENDED'} />
-            </div>
+            // 只有核权成功才能展示来源与有效状态，不能用缓存冒充当前结论。
+            read.isSuccess ? (
+              <div className="access-dialog-title">
+                <span>{current?.source.name ?? selected.source.name}</span>
+                <AccessStatus value={current ? 'EFFECTIVE' : 'ENDED'} />
+              </div>
+            ) : (
+              '访问详情'
+            )
           }
           width={680}
           close={() => setSelected(undefined)}
