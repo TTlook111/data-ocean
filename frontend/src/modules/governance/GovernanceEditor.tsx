@@ -1,6 +1,6 @@
 import { Alert, Button, Form, Input, Modal, Select, Space, Tag } from 'antd';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { useBeforeUnload, useBlocker } from 'react-router';
@@ -272,6 +272,22 @@ export function GovernanceEditor({
   const fields = groups.flatMap((group) => group.fields);
   const reference = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [inspect, setInspect] = useState(false);
+  const coverage = useQuery({
+    queryKey: ['governance-coverage', path, base.version, base.currentRevision?.revisionId],
+    queryFn: () =>
+      api<{
+        /** 已核对的保存修订，和当前编辑基线比较。 */
+        revisionId: string | null;
+        /** 本次业务准入的真实缺口。 */
+        missing: (keyof Definition)[];
+        /** 仅限明确不适用的空项。 */
+        notApplicable: (keyof Definition)[];
+      }>(path + '/coverage'),
+    enabled: inspect && !dirty,
+    retry: false,
+    gcTime: 0,
+  });
   // 同时观察未挂载的已有值，切换角色、重新读取和采纳建议都不丢失原文。
   const watched = Form.useWatch((values: Definition) => values, { form, preserve: true });
   const content = watched ?? base.currentRevision?.content ?? {};
@@ -861,6 +877,57 @@ export function GovernanceEditor({
                 ))}
               </Space>
             )}
+            {/* 完整性只按已保存修订检查，避免将未保存输入或内容确认误当成发布完成。 */}
+            <details onToggle={(event) => setInspect(event.currentTarget.open)}>
+              <summary>逐项核对</summary>
+              {dirty ? (
+                <p>保存修改后可核对新修订</p>
+              ) : coverage.isError ? (
+                <Button type="link" onClick={() => void coverage.refetch()}>
+                  核对失败，重试
+                </Button>
+              ) : !coverage.data ? (
+                <p>正在核对</p>
+              ) : (coverage.data.revisionId ?? null) !==
+                (base.currentRevision?.revisionId ?? null) ? (
+                <Button type="link" onClick={() => void reload()}>
+                  修订已变化，重新读取
+                </Button>
+              ) : (
+                <dl className="gov-coverage">
+                  {/* 同一映射表作为整体审核，未填写的说明不自动创建待办。 */}
+                  {[
+                    ...fields,
+                    ...(base.target.kind === 'COLUMN'
+                      ? [{ key: 'valueMappings' as const, label: '编码与含义' }]
+                      : []),
+                  ].map(({ key, label }) => {
+                    const open = base.gaps.some(
+                      (gap) => gap.contentPath === key && gap.state === 'OPEN',
+                    );
+                    const required = coverage.data.missing.includes(key);
+                    const present = base.currentRevision?.content[key];
+                    const state = open
+                      ? '待核清'
+                      : required
+                        ? '待补充'
+                        : coverage.data.notApplicable.includes(key)
+                          ? '不适用'
+                          : present
+                            ? base.state === 'CONFIRMED'
+                              ? '已确认'
+                              : '待确认'
+                            : '未填写';
+                    return (
+                      <div key={key}>
+                        <dt>{label}</dt>
+                        <dd>{open || required ? <Tag color="orange">{state}</Tag> : state}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              )}
+            </details>
             {base.impacts
               .filter(({ state }) => state !== 'REVIEWED')
               .map((impact) => (

@@ -110,12 +110,17 @@ public class DefinitionReview {
     /**
      * 字段确认只包含用户本次提交的定义及当前目录类型。
      */
-    public record Content(boolean column, String nativeType, tools.jackson.databind.JsonNode content, String comment) {}
+    public record Content(
+            boolean column,
+            String nativeType,
+            tools.jackson.databind.JsonNode content,
+            String comment,
+            Boolean nullable) {}
 
     /**
      * 返回值不包含业务正文。
      */
-    public record ContentDecision(List<Missing> missing) {}
+    public record ContentDecision(List<Missing> missing, List<String> notApplicable) {}
 
     /**
      * 按类型和确认事实返回尚缺的字段。

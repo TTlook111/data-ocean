@@ -25,6 +25,7 @@ import com.dataocean.module.governance.entity.vo.GovernanceActionsVO;
 import com.dataocean.module.governance.entity.vo.GovernanceBasisVO;
 import com.dataocean.module.governance.entity.vo.GovernanceColumnRowVO;
 import com.dataocean.module.governance.entity.vo.GovernanceConfirmationVO;
+import com.dataocean.module.governance.entity.vo.GovernanceCoverageVO;
 import com.dataocean.module.governance.entity.vo.GovernanceFreshnessVO;
 import com.dataocean.module.governance.entity.vo.GovernanceGapVO;
 import com.dataocean.module.governance.entity.vo.GovernanceHistoryRowVO;
@@ -145,6 +146,11 @@ public class GovernanceQueries implements GovernanceQueryService {
     private final JsonCodec json;
 
     /**
+     * 只在用户主动展开完整性时访问内部核对服务。
+     */
+    private final GovernanceContent content;
+
+    /**
      * 治理列表按当前成功目录读取，全部筛选和计数由同一查询计算。
      */
     @Override
@@ -250,6 +256,25 @@ public class GovernanceQueries implements GovernanceQueryService {
     public GovernanceItemVO item(GovernanceTarget target) {
         permissions.require("governance.view");
         return current(entries.get(catalog.source(target.source(), false), target));
+    }
+
+    /**
+     * 沿用条目读取权限和版本视图，不借由完整性提示披露不可见的草稿。
+     */
+    @Override
+    public GovernanceCoverageVO coverage(GovernanceTarget target) {
+        var visible = item(target);
+        var revision = visible.getCurrentRevision();
+        var decision = content.assess(
+                target.isColumn(),
+                visible.getNativeType(),
+                revision == null ? json.mapper().createObjectNode() : revision.getContent(),
+                visible.getSourceComment(),
+                visible.getPhysical().getNullable());
+        return new GovernanceCoverageVO(
+                revision == null ? null : revision.getRevisionId(),
+                decision.missing().stream().map(Enum::name).toList(),
+                decision.notApplicable());
     }
 
     /**

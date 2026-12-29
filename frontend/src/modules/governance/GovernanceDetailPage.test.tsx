@@ -74,6 +74,10 @@ function openColumns(
       // 每次核对产生独立凭据，用以识别过期后误用旧预览的回归。
       return { reviewToken: 'review-' + ++preview, notes: [] };
     }
+    if (path.endsWith('/coverage')) {
+      // 主动核对只读当前已保存值，普通空白无需形成待办。
+      return { revisionId: null, missing: ['meaning'], notApplicable: ['businessTimeZone'] };
+    }
     if (path.includes('/items/')) {
       // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
       const row = rows.find((item) => path.endsWith('/' + item.target.targetId))!;
@@ -207,6 +211,10 @@ it('字段编辑区的单行、多行和下拉控件均能从对应的中文标�
     expect(target).toHaveRole(label === '单位要求' ? 'combobox' : 'textbox');
   }
 
+  // 逐项结果与当前条目的确认状态独立。
+  fireEvent.click(screen.getByText('逐项核对'));
+  expect(await screen.findByText('不适用')).toBeVisible();
+  fireEvent.click(screen.getByText('逐项核对'));
   // 切换到标识时，空的计量项收起，已有业务说明不能被隐藏或清除。
   fireEvent.change(screen.getByRole('textbox', { name: '使用注意事项' }), {
     target: { value: '编号含前导零' },

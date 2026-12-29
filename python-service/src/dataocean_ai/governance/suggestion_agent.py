@@ -42,6 +42,8 @@ FIELD_SYSTEM_PROMPT = (
     "valueMappings 返回对象数组，各项有字符串 code、meaning 和可省略的 queryAliases。"
     "每条编码、解释及别名须在同一条原文中对应，保留编码前导零，不得把样本当完整枚举。"
     "unitRequirement 是明确的 REQUIRED 或 OPTIONAL，unit 是计量单位，两项独立。"
+    "physical 的技术约束不代表业务含义。confirmed 是同版已确认定义，无变化时无需重写，"
+    "冲突时引用新依据并报告冲突。单位必填或选填可按资料明确声明提取，不从数据类型推断。"
     "format 是显示格式。nullMeaning、emptyMeaning、zeroMeaning 分别说明空值、空字符串与零。"
     "timeSemantics 表达业务时间含义，businessTimeZone 是明确的业务时区。"
     "usageRule 是计量或筛选规则，usageNotes 是使用注意事项，sensitivityNotes 是敏感性使用限制。"

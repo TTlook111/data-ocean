@@ -29,8 +29,8 @@ class GovernanceContentTest {
     void confirmsOnlyExplicitUnitRequirements() {
         var mapper = JsonMapper.builder().build();
         var review = mock(DefinitionReview.class);
-        var allowed = new DefinitionReview.ContentDecision(List.of());
-        var missing = new DefinitionReview.ContentDecision(List.of(DefinitionReview.Missing.unit));
+        var allowed = new DefinitionReview.ContentDecision(List.of(), List.of());
+        var missing = new DefinitionReview.ContentDecision(List.of(DefinitionReview.Missing.unit), List.of());
         when(review.content(any())).thenReturn(allowed, allowed, missing, allowed);
         var content = new GovernanceContent(new JsonCodec(mapper), review);
         var flag = mapper.createObjectNode().put("meaning", "是否已核销维修金额");

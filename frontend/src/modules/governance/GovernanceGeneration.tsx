@@ -237,6 +237,9 @@ export function GovernanceGeneration({
   // 同类缺口集中展示，避免多条告警淹没可填入的建议。
   const conflicts = choices.filter(({ key }) => suggestion?.issues?.[key] === 'CONFLICT');
   const missing = choices.filter(({ key }) => suggestion?.issues?.[key] === 'MISSING_EVIDENCE');
+  // 已确认和不适用均不可选作新建议，保留本次实际检查范围。
+  const retained = choices.filter(({ key }) => suggestion?.issues?.[key] === 'CONFIRMED');
+  const skipped = choices.filter(({ key }) => suggestion?.issues?.[key] === 'NOT_APPLICABLE');
   const differences = suggestion
     ? choices.filter(
         ({ key }) =>
@@ -416,9 +419,24 @@ export function GovernanceGeneration({
           {missing.map(({ label }) => label).join('、')}
         </p>
       )}
-      {suggestion && !conflicts.length && !missing.length && !differences.length && (
-        <Alert type="info" title="建议与当前内容相同" />
+      {retained.length > 0 && (
+        <p className="gov-ai-missing">
+          <strong>沿用已确认</strong>
+          {retained.map(({ label }) => label).join('、')}
+        </p>
       )}
+      {skipped.length > 0 && (
+        <p className="gov-ai-missing">
+          <strong>不适用</strong>
+          {skipped.map(({ label }) => label).join('、')}
+        </p>
+      )}
+      {suggestion &&
+        !conflicts.length &&
+        !missing.length &&
+        !retained.length &&
+        !skipped.length &&
+        !differences.length && <Alert type="info" title="建议与当前内容相同" />}
       {/* 只列获准的实际读数和诊断语句，原始值不出现在任务页面。 */}
       {!!individual?.samples?.length && (
         <details className="gov-dependency-summary">

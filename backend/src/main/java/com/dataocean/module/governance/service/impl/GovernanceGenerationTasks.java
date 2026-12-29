@@ -177,6 +177,11 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     private final GovernanceEntries entries;
 
     /**
+     * 复用正式知识读取时的来源复核、禁止、待补和确认版本检查。
+     */
+    private final GovernanceQueries queries;
+
+    /**
      * 模型结果的验证、持久化及受控建议读取。
      */
     private final GovernanceGenerationResults results;
@@ -490,7 +495,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         var field = current.field();
         var targetColumn = field == null
                 ? null
-                : new GovernanceGenerationWire.Column(field.name(), field.nativeType(), field.sourceComment());
+                : new GovernanceGenerationWire.Column(
+                        field.name(), field.nativeType(), field.sourceComment(), field.nullable());
         var discoveryScope = task.getDiscoveryKind() == null
                 ? null
                 : actors.asActor(
@@ -499,19 +505,22 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                         () -> discovery.promptScope(source, current.entry(), task.getDiscoveryKind()),
                         "governance.view",
                         "governance.suggest");
+        var paths = json.strings(records.target(task.getRequestId()).contentPaths());
         return new GovernanceGenerationWire.Context(
                 (Objects.toString(origin.schema(), "").isBlank() ? "" : origin.schema() + ".") + origin.name(),
                 origin.comment(),
                 current.entry().columns().stream()
                         .limit(100)
                         .map(column -> new GovernanceGenerationWire.Column(
-                                column.name(), column.nativeType(), column.sourceComment()))
+                                column.name(), column.nativeType(), column.sourceComment(), column.nullable()))
                         .toList(),
-                json.strings(records.target(task.getRequestId()).contentPaths()),
+                paths,
                 attachments,
                 inputLimits,
                 targetColumn,
                 discoveryScope,
+                discoveryScope == null ? current.physical() : null,
+                discoveryScope == null ? confirmedInput(current, paths) : null,
                 task.getSampleRowLimits() != null
                         && sampleAccess
                                 .readableScope(task.getRequestedBy(), source.id())
@@ -523,6 +532,30 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                                                 field,
                                                 !scope.getRules().isEmpty()))
                                 .isPresent());
+    }
+
+    /**
+     * 同一目标只读本次基线修订，不扩展到其他表、历史草稿、人工核对理由和原始附件。
+     */
+    private GovernanceGenerationWire.Confirmed confirmedInput(GovernanceEntries.Context current, List<String> paths) {
+        var revision = queries.confirmedForKnowledge(current, false);
+        if (revision == null
+                || !Objects.equals(
+                        revision.getObjectRevisionId(),
+                        current.entry().observation().revisionId())
+                || !Objects.equals(revision.getColumnRevisionId(), current.columnRevision())) {
+            // 结构变化、开放问题或确认失效时不借用旧稿。
+            return null;
+        }
+        var saved = json.mapper().readTree(revision.getContent());
+        var selected = json.mapper().createObjectNode();
+        for (String path : saved.propertyNames()) {
+            // 人工角色和时区方式用于已授权目标的适用性判断，不传确认人。
+            if (paths.contains(path) || "fieldRole".equals(path) || "timeZoneMode".equals(path)) {
+                selected.set(path, saved.get(path));
+            }
+        }
+        return new GovernanceGenerationWire.Confirmed(revision.getId().toString(), selected);
     }
 
     /**

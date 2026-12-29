@@ -137,7 +137,8 @@ class GovernanceGenerationResults {
                 || !allowed.containsAll(issues.keySet())
                 || issues.keySet().stream().anyMatch(definition::has)
                 || issues.values().stream()
-                        .anyMatch(reason -> !"CONFLICT".equals(reason) && !"MISSING_EVIDENCE".equals(reason))) {
+                        .anyMatch(reason -> !Set.of("CONFLICT", "MISSING_EVIDENCE", "NOT_APPLICABLE", "CONFIRMED")
+                                .contains(reason))) {
             // 回执不能增补未获准的业务字段。
             throw BizIllegalException.invalid("模型未给出可核对的建议");
         }

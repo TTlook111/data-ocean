@@ -499,7 +499,12 @@ public class GovernanceCommands implements GovernanceCommandService {
         }
         if (draft.getGapResolutions() != null && !draft.getGapResolutions().isEmpty()) {
             // 已回答的实际业务内容与问题结论必须一起提交。
-            resolveGaps(item, revision, draft, after);
+            var field = context.field();
+            var excluded = field == null
+                    ? List.<String>of()
+                    : content.assess(true, field.nativeType(), after, field.sourceComment(), field.nullable())
+                            .notApplicable();
+            resolveGaps(item, revision, draft, after, excluded);
             changed = true;
         }
         return new Saved(item, revision, changed);
@@ -509,7 +514,11 @@ public class GovernanceCommands implements GovernanceCommandService {
      * 将手工结论定位到当前仍开放的实际问题。
      */
     private void resolveGaps(
-            GovernanceItemPO item, GovernanceRevisionPO revision, GovernanceDraftInputDTO draft, JsonNode after) {
+            GovernanceItemPO item,
+            GovernanceRevisionPO revision,
+            GovernanceDraftInputDTO draft,
+            JsonNode after,
+            List<String> excluded) {
         if (revision == null || item == null) {
             throw BizIllegalException.invalid("请先填写对应的业务说明");
         }
@@ -519,7 +528,7 @@ public class GovernanceCommands implements GovernanceCommandService {
             if (gap == null
                     || !gap.getItemId().equals(item.getId())
                     || !"OPEN".equals(gap.getState())
-                    || !after.hasNonNull(gap.getContentPath())) {
+                    || !after.hasNonNull(gap.getContentPath()) && !excluded.contains(gap.getContentPath())) {
                 throw BizIllegalException.state("请填写实际业务内容并核对待补充项");
             }
             gaps.update(Wrappers.<GovernanceGapPO>lambdaUpdate()

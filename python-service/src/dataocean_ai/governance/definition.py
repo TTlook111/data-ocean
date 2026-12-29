@@ -176,6 +176,8 @@ class ContentInput(BaseModel):
     column: bool
     # 该字段在采集快照中的原生类型。
     nativeType: str | None = None  # noqa: N815
+    # 列的物理可空性，不代表业务空值含义。
+    nullable: bool | None = None
     # 来源对象附带的原始注释。
     comment: str | None = None
     # 本次提交确认的表或字段资料。
@@ -188,6 +190,8 @@ class ContentDecision(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+    # 明确不适用的空项，不自动覆盖已有值。
+    notApplicable: list[str] = Field(default_factory=list)  # noqa: N815
     # 当前定义仍需补充的内容项标识。
     missing: list[
         Literal[
@@ -201,6 +205,30 @@ class ContentDecision(BaseModel):
             "businessTimeZone",
         ]
     ]
+
+
+def inapplicable(target: dict, confirmed: dict) -> set[str]:
+    """
+    只依据已知类型与人工角色排除不适用的空项，不用技术可空性推断缺失业务含义。
+    """
+    native = target["type"].upper()
+    role = confirmed.get("fieldRole")
+    result = set()
+    if native == "DATE" or confirmed.get("timeZoneMode") == "LOCAL":
+        result.add("businessTimeZone")
+    if role and role != "TIME" and "TIME" not in native and native != "DATE":
+        # 非时间角色无需日期或时区解释。
+        result.update(("businessTimeZone", "timeSemantics"))
+    if role in {"IDENTIFIER", "CATEGORY", "TEXT"}:
+        result.update(("unitRequirement", "unit"))
+    if role == "IDENTIFIER":
+        result.update(("zeroMeaning", "valueMappings"))
+    if target.get("nullable") is False:
+        # 仅源列事实，不涵盖连接后产生的缺失值。
+        result.add("nullMeaning")
+    if re.match(r"^(?:BIGINT|INT|SMALLINT|DECIMAL|NUMERIC|FLOAT|DOUBLE|DATE|TIME)", native):
+        result.add("emptyMeaning")
+    return result - confirmed.keys()
 
 
 def check_content(job: ContentInput) -> ContentDecision:
@@ -251,6 +279,6 @@ def check_content(job: ContentInput) -> ContentDecision:
     if mode == "ZONED" or (not local and ("TIMESTAMP" in native or "DATETIME" in native)):
         # 只接受完整的历史无时区声明，否定句不能解除时区要求。
         required.append("businessTimeZone")
-    return ContentDecision(
-        missing=[key for key in required if key == "timeZoneMode" or not known(key)]
-    )
+    missing = [key for key in required if key == "timeZoneMode" or not known(key)]
+    excluded = inapplicable({"type": native, "nullable": job.nullable}, data) - set(missing)
+    return ContentDecision(missing=missing, notApplicable=sorted(excluded))

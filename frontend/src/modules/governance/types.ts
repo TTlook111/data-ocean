@@ -620,7 +620,9 @@ export interface Suggestion {
    */
   suggestionId: string;
   /** 只供审核，无法随建议填入草稿。 */
-  issues?: Partial<Record<keyof Definition, 'CONFLICT' | 'MISSING_EVIDENCE'>> | null;
+  issues?: Partial<
+    Record<keyof Definition, 'CONFLICT' | 'MISSING_EVIDENCE' | 'CONFIRMED' | 'NOT_APPLICABLE'>
+  > | null;
   /**
    * 由真实调用形成的候选内容。
    */

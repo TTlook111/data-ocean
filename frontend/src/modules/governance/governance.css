@@ -328,6 +328,20 @@
   background: var(--do-subtle);
 }
 
+/* 已保存的核对结果沿用来源栏宽度，长标签换行不挤压状态。 */
+.gov-coverage > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px;
+}
+
+/* 保留原生定义列表可访问结构，状态列与来源右侧对齐。 */
+.gov-coverage dd {
+  margin: 0;
+  flex-shrink: 0;
+}
+
 /* 来源标题、当前属性和确认时间逐层呈现，避免与正文输入混排。 */
 .gov-source-line {
   display: grid;
