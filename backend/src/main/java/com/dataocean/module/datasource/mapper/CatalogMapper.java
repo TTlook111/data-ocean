@@ -111,7 +111,16 @@ public class CatalogMapper {
             byte[] pathKey,
             byte[] definitionDigest,
             Structure structure,
-            LocalDateTime collectedAt) {}
+            LocalDateTime collectedAt) {
+
+        /**
+         * 用发布时确定的对象及修订生成变化证据，保留原观测内容。
+         */
+        public Observation boundTo(long object, long revision) {
+            return new Observation(
+                    id, snapshotId, object, revision, null, pathKey, definitionDigest, structure, collectedAt);
+        }
+    }
 
     /**
      * 最近可比较的同源成功快照。

@@ -37,6 +37,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import jakarta.annotation.PreDestroy;
 
@@ -155,8 +156,8 @@ public class CollectionRunner {
             executor.submit(() -> {
                 try {
                     // 优先确认既有执行，防止被新任务无限延后。
-                    tasks.recoverable().forEach(this::recover);
-                    tasks.queued().forEach(this::run);
+                    process(tasks.recoverable(), this::recover);
+                    process(tasks.queued(), this::run);
                 } catch (RuntimeException error) {
                     // 泄露源地址的底层 SQL 错误仅保留异常类型及最后存储状态。
                     log.error(
@@ -167,6 +168,25 @@ public class CollectionRunner {
                     busy.set(false);
                 }
             });
+        }
+    }
+
+    /**
+     * 每条任务独立执行，单个来源读取或提交失败时仍处理本轮其余来源。
+     */
+    private void process(List<String> ids, Consumer<String> action) {
+        for (String id : ids) {
+            if (Thread.currentThread().isInterrupted()) {
+                // 服务退出后不再接收新的源端工作。
+                return;
+            }
+            try {
+                action.accept(id);
+            } catch (RuntimeException error) {
+                // 保留原有租约和停止核实记录供下轮恢复，避免输出连接信息。
+                log.error(
+                        "采集任务处理异常，taskId={},errorType={}", id, error.getClass().getSimpleName());
+            }
         }
     }
 

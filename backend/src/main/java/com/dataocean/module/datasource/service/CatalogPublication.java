@@ -144,20 +144,10 @@ public class CatalogPublication {
                 changes++;
                 continue;
             }
-            if (prior == null && original != null) {
+            boolean renamed = prior == null && original != null;
+            if (renamed) {
+                // 稳定身份优先用于找回改名前的对象，变化记录等修订绑定后再写入。
                 prior = original;
-                changes += changedOnce(
-                        task,
-                        comparison,
-                        candidate,
-                        prior,
-                        next,
-                        "OBJECT_RENAMED",
-                        "NAME",
-                        "OBJECT",
-                        prior.structure().object().name(),
-                        ref.name(),
-                        false);
             }
 
             long object = prior == null
@@ -171,15 +161,30 @@ public class CatalogPublication {
                     prior != null && signatures.matches(prior.definitionDigest(), next.definitionDigest());
             long revision = sameDefinition ? prior.revisionId() : catalog.newRevision(object, next, prior);
             catalog.bind(next.id(), object, revision, null);
+            Observation bound = next.boundTo(object, revision);
+            if (renamed) {
+                changes += changedOnce(
+                        task,
+                        comparison,
+                        candidate,
+                        prior,
+                        bound,
+                        "OBJECT_RENAMED",
+                        "NAME",
+                        "OBJECT",
+                        prior.structure().object().name(),
+                        ref.name(),
+                        false);
+            }
             if (prior != null) {
                 // 真实已读取的定义才可用于计算变化，未验证消失不能标作删除。
                 matched.add(prior.id());
                 LostAccess lost = missing.get(prior.id());
                 if (lost != null) {
-                    catalog.restored(source.getId(), lost, candidate, next.id());
+                    catalog.restored(source.getId(), lost, candidate, bound.id());
                 }
                 if (!sameDefinition) {
-                    changes += describe(task, comparison, candidate, prior, next);
+                    changes += describe(task, comparison, candidate, prior, bound);
                 }
             } else if (comparison != null) {
                 changes += changedOnce(
@@ -187,7 +192,7 @@ public class CatalogPublication {
                         comparison,
                         candidate,
                         null,
-                        next,
+                        bound,
                         "OBJECT_ADDED",
                         "EXISTENCE",
                         "OBJECT",
