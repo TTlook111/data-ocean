@@ -209,3 +209,47 @@ def test_exclusion_fragment_cannot_override_a_question_or_a_list(suffix):
         goal=QueryGoal(measure="流量", answer={"mode": "DATA", "calculations": []}),
     )
     assert not normalize_roles(ask, [text], text).conditions
+
+
+def test_rank_role_proof_receives_grounded_measure_not_result_count(monkeypatch):
+    """
+    理解阶段角色核对复用已定位排序度量，完整原问仍可独立核对范围。
+    """
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from dataocean_ai.query import roles
+    from dataocean_ai.query.contracts import ContextJob
+
+    text = "按累计发电量列前三个电站"
+    target = QueryGoal(
+        measure="累计发电量",
+        dimension="电站",
+        ranking={"order": "DESC", "limit": 3},
+        answer={"mode": "DATA", "calculations": []},
+    )
+    job = ContextJob(
+        question=text,
+        workflowVersion=4,
+        model={
+            "protocol": "OPENAI_CHAT_COMPLETIONS",
+            "revisionId": "21",
+            "endpoint": "https://provider.invalid/v1",
+            "modelName": "test",
+            "timeoutSeconds": 8,
+            "apiKey": "synthetic",
+        },
+    )
+    # 模拟已批准的模型调用，角色必须根据度量原词而不是结果组数给出证据。
+    result = Intent(retrievalQuery=text, goal=target, conditions=[])
+    proof = RoleProof(kind="MEASURE", expression="累计发电量", role="NONE", value="")
+    call = AsyncMock(return_value=(proof, None))
+    monkeypatch.setattr(roles, "generate", call)
+    verified = asyncio.run(roles.verify_roles(job, result, None))
+    payload = json.loads(call.await_args.args[2])
+    assert payload["rankedMeasure"] == "累计发电量"
+    assert payload["statement"] == text
+    assert verified.goal.answer.requirement.kind == "MEASURE"
+    assert verified.goal.ranking.limit == 3
+    assert roles.ranked_measure(target.model_copy(update={"measure": "虚构名"}), text) == ""

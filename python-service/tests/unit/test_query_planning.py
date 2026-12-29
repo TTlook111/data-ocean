@@ -1233,3 +1233,125 @@ def test_named_index_keeps_independent_spans_not_just_longest_name():
     )
     item.question = text
     assert planning.published_metric_request(item) == {"净金额", "货物净金额"}
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_ranked_quantity_does_not_inherit_object_count_role(monkeypatch, restored):
+    """
+    历史角色回执将结果组数误报为对象计数时，身份核对仍以已冻结的排行度量原词为准。
+    缺少对应正式量时停止；恢复同版定义后才允许进入规划，不重写用户意图。
+    """
+    text = "东站已签收货物，按累计托运件数列出前三个站点"
+    wanted = {
+        "name": "托运总量",
+        "metricRules": {"unit": "件", "operation": "SUM", "fields": [FIELD]},
+    }
+    other = {
+        "name": "签收运单数",
+        "metricRules": {
+            "unit": "笔",
+            "operation": "COUNT_DISTINCT",
+            "fields": [SITE],
+            "fixedFilters": [FIXED],
+        },
+    }
+    item = job(
+        goal={
+            "measure": "累计托运件数",
+            "dimension": "站点",
+            "qualifier": "已签收",
+            "ranking": {"order": "DESC", "limit": 3},
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["PARALLEL"],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": "按累计托运件数列出前三个站点",
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "publishedMetricNames": ["托运总量", "签收运单数"],
+                "metrics": [other, *([wanted] if restored else [])],
+            }
+        ],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=1 if restored else None))
+    selected = asyncio.run(planning.select_qualified_metric(item))
+    payload = json.loads(call.await_args.args[2])
+    # 候选身份不受出参条数或错误的运算角色暗示影响。
+    assert payload["measureRequest"]["expression"] == "累计托运件数"
+    assert "goal" not in payload
+    assert "question" not in payload
+    assert "COUNT_KEYS" not in json.dumps(payload, ensure_ascii=False)
+    assert item.goal.answer.requirement.kind == "COUNT_KEYS"
+    if restored:
+        # 正式量重新召回后才可选择，原意图及筛选条件未变。
+        assert selected == {**wanted, "binding": "1"}
+    else:
+        # 固定状态吻合的另一种量缺乏身份依据，不能发起查询计划。
+        assert selected.decision == "NO_KNOWLEDGE"
+        call = provider(monkeypatch, MetricChoice(index=None))
+        assert asyncio.run(run_workflow("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_awaited_once()
+
+
+def test_ranked_explicit_count_preserves_published_name():
+    """
+    用户真正要求对象计数并以其排行时，同样允许正式指标身份核验。
+    """
+    text = "按签收运单数展示前三个站点"
+    item = job(
+        goal={
+            "measure": "签收运单数",
+            "dimension": "站点",
+            "ranking": {"order": "DESC", "limit": 3},
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": text,
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[{"binding": "1", "publishedMetricNames": ["运单数", "签收运单数"]}],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"签收运单数"}
+
+
+def test_non_ranked_count_does_not_enter_rank_identity_path():
+    """
+    理解节点使用 NONE 记录未要求排行的事实，不能将普通计数误认为排行。
+    """
+    text = "查询东站的签收运单数"
+    item = job(
+        goal={
+            "measure": "签收运单数",
+            "ranking": {"order": "NONE"},
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": "签收运单数",
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        }
+    )
+    item.question = text
+    assert planning.explicit_measure(item) == ""
+    assert planning.metric_choice_payload(item, [])["question"] == text
