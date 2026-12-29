@@ -20,6 +20,7 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.session.FindByIndexNameSessionRepository;
 import org.springframework.session.Session;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.RequiredArgsConstructor;
@@ -126,13 +127,14 @@ public class OutboxDispatcher {
                     if (stored instanceof SecurityContext context
                             && context.getAuthentication() != null
                             && context.getAuthentication().getPrincipal() instanceof IamPrincipal principal
+                            && principal.getName().equals(payload.getUserId())
                             && principal.authenticationVersion() < payload.getAuthenticationVersion()) {
                         // 仅删除早于事件认证版本的会话，保留同版及更新登录。
                         sessions.deleteById(session.getId());
                     }
                 });
             }
-            redis.opsForStream()
+            var recordId = redis.opsForStream()
                     .add(
                             properties.getOutboxStream(),
                             Map.of(
@@ -142,6 +144,10 @@ public class OutboxDispatcher {
                                     event.getEventType(),
                                     "payload",
                                     event.getPayload()));
+            if (recordId == null) {
+                // 没有流记录编号时无法证明写入成功，沿用原事件重试。
+                throw new IllegalStateException("事件通道未返回写入编号");
+            }
             transactions.executeWithoutResult(status -> {
                 // 旧进程迟到时不能确认已经转交的新租约。
                 if (outbox.delivered(event.getEventId(), event.getLeaseToken()) == 1
@@ -150,17 +156,32 @@ public class OutboxDispatcher {
                     outbox.receipt(event.getEventId(), "SESSION_INVALIDATION");
                 }
             });
-        } catch (DataAccessException error) {
-            // 已发布但确认失败允许重投，消费者依 eventId 去重。
+        } catch (RuntimeException error) {
+            // 本地消费、载荷解析和网络异常都只影响当前事件。
+            retry(event, error);
+        }
+    }
+
+    /**
+     * 仅当前租约可安排重投，存储暂不可用时由到期接管恢复。
+     */
+    private void retry(OutboxPO event, RuntimeException failure) {
+        try {
             var rescheduled =
                     transactions.execute(status -> outbox.retry(event.getEventId(), event.getLeaseToken()) == 1);
             if (Boolean.TRUE.equals(rescheduled)) {
-                // 只有当前持有者登记成功时才记录已安排重试。
                 log.warn(
                         "事件派发等待重试，eventId={}, errorType={}",
                         event.getEventId(),
-                        error.getClass().getSimpleName());
+                        failure.getClass().getSimpleName());
             }
+        } catch (DataAccessException | TransactionException storage) {
+            // 重试登记失败也不能阻塞已领取的其他事件。
+            log.warn(
+                    "事件等待租约到期恢复，eventId={},errorType={},storageErrorType={}",
+                    event.getEventId(),
+                    failure.getClass().getSimpleName(),
+                    storage.getClass().getSimpleName());
         }
     }
 }
