@@ -580,7 +580,7 @@ class MetricChoice(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
-    index: StrictInt | None = Field(default=None, ge=0)
+    index: StrictInt | None = Field(ge=0)
     # 同时存在多种有效解释且用户无法区分时，先向用户确认。
     ambiguous: bool = False
 

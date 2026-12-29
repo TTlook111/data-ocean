@@ -995,3 +995,76 @@ def test_named_gross_measure_remains_valid_and_wrong_formula_is_rejected(
     call = provider(monkeypatch, Check(decision="ALLOW"))
     assert asyncio.run(planning.decide("semantic", item)).decision == verdict
     assert call.await_count == (1 if verdict == "ALLOW" else 0)
+
+
+def test_metric_choice_separates_fixed_scope_and_user_filters(monkeypatch):
+    """
+    同版正式净量支持独立筛选与逐日展示，选择节点获得真实固定编码语义和明确序号。
+    """
+    status = {"table": "line", "column": "state"}
+    metric = {
+        "name": "入库净重",
+        "meaning": "已验收记录中的实际净量，扣除包装",
+        "rule": "SUM(line.fee)",
+        "metricRules": {
+            "unit": "千克",
+            "operation": "SUM",
+            "fields": [FIELD],
+            "fixedFilters": [{"field": status, "value": "A"}],
+        },
+    }
+    text = "东站每天已验收入库净重是多少千克"
+    snippet = {
+        "binding": "1",
+        "metrics": [metric],
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                {
+                    "kind": "COLUMN",
+                    "id": "10",
+                    "objectId": "2",
+                    "revision": "21",
+                    "label": "line.state",
+                    "businessName": "验收状态",
+                    "mappings": [{"code": "A", "meaning": "已验收"}],
+                }
+            ],
+        },
+    }
+    item = job(
+        goal={
+            "measure": "已验收入库净重",
+            "qualifier": "已验收",
+            "axis": "日期",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "已验收入库净重",
+                    "unit": "千克",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        requestedTerms=[{"phrase": text, "value": "东站", "mode": "INCLUDE"}],
+        evidence=[snippet],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=0))
+    chosen = asyncio.run(planning.select_qualified_metric(item))
+    assert chosen == {**metric, "binding": "1"}
+    payload = json.loads(call.await_args.args[2])
+    assert payload["requestedTerms"][0]["value"] == "东站"
+    assert payload["choices"][0]["index"] == 0
+    assert payload["choices"][0]["confirmedFixedScope"] == [
+        {"field": status, "value": "A", "confirmedNames": ["A", "已验收"]}
+    ]
+    assert "JSON Schema" in call.await_args.args[1]
+    assert "index" in MetricChoice.model_json_schema()["required"]
+    # 缺失才是知识缺口，不因恢复了范围证据便允许近似指标。
+    call = provider(monkeypatch, MetricChoice(index=None))
+    assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
+    call.assert_awaited_once()
