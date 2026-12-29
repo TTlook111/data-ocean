@@ -2003,3 +2003,80 @@ def test_same_value_cannot_be_imported_from_an_unrelated_mapping():
     assert (
         decide("东站的运费", plan=draft, intent=intent(measure="运费"), proof=proof).action == "GAP"
     )
+
+
+@pytest.mark.parametrize(
+    "label,member,alias",
+    [
+        ("类目名称", "水果蔬菜类", "水果蔬菜"),
+        ("区域名称", "北部区域", "北部"),
+    ],
+)
+@pytest.mark.parametrize("choice", ["valid", "missing", "wrong"])
+def test_ranked_measure_preserves_narrow_whole_member(label, member, alias, choice):
+    """
+    排名对象和作为业务筛选的上级范围必须独立，非全量的 whole 标记不能吃掉成员。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1].update(
+        businessName=label, aliases=label, mappings=[{"code": alias, "meaning": alias}]
+    )
+    product = {"table": "line", "column": "product"}
+    proof.fields["5"] = Column.model_validate(product)
+    proof.snippet["semantic"]["concepts"].append(
+        {"id": "5", "kind": "COLUMN", "label": "line.product", "businessName": "产品"}
+    )
+    rules = proof.snippet["metrics"][0]["metricRules"]
+    rules.update(
+        operation="SUM",
+        fields=[AMOUNT],
+        unit="件",
+        unitMode="FIXED",
+        fixedFilters=[{"field": STATE, "value": "F"}],
+    )
+    proof.snippet["metrics"][0]["name"] = "出库量"
+    text = f"2026年11月，{member}中哪些产品出库最多？按已完成出库件数降序取前三。"
+    ask = intent(
+        term(member),
+        whole=member,
+        measure="出库件数",
+        qualifier="已完成",
+        dimension="产品",
+        ranking={"order": "DESC", "limit": 3},
+        answer={
+            "mode": "DATA",
+            "calculations": ["PARALLEL"],
+            "requirement": {
+                "kind": "COUNT_KEYS",
+                "expression": "出库件数",
+                "unit": "",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    filters = (
+        []
+        if choice == "missing"
+        else [{"field": SITE, "value": alias if choice == "valid" else "其他"}]
+    )
+    draft = Plan(
+        decision="READY",
+        binding="1",
+        metric="出库量",
+        operation="SUM",
+        fields=[AMOUNT],
+        grouping={"field": product, "order": "DESC", "limit": 3},
+        filters=filters,
+    )
+    result = decide(text, plan=draft, intent=ask, proof=proof)
+    if choice == "valid":
+        assert result.action == "READY"
+        assert result.plan.grouping == draft.grouping
+        assert {c.field.column: c.value for c in result.plan.filters} == {
+            "site": alias,
+            "state": "F",
+        }
+    else:
+        # 没有物理提案或编码冲突时不能返回未限制的全量排行。
+        assert result.action != "READY"

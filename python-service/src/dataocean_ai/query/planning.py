@@ -31,7 +31,7 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.resolution import locate, narrowed_counts, proposed_enum, series_filter
-from dataocean_ai.query.roles import series_member
+from dataocean_ai.query.roles import covers_all, series_member
 from dataocean_ai.query.terms import Evidence, exact_terms, identities, mapped_words, paired_values
 
 logger = logging.getLogger(__name__)
@@ -1024,6 +1024,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         planning
         and job.goal
         and job.goal.whole
+        and covers_all(job.goal.whole)
         and job.goal.dimension
         and job.requestedTerms == []
         and not (job.memory or {}).get("recent")
@@ -1129,8 +1130,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     ):
         # 为审核区分全量说明与具体成员，仍核对指标固定条件和原话。
         system += (
-            "\ngoal.whole 是用户对全体范围的说明，其中举出的成员也要包括在总体内，"
-            "不能把举例当作只查这个成员。结合原问独立核实，若计划错误缩窄范围则拒绝。"
+            "\n独立区分 goal.whole 是全量声明还是指定的统计范围。"
+            "全量声明中的举例不构成筛选；限定范围中的真实成员须保留。"
+            "不要用 whole 标记覆盖已核实的用户条件，错误扩大或缩窄范围均拒绝。"
         )
     if (
         kind != "output"
@@ -1288,6 +1290,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             result.decision == "READY"
                             and job.goal
                             and job.goal.whole
+                            and covers_all(job.goal.whole)
                             and not job.requestedTerms
                             and result.grouping
                             and any(

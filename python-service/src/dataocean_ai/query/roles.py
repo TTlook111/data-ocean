@@ -125,6 +125,8 @@ _SCOPE_PROMPT = (
     "必须留空且不得选择 COUNT_ROWS 或 SUM_ONCE。"
     "计量动作发生的数量用 MEASURE，保留数量原词、时间粒度和结果单位，"
     "只有明确在数不同对象时用 COUNT_KEYS。同一单位可对应累计数量或对象数量。"
+    "排行所取的组数是结果限制，不是度量的计数粒度；按累计数量排名仍为 MEASURE。"
+    "某个指定成员范围属于 FILTER，即使在该范围内统计全部对象也不能抹掉成员限制。"
     "分子是排除某个集合后余下的全部对象时用 EXCLUDE，不能把补集标为单一等值。"
     "并列多个不同状态作为占比分子是 UNION，不能简化为 EQUAL。"
     "numerator 填 EQUAL、EXCLUDE、UNION 或 UNKNOWN。denominator 只填分母限定的状态原词。"

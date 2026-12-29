@@ -754,7 +754,7 @@ def apply_terms(
                 # 仅消除和已确认整段闭区间逐字一致的时间回声，不能拆掉业务限定或明确枚举。
                 continue
             structural = goal and (
-                value in (goal.whole, goal.dimension, goal.axis)
+                value in (goal.dimension, goal.axis)
                 or (
                     plan.metric
                     and goal.measure == plan.metric
@@ -763,6 +763,7 @@ def apply_terms(
                     and source.count(value) == 1
                 )
                 or goal.whole
+                and covers_all(goal.whole)
                 and value in goal.whole
                 and source.count(value) == 1
             )
@@ -775,10 +776,16 @@ def apply_terms(
                         n.endswith(value[2:]) for _, fact in fields(evidence) for n in names(fact)
                     )
                 )
-            if structural and not any(
-                value in names(mapping)
-                for _, fact in fields(evidence)
-                for mapping in fact.get("mappings", [])
+            # 结构性复述不能覆盖同版可核实的具体成员；非全量的 whole 是业务范围，
+            # 与显式包含条件重合时仍须按值域和提案绑定。
+            if (
+                structural
+                and not locate(term, evidence, plan)
+                and not any(
+                    value in names(mapping)
+                    for _, fact in fields(evidence)
+                    for mapping in fact.get("mappings", [])
+                )
             ):
                 continue
             if goal and value == goal.subset and plan.operation == "COUNT_SHARE":
