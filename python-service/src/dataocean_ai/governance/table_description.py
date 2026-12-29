@@ -1314,17 +1314,17 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                     issues[key] = "MISSING_EVIDENCE"
             elif isinstance(value, str) and 0 < len(value.strip()) <= 4000:
                 if key == "queryAliases" and (
-                    not terms(value)
+                    not (aliases := terms(value))
                     or target
-                    and any(t in labels or t == target["name"] for t in terms(value))
-                    or not all(any(term in text for text in texts) for term in terms(value))
+                    and any(t in labels or t == target["name"] for t in aliases)
+                    or not all(any(term in text for text in texts) for term in aliases)
                 ):
                     issues[key] = "MISSING_EVIDENCE"
-                elif key == "unitRequirement" and unit_requirements(texts) != {value}:
-                    # 两种声明均有依据时须由人工核查，不能择一覆盖。
-                    issues[key] = (
-                        "CONFLICT" if len(unit_requirements(texts)) > 1 else "MISSING_EVIDENCE"
-                    )
+                elif key == "unitRequirement" and (requirements := unit_requirements(texts)) != {
+                    value
+                }:
+                    # 同一组引文只解析一次，两种声明均有依据时交给人工核查。
+                    issues[key] = "CONFLICT" if len(requirements) > 1 else "MISSING_EVIDENCE"
                 elif target and not grounded_field(key, value.strip(), texts, target):
                     issues[key] = "MISSING_EVIDENCE"
                 elif (

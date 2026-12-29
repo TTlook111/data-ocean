@@ -483,7 +483,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             throw stale();
         }
         var source = catalog.source(task.getSourceId(), false);
-        var current = eligible(task, source);
+        var destination = records.target(task.getRequestId());
+        var current = eligible(task, source, destination);
         var inputs = inputs(task);
         var inputLimits = new ArrayList<String>();
         var attachments = readAttachments(notes, inputs, inputLimits);
@@ -505,7 +506,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                         () -> discovery.promptScope(source, current.entry(), task.getDiscoveryKind()),
                         "governance.view",
                         "governance.suggest");
-        var paths = json.strings(records.target(task.getRequestId()).contentPaths());
+        var paths = json.strings(destination.contentPaths());
         return new GovernanceGenerationWire.Context(
                 (Objects.toString(origin.schema(), "").isBlank() ? "" : origin.schema() + ".") + origin.name(),
                 origin.comment(),
@@ -791,6 +792,16 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * 权限、源、结构及人工内容原版本需持续满足。
      */
     private GovernanceEntries.Context eligible(GovernanceGenerationPO task, GovernanceCatalog.Source source) {
+        return eligible(task, source, records.target(task.getRequestId()));
+    }
+
+    /**
+     * 资格检查和模型可见字段使用同一条任务快照，避免重复读取或跨修订装配。
+     */
+    private GovernanceEntries.Context eligible(
+            GovernanceGenerationPO task,
+            GovernanceCatalog.Source source,
+            GovernanceGenerationRecords.Target destination) {
         requireAi();
         if (task.getDiscoveryKind() != null && !Objects.equals(task.getSnapshotId(), source.snapshotId())) {
             // 多表发现只允许在接收时固定的整个成功目录上执行。
@@ -802,7 +813,6 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 发起人失去原资料资格时停止新的外发和结果应用。
             throw BizIllegalException.denied();
         }
-        var destination = records.target(task.getRequestId());
         var current = entries.get(source, savedTarget(task, destination));
         if (!"AVAILABLE".equals(current.availability())
                 || current.item() == null

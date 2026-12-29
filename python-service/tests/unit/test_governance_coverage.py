@@ -99,6 +99,8 @@ def test_large_confirmed_mapping_is_never_sent_in_part():
     "claim,expected",
     [
         ("单位必须填写", "REQUIRED"),
+        ("OPTIONAL", "OPTIONAL"),
+        ("REQUIRED", "REQUIRED"),
         ("单位选填", "OPTIONAL"),
         ("单位必须填写。单位选填", "CONFLICT"),
         ("单位并非必填", "MISSING_EVIDENCE"),
@@ -120,6 +122,45 @@ def test_unit_declaration_uses_cited_evidence(claim, expected):
         context, ("unitRequirement", "OPTIONAL" if expected == "OPTIONAL" else "REQUIRED")
     )
     assert (receipt.content | receipt.issues)["unitRequirement"] == expected
+
+
+def test_composite_key_is_not_partially_sent_when_budget_is_exceeded():
+    """
+    大型物理键超出预算时整个字段组留在本地，不能将前缀冒充唯一键。
+    """
+    context = SourceContext(
+        objectName="archive",
+        sourceComment=None,
+        columns=[],
+        notes=[],
+        contentPaths=["purpose"],
+        physical={"primaryKey": ["tenant", "archive_id"], "uniqueKeys": [["序号" * 20]] * 120},
+    )
+    prepared = prepare({"context": context})
+    assert "physical" not in json.loads(prepared["prompt"])
+    assert "INPUT_BUDGET" in prepared["limits"]
+
+
+@pytest.mark.parametrize(("meaning", "expected"), [("已借", "CONFIRMED"), ("已还", "CONFLICT")])
+def test_confirmed_mapping_preserves_code_and_omitted_alias(meaning, expected):
+    """
+    同版编码缺省别名时仍可复用，已有含义改变则明确报告冲突。
+    """
+    context = SourceContext(
+        objectName="loans",
+        sourceComment=None,
+        columns=[],
+        notes=[{"id": "1", "body": f"01 表示{meaning}。", "attachments": []}],
+        targetColumn={"name": "stage", "type": "char", "comment": None},
+        contentPaths=["valueMappings"],
+        confirmed={
+            "revisionId": "8",
+            "content": {"valueMappings": [{"code": "01", "meaning": "已借"}]},
+        },
+    )
+    receipt = result(context, ("valueMappings", [{"code": "01", "meaning": meaning}]))
+    assert receipt.issues == {"valueMappings": expected}
+    assert receipt.content == {}
 
 
 def test_unscoped_range_does_not_become_a_master_table_constraint():
