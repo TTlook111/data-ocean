@@ -580,7 +580,7 @@ class MetricChoice(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     # 从零开始的候选位置，无匹配依据时留空，不允许模型自行写入表达式。
-    index: StrictInt | None = Field(default=None, ge=0)
+    index: StrictInt | None = Field(ge=0)
     # 同时存在多种有效解释且用户无法区分时，先向用户确认。
     ambiguous: bool = False
 
@@ -667,7 +667,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2, 3] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3, 4] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -676,6 +676,20 @@ class ContextJob(BaseModel):
     originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
     # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
     memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
+
+    @property
+    def structured_answer(self) -> bool:
+        """
+        第二版起冻结答复目标，后续协议不降低已有意图核验。
+        """
+        return self.workflowVersion in (2, 3, 4)
+
+    @property
+    def scoped_workflow(self) -> bool:
+        """
+        第四版只增加发布身份依据，继续沿用第三版意图和范围核验。
+        """
+        return self.workflowVersion in (3, 4)
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -965,6 +979,13 @@ class ModelJob(BaseModel):
         在写入节点指纹前核验新目录，旧回执仍使用原始键集合。
         """
         for snippet in evidence:
+            if "publishedMetricNames" in snippet:
+                # 名称索引仅由固定发布身份提供，异常输入不能变成静默的无约束候选。
+                names = snippet["publishedMetricNames"]
+                if not isinstance(names, list) or any(
+                    not isinstance(name, str) or not name.strip() for name in names
+                ):
+                    raise ValueError("INVALID_PUBLISHED_METRIC_NAMES")
             if "semantic" in snippet:
                 # 保留原始形状，不为旧调用追加缺省字段。
                 SemanticCatalog.model_validate(snippet["semantic"])

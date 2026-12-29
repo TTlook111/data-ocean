@@ -126,6 +126,8 @@ _SCOPE_PROMPT = (
     "计量动作发生的数量用 MEASURE，保留数量原词、时间粒度和结果单位，"
     "只有明确在数不同对象时用 COUNT_KEYS。同一单位可对应累计数量或对象数量。"
     "排行所取的组数是结果限制，不是度量的计数粒度；按累计数量排名仍为 MEASURE。"
+    "rankedMeasure 如存在，是理解节点已定位的排序度量原词；以它和原问核对 kind 与 expression，"
+    "不得使用要返回几组的限制或分组对象解释计量方式。"
     "某个指定成员范围属于 FILTER，即使在该范围内统计全部对象也不能抹掉成员限制。"
     "分子是排除某个集合后余下的全部对象时用 EXCLUDE，不能把补集标为单一等值。"
     "并列多个不同状态作为占比分子是 UNION，不能简化为 EQUAL。"
@@ -479,13 +481,28 @@ def retain_measure(result: Intent, statement: str) -> Intent:
     )
 
 
+def ranked_measure(goal: QueryGoal | None, statement: str) -> str:
+    """
+    只交接原话中已定位的排序度量，不把 NONE 占位或历史未定位的词当作排行。
+    """
+    if (
+        not goal
+        or not goal.ranking
+        or goal.ranking.order not in ("ASC", "DESC")
+        or not goal.measure
+        or goal.measure not in statement
+    ):
+        return ""
+    return goal.measure
+
+
 async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> Intent:
     """
     只检查可能发生范围碰撞的原问。沿用意图节点许可、模型和总预算。
     """
     goal = result.goal or QueryGoal()
     if (
-        job.workflowVersion != 3
+        not job.scoped_workflow
         or not goal.answer
         or goal.answer.mode == "KNOWLEDGE"
         or goal.filterOnly
@@ -507,7 +524,7 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
         )
     ):
         # 不额外调用模型，旧请求及历史筛选回执保持不变。
-        if job.workflowVersion == 3 and not goal.filterOnly and not goal.link:
+        if job.scoped_workflow and not goal.filterOnly and not goal.link:
             return retain_measure(result, job.question)
         return result
     payload = {
@@ -517,6 +534,9 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
     }
     if hint:
         payload["operands"] = hint
+    if measure := ranked_measure(goal, job.question):
+        # 原话范围仍完整保留，新增的只是已定位的计量位置，不是重复猜测的新业务规则。
+        payload["rankedMeasure"] = measure
     proof, _ = await generate(
         job.model,
         _SCOPE_PROMPT + json.dumps(RoleProof.model_json_schema(), ensure_ascii=False),

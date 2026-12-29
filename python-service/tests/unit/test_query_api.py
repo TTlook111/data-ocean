@@ -847,7 +847,7 @@ def test_group_review_cannot_drop_unverified_terms(change):
         ({"index": 1}, {"decision": "DENIED"}, "DENIED"),
         ({"index": 2}, {}, "NO_KNOWLEDGE"),
         ({"index": None}, {}, "NO_KNOWLEDGE"),
-        ({"ambiguous": True}, {}, "CLARIFY"),
+        ({"index": None, "ambiguous": True}, {}, "CLARIFY"),
     ],
 )
 def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, change, decision):
@@ -884,7 +884,10 @@ def test_selects_basis_before_planning_same_unit_totals(monkeypatch, selection, 
     assert [choice["name"] for choice in options] == ["入库净重", "毛重"]
     if selection.get("index") == 1:
         # 同一发布下的完整定义传入下一步规划。
-        assert json.loads(generate.await_args.args[2])["selectedMetric"] == options[1]
+        assert json.loads(generate.await_args.args[2])["selectedMetric"] == {
+            **measures[1],
+            "binding": "1",
+        }
     else:
         assert generate.await_count == 1
 

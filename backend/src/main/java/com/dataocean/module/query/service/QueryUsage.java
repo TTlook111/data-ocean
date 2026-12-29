@@ -88,7 +88,8 @@ record QueryUsage(
                         basis.fields(),
                         selected,
                         basis.labels(),
-                        basis.dimensionOrdinal());
+                        basis.dimensionOrdinal(),
+                        basis.publishedMetricNames());
     }
 
     /**
@@ -171,7 +172,7 @@ record QueryUsage(
         var ordered = new ArrayList<KnowledgeRef>();
         ordered.add(primary);
         if (basis.composed()) {
-            // 维度和联接依据另记确切片段，复核时可按同一构建还原两份原文。
+            // 筛选、分组和联接依据另记确切片段，复核时可按同一构建还原两份原文。
             ordered.add(new KnowledgeRef(
                     primary.bindingId(),
                     primary.buildId(),

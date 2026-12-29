@@ -138,7 +138,7 @@ class QueryEvidenceRetrieval {
             throw QueryFailure.technical();
         }
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
-        if (Integer.valueOf(3).equals(run.workflowVersion())
+        if (QueryProtocol.dispatched(run.workflowVersion())
                 && row.supplement() == null
                 && memory.recent().isEmpty()) {
             // 有界编码域用于核对原话中的范围和排除，不能更改发布候选或原问题。

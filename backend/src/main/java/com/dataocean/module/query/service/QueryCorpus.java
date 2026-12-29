@@ -305,9 +305,18 @@ public class QueryCorpus {
                     .orElseThrow(QueryFailure::technical);
             verifiedFacts.add(verified);
         }
-        return assemble(source, pinned.binding(), chunk.ordinal(), chunk.body(), verifiedFacts, id -> published
+        var basis = assemble(source, pinned.binding(), chunk.ordinal(), chunk.body(), verifiedFacts, id -> published
                 .directories()
                 .computeIfAbsent(id, key -> catalog.current(source, key)));
+        // 只携带经同一次已授权发布回读核实的指标名称，不扩大候选正文和可执行公式。
+        var names = pinned.facts().values().stream()
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
+                .map(GovernanceFactVO::getLabel)
+                .filter(name -> name != null && !name.isBlank())
+                .distinct()
+                .sorted()
+                .toList();
+        return basis.withPublishedMetricNames(names);
     }
 
     /**
@@ -411,20 +420,36 @@ public class QueryCorpus {
     }
 
     /**
-     * 只为缺少分组列的具名指标补充一份同版维度依据。原片段必须独立证明公式及全部指标依赖。
-     * 补充片段须覆盖度量所在表，跨表联接、时间适用性和行粒度仍由编译器逐一证明。
+     * 从已经绑定的严格计划提取辅助范围的物理列，不解析原问。
      */
-    static List<Basis> groupedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
-        if (plan.grouping() == null
-                || plan.grouping().field() == null
-                || plan.fields().isEmpty()) {
-            // 缺少明确的分组或度量时不做组合。
+    static List<Field> scopeFields(Plan plan) {
+        var fields = new ArrayList<Field>();
+        if (plan.grouping() != null) {
+            // 分组字段与筛选字段均须有同版确切引用。
+            fields.add(plan.grouping().field());
+        }
+        if (plan.filters() != null) {
+            // 只读取 Python 绑定后的真实筛选列；参数值不参与候选选择。
+            for (var filter : plan.filters()) {
+                fields.add(filter == null ? null : filter.field());
+            }
+        }
+        return fields;
+    }
+
+    /**
+     * 仅补具名指标缺少的已绑定范围列。原片段必须独立证明公式及全部指标依赖。
+     * 单份辅助片段须覆盖所有缺少的范围列和度量表，实际连接、权限及参数仍由编译器逐项验证。
+     */
+    static List<Basis> scopedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
+        var scope = scopeFields(plan);
+        if (scope.isEmpty() || scope.contains(null) || plan.fields() == null || plan.fields().isEmpty()) {
+            // 缺少明确物理范围或度量时不做组合。
             return List.of();
         }
-        var group = plan.grouping().field();
         var result = new ArrayList<Basis>();
         for (var metric : metrics) {
-            // 不允许借另一片段补造公式输入或缺失的固定条件。
+            // 不允许借另一片段补造公式输入、固定条件或缺失的正式指标依赖。
             if (metric.binding() == null
                     || metric.composed()
                     || !metric.labels().keySet().containsAll(plan.fields())
@@ -437,13 +462,21 @@ public class QueryCorpus {
                                             .allMatch(ref -> metric.fields().containsKey(ref.getTargetId())))) {
                 continue;
             }
+            var missing = scope.stream()
+                    .filter(field -> confirmedColumn(metric, field) == null)
+                    .distinct()
+                    .toList();
+            if (missing.isEmpty()) {
+                // 原证据已经完整时不扩张候选，仍由编译器检查其真实关联。
+                continue;
+            }
             for (var dimension : recalled) {
                 // 同一次授权回读共用固定发布和目录实例。不得跨版本、跨来源或递归扩展。
                 if (metric.binding() != dimension.binding()
                         || metric.source() != dimension.source()
                         || dimension.composed()
                         || metric.ordinal() == dimension.ordinal()
-                        || confirmedColumn(dimension, group) == null
+                        || missing.stream().anyMatch(field -> confirmedColumn(dimension, field) == null)
                         || !dimension.tables().containsKey(plan.fields().get(0).table())
                         || dimension.tables().entrySet().stream()
                                 .anyMatch(entry -> metric.tables().containsKey(entry.getKey())
@@ -485,17 +518,18 @@ public class QueryCorpus {
                 metric.source(),
                 metric.binding(),
                 metric.ordinal(),
-                metric.text() + "\n同版分组依据（仅用于维度和关联）\n" + dimension.text(),
+                metric.text() + "\n同版范围依据（仅用于筛选、分组和关联）\n" + dimension.text(),
                 tables,
                 fields,
                 facts,
                 labels,
-                dimension.ordinal());
+                dimension.ordinal(),
+                metric.publishedMetricNames());
     }
 
     /**
      * Java 唯一可信的片段结构，模型不能回填 SQL 标识。
-     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供分组与关联的同版片段。
+     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供筛选、分组与关联的同版片段。
      */
     record Basis(
             Source source,
@@ -506,7 +540,24 @@ public class QueryCorpus {
             Map<String, Field> fields,
             Map<String, GovernanceFactVO> facts,
             Map<Field, String> labels,
-            Integer dimensionOrdinal) {
+            Integer dimensionOrdinal,
+            List<String> publishedMetricNames) {
+
+        /**
+         * 组合片段的旧形状以及测试构造不携带完整发布名称索引。
+         */
+        Basis(
+                Source source,
+                Binding binding,
+                int ordinal,
+                String text,
+                Map<String, Table> tables,
+                Map<String, Field> fields,
+                Map<String, GovernanceFactVO> facts,
+                Map<Field, String> labels,
+                Integer dimensionOrdinal) {
+            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of());
+        }
 
         /**
          * 普通发布片段和候选验证均只有一份来源。
@@ -521,6 +572,14 @@ public class QueryCorpus {
                 Map<String, GovernanceFactVO> facts,
                 Map<Field, String> labels) {
             this(source, binding, ordinal, text, tables, fields, facts, labels, null);
+        }
+
+        /**
+         * 完整名称索引只由通过固定发布和引用检查的服务端数据构成。
+         */
+        Basis withPublishedMetricNames(List<String> names) {
+            return new Basis(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal,
+                    List.copyOf(names));
         }
 
         /**
@@ -547,6 +606,10 @@ public class QueryCorpus {
                 if (!basis.composed()) {
                     result.setSection(basis.ordinal());
                 }
+            }
+            if (Integer.valueOf(4).equals(version)) {
+                // 旧节点输入不得增加字段，以便使用原检查点指纹恢复。
+                result.setPublishedMetricNames(basis.publishedMetricNames());
             }
             return result;
         }

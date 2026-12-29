@@ -69,7 +69,7 @@ record QueryDispatch(QueryModels models, Run run) {
      * 确认是否为启用跨阶段调度的冻结请求。
      */
     boolean active() {
-        return Integer.valueOf(3).equals(run.workflowVersion());
+        return QueryProtocol.dispatched(run.workflowVersion());
     }
 
     /**

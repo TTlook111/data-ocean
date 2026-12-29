@@ -24,6 +24,7 @@ from dataocean_ai.query.contracts import (
     ScopeEdit,
     TurnLink,
 )
+from dataocean_ai.query.workflow import run as run_workflow
 
 FIELD = {"table": "line", "column": "fee"}
 SITE = {"table": "line", "column": "site"}
@@ -995,3 +996,362 @@ def test_named_gross_measure_remains_valid_and_wrong_formula_is_rejected(
     call = provider(monkeypatch, Check(decision="ALLOW"))
     assert asyncio.run(planning.decide("semantic", item)).decision == verdict
     assert call.await_count == (1 if verdict == "ALLOW" else 0)
+
+
+def test_metric_choice_separates_fixed_scope_and_user_filters(monkeypatch):
+    """
+    同版正式净量支持独立筛选与逐日展示，选择节点获得真实固定编码语义和明确序号。
+    """
+    status = {"table": "line", "column": "state"}
+    metric = {
+        "name": "入库净重",
+        "meaning": "已验收记录中的实际净量，扣除包装",
+        "rule": "SUM(line.fee)",
+        "metricRules": {
+            "unit": "千克",
+            "operation": "SUM",
+            "fields": [FIELD],
+            "fixedFilters": [{"field": status, "value": "A"}],
+        },
+    }
+    text = "东站每天已验收入库净重是多少千克"
+    snippet = {
+        "binding": "1",
+        "metrics": [metric],
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                {
+                    "kind": "COLUMN",
+                    "id": "10",
+                    "objectId": "2",
+                    "revision": "21",
+                    "label": "line.state",
+                    "businessName": "验收状态",
+                    "mappings": [{"code": "A", "meaning": "已验收"}],
+                }
+            ],
+        },
+    }
+    item = job(
+        goal={
+            "measure": "已验收入库净重",
+            "qualifier": "已验收",
+            "axis": "日期",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "已验收入库净重",
+                    "unit": "千克",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        requestedTerms=[{"phrase": text, "value": "东站", "mode": "INCLUDE"}],
+        evidence=[snippet],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=0))
+    chosen = asyncio.run(planning.select_qualified_metric(item))
+    assert chosen == {**metric, "binding": "1"}
+    payload = json.loads(call.await_args.args[2])
+    assert payload["requestedTerms"][0]["value"] == "东站"
+    assert payload["choices"][0]["index"] == 0
+    assert payload["choices"][0]["confirmedFixedScope"] == [
+        {"field": status, "value": "A", "confirmedNames": ["A", "已验收"]}
+    ]
+    assert "JSON Schema" in call.await_args.args[1]
+    assert "index" in MetricChoice.model_json_schema()["required"]
+    # 缺失才是知识缺口，不因恢复了范围证据便允许近似指标。
+    call = provider(monkeypatch, MetricChoice(index=None))
+    assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
+    call.assert_awaited_once()
+
+
+def test_unnamed_measure_keeps_confirmed_calculation_evidence(monkeypatch):
+    """
+    口语计量进入规划后必须能读取实际公式列语义，不依赖用户说出登记名称。
+    """
+    field = {"table": "cargo", "column": "qty"}
+    metric = {
+        "name": "装运总量",
+        "meaning": "累计实际托运件数",
+        "rule": "SUM(cargo.qty)",
+        "metricRules": {"unit": "件", "operation": "SUM", "fields": [field]},
+    }
+    text = "东站每天托运多少件？"
+    item = job(
+        goal={
+            "axis": "日期",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "每天托运多少件",
+                    "unit": "件",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        requestedTerms=[{"phrase": text, "value": "东站", "mode": "INCLUDE"}],
+        evidence=[
+            {
+                "binding": "1",
+                "metrics": [
+                    {
+                        "name": "运单数",
+                        "metricRules": {"unit": "笔", "operation": "COUNT_DISTINCT"},
+                    },
+                    metric,
+                    {"name": "每单件数", "metricRules": {"unit": "件/笔"}},
+                ],
+                "semantic": {
+                    "version": 1,
+                    "concepts": [
+                        {
+                            "kind": "COLUMN",
+                            "id": "20",
+                            "objectId": "3",
+                            "revision": "24",
+                            "label": "cargo.qty",
+                            "businessName": "托运件数",
+                        }
+                    ],
+                },
+            }
+        ],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=0))
+    assert asyncio.run(planning.select_qualified_metric(item)) == {**metric, "binding": "1"}
+    payload = json.loads(call.await_args.args[2])
+    assert payload["measureRequest"]["name"] is None
+    assert payload["measureRequest"]["expression"] == "每天托运多少件"
+    assert payload["measureRequest"]["unit"] == "件"
+    assert [choice["name"] for choice in payload["choices"]] == ["装运总量"]
+    assert payload["choices"][0]["confirmedCalculationFields"] == [
+        {"field": field, "confirmedNames": ["托运件数"]}
+    ]
+    # 相同量纲不自动构成证明，真实独立选择为无匹配时保留缺口。
+    call = provider(monkeypatch, MetricChoice(index=None))
+    assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
+    call.assert_awaited_once()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_published_name_index_prevents_nearby_amount_substitution(monkeypatch, restored):
+    """
+    完整发布名称存在但正文未召回时，不能把同单位指标作为替代，更不能依赖模型自行拒绝。
+    """
+    wanted = {
+        "name": "货物净金额",
+        "meaning": "扣除运费后的净额",
+        "metricRules": {"unit": "元", "operation": "SUM", "fields": [FIELD]},
+    }
+    gross = {
+        "name": "原始金额",
+        "metricRules": {"unit": "元", "operation": "SUM", "fields": [SITE]},
+    }
+    text = "东站货物净金额是多少元？按验收记录统计"
+    item = job(
+        goal={
+            "measure": "净金额",
+            "qualifier": "按验收记录统计",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "东站货物净金额",
+                    "unit": "元",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "publishedMetricNames": ["净金额", "货物净金额", "原始金额"],
+                "metrics": [gross, *([wanted] if restored else [])],
+            }
+        ],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"货物净金额"}
+    wrong = Plan(decision="READY", binding="1", metric="原始金额", operation="SUM", fields=[SITE])
+    correct = Plan(
+        decision="READY", binding="1", metric="货物净金额", operation="SUM", fields=[FIELD]
+    )
+    if restored:
+        # 只提供所求正式身份的召回定义，不向模型发送完整名称目录。
+        call = provider(monkeypatch, MetricChoice(index=0), correct)
+        assert asyncio.run(planning.decide("plan", item)) == correct
+        assert [c["name"] for c in json.loads(call.await_args_list[0].args[2])["choices"]] == [
+            "货物净金额"
+        ]
+        assert "publishedMetricNames" not in call.await_args.args[2]
+    else:
+        # 即使模型本来会选择错误金额，也不得再外发。
+        call = provider(monkeypatch, MetricChoice(index=0), wrong)
+        assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_not_awaited()
+        # 实际工作流先于普通计划及表达式选择拒绝，而不是仅测试辅助函数。
+        assert asyncio.run(run_workflow("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_not_awaited()
+    item.plan = wrong
+    call = provider(monkeypatch, MetricChoice(index=0), Check(decision="ALLOW"))
+    result = asyncio.run(planning.decide("semantic", item))
+    assert result.decision == ("MISMATCH" if restored else "INSUFFICIENT")
+
+
+def test_named_index_keeps_independent_spans_not_just_longest_name():
+    """
+    同一位置的子串不覆盖不同位置点名的另一个指标；不把并列量伪装为单一指标。
+    """
+    text = "比较净金额和货物净金额"
+    item = job(
+        goal={
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["PARALLEL"],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": text,
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            }
+        },
+        evidence=[{"binding": "1", "publishedMetricNames": ["净金额", "货物净金额"]}],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"净金额", "货物净金额"}
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_ranked_quantity_does_not_inherit_object_count_role(monkeypatch, restored):
+    """
+    历史角色回执将结果组数误报为对象计数时，身份核对仍以已冻结的排行度量原词为准。
+    缺少对应正式量时停止；恢复同版定义后才允许进入规划，不重写用户意图。
+    """
+    text = "东站已签收货物，按累计托运件数列出前三个站点"
+    wanted = {
+        "name": "托运总量",
+        "metricRules": {"unit": "件", "operation": "SUM", "fields": [FIELD]},
+    }
+    other = {
+        "name": "签收运单数",
+        "metricRules": {
+            "unit": "笔",
+            "operation": "COUNT_DISTINCT",
+            "fields": [SITE],
+            "fixedFilters": [FIXED],
+        },
+    }
+    item = job(
+        goal={
+            "measure": "累计托运件数",
+            "dimension": "站点",
+            "qualifier": "已签收",
+            "ranking": {"order": "DESC", "limit": 3},
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["PARALLEL"],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": "按累计托运件数列出前三个站点",
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "publishedMetricNames": ["托运总量", "签收运单数"],
+                "metrics": [other, *([wanted] if restored else [])],
+            }
+        ],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=1 if restored else None))
+    selected = asyncio.run(planning.select_qualified_metric(item))
+    payload = json.loads(call.await_args.args[2])
+    # 候选身份不受出参条数或错误的运算角色暗示影响。
+    assert payload["measureRequest"]["expression"] == "累计托运件数"
+    assert "goal" not in payload
+    assert "question" not in payload
+    assert "COUNT_KEYS" not in json.dumps(payload, ensure_ascii=False)
+    assert item.goal.answer.requirement.kind == "COUNT_KEYS"
+    if restored:
+        # 正式量重新召回后才可选择，原意图及筛选条件未变。
+        assert selected == {**wanted, "binding": "1"}
+    else:
+        # 固定状态吻合的另一种量缺乏身份依据，不能发起查询计划。
+        assert selected.decision == "NO_KNOWLEDGE"
+        call = provider(monkeypatch, MetricChoice(index=None))
+        assert asyncio.run(run_workflow("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_awaited_once()
+
+
+def test_ranked_explicit_count_preserves_published_name():
+    """
+    用户真正要求对象计数并以其排行时，同样允许正式指标身份核验。
+    """
+    text = "按签收运单数展示前三个站点"
+    item = job(
+        goal={
+            "measure": "签收运单数",
+            "dimension": "站点",
+            "ranking": {"order": "DESC", "limit": 3},
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": text,
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[{"binding": "1", "publishedMetricNames": ["运单数", "签收运单数"]}],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"签收运单数"}
+
+
+def test_non_ranked_count_does_not_enter_rank_identity_path():
+    """
+    理解节点使用 NONE 记录未要求排行的事实，不能将普通计数误认为排行。
+    """
+    text = "查询东站的签收运单数"
+    item = job(
+        goal={
+            "measure": "签收运单数",
+            "ranking": {"order": "NONE"},
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "COUNT_KEYS",
+                    "expression": "签收运单数",
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        }
+    )
+    item.question = text
+    assert planning.explicit_measure(item) == ""
+    assert planning.metric_choice_payload(item, [])["question"] == text

@@ -1009,20 +1009,28 @@ class QueryWorker {
                                                 && plan.metric().equals(fact.getLabel())))
                         .toList()
                 : List.<QueryCorpus.Basis>of();
+        var requiredScope = QueryCorpus.scopeFields(plan);
+        if (requiredScope.contains(null)) {
+            // 绑定后的筛选或分组必须提供确切物理列。
+            throw QueryFailure.knowledge();
+        }
         var matching = (named.isEmpty() ? sameBinding : named)
                 .stream()
-                        .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
-                        .filter(value -> plan.grouping() == null
-                                || plan.grouping().field() != null
-                                        && value.labels()
-                                                .containsKey(plan.grouping().field()))
-                        .toList();
-        if (matching.isEmpty() && !named.isEmpty()) {
-            // 原片段能独立支持时不扩大依据范围。只在已授权、已重排的同版候选中补分组。
-            matching = QueryCorpus.groupedBases(named, sameBinding, plan);
+                .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
+                .filter(value -> plan.grouping() == null
+                        || value.labels().containsKey(plan.grouping().field()))
+                .toList();
+        boolean completeScope = matching.stream()
+                .anyMatch(value -> requiredScope.stream().allMatch(value.labels()::containsKey));
+        if (!completeScope && !named.isEmpty()) {
+            // 只有独立片段均无法覆盖范围时才补同版依据；保留原编译失败的精确诊断和候选顺序。
+            var composed = QueryCorpus.scopedBases(named, sameBinding, plan);
+            if (!composed.isEmpty()) {
+                matching = composed;
+            }
         }
         if (matching.isEmpty()) {
-            // 找不到本发布支持指定投影的候选时，不能换用另一发布。
+            // 找不到本发布支持指定投影及范围的候选时，不能换用另一发布。
             throw QueryFailure.knowledge();
         }
         return matching;
