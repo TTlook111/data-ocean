@@ -50,6 +50,8 @@ class Fragment(BaseModel):
     ordinal: int = Field(ge=0)
     # 待写入索引的本版章节原文。
     body: str = Field(min_length=1)
+    # 新候选使用本节派生的检索文本。历史代次保持原向量输入。
+    searchText: str | None = Field(default=None, min_length=1, max_length=8192, repr=False)  # noqa: N815
     # 支持本片段的固定治理依据。
     evidence: list[Evidence] = Field(min_length=1)
     # 回读时用于核实内容一致性的摘要。
@@ -167,7 +169,10 @@ async def _vectors(_state: IndexState, runtime: Runtime[IndexContext]) -> IndexS
     """
     ctx = runtime.context
     job = ctx["source"]
-    texts = [fragment.body for fragment in job.fragments] + [job.question, *job.additionalQuestions]
+    texts = [fragment.searchText or fragment.body for fragment in job.fragments] + [
+        job.question,
+        *job.additionalQuestions,
+    ]
     vectors: list[list[float]] = []
     for offset in range(0, len(texts), BATCH_SIZE):
         # 同一配置的下一批也必须仍然具备外发资格。

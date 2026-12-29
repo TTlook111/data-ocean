@@ -56,8 +56,8 @@
 
     <!-- 固定单个完整章节及其来源映射。 -->
     <insert id="addChunk">
-        INSERT INTO kn_release_build_chunk (build_id,ordinal,body,evidence,digest)
-        VALUES (#{build},#{part.ordinal},#{part.body},#{part.evidence},#{part.digest})
+        INSERT INTO kn_release_build_chunk (build_id,ordinal,body,evidence,digest,search_text)
+        VALUES (#{build},#{part.ordinal},#{part.body},#{part.evidence},#{part.digest},#{part.searchText})
     </insert>
 
     <!-- 按确切构建代次读取完整片段清单。 -->
@@ -65,7 +65,7 @@
         id="chunks"
         resultType="com.dataocean.module.knowledge.service.KnowledgeQueryIndex$Chunk"
         parameterType="java.lang.String">
-        SELECT ordinal,body,evidence,digest FROM kn_release_build_chunk WHERE build_id=#{build} ORDER BY ordinal
+        SELECT ordinal,body,evidence,digest,search_text FROM kn_release_build_chunk WHERE build_id=#{build} ORDER BY ordinal
     </select>
 
     <!-- 当前任务和固定归属。 -->

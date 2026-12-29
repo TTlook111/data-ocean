@@ -73,10 +73,13 @@ def test_index_checks_every_representative_question(monkeypatch):
     monkeypatch.setattr(index, "BATCH_SIZE", 2)
     job = SimpleNamespace(
         model=None,
-        fragments=[SimpleNamespace(body="正文")],
+        fragments=[
+            SimpleNamespace(body="正文", searchText=None),
+            SimpleNamespace(body="用途和原文", searchText="取值别名及同版证据"),
+        ],
         question="定义",
         additionalQuestions=["边界", "计算"],
     )
     runtime = SimpleNamespace(context={"source": job, "client": None, "endpoint": "", "run": 1})
-    assert len(asyncio.run(index._vectors({}, runtime))["vectors"]) == 4
-    assert seen == ["正文", "定义", "边界", "计算"]
+    assert len(asyncio.run(index._vectors({}, runtime))["vectors"]) == 5
+    assert seen == ["正文", "取值别名及同版证据", "定义", "边界", "计算"]

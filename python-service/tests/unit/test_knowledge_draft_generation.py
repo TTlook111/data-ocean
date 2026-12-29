@@ -118,13 +118,47 @@ def test_human_notes_cannot_introduce_claims_into_confirmed_sections():
     with TestClient(app) as client:
         # 正反定义、正文私加同义词和未选择的依赖不能通过。
         actual = client.post(route, json=[job]).json()[0]
-        assert actual == {"title": "仪表", "body": "保留停机记录", "consistent": False}
+        assert actual == {
+            "title": "仪表",
+            "body": "保留停机记录",
+            "consistent": False,
+            "searchText": "仪表\n保留停机记录",
+        }
         original["body"] = "保留停机记录"
         assert client.post(route, json=[job]).json()[0]["consistent"]
         original["body"] += "，也称故障停机"
         assert not client.post(route, json=[job]).json()[0]["consistent"]
         job["facts"][-1]["selected"] = False
         assert client.post(route, json=[job]).status_code == 422
+
+
+def test_confirmed_terms_are_scoped_to_each_revision_and_ordinal():
+    """
+    主动字段和指标依赖使用同版编码、别名及单位声明，不借相邻章节或人工备注。
+    """
+    brief = measurement_brief("METRIC", {"name": "测点记录", "meaning": "按测点统计"})
+    column = brief.facts[0].fact
+    column.content = {
+        "businessName": "仪器等级",
+        "meaning": "核准等级",
+        "queryAliases": "设备分级",
+        "valueMappings": [{"code": "01", "meaning": "优", "queryAliases": "一级"}],
+        "unitRequirement": "OPTIONAL",
+        "usageRule": "不含临时数据",
+    }
+    original = draft_generation.OriginalSection(title="测点记录", body="按测点统计")
+    review = draft_generation.ChapterReview(original=original, facts=brief.facts)
+    before = draft_generation.chapter_review(review)
+    assert "设备分级" not in before.body
+    for token in ["设备分级", "01 的取值别名　一级", "单位要求　选填", "不含临时数据"]:
+        # 实际检索输入保留明确限制，正文只展开主动依据。
+        assert token in before.searchText
+        assert token in draft_generation.confirmed_text(column, {})[1]
+    column.revisionId = "42"
+    column.content = {"meaning": "确认读数", "unitRequirement": "REQUIRED", "unit": "毫升"}
+    after = draft_generation.chapter_review(review)
+    assert "单位要求　必填" in after.searchText and "单位　毫升" in after.searchText
+    assert "一级" not in after.searchText and "毫升" not in before.searchText
 
 
 def test_only_selected_roots_can_be_restored():

@@ -46,8 +46,9 @@ public class KnowledgeChapterProjection {
      * @param title 确认依据生成的章节名
      * @param body 不含编辑备注的正式正文
      * @param consistent 原章能否按本次依据确认
+     * @param searchText 同节授权事实派生的召回文本，不向浏览器披露
      */
-    public record Projection(String title, String body, Boolean consistent) {}
+    public record Projection(String title, String body, Boolean consistent, String searchText) {}
 
     /**
      * 人工确认与候选构建都必须重新核实完整章节，不沿用浏览器预览的结论。
@@ -93,7 +94,10 @@ public class KnowledgeChapterProjection {
                         || row.title().isBlank()
                         || row.title().length() > 100
                         || row.body().isBlank()
-                        || row.body().length() > 6000) {
+                        || row.body().length() > 6000
+                        || row.searchText() == null
+                        || row.searchText().isBlank()
+                        || row.searchText().length() > 8192) {
                     throw BizIllegalException.state("章节核对结果不完整");
                 }
             }

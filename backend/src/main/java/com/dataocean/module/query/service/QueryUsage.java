@@ -89,7 +89,9 @@ record QueryUsage(
                         selected,
                         basis.labels(),
                         basis.dimensionOrdinal(),
-                        basis.publishedMetricNames());
+                        basis.publishedMetricNames(),
+                        // 重用路径已缩小实际依据，不把整节的辅助术语带入复核。
+                        null);
     }
 
     /**

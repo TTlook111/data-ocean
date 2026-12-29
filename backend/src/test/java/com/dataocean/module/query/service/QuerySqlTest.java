@@ -231,7 +231,9 @@ class QuerySqlTest {
         var binding = mock(Binding.class);
         when(binding.id()).thenReturn(1L);
         var basis = new Basis(null, binding, 0, "确认指标", data.tables(), data.fields(), data.facts(), data.labels())
-                .withPublishedMetricNames(List.of("订单金额", "另外一个已发布指标"));
+                .withRetrieval(List.of("订单金额", "另外一个已发布指标"), "仅供重排的确认别名");
+        assertThat(basis.rankingText()).isEqualTo("仅供重排的确认别名");
+        assertThat(basis.text()).isEqualTo("确认指标");
         assertThat(Basis.evidenceSnippet(basis, 3).getPublishedMetricNames()).isNull();
         var evidence = Basis.evidenceSnippet(basis, 4);
         assertThat(evidence.getPublishedMetricNames()).containsExactly("订单金额", "另外一个已发布指标");

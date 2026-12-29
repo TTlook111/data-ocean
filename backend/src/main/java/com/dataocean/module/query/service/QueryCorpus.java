@@ -316,7 +316,7 @@ public class QueryCorpus {
                 .distinct()
                 .sorted()
                 .toList();
-        return basis.withPublishedMetricNames(names);
+        return basis.withRetrieval(names, chunk.searchText());
     }
 
     /**
@@ -443,7 +443,10 @@ public class QueryCorpus {
      */
     static List<Basis> scopedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
         var scope = scopeFields(plan);
-        if (scope.isEmpty() || scope.contains(null) || plan.fields() == null || plan.fields().isEmpty()) {
+        if (scope.isEmpty()
+                || scope.contains(null)
+                || plan.fields() == null
+                || plan.fields().isEmpty()) {
             // 缺少明确物理范围或度量时不做组合。
             return List.of();
         }
@@ -524,7 +527,8 @@ public class QueryCorpus {
                 facts,
                 labels,
                 dimension.ordinal(),
-                metric.publishedMetricNames());
+                metric.publishedMetricNames(),
+                null);
     }
 
     /**
@@ -541,7 +545,8 @@ public class QueryCorpus {
             Map<String, GovernanceFactVO> facts,
             Map<Field, String> labels,
             Integer dimensionOrdinal,
-            List<String> publishedMetricNames) {
+            List<String> publishedMetricNames,
+            String searchText) {
 
         /**
          * 组合片段的旧形状以及测试构造不携带完整发布名称索引。
@@ -556,7 +561,7 @@ public class QueryCorpus {
                 Map<String, GovernanceFactVO> facts,
                 Map<Field, String> labels,
                 Integer dimensionOrdinal) {
-            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of());
+            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of(), null);
         }
 
         /**
@@ -575,11 +580,28 @@ public class QueryCorpus {
         }
 
         /**
-         * 完整名称索引只由通过固定发布和引用检查的服务端数据构成。
+         * 仅在该片段的确切治理引用全部通过后附带当时的召回文本。
          */
-        Basis withPublishedMetricNames(List<String> names) {
-            return new Basis(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal,
-                    List.copyOf(names));
+        Basis withRetrieval(List<String> names, String search) {
+            return new Basis(
+                    source,
+                    binding,
+                    ordinal,
+                    text,
+                    tables,
+                    fields,
+                    facts,
+                    labels,
+                    dimensionOrdinal,
+                    List.copyOf(names),
+                    search);
+        }
+
+        /**
+         * 原有代次按原正文重排。检索文本不能进入纯知识交付路径。
+         */
+        String rankingText() {
+            return searchText == null ? text : searchText;
         }
 
         /**

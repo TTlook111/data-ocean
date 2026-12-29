@@ -476,7 +476,8 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                         chunk.ordinal(),
                         chunk.body(),
                         List.of(json.read(chunk.evidence(), Evidence[].class)),
-                        chunk.digest()))
+                        chunk.digest(),
+                        chunk.searchText()))
                 .toList();
         // 所有已核对的代表问都须探测同一批章节，不能只用首问代替整篇覆盖。
         var questions =
@@ -655,7 +656,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     private void saveChunks(Source source, String build, long document, long revision) {
         var body = content(document, revision);
         var references = documents.references(revision);
-        projection.requireConsistent(source, body.getSections(), references);
+        var chapters = projection.requireConsistent(source, body.getSections(), references);
         for (int number = 0; number < body.getSections().size(); number++) {
             // 编号与原确认章节相同，必要依赖沿现有引用记录完整纳入。
             final int ordinal = number;
@@ -681,8 +682,10 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                     "适用边界：" + body.getExclusions(),
                     section.getTitle(),
                     section.getBody());
-            String digest = DigestUtil.sha256Hex(fingerprints.canonical(List.of(text, evidence), false));
-            builds.addChunk(build, new Chunk(number, text, json.write(evidence), digest));
+            // 检索表达由同版 Python 核对产生，与阅读正文、完整引用共同绑定到这一代索引。
+            String search = chapters.get(number).searchText();
+            String digest = DigestUtil.sha256Hex(fingerprints.canonical(List.of(text, evidence, search), false));
+            builds.addChunk(build, new Chunk(number, text, json.write(evidence), digest, search));
         }
     }
 

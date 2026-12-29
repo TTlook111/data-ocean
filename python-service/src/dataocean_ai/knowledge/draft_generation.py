@@ -128,6 +128,7 @@ _TEXT_FIELDS = (
     ("rowGrain", "记录粒度"),
     ("rowIdentity", "识别与去重"),
     ("meaning", "含义"),
+    ("queryAliases", "业务别名"),
     ("dataScope", "适用范围"),
     ("timeSemantics", "业务时间"),
     ("businessTimeZone", "时区"),
@@ -232,10 +233,35 @@ def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tup
         for field, label in _TEXT_FIELDS
         if isinstance(value := content.get(field), str) and value.strip()
     ]
+    # 角色、单位要求、单位和时区方式分别表达，未声明时绝不从名称补造。
+    for key, label, options in (
+        (
+            "fieldRole",
+            "字段角色",
+            {
+                "IDENTIFIER": "标识",
+                "CATEGORY": "类别或状态",
+                "MEASURE": "度量",
+                "TIME": "业务日期或时刻",
+                "TEXT": "普通文本",
+            },
+        ),
+        ("unitRequirement", "单位要求", {"REQUIRED": "必填", "OPTIONAL": "选填"}),
+        ("timeZoneMode", "时区方式", {"LOCAL": "无时区", "ZONED": "指定时区"}),
+    ):
+        value = content.get(key)
+        if value is not None:
+            # 遇到未支持的声明不能省略后继续生成。
+            if not isinstance(value, str) or value not in options:
+                raise ModelFailure("MODEL_FORMAT")
+            lines.append((label, options[value]))
     for row in content.get("valueMappings") or []:
         # 只输出明确对应的编码和含义，前导零保留为字符串。
         if isinstance(row, dict) and isinstance(row.get("code"), str) and row.get("meaning"):
             lines.append((row["code"], row["meaning"]))
+            if aliases := row.get("queryAliases"):
+                # 成员别名留在确切编码之下，不能与字段定位术语混用。
+                lines.append((f"{row['code']} 的取值别名", aliases))
     lines.extend(confirmed_scope(fact, columns))
     if not lines or not isinstance(name, str) or not name.strip():
         # 没有可核实的正文时不采用模型填充内容。
@@ -286,6 +312,8 @@ class ChapterProjection(OriginalSection):
 
     # 一致性仅针对本次输入的确切章节。
     consistent: bool
+    # 只供召回与重排，独立于阅读正文、文档元信息和编辑备注。
+    searchText: str = Field(min_length=1, repr=False)  # noqa: N815
 
 
 def render_section(selected: list[Definition], facts: list[Basis]) -> tuple[str, str]:
@@ -312,19 +340,44 @@ def render_section(selected: list[Definition], facts: list[Basis]) -> tuple[str,
     return section_title(parts), body
 
 
+def search_text(title: str, body: str, facts: list[Basis]) -> str:
+    """
+    索引保留完整正式章节，补入本节必要依赖的确认术语。不能跨节、跨修订查找最新别名。
+    """
+    parts = [title, body]
+    for item in sorted(facts, key=lambda entry: entry.fact.target.targetId):
+        # 已主动选择的事实完整出现在正文，不能让反复出现的公共描述支配相似度。
+        fact = item.fact
+        content = fact.content
+        if item.selected or fact.target.kind != "COLUMN" or not isinstance(content, dict):
+            continue
+        if any(
+            content.get(key) for key in ("queryAliases", "valueMappings", "unitRequirement", "unit")
+        ):
+            # 按依赖限定名称携带别名、编码及其适用限制，不拼接其他表同名列。
+            label, text = confirmed_text(fact, {})
+            parts.append(f"{fact.label}　{label}\n{text}")
+    result = "\n".join(parts)
+    if utf16_units(result) > 8192:
+        # 不能截断否定条件和编码组。让维护人员拆成完整的独立章节。
+        raise ModelFailure("MODEL_FORMAT")
+    return result
+
+
 def chapter_review(job: ChapterReview) -> ChapterProjection:
     """
     仅从本节固定依据生成核对稿。人工备注没有进入本服务的业务解释或索引。
     """
     try:
         title, body = render_section([row.fact for row in job.facts if row.selected], job.facts)
+        search = search_text(title, body, job.facts)
     except ModelFailure:
         # 不向调用端回显业务原值。
         raise HTTPException(status_code=422, detail="CHAPTER_FACTS_INCOMPLETE") from None
     original = job.original
     # 仅统一平台换行符，不删除编码空格、否定、单位或未知的人工增补。
     consistent = original.title == title and original.body.replace("\r\n", "\n") == body
-    return ChapterProjection(title=title, body=body, consistent=consistent)
+    return ChapterProjection(title=title, body=body, consistent=consistent, searchText=search)
 
 
 @router.post("/chapter-review")

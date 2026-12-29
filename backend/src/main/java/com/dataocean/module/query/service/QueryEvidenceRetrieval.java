@@ -336,7 +336,7 @@ class QueryEvidenceRetrieval {
                         revision,
                         QueryModels.MODEL_TIMEOUT_SECONDS,
                         search,
-                        bases.stream().map(QueryCorpus.Basis::text).toList());
+                        bases.stream().map(QueryCorpus.Basis::rankingText).toList());
             } catch (QueryFailure | BizIllegalException unavailable) {
                 if (unavailable instanceof QueryFailure failure && "RECOVERY_PENDING".equals(failure.state())) {
                     // 原重排仍可能完成，先核实同一回执。
