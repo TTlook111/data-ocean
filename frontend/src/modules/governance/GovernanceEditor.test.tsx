@@ -5,7 +5,9 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
 import { GovernanceEditor } from './GovernanceEditor';
+import { allowed } from '../../shared/session';
 import type { Item } from './types';
+import { controlAccessibility } from '../../shared/controlAccessibility';
 
 vi.mock('../../shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../shared/api')>()),
@@ -15,7 +17,7 @@ vi.mock('../../shared/api', async (importOriginal) => ({
 
 vi.mock('../../shared/session', () => ({
   useSession: () => ({}),
-  allowed: () => false,
+  allowed: vi.fn(() => false),
 }));
 
 /**
@@ -73,7 +75,11 @@ function renderEditor(item: Item, next?: () => void) {
     },
   ]);
   render(
-    <ConfigProvider button={{ autoInsertSpace: false }} theme={{ token: { motion: false } }}>
+    <ConfigProvider
+      {...controlAccessibility}
+      button={{ autoInsertSpace: false }}
+      theme={{ token: { motion: false } }}
+    >
       <App>
         <QueryClientProvider client={new QueryClient()}>
           <RouterProvider router={router} />
@@ -81,6 +87,7 @@ function renderEditor(item: Item, next?: () => void) {
       </App>
     </ConfigProvider>,
   );
+  return router;
 }
 
 /**
@@ -411,4 +418,202 @@ it.each(['other', 'withheld'] as const)('生成结果 %s 时不能显示未获�
   expect(screen.queryByRole('table', { name: 'AI 建议对比' })).toBeNull();
   expect(screen.queryByText('正在生成字段解释')).toBeNull();
   expect(screen.getByRole('button', { name: '完成' })).toBeEnabled();
+});
+
+/** 旧版与新版资料按影响快照回看，人工移除最后一条引用时明确提交空集合。 */
+it('核对资料差异、结构变化和疑点，保存时不带回受限出处', async () => {
+  const current: Item = {
+    ...original,
+    gaps: [{ gapId: '5', contentPath: 'purpose', question: '采用何种分组', state: 'OPEN' }],
+    impacts: [
+      {
+        impactId: '10',
+        target: original.target,
+        targetName: '商品',
+        kind: 'RECHECK',
+        state: 'PENDING',
+        origin: { noteId: '6', beforeRevision: 2, afterRevision: 3 },
+      },
+      {
+        impactId: '12',
+        target: original.target,
+        targetName: '商品',
+        kind: 'RECHECK',
+        state: 'PENDING',
+        origin: { changeId: '8' },
+      },
+    ],
+    currentRevision: {
+      ...original.currentRevision!,
+      evidenceRefs: [
+        {
+          kind: 'NOTE',
+          contentPath: 'purpose',
+          noteId: '6',
+          revisionId: '56',
+          revision: 2,
+          attachmentId: null,
+          location: { section: 'BODY' },
+          redacted: false,
+          manualBasis: null,
+        },
+        {
+          kind: 'NOTE',
+          contentPath: 'purpose',
+          noteId: null,
+          revisionId: null,
+          revision: null,
+          attachmentId: null,
+          location: null,
+          redacted: true,
+          manualBasis: null,
+        },
+      ],
+    },
+  };
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url.includes('/changes/8'))
+      return {
+        target: '编号',
+        factState: 'CONFIRMED',
+        before: 0,
+        after: null,
+        latestReview: { evidenceText: '核对结构证据' },
+      };
+    if (url.includes('/business-notes/6?')) {
+      const revision = Number(url.at(-1));
+      return {
+        content: { title: '来源资料', revision, body: '修订内容' + revision, attachments: [] },
+      };
+    }
+    if (url.endsWith('/coverage')) return { missing: [], notApplicable: [], revisionId: '5' };
+    return current;
+  });
+  vi.mocked(mutation)
+    .mockReset()
+    .mockRejectedValueOnce(
+      new ApiError(400001, '请核对字段', [
+        { field: 'draft.content.purpose', message: '请补全本项' },
+      ]),
+    )
+    .mockResolvedValue({});
+  renderEditor(current);
+  expect(screen.getByText('部分来源需相应查看权限')).toBeInTheDocument();
+  for (const [label, evidence] of [
+    ['变化前资料', '修订内容2'],
+    ['变化后资料', '修订内容3'],
+    ['查看变化证据', '核对结构证据'],
+    ['业务说明 · 第 2 版 · 正文', '修订内容2'],
+  ]) {
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByText(evidence);
+    fireEvent.click(dialog.getAllByRole('button', { name: '关闭' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  }
+  fireEvent.click(screen.getByText('移除引用'));
+  fireEvent.change(screen.getByLabelText('核对结论 业务用途'), { target: { value: '按唯一编号' } });
+  fireEvent.click(screen.getByText('保存草稿'));
+  await screen.findByText('请补全本项');
+  await waitFor(() => expect(screen.getByLabelText('业务用途')).toHaveFocus());
+  fireEvent.change(screen.getByLabelText('业务用途'), { target: { value: '按唯一编号核算' } });
+  fireEvent.click(screen.getByText('保存草稿'));
+  await waitFor(() => expect(mutation).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(mutation).mock.calls[1][2]).toMatchObject({
+    draft: {
+      manualEvidence: [],
+      gapResolutions: [{ gapId: '5', resolution: '按唯一编号' }],
+      content: { purpose: '按唯一编号核算' },
+    },
+  });
+});
+it('提交期间阻止刷新和离开，未知失败后保留草稿', async () => {
+  let fail!: (err: Error) => void;
+  vi.mocked(mutation)
+    .mockReset()
+    .mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+  vi.mocked(api).mockResolvedValue({ missing: [], notApplicable: [], revisionId: '5' });
+  const router = renderEditor(original);
+  fireEvent.change(screen.getByLabelText('业务用途'), { target: { value: '保留修订' } });
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  fireEvent.click(screen.getByText('保存草稿'));
+  await act(async () => {
+    await router.navigate('/?next=2');
+  });
+  await screen.findByText('治理内容正在提交');
+  expect(router.state.location.search).toBe('');
+  await act(async () => fail(new Error('读回失败')));
+  await screen.findByText('读回失败');
+  expect(screen.getByLabelText('业务用途')).toHaveValue('保留修订');
+});
+it('已移除来源仅按原结构修订进行确认，不附带可编辑正文', async () => {
+  vi.mocked(api).mockResolvedValue(original);
+  vi.mocked(mutation).mockReset().mockResolvedValue({});
+  renderEditor({
+    ...original,
+    actions: { ...original.actions, canEdit: false, canAcknowledgeRemoval: true },
+  });
+  fireEvent.click(screen.getByText('确认移除处理'));
+  await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+  expect(vi.mocked(mutation).mock.calls[0][2]).toEqual({
+    precondition: { expectedVersion: 1, expectedStructureRevisionId: '4' },
+    action: 'ACK_REMOVAL',
+    draft: undefined,
+  });
+});
+
+/** 重复选择同版资料不增加依据，显式移除后另一次保存才清除。 */
+it('重复选择正文只附一条来源，草稿回执精确到原修订和正文范围', async () => {
+  vi.mocked(allowed).mockImplementation((_, code) => code === 'business-notes.view');
+  const note = {
+    id: '7',
+    revisionId: '61',
+    revision: 4,
+    title: '设备范围',
+    body: '核实设备编号',
+    attachments: [],
+  };
+  vi.mocked(mutation).mockReset().mockResolvedValue({});
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url.startsWith('/business-notes?')) return { items: [note] };
+    if (url === '/business-notes/7') return { content: note };
+    if (url.endsWith('/coverage')) return { revisionId: '5', notApplicable: [], missing: [] };
+    return original;
+  });
+  try {
+    renderEditor(original);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByRole('button', { name: '引用业务说明' }));
+      fireEvent.mouseDown(await screen.findByRole('combobox', { name: '企业业务说明' }));
+      fireEvent.click(
+        await screen.findByText(note.title, { selector: '.ant-select-item-option-content' }),
+      );
+      fireEvent.click(await screen.findByRole('checkbox', { name: '正文' }));
+      fireEvent.click(screen.getByRole('button', { name: '添加引用' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+    expect(screen.getAllByRole('button', { name: '移除引用' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(vi.mocked(mutation).mock.calls[0][2]).toMatchObject({
+      draft: {
+        manualEvidence: [
+          {
+            noteId: '7',
+            revisionId: '61',
+            location: { section: 'BODY', start: 0, end: note.body.length },
+          },
+        ],
+      },
+    });
+  } finally {
+    vi.mocked(allowed).mockReturnValue(false);
+  }
 });

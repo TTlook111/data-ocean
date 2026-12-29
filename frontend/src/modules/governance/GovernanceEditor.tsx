@@ -172,6 +172,15 @@ export function GovernanceEditor({
   const [gapQuestion, setGapQuestion] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const invalidField = useRef<Parameters<typeof form.focusField>[0]>(undefined);
+
+  useEffect(() => {
+    // 请求期间输入框被禁用，必须等 React 恢复控件后才能把焦点交到出错字段。
+    if (!busy && invalidField.current !== undefined) {
+      form.focusField(invalidField.current);
+      invalidField.current = undefined;
+    }
+  }, [busy, error, form]);
   const [confirmationCue, setConfirmationCue] = useState<{
     /** 确认流程的触发位置。 */
     origin: Element | null;
@@ -507,7 +516,7 @@ export function GovernanceEditor({
       if (fields.length) {
         // 聚焦第一个真正需要修正的控件。
         form.setFields(fields);
-        form.focusField(fields[0].name);
+        invalidField.current = fields[0].name;
       }
     }
   }
