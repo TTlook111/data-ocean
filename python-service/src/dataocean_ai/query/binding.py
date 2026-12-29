@@ -573,10 +573,25 @@ async def prioritize(job: Priority) -> RerankOrder:
         for i in ids
         if requested
         and requested.unit
-        and any((m.get("metricRules") or {}).get("unit") == requested.unit for m in job.metrics[i])
+        and any(
+            (unit := (m.get("metricRules") or {}).get("unit"))
+            and unit_key(unit) == unit_key(requested.unit)
+            for m in job.metrics[i]
+        )
     ]
-    # 在明确能力没有冲突时，保留完整指标名和明确单位对应的候选。
-    preferred = matching or named or units
+    # 同名与单位必须由同一指标定义证明。短名称命中但单位矛盾时，
+    # 优先保留实际计量候选，不让不相关的同名片段消耗整个窗口。
+    named_units = [
+        i
+        for i in units
+        if any(
+            m.get("name") == goal.measure
+            and (unit := (m.get("metricRules") or {}).get("unit"))
+            and unit_key(unit) == unit_key(requested.unit)
+            for m in job.metrics[i]
+        )
+    ]
+    preferred = matching or named_units or units or named
     if len(preferred) > MAX_PLAN_EVIDENCE:
         # 同名定义超过容量时不能按召回先后静默挑选。
         from dataocean_ai.adapters.chat import ModelFailure
@@ -587,7 +602,7 @@ async def prioritize(job: Priority) -> RerankOrder:
     first = matching
     if (
         not reason
-        and not named
+        and not named_units
         and units
         and requested.kind == "MEASURE"
         and (
@@ -605,7 +620,8 @@ async def prioritize(job: Priority) -> RerankOrder:
             if any(
                 len(name := m.get("name") or "") >= 2
                 and (goal.measure or requested.expression).endswith(name)
-                and (m.get("metricRules") or {}).get("unit") == requested.unit
+                and (unit := (m.get("metricRules") or {}).get("unit"))
+                and unit_key(unit) == unit_key(requested.unit)
                 for m in job.metrics[i]
             )
         ]

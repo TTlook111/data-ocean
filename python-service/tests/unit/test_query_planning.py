@@ -900,3 +900,55 @@ def test_missing_net_measure_never_substitutes_gross(monkeypatch, restored, phra
         item.plan = correct
         provider(monkeypatch, *answers, Check(decision="ALLOW"))
         assert asyncio.run(planning.decide("semantic", item)).decision == "ALLOW"
+
+
+def test_absent_quantity_is_knowledge_gap_not_unit_conversion(monkeypatch):
+    """
+    只检索到金额、均值或对象数时没有累计件数的依据，不进入字段规划或复核。
+    """
+    from dataocean_ai.query.contracts import MetricChoice
+
+    text = "每天入库多少箱"
+    goal = {
+        "axis": "日期",
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "每天入库多少箱",
+                "unit": "箱",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    metrics = [
+        {"name": "每单入库量", "metricRules": {"unit": "箱/单", "operation": "SUM_PER_DISTINCT"}},
+        {"name": "入库单数", "metricRules": {"unit": "单", "operation": "COUNT_DISTINCT"}},
+        {"name": "入库费用", "metricRules": {"unit": "元", "operation": "SUM"}},
+    ]
+    item = job(goal=goal, evidence=[{"binding": "1", "metrics": metrics}])
+    item.question = text
+    call = provider(monkeypatch)
+    assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+    call.assert_not_awaited()
+    item.plan = Plan(
+        decision="READY",
+        binding="1",
+        metric="每单入库量",
+        operation="SUM_PER_DISTINCT",
+        fields=[FIELD, SITE],
+    )
+    assert asyncio.run(planning.decide("semantic", item)).decision == "INSUFFICIENT"
+    call.assert_not_awaited()
+    # 补回同版累计量，独立选择节点只接收相同量纲，不用单位代替口径。
+    metrics.append(
+        {"name": "入库量", "metricRules": {"unit": "箱", "operation": "SUM", "fields": [FIELD]}}
+    )
+    item.plan = None
+    item.evidence[0]["metrics"] = metrics
+    valid = Plan(decision="READY", binding="1", metric="入库量", operation="SUM", fields=[FIELD])
+    call = provider(monkeypatch, MetricChoice(index=0), valid)
+    assert asyncio.run(planning.decide("plan", item)) == valid
+    assert [c["name"] for c in json.loads(call.await_args_list[0].args[2])["choices"]] == ["入库量"]

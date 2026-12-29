@@ -15,6 +15,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
+from dataocean_ai.query.binding import unit_key
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.contracts import (
     Check,
@@ -779,6 +780,18 @@ async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
     if expression:
         # 完整名称优先于原话末尾的短名称；状态、对象等修饰仍需独立核实。
         literals = [c for c in choices if expression.endswith(c["name"])]
+        requested = goal.answer.requirement.unit
+        named = any(c["name"] == goal.measure and goal.measure in expression for c in choices)
+        if requested and requested in job.question and not literals and not named:
+            # 未绑定到具名指标时，不能用不同量纲的近似量制造换算缺口。
+            # 动态单位仍需执行前核实；确切具名指标的量级冲突交给原单位绑定。
+            choices = [
+                c
+                for c in choices
+                if not c["metricRules"].get("unit")
+                or c["metricRules"].get("unitMode") == "COLUMN"
+                or unit_key(c["metricRules"]["unit"]) == unit_key(requested)
+            ]
         if literals:
             name = max((c["name"] for c in literals), key=len)
             choices = [c for c in literals if c["name"] == name]
