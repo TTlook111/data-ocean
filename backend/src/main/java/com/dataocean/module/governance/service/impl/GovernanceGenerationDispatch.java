@@ -1,5 +1,6 @@
 package com.dataocean.module.governance.service.impl;
 
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.governance.service.GovernanceGenerationWire.Status;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -8,6 +9,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,11 +48,13 @@ public class GovernanceGenerationDispatch {
         Status state;
         try {
             // 幂等接收返回已存在的当前状态，丢失回包不会重新入队。
-            state = worker.put()
+            var bytes = worker.put()
                     .uri("/internal/v1/tasks/governance/{request}/{run}", task.getRequestId(), task.getRunVersion())
                     .retrieve()
-                    .body(Status.class);
-        } catch (RestClientException unavailable) {
+                    .body(byte[].class);
+            // 生成回执的代次和依据编号都要按严格协议读取，异常时仅核实原任务。
+            state = bytes == null ? null : JsonCodec.readStrict(bytes, Status.class);
+        } catch (RestClientException | JacksonException unavailable) {
             // 保留原请求定位和有界重试，避免输出原始 HTTP 内容。
             log.info("治理任务暂无法核实 Python 状态，taskId={}", task.getRequestId());
             state = null;

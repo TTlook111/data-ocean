@@ -134,6 +134,8 @@ class GovernanceGenerationResults {
         if (definition.isEmpty() && issues.isEmpty()
                 || !allowed.containsAll(definition.propertyNames())
                 || result.evidence() == null
+                || result.evidence().stream()
+                        .anyMatch(ref -> ref == null || ref.contentPath() == null || ref.noteId() == null)
                 || !allowed.containsAll(issues.keySet())
                 || issues.keySet().stream().anyMatch(definition::has)
                 || issues.values().stream()
@@ -160,6 +162,7 @@ class GovernanceGenerationResults {
             refs.add(evidence.model(task.getSourceId(), inputs.get(citation.noteId()), citation));
         }
 
+        evidence.requireDistinct(refs);
         var call = recordCall(task, "SUCCEEDED", null, result.call(), result.inputLimits());
         var suggestion = new GovernanceSuggestionPO();
         suggestion.setRequestId(task.getRequestId());

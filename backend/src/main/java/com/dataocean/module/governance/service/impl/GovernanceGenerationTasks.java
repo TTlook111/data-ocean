@@ -632,7 +632,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 另一个背景回读已经接管或结束此任务。
             return;
         }
-        if (status == null) {
+        if (status == null || status.state() == null) {
             // 外部接口未能确认时按同一个任务和代次有界回读。
             boolean expired = secondsRemaining(current) <= 0;
             String reason = current.getModelStartedAt() == null ? "QUEUE_UNAVAILABLE" : "MODEL_RESULT_UNKNOWN";

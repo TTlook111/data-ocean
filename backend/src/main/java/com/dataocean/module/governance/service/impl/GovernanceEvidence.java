@@ -27,6 +27,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Component;
 
@@ -38,6 +39,14 @@ import lombok.RequiredArgsConstructor;
 @Component
 @RequiredArgsConstructor
 public class GovernanceEvidence {
+
+    /**
+     * 文件位置采用解析器约定的正数坐标，CSV 的起止行还须满足先后顺序。
+     */
+    private static final Pattern ATTACHMENT_POSITION =
+            Pattern.compile("ATTACHMENT|(?:PDF_PAGE|DOCX_PARAGRAPH|TEXT_LINE):[1-9]\\d{0,6}"
+                    + "|CSV_LINES:([1-9]\\d{0,6})-([1-9]\\d{0,6})"
+                    + "|XLSX_CELL:[1-9]\\d{0,5}:[A-Z]{1,3}[1-9]\\d{0,6}");
 
     /**
      * 现有资料业务服务防止状态和历史修订绕过。
@@ -117,11 +126,18 @@ public class GovernanceEvidence {
         }
         selected.sort(Comparator.comparing(GovernanceEvidencePO::getContentPath)
                 .thenComparing(GovernanceEvidencePO::getLocatorKey));
+        requireDistinct(selected);
+        return selected;
+    }
+
+    /**
+     * 草稿和模型建议使用相同的位置唯一约束，在任何建议或调用记录写入前核对。
+     */
+    void requireDistinct(List<GovernanceEvidencePO> selected) {
         if (keys(selected).stream().distinct().count() != selected.size()) {
-            // 重复关联不应生成不同语义的业务版本。
+            // 同一资料的不同内容项可分别引用，重复位置不能重复入库。
             throw BizIllegalException.invalid("同一业务内容存在重复引用");
         }
-        return selected;
     }
 
     /**
@@ -186,6 +202,8 @@ public class GovernanceEvidence {
                 permissions.require("business-notes.view");
                 verifyNote(ref);
             } else if ("STRUCTURE".equals(ref.getKind())) {
+                // 工作台只读摘要不能代替审核人实际查看明确选入的目录依据。
+                permissions.require("catalog.view");
                 var current = catalog.current(source, ref.getObjectId());
                 if (current == null
                         || current.retired()
@@ -262,6 +280,7 @@ public class GovernanceEvidence {
      * 固定人工选择的结构字段及所在快照。
      */
     private GovernanceEvidencePO structure(Source source, Context context, GovernanceStructureRefDTO input) {
+        permissions.require("catalog.view");
         content.requirePath(context.target().isColumn(), input.getContentPath());
         long object = Ids.parse(input.getObjectId());
         var target = catalog.current(source, object);
@@ -345,10 +364,10 @@ public class GovernanceEvidence {
      * 验证原件和固定位置属于同一资料修订，接受历史整件引用。
      */
     private void attachment(Note note, long file, EvidenceLocationDTO location) {
-        String section = location.getSection();
-        if (section == null
-                || !section.matches("ATTACHMENT|(?:PDF_PAGE|DOCX_PARAGRAPH|TEXT_LINE):[1-9]\\d{0,6}"
-                        + "|CSV_LINES:[1-9]\\d{0,6}-[1-9]\\d{0,6}|XLSX_CELL:[1-9]\\d{0,5}:[A-Z]{1,3}[1-9]\\d{0,6}")
+        var position = ATTACHMENT_POSITION.matcher(Objects.toString(location.getSection(), ""));
+        if (!position.matches()
+                || position.group(1) != null
+                        && Integer.parseInt(position.group(1)) > Integer.parseInt(position.group(2))
                 || location.getStart() != null
                 || location.getEnd() != null
                 || note.files().stream().noneMatch(attachment -> attachment.id() == file)) {
@@ -379,7 +398,10 @@ public class GovernanceEvidence {
                 || location.getEnd() == null
                 || location.getStart() < 0
                 || location.getEnd() > body.length()
-                || location.getEnd() <= location.getStart()) {
+                || location.getEnd() <= location.getStart()
+                // 非基本平面字符占两格，切开代理对后不能再精确定位原文。
+                || Character.isLowSurrogate(body.charAt(location.getStart()))
+                || Character.isHighSurrogate(body.charAt(location.getEnd() - 1))) {
             // 任何不合法范围均作为可纠正的请求错误。
             throw BizIllegalException.invalid("引用段落不属于该资料修订");
         }

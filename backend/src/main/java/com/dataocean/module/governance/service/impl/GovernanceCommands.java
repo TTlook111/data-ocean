@@ -295,11 +295,20 @@ public class GovernanceCommands implements GovernanceCommandService {
                         impacts.associate(
                                 note, entries.ensure(target, current.entry().generation()));
                     }
-                    note.setMappingState("MAPPED");
-                    note.setVersion(note.getVersion() + 1);
-                    noteChanges.updateById(note);
+                    // 仅能提交本次核对的待定位版本。未命中时让前面的影响关联一起回滚。
+                    int changed = noteChanges.update(Wrappers.<GovernanceNoteChangePO>lambdaUpdate()
+                            .eq(GovernanceNoteChangePO::getId, change)
+                            .eq(GovernanceNoteChangePO::getSourceId, sourceId)
+                            .eq(GovernanceNoteChangePO::getVersion, input.getExpectedVersion())
+                            .eq(GovernanceNoteChangePO::getMappingState, "NEEDS_MAPPING")
+                            .set(GovernanceNoteChangePO::getMappingState, "MAPPED")
+                            .setIncrBy(GovernanceNoteChangePO::getVersion, 1));
+                    if (changed != 1) {
+                        throw BizIllegalException.conflict();
+                    }
                     record("governance.edit", "governance_note_change", change, "资料变化", command, "关联治理影响条目");
-                    return new MutationVO(command, "governance_note_change", Long.toString(change), note.getVersion());
+                    return new MutationVO(
+                            command, "governance_note_change", Long.toString(change), input.getExpectedVersion() + 1);
                 });
         return queries.note(requireNoteChange(sourceId, change));
     }
@@ -531,13 +540,19 @@ public class GovernanceCommands implements GovernanceCommandService {
                     || !after.hasNonNull(gap.getContentPath()) && !excluded.contains(gap.getContentPath())) {
                 throw BizIllegalException.state("请填写实际业务内容并核对待补充项");
             }
-            gaps.update(Wrappers.<GovernanceGapPO>lambdaUpdate()
+            int changed = gaps.update(Wrappers.<GovernanceGapPO>lambdaUpdate()
                     .eq(GovernanceGapPO::getId, gapId)
+                    .eq(GovernanceGapPO::getItemId, item.getId())
+                    .eq(GovernanceGapPO::getState, "OPEN")
                     .set(GovernanceGapPO::getState, "RESOLVED")
                     .set(GovernanceGapPO::getResolution, input.getResolution().strip())
                     .set(GovernanceGapPO::getResolvedRevisionId, revision.getId())
                     .set(GovernanceGapPO::getResolvedBy, UserContext.getUser())
                     .setSql("resolved_at=UTC_TIMESTAMP(3)"));
+            if (changed != 1) {
+                // 不能把已经被他人处理的疑点记录成本次核清。
+                throw BizIllegalException.conflict();
+            }
         }
     }
 
