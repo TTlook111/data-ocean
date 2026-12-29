@@ -52,6 +52,7 @@ import com.dataocean.module.governance.service.GovernanceGenerationWire.Call;
 import com.dataocean.module.governance.service.GovernanceGenerationWire.Evidence;
 import com.dataocean.module.governance.service.GovernanceGenerationWire.Result;
 import com.dataocean.module.governance.service.GovernanceGenerationWire.Status;
+import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.iam.entity.vo.ImpactPreviewVO;
 import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.service.MutationService;
@@ -220,13 +221,18 @@ class GovernanceGenerationFlowTest {
             calls, suggestions, references, records, mock(GovernanceDiscovery.class), content, evidence, json);
 
     /**
+     * 发现任务的独立模型绑定。
+     */
+    private final GovernanceDiscovery discovery = mock(GovernanceDiscovery.class);
+
+    /**
      * 从冻结输入到结果应用的正式生命周期。
      */
     private final GovernanceGenerationTasks service = new GovernanceGenerationTasks(
             mock(GovernanceAiProperties.class),
             tasks,
             records,
-            mock(GovernanceDiscovery.class),
+            discovery,
             models,
             catalog,
             notes,
@@ -523,5 +529,71 @@ class GovernanceGenerationFlowTest {
         var report = ArgumentCaptor.forClass(GovernanceModelCallPO.class);
         verify(calls).insert(report.capture());
         assertThat(report.getValue().getFailureCode()).isEqualTo("MODEL_RESULT_UNKNOWN");
+    }
+
+    /**
+     * 不能向已失效对象发起候选发现，没有资料权限时也不能冻结其业务说明。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"可用", "资料受限", "对象失效"})
+    void discoversOnlyFromAvailableTable(String mode) {
+        var target = GovernanceTarget.table(1L, 3L);
+        var table = new GovernanceEntries.Context(
+                target, field.entry(), null, field.item(), "对象失效".equals(mode) ? "RETIRED" : "AVAILABLE", 0);
+        when(discovery.node("METRIC")).thenReturn(ModelRegistry.METRIC_DISCOVERY);
+        when(models.requireBinding(ModelRegistry.METRIC_DISCOVERY)).thenReturn(91L);
+        boolean visible = !"资料受限".equals(mode);
+        when(permissions.has("business-notes.view")).thenReturn(visible);
+        when(notes.active(1L)).thenReturn(List.of(note));
+        doReturn(table).when(entries).get(source, target);
+        doReturn(field.item()).when(entries).ensure(target, 1);
+        when(commands.execute(anyString(), eq(id), anyString(), eq("METRIC"), isNull(), eq(false), eq(false), any()))
+                .thenAnswer(call -> call.<Supplier<MutationVO>>getArgument(7).get());
+        when(tasks.insert(any(GovernanceGenerationPO.class))).thenAnswer(call -> {
+            // 回执从持久化记录读取，模型修订随任务一起冻结。
+            var stored = call.<GovernanceGenerationPO>getArgument(0);
+            when(tasks.selectById(stored.getRequestId())).thenReturn(stored);
+            assertThat(stored.getDiscoveryKind()).isEqualTo("METRIC");
+            assertThat(stored.getModelRevisionId()).isEqualTo(91L);
+            return 1;
+        });
+        if ("对象失效".equals(mode)) {
+            assertThatThrownBy(() -> service.discover(1, 3, "METRIC", id)).hasMessageContaining("不可发现");
+            verify(tasks, never()).insert(any(GovernanceGenerationPO.class));
+            verifyNoInteractions(outbox);
+            return;
+        }
+        var accepted = service.discover(1, 3, "METRIC", id);
+        assertThat(accepted.getState()).isEqualTo("PENDING_DISPATCH");
+        if (visible) {
+            verify(records).addInput(accepted.getRequestId(), 11L, 12L);
+        } else {
+            verify(notes, never()).active(1L);
+            verify(records, never()).addInput(accepted.getRequestId(), 11L, 12L);
+        }
+        verify(outbox).append(any());
+    }
+
+    /**
+     * 已实际使用的采样要重新核权，仅具备诊断权限时才披露语句。
+     */
+    @Test
+    void separatesSampleAndDiagnosticVisibility() {
+        task.setState("SUCCEEDED");
+        var attempts = List.of(new GovernanceSampleMapper.Attempt(1, 5L, "SUCCEEDED", 2, "核对计量单位", "SELECT sample"));
+        when(samples.attempts(id)).thenReturn(attempts);
+        when(access.allowsResult(7L, 1L, 3L, attempts)).thenReturn(true, true, false);
+        when(permissions.has("diagnostics.view")).thenReturn(false, true, true);
+        var first = service.detail(1L, id).getTargets().get(0).getSamples();
+        assertThat(first.get(0).getReturnedRows()).isEqualTo(2);
+        assertThat(first.get(0).getStatement()).isNull();
+        assertThat(service.detail(1L, id)
+                        .getTargets()
+                        .get(0)
+                        .getSamples()
+                        .get(0)
+                        .getStatement())
+                .isEqualTo("SELECT sample");
+        assertThat(service.detail(1L, id).getTargets().get(0).getSamples()).isNull();
     }
 }
