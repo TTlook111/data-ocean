@@ -10,6 +10,7 @@ import static com.dataocean.module.model.service.ModelRegistry.FEEDBACK_SIMILARI
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.UserContext;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.feedback.entity.vo.FeedbackMergePreviewVO;
@@ -34,6 +35,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -222,11 +225,15 @@ public class FeedbackSimilarityServiceImpl implements FeedbackSimilarityService 
         Ranking ranking;
         try {
             // 只有当前快照许可的原问参与本次排序。
-            ranking = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/feedback/similarity")
                     .body(input)
                     .retrieve()
-                    .body(Ranking.class);
+                    .body(byte[].class);
+            // 只接收严格的整数序号，避免隐式转换改变候选位置。
+            ranking = bytes == null ? null : JsonCodec.readStrict(bytes, Ranking.class);
+        } catch (JacksonException invalid) {
+            throw BizIllegalException.state("相似候选结果无效，请重试或手动搜索");
         } catch (RestClientException unavailable) {
             // 不输出请求、凭据或提供方正文。
             log.info(

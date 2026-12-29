@@ -193,7 +193,18 @@ class FeedbackSimilarityRecoveryTest {
      * 不完整、重复、越界和空序号都不能被当作可用排名。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"order\":[0,0]}", "{\"order\":[2]}", "{\"order\":[-1]}", "{\"order\":[null]}"})
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"order\":[0,0]}",
+                "{\"order\":[2]}",
+                "{\"order\":[-1]}",
+                "{\"order\":[null]}",
+                "{\"order\":[\"0\"]}",
+                "{\"order\":[0.1]}",
+                "{\"order\":[1],\"order\":[0]}",
+                "{\"order\":[1],\"extra\":true}"
+            })
     void rejectsInvalidRanking(String response) {
         respond(response);
         assertThatThrownBy(() -> service.find("1"))
