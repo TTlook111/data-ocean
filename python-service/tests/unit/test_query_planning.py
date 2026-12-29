@@ -1068,3 +1068,75 @@ def test_metric_choice_separates_fixed_scope_and_user_filters(monkeypatch):
     call = provider(monkeypatch, MetricChoice(index=None))
     assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
     call.assert_awaited_once()
+
+
+def test_unnamed_measure_keeps_confirmed_calculation_evidence(monkeypatch):
+    """
+    口语计量进入规划后必须能读取实际公式列语义，不依赖用户说出登记名称。
+    """
+    field = {"table": "cargo", "column": "qty"}
+    metric = {
+        "name": "装运总量",
+        "meaning": "累计实际托运件数",
+        "rule": "SUM(cargo.qty)",
+        "metricRules": {"unit": "件", "operation": "SUM", "fields": [field]},
+    }
+    text = "东站每天托运多少件？"
+    item = job(
+        goal={
+            "axis": "日期",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "每天托运多少件",
+                    "unit": "件",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        requestedTerms=[{"phrase": text, "value": "东站", "mode": "INCLUDE"}],
+        evidence=[
+            {
+                "binding": "1",
+                "metrics": [
+                    {
+                        "name": "运单数",
+                        "metricRules": {"unit": "笔", "operation": "COUNT_DISTINCT"},
+                    },
+                    metric,
+                    {"name": "每单件数", "metricRules": {"unit": "件/笔"}},
+                ],
+                "semantic": {
+                    "version": 1,
+                    "concepts": [
+                        {
+                            "kind": "COLUMN",
+                            "id": "20",
+                            "objectId": "3",
+                            "revision": "24",
+                            "label": "cargo.qty",
+                            "businessName": "托运件数",
+                        }
+                    ],
+                },
+            }
+        ],
+    )
+    item.question = text
+    call = provider(monkeypatch, MetricChoice(index=0))
+    assert asyncio.run(planning.select_qualified_metric(item)) == {**metric, "binding": "1"}
+    payload = json.loads(call.await_args.args[2])
+    assert payload["measureRequest"]["name"] is None
+    assert payload["measureRequest"]["expression"] == "每天托运多少件"
+    assert payload["measureRequest"]["unit"] == "件"
+    assert [choice["name"] for choice in payload["choices"]] == ["装运总量"]
+    assert payload["choices"][0]["confirmedCalculationFields"] == [
+        {"field": field, "confirmedNames": ["托运件数"]}
+    ]
+    # 相同量纲不自动构成证明，真实独立选择为无匹配时保留缺口。
+    call = provider(monkeypatch, MetricChoice(index=None))
+    assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
+    call.assert_awaited_once()
