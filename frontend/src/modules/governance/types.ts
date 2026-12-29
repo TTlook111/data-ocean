@@ -119,10 +119,14 @@ export interface Target {
 }
 
 /**
- * 同一表内的表说明与字段可能同号，按目标种类和编号定位。
+ * 跨表回读候选时同时核对所属对象、目标类型及稳定编号。
  */
 export function sameGovernanceTarget(left: Target | undefined, right: Target) {
-  return left?.targetId === right.targetId && left.kind === right.kind;
+  return (
+    left?.targetId === right.targetId &&
+    left.kind === right.kind &&
+    left.objectId === right.objectId
+  );
 }
 
 /**

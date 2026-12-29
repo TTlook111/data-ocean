@@ -1,4 +1,15 @@
-import { Alert, Button, Drawer, Empty, Input, Segmented, Space, Tabs, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Drawer,
+  Empty,
+  Input,
+  Segmented,
+  Space,
+  Tabs,
+  Tag,
+} from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -28,6 +39,7 @@ import { GovernanceEditor } from './GovernanceEditor';
 import { playGovernanceCue } from './governanceMotion';
 import { GovernanceDiscoveryPanel, type DiscoveryKind } from './GovernanceDiscoveryPanel';
 import { GovernanceStatus } from './GovernanceStatus';
+import { definitionLabel, definitionValue } from './definitionValue';
 import {
   sameGovernanceTarget,
   type ColumnRow,
@@ -751,7 +763,12 @@ function GovernanceHistory({
         )}
       </ReadState>
       {revision && (
-        <HistoryDrawer path={path} revision={revision} close={() => setRevision(undefined)} />
+        <HistoryDrawer
+          path={path}
+          name={name}
+          revision={revision}
+          close={() => setRevision(undefined)}
+        />
       )}
     </section>
   );
@@ -761,10 +778,13 @@ function GovernanceHistory({
  * 历史只读抽屉使用固定修订回读当时真实内容。
  */
 function HistoryDrawer({
+  name,
   path,
   revision,
   close,
 }: {
+  /** 所属表或字段名称，打开抽屉后仍能定位原对象。 */
+  name: string;
   /** 当前条目的历史接口。 */
   path: string;
   /** 正在回看的确切修订。 */
@@ -780,9 +800,9 @@ function HistoryDrawer({
   const detail = result.data?.items.find((record) => record.detail)?.detail;
   return (
     <Drawer
-      title={'治理修订 · 第 ' + revision + ' 版'}
+      title={name + ' · 第 ' + revision + ' 版'}
       open
-      width={600}
+      size={600}
       onClose={close}
       rootClassName="record-drawer"
     >
@@ -793,15 +813,14 @@ function HistoryDrawer({
         retry={() => void result.refetch()}
       >
         {detail && (
-          <div className="gov-source-body">
-            {Object.entries(detail.content).map(([field, value]) => (
-              <p key={field} className="gov-pre-line">
-                {typeof value === 'string'
-                  ? value
-                  : value.map(({ code, meaning }) => code + ' · ' + meaning).join('\n')}
-              </p>
-            ))}
-          </div>
+          <Descriptions
+            column={1}
+            items={Object.entries(detail.content).map(([field, value]) => ({
+              key: field,
+              label: definitionLabel(field),
+              children: <span className="gov-pre-line">{definitionValue(field, value)}</span>,
+            }))}
+          />
         )}
       </ReadState>
     </Drawer>

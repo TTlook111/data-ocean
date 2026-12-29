@@ -13,6 +13,7 @@ import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
 import type { Preview } from '../../shared/contracts';
 import { GovernanceGeneration } from './GovernanceGeneration';
+import { columnGroups, definitionOptions, tableGroups, type Field } from './definitionValue';
 import { playGovernanceCue } from './governanceMotion';
 import {
   attachmentLocation,
@@ -29,105 +30,6 @@ import type {
   NoteReference,
   Suggestion,
 } from './types';
-
-/**
- * 每个字段的标签用于编辑、引用定位和模型建议差异。
- */
-type Field = {
-  /**
-   * 服务端声明的内容字段。
-   */
-  key: keyof Definition;
-  /**
-   * 通俗业务标签。
-   */
-  label: string;
-  /**
-   * 适合单行编辑的短内容。
-   */
-  short?: boolean;
-};
-
-/**
- * 同一组内容共用标题及阅读顺序。
- */
-interface FieldGroup {
-  /** 当前业务分组名称。 */
-  title: string;
-  /** 按录入顺序排列的内容定义。 */
-  fields: Field[];
-  /** 当前分组是否承载字段编码表。 */
-  withMappings?: boolean;
-}
-
-/**
- * 表说明按用途、范围和使用约束组织，保持原字段顺序。
- */
-const tableGroups: FieldGroup[] = [
-  {
-    title: '业务定义',
-    fields: [
-      { key: 'businessName', label: '业务名称', short: true },
-      { key: 'purpose', label: '业务用途' },
-      { key: 'rowGrain', label: '一行代表什么' },
-      { key: 'rowIdentity', label: '记录识别与去重' },
-    ],
-  },
-  {
-    title: '范围与更新',
-    fields: [
-      { key: 'dataScope', label: '数据范围与排除' },
-      { key: 'timeSemantics', label: '业务时间' },
-      { key: 'updatePolicy', label: '更新时间与保留' },
-    ],
-  },
-  {
-    title: '使用与质量',
-    fields: [
-      { key: 'usageNotes', label: '使用注意事项' },
-      { key: 'qualityNotes', label: '已知质量问题' },
-    ],
-  },
-];
-
-/**
- * 字段定义按业务含义、取值、使用规则组织。
- */
-const columnGroups: FieldGroup[] = [
-  {
-    title: '字段定义',
-    fields: [
-      { key: 'fieldRole', label: '字段角色' },
-      { key: 'businessName', label: '业务名称', short: true },
-      { key: 'queryAliases', label: '字段别名（换行或分号分隔）' },
-      { key: 'meaning', label: '业务含义' },
-    ],
-  },
-  {
-    title: '取值与格式',
-    withMappings: true,
-    fields: [
-      { key: 'valueDescription', label: '取值说明' },
-      { key: 'unitRequirement', label: '单位要求', short: true },
-      { key: 'unit', label: '单位', short: true },
-      { key: 'format', label: '格式', short: true },
-      { key: 'nullMeaning', label: '空值含义' },
-      { key: 'emptyMeaning', label: '空字符串含义' },
-      { key: 'zeroMeaning', label: '零值含义' },
-    ],
-  },
-  {
-    title: '使用规则',
-    fields: [
-      { key: 'timeSemantics', label: '业务时间' },
-      { key: 'timeZoneMode', label: '时区方式' },
-      { key: 'businessTimeZone', label: '业务时区', short: true },
-      { key: 'usageRule', label: '使用口径' },
-      { key: 'usageNotes', label: '使用注意事项' },
-      { key: 'sensitivityNotes', label: '敏感性与限制' },
-    ],
-  },
-];
 
 /**
  * 当前界面能展示和选择的业务内容字段。
@@ -258,6 +160,11 @@ export function GovernanceEditor({
     contentPaths: (keyof Definition)[];
   }>();
   const [reasonOpen, setReasonOpen] = useState(false);
+  const [checkingImpact, setCheckingImpact] = useState<AbortController>();
+  useEffect(() => {
+    // 离开原条目后终止核对，不让迟到预览重新打开确认窗。
+    return () => checkingImpact?.abort();
+  }, [checkingImpact]);
   const [reason, setReason] = useState('');
   const [review, setReview] = useState<ReviewSubmission>();
   const [gapOpen, setGapOpen] = useState(false);
@@ -272,7 +179,12 @@ export function GovernanceEditor({
   const playedConfirmation = useRef<typeof confirmationCue>(undefined);
   const confirmationStatus = useRef<HTMLSpanElement>(null);
   const nextAction = useRef<ComponentRef<typeof Button>>(null);
-  const command = useRef<string | undefined>(undefined);
+  const command = useRef<{
+    /** 发送目标和内容，只有同一请求可重试。 */
+    payload: string;
+    /** 服务端防重命令编号。 */
+    id: string;
+  }>(undefined);
   const dirty = touched || noteChanged || Boolean(selected) || Object.values(answers).some(Boolean);
   const blocker = useBlocker(dirty || busy);
   const groups = base.target.kind === 'COLUMN' ? columnGroups : tableGroups;
@@ -408,11 +320,21 @@ export function GovernanceEditor({
   }, [base.state, busy, confirmationCue]);
 
   /**
+   * 按实际写入区分草稿、补充和确认，修改核对问题也必须更换命令。
+   */
+  function write(suffix: string, method: 'POST' | 'PUT', body: object, operation: string) {
+    const payload = JSON.stringify([path, suffix, body]);
+    if (command.current?.payload !== payload) {
+      command.current = { payload, id: crypto.randomUUID() };
+    }
+    return mutation(path + suffix, method, body, operation, command.current.id);
+  }
+
+  /**
    * 稳定命令随相同内容保留，成功后重读真实条目和表进度。
    */
   async function submit(action: 'save' | 'confirm' | 'remove' | 'supplement') {
     const origin = document.activeElement;
-    command.current ??= crypto.randomUUID();
     const precondition = {
       expectedVersion: base.version,
       expectedStructureRevisionId:
@@ -431,26 +353,19 @@ export function GovernanceEditor({
     try {
       // 公共写入封装可在回包未知时按原命令回读。
       if (action === 'save') {
-        await mutation(
-          path + '/draft',
-          'PUT',
-          { precondition, draft },
-          'governance.edit',
-          command.current,
-        );
+        await write('/draft', 'PUT', { precondition, draft }, 'governance.edit');
       } else if (action === 'supplement') {
-        await mutation(
-          path + '/gaps',
+        await write(
+          '/gaps',
           'POST',
           { precondition, contentPath: gapField, question: gapQuestion },
           'governance.supplement',
-          command.current,
         );
         setGapOpen(false);
         setGapQuestion('');
       } else {
-        await mutation(
-          path + '/confirmations',
+        await write(
+          '/confirmations',
           'POST',
           {
             precondition,
@@ -458,7 +373,6 @@ export function GovernanceEditor({
             draft: action === 'confirm' && base.actions.canEdit && dirty ? draft : undefined,
           },
           'governance.confirm',
-          command.current,
         );
       }
       command.current = undefined;
@@ -602,6 +516,9 @@ export function GovernanceEditor({
    * 人工禁止使用之前使用共同的影响核对弹窗。
    */
   async function previewForbid() {
+    if (checkingImpact) return;
+    const request = new AbortController();
+    setCheckingImpact(request);
     try {
       // 使用服务端签名预览绑定当时限制影响。
       const body = {
@@ -609,7 +526,12 @@ export function GovernanceEditor({
         expectedVersion: base.version,
         proposal: { reason: reason.trim() },
       };
-      const preview = await api<Preview>(path + '/impact-preview', { method: 'POST', body });
+      const preview = await api<Preview>(path + '/impact-preview', {
+        method: 'POST',
+        body,
+        signal: request.signal,
+      });
+      if (request.signal.aborted) return;
       setReasonOpen(false);
       setReview({
         title: '禁止对象使用',
@@ -627,7 +549,10 @@ export function GovernanceEditor({
         },
       });
     } catch (failure) {
-      handleError(failure);
+      // 主动取消不显示为接口故障。
+      if (!request.signal.aborted) handleError(failure);
+    } finally {
+      if (!request.signal.aborted) setCheckingImpact(undefined);
     }
   }
 
@@ -646,7 +571,6 @@ export function GovernanceEditor({
     const picked = Object.fromEntries(paths.map((field) => [field, suggestion.content[field]]));
     form.setFieldsValue(picked);
     setSelected({ suggestionId: suggestion.suggestionId, contentPaths: paths });
-    command.current = undefined;
     setGeneration(false);
     onSuggestionClose?.();
   }
@@ -667,35 +591,11 @@ export function GovernanceEditor({
         {/* 原型使用就地输入，短字段走相同的标签和字段错误定位。 */}
         <Form.Item name={field.key} label={field.label}>
           {field.key === 'fieldRole' ? (
-            <Select
-              allowClear
-              placeholder="尚未分类"
-              options={[
-                { value: 'IDENTIFIER', label: '标识' },
-                { value: 'CATEGORY', label: '类别或状态' },
-                { value: 'MEASURE', label: '度量' },
-                { value: 'TIME', label: '业务日期或时刻' },
-                { value: 'TEXT', label: '普通文本' },
-              ]}
-            />
+            <Select allowClear placeholder="尚未分类" options={definitionOptions.fieldRole} />
           ) : field.key === 'timeZoneMode' ? (
-            <Select
-              allowClear
-              placeholder="待核实"
-              options={[
-                { value: 'LOCAL', label: '无时区' },
-                { value: 'ZONED', label: '指定时区' },
-              ]}
-            />
+            <Select allowClear placeholder="待核实" options={definitionOptions.timeZoneMode} />
           ) : field.key === 'unitRequirement' ? (
-            <Select
-              allowClear
-              placeholder="未声明"
-              options={[
-                { value: 'REQUIRED', label: '必填' },
-                { value: 'OPTIONAL', label: '选填' },
-              ]}
-            />
+            <Select allowClear placeholder="未声明" options={definitionOptions.unitRequirement} />
           ) : field.short ? (
             <Input maxLength={160} />
           ) : (
@@ -717,7 +617,6 @@ export function GovernanceEditor({
                   onChange={(event) => {
                     // 结论与更新后的实际业务内容同批提交。
                     setAnswers({ ...answers, [gap.gapId]: event.target.value });
-                    command.current = undefined;
                   }}
                 />
               )}
@@ -799,7 +698,6 @@ export function GovernanceEditor({
               const before = base.currentRevision?.content ?? {};
               const keys = Object.keys({ ...before, ...values }) as (keyof Definition)[];
               setTouched(keys.some((key) => differs(values, before, key)));
-              command.current = undefined;
             }}
           >
             {/* 表单按业务任务分组，条件核对仍紧跟原输入。 */}
@@ -993,7 +891,6 @@ export function GovernanceEditor({
                         // 显式移除本条引用，历史修订仍可回看。
                         setLinks(links.filter((_, position) => position !== index));
                         setNoteChanged(true);
-                        command.current = undefined;
                       }}
                     >
                       移除引用
@@ -1079,7 +976,6 @@ export function GovernanceEditor({
                 ...additions.map((reference) => ({ reference, title, revision })),
               ]);
               setNoteChanged(true);
-              command.current = undefined;
             }
             setNotePicker(false);
           }}
@@ -1148,13 +1044,19 @@ export function GovernanceEditor({
         title="禁止对象使用"
         okText="核对影响"
         cancelText="取消"
-        okButtonProps={{ disabled: !reason.trim() }}
-        onCancel={() => setReasonOpen(false)}
+        okButtonProps={{ disabled: !reason.trim(), loading: Boolean(checkingImpact) }}
+        onCancel={() => {
+          // 保留已填写的原因，再次核对时重新取证。
+          checkingImpact?.abort();
+          setCheckingImpact(undefined);
+          setReasonOpen(false);
+        }}
         onOk={() => void previewForbid()}
       >
         {/* 危险操作记录实际限制原因。 */}
         <Input.TextArea
           aria-label="禁止原因"
+          disabled={Boolean(checkingImpact)}
           placeholder="禁止原因"
           value={reason}
           maxLength={500}

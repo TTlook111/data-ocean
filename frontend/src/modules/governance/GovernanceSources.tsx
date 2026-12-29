@@ -98,7 +98,7 @@ export function GovernanceSourceDrawer({
   return (
     <Drawer
       open
-      width={640}
+      size={640}
       title={peek.kind === 'note' ? '业务说明原文' : '结构变化与核实'}
       onClose={close}
       rootClassName="record-drawer"

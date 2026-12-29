@@ -5,7 +5,7 @@ import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import type { Page } from '../../shared/contracts';
-import type { ColumnRow, GovernanceRow, Target } from './types';
+import type { ColumnRow, GovernanceObject, GovernanceRow, Target } from './types';
 
 /**
  * 当前选择同时携带稳定列身份及方便审核的人类可读路径。
@@ -204,7 +204,7 @@ function ColumnPicker({
   /** 将新字段传回依赖编辑区。 */
   changed: (value?: DependencyField) => void;
 }) {
-  const [table, setTable] = useState<{
+  const [picked, setTable] = useState<{
     /** 当前选中表的编号。 */
     value: string;
     /** 搜索条件变化后保留的表名。 */
@@ -221,6 +221,21 @@ function ColumnPicker({
         page: Page<GovernanceRow>;
       }>(base + '/objects?' + queryString({ keyword: objectTerm, pageSize: 30 })),
   });
+  // 已保存的列按所属对象编号回填。目录首屏之外的对象复用治理详情查询。
+  const ownerId = value?.target.objectId;
+  const listed = objects.data?.page.items.find((row) => row.objectId === ownerId);
+  const owner = useQuery({
+    queryKey: ['governance', source, 'object', ownerId],
+    queryFn: () => api<GovernanceObject>(base + '/objects/' + ownerId),
+    enabled: Boolean(ownerId && picked?.value !== ownerId && objects.isSuccess && !listed),
+  });
+  const original = listed ?? owner.data;
+  const table =
+    ownerId && ownerId !== picked?.value
+      ? original?.availability === 'AVAILABLE'
+        ? { value: ownerId, label: original.qualifiedName }
+        : undefined
+      : picked;
   const fields = useQuery({
     queryKey: ['governance', source, 'dependent-columns', table?.value, fieldTerm],
     enabled: Boolean(table),
@@ -233,6 +248,8 @@ function ColumnPicker({
           queryString({ keyword: fieldTerm, pageSize: 30 }),
       ),
   });
+  const columns = fields.data?.items.filter((field) => field.target.objectId === table?.value);
+  const current = columns?.find((field) => field.target.targetId === value?.target.targetId);
   return (
     <div className="gov-dependency-field">
       {/* 保留已有字段路径，重选时先从当前源找对象。 */}
@@ -250,7 +267,8 @@ function ColumnPicker({
             : [],
         )}
         onChange={(object) => {
-          // 对象切换时清空搜索词，现有候选在明确选列前仍保留。
+          // 原稿保留在外层。对话框改选对象后，旧列不能以另一张表的名义加入或应用。
+          if (value && value.target.objectId !== object.value) changed(undefined);
           setTable(object);
           setFieldTerm('');
         }}
@@ -261,20 +279,22 @@ function ColumnPicker({
         disabled={!table}
         labelInValue
         showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setFieldTerm }}
-        value={value ? { value: value.target.targetId, label: value.label } : undefined}
+        value={
+          value ? { value: value.target.targetId, label: current?.name ?? value.label } : undefined
+        }
         loading={fields.isFetching}
-        options={fields.data?.items.map((field) => ({
+        options={columns?.map((field) => ({
           label: field.name,
           value: field.target.targetId,
         }))}
         onChange={(field) => {
           // 只有服务器实际返回、且属于该对象的列可以加入。
-          const item = fields.data?.items.find(({ target }) => target.targetId === field.value);
+          const item = columns?.find(({ target }) => target.targetId === field.value);
           if (item && table) changed({ target: item.target, label: table.label + '.' + item.name });
         }}
       />
-      {(objects.error || fields.error) && (
-        <Alert type="error" title={(objects.error ?? fields.error)?.message} />
+      {(objects.error || owner.error || fields.error) && (
+        <Alert type="error" title={(objects.error ?? owner.error ?? fields.error)?.message} />
       )}
     </div>
   );

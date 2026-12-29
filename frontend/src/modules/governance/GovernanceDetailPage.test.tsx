@@ -64,7 +64,10 @@ function openColumns(
       const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
       const start = (pageNum - 1) * pageSize;
       return {
-        items: items.slice(start, start + pageSize),
+        items: items.slice(start, start + pageSize).map((row) => ({
+          ...row,
+          state: isConfirmed(row.target.targetId) ? 'CONFIRMED' : 'DRAFT',
+        })),
         total: items.length,
         pageNum,
         pageSize,
@@ -77,6 +80,39 @@ function openColumns(
     if (path.endsWith('/coverage')) {
       // 主动核对只读当前已保存值，普通空白无需形成待办。
       return { revisionId: null, missing: ['meaning'], notApplicable: ['businessTimeZone'] };
+    }
+    if (url.pathname.endsWith('/candidates')) {
+      // 有权限的已确认项、已拒绝项和受限项分别进入原有栏目。
+      const relation = url.searchParams.get('kind') === 'RELATION';
+      const items = relation
+        ? [
+            { id: '11', state: 'REVIEW', definition: null },
+            { id: '12', state: 'REJECTED', definition: { name: '错误连接' } },
+          ]
+        : [{ id: '13', state: 'CONFIRMED', definition: { name: '本期库存' } }];
+      return { items, total: items.length, pageNum: 1, pageSize: 12 };
+    }
+    if (url.pathname.endsWith('/history')) {
+      // 只有精确修订查询才会返回冻结内容。
+      const detail =
+        url.searchParams.get('revision') === '2'
+          ? {
+              content: {
+                fieldRole: 'CATEGORY',
+                timeZoneMode: 'LOCAL',
+                unitRequirement: 'OPTIONAL',
+                valueMappings: [{ code: '01', meaning: '可用', queryAliases: '正常' }],
+              },
+            }
+          : null;
+      return {
+        items: [
+          { kind: 'REVISION', id: '20', revision: 2, occurredAt: '2026-12-01T00:00:00Z', detail },
+        ],
+        pageNum: 1,
+        pageSize: 10,
+        total: 1,
+      };
     }
     if (path.includes('/items/')) {
       // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
@@ -369,4 +405,29 @@ it('状态筛选排除原字段后等待手选再开放操作', async () => {
   fireEvent.click(screen.getByText('store_id'));
   await screen.findByRole('heading', { name: 'store_id' });
   expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+});
+
+/**
+ * 整表状态包含已移除字段、待核清和已核清记录，受限候选仅可看到状态。
+ */
+it('整表状态分组展示并从历史回读保留编码和已确认别名', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  fireEvent.click(screen.getByRole('tab', { name: '状态与依据' }));
+  const pending = within(await screen.findByLabelText('待处理'));
+  expect(pending.getByText('original_id')).toBeVisible();
+  expect(pending.getByText('待确认移除')).toBeVisible();
+  const restricted = pending.getByText('受限候选').closest('tr')!;
+  expect(restricted.querySelector('button')).toBeNull();
+  expect(within(screen.getByLabelText('已确认')).getByText('本期库存')).toBeVisible();
+  expect(within(screen.getByLabelText('已拒绝')).getByText('错误连接')).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: '第 2 版' }));
+  const drawer = within(await screen.findByRole('dialog', { name: 'sku_id · 第 2 版' }));
+  expect(await drawer.findByText('编码与含义')).toBeInTheDocument();
+  expect(drawer.getByText('字段角色')).toBeInTheDocument();
+  expect(await drawer.findByText('01 · 可用 · 正常')).toBeInTheDocument();
+  expect(drawer.getByText('类别或状态')).toBeInTheDocument();
+  expect(drawer.getByText('无时区')).toBeInTheDocument();
+  expect(drawer.getByText('选填')).toBeInTheDocument();
+  expect(mutation).not.toHaveBeenCalled();
 });
