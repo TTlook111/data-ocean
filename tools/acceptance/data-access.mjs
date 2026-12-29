@@ -250,6 +250,18 @@ const auditOnly = await fixture.activate(auditor);
 // 先只为第一个来源指定替代审批人，再观察第二个来源补齐责任前后的同一份审计。
 const responsibility = { expectedVersion: 0, primaryUserId: applicant.id, alternateUserId: approver.id };
 await configure(admin, `/access/responsibilities/${source}`, responsibility);
+// 部分配置时应能区分已分派和待配置来源，回读必须使用同一个人员编号。
+const responsibilityRows = (await admin.ok('/access/responsibilities?keyword=' + fixture.prefix)).items;
+const assigned = responsibilityRows.find(row => row.source.id === source);
+assert.equal(assigned.primary.id, applicant.id);
+assert.equal(assigned.alternate.id, approver.id);
+assert.equal(responsibilityRows.find(row => row.source.id === second).state, 'UNCONFIGURED');
+const approvers = await admin.ok('/access/approver-options?keyword=' + fixture.prefix);
+assert.ok(approvers.items.some(row => row.id === approver.id));
+assert.ok(!approvers.items.some(row => row.id === auditor.id));
+const selectable = await admin.ok('/access/source-options?keyword=' + fixture.prefix);
+assert.deepEqual(new Set(selectable.items.map(row => row.id)), new Set([source, second]));
+checked.push('来源选项、负责人筛选、当前可审批资格和待分流状态');
 const receive = (id) => user.ok(`/access/requests/${id}`);
 const submit = (suffix, sourceIds, draft = false) => write(user, '/access/my-requests', {
   purpose: `${fixture.prefix} ${suffix}`, dataNeeded: '汇总合成商品数据', sourceIds, draft,
@@ -279,6 +291,12 @@ const rule = await write(admin, '/access/rules', { ...proposedRule, reviewToken:
 const extra = await write(admin, '/access/rules', {
   name: `${fixture.prefix} 电话限制`, content: '不得返回合成员工电话',
 });
+// 规则列表条件须取交集，不能仅按名称命中同一批次的另一条规则。
+const filters = new URLSearchParams({ keyword: fixture.prefix, ruleName: '电话', ruleContent: '员工电话' });
+const filtered = await admin.ok('/access/rules?' + filters);
+assert.deepEqual(filtered.items.map(item => item.id), [extra.targetId]);
+filters.set('ruleContent', '不存在的测试条件');
+assert.equal((await admin.ok('/access/rules?' + filters)).total, 0);
 const current = () => user.ok('/access/my-sources');
 const created = await submit('独立审批', [source]);
 let row = await receive(created.targetId);
