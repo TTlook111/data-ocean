@@ -335,13 +335,6 @@ public class KnowledgeDocuments {
                             .anyMatch(section -> section.getBody().isBlank())) {
                 throw BizIllegalException.invalid("请填写用途、代表性问题及各节正文");
             }
-            for (int index = 0; index < body.getSections().size(); index++) {
-                // 每一节实际内容都要能追溯到人工选择的确认记录。
-                final int section = index;
-                if (captured.stream().noneMatch(ref -> ref.sectionIndex() == section && ref.selected())) {
-                    throw BizIllegalException.invalid("每节正文至少选择一项已确认治理依据");
-                }
-            }
             projection.requireConsistent(origin, body.getSections(), captured);
             if (Objects.equals(current.confirmedRevisionId(), current.headRevisionId())) {
                 return mutation(command, id, expected);
@@ -399,12 +392,12 @@ public class KnowledgeDocuments {
                         ? List.of()
                         : body.getQuestions().stream().map(String::strip).toList(),
                 body.getSections().stream()
-                        .map(section -> new KnowledgeDocumentVO.Section(
-                                section.getTitle().strip(),
-                                value(section.getBody()),
-                                value(section.getEditorNote()).isEmpty()
-                                        ? null
-                                        : section.getEditorNote().strip()))
+                        .map(section -> {
+                            // 空白备注不写入正文修订，非空备注只保留一份原文。
+                            var note = value(section.getEditorNote());
+                            return new KnowledgeDocumentVO.Section(
+                                    section.getTitle().strip(), value(section.getBody()), note.isEmpty() ? null : note);
+                        })
                         .toList());
     }
 

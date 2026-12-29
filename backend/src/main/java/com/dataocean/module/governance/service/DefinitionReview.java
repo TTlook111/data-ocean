@@ -1,6 +1,7 @@
 package com.dataocean.module.governance.service;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
@@ -16,28 +17,12 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.MapperFeature;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 治理、知识与问数共用同一受认证的正文检查。平台只接收结构化引用及许可。
  */
 @Service
 public class DefinitionReview {
-    /**
-     * 模型输出和正文不能提供任意额外字段、重复键或宽松类型。
-     */
-    private static final JsonMapper JSON = JsonMapper.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .enable(
-                    DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
-                            DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
-            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
-            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-            .build();
 
     /**
      * 只使用平台配置的内部服务身份。
@@ -205,7 +190,7 @@ public class DefinitionReview {
                         .retrieve()
                         .body(byte[].class);
                 if (bytes != null) {
-                    var result = JSON.readValue(bytes, type);
+                    var result = JsonCodec.readRequired(bytes, type);
                     if (result != null) {
                         return result;
                     }

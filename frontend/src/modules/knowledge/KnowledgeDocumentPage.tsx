@@ -310,15 +310,24 @@ function DocumentEditor({
     };
   }
 
+  const previewRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    // 离开本节、取消编辑或卸载页面后，旧回执不得再弹窗或写入新草稿。
+    return () => previewRequest.current?.abort();
+  }, [draftPane, editing]);
+
   const preview = useMutation({
     mutationFn: async (index: number) => {
       // 请求期间即使编辑内容变化也不覆盖新稿。
       const before = form.getFieldValue(['sections', index]) as Draft['sections'][number];
       const snapshot = JSON.stringify(before);
+      const request = new AbortController();
+      previewRequest.current = request;
       const result = await api<{ title: string; body: string }>(
         '/knowledge/sources/' + source + '/documents/section-preview',
         {
           method: 'POST',
+          signal: request.signal,
           body: {
             ...sectionInput(before),
             title: before.title?.trim() || '未命名章节',
@@ -326,11 +335,12 @@ function DocumentEditor({
           },
         },
       );
-      return { index, before, snapshot, result };
+      return { index, before, snapshot, result, signal: request.signal };
     },
-    onSuccess: async ({ index, before, snapshot, result }) => {
-      // 核对结果只在当前章节仍以原版本编辑时可见。
-      const valid = () => JSON.stringify(form.getFieldValue(['sections', index])) === snapshot;
+    onSuccess: async ({ index, before, snapshot, result, signal }) => {
+      // 网络响应可能先于取消送达。弹窗前和用户采纳时均复核当前编辑状态。
+      const valid = () =>
+        !signal.aborted && JSON.stringify(form.getFieldValue(['sections', index])) === snapshot;
       if (!valid()) return;
       if (before.title === result.title && before.body === result.body) {
         void message.success('本节与治理依据一致');
@@ -383,10 +393,17 @@ function DocumentEditor({
         setError(undefined);
       }
     },
-    onError: (failure) => setError(failure),
+    onError: (failure) => {
+      // 离开编辑区时主动中断不属于连接故障。
+      if (!previewRequest.current?.signal.aborted) setError(failure);
+    },
   });
   const save = useMutation({
-    onMutate: draft.startWrite,
+    onMutate: () => {
+      // 保存的是用户当前确认的草稿，不能被稍后返回的核对回执改写。
+      previewRequest.current?.abort();
+      draft.startWrite();
+    },
     mutationFn: async ({
       action,
       values,

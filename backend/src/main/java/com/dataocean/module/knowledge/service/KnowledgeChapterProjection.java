@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.service;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Section;
 import com.dataocean.module.knowledge.service.KnowledgeDraftGenerationWire.Basis;
@@ -15,6 +16,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 
@@ -77,25 +80,22 @@ public class KnowledgeChapterProjection {
         }
         try {
             // 只传同版事实，不传模型凭据或人工备注。
-            var reply = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/knowledge/chapter-review")
                     .body(jobs)
                     .retrieve()
-                    .body(Projection[].class);
+                    .body(byte[].class);
+            var reply = bytes == null ? null : JsonCodec.readRequired(bytes, Projection[].class);
             if (reply == null || reply.length != jobs.size()) {
                 throw BizIllegalException.state("章节核对结果数量不符");
             }
             for (var row : reply) {
-                // 不允许空正文或超限章节替换已核对内容。
+                // JSON 解码已校验所有必填字段，这里只保留集合元素和正文边界检查。
                 if (row == null
-                        || row.consistent() == null
-                        || row.title() == null
-                        || row.body() == null
                         || row.title().isBlank()
                         || row.title().length() > 100
                         || row.body().isBlank()
                         || row.body().length() > 6000
-                        || row.searchText() == null
                         || row.searchText().isBlank()
                         || row.searchText().length() > 8192) {
                     throw BizIllegalException.state("章节核对结果不完整");
@@ -107,7 +107,7 @@ public class KnowledgeChapterProjection {
                 throw BizIllegalException.invalid("请核对治理依据、单位和筛选条件，过长的章节可拆分后再试");
             }
             throw BizIllegalException.state("章节核对暂不可用");
-        } catch (RestClientException unavailable) {
+        } catch (RestClientException | JacksonException unavailable) {
             // 失败不得回显请求原文或继续确认。
             throw BizIllegalException.state("章节核对暂不可用");
         }
