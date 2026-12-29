@@ -231,3 +231,97 @@ it('重试成功后正常展示反馈零值', async () => {
   expect(screen.queryByText('暂无可统计的数据源')).not.toBeInTheDocument();
   expect(vi.mocked(api).mock.calls[0][0]).toBe(vi.mocked(api).mock.calls[1][0]);
 });
+
+/**
+ * 点开明细固定原截止时刻，权限撤销后关闭抽屉仍保留筛选。
+ */
+it('查看贡献记录后失权，隐藏旧记录并允许返回同一期间', async () => {
+  const point = {
+    fromDate: '2026-12-03',
+    toDate: '2026-12-03',
+    added: 1,
+    resolved: 0,
+    open: 1,
+    awaitingVerification: null,
+    otherClosed: 0,
+    merged: 0,
+    averageResolutionHours: null,
+  };
+  const report = {
+    ...emptyReport,
+    sources: [{ id: '7', name: '验收源' }],
+    points: [point],
+    total: point,
+  };
+  let denied = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    // 原统计仍可查看，明细在下一次核权时不可见。
+    if (!path.startsWith('/feedback/overview/details?')) return report;
+    if (denied) throw new ApiError(403003, '不可见');
+    return {
+      items: [{ issueId: '108', issueVersion: 3, sourceName: '验收源', occurredAt: report.asOf }],
+      total: 1,
+      pageNum: 1,
+      pageSize: 10,
+    };
+  });
+  const { router, client } = mount(
+    <FeedbackOverview />,
+    '/feedback-dashboard?sourceId=7&period=7',
+    ['feedback.view'],
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /查看新增问题明细/ }));
+  const link = await screen.findByRole('link', { name: '#108' });
+  expect(link).toHaveAttribute('href', '/feedback/108');
+  const search = new URLSearchParams(router.state.location.search);
+  expect(search.get('asOf')).toBe(report.asOf);
+  expect(search.get('detailFromDate')).toBe(point.fromDate);
+  expect(search.get('metric')).toBe('added');
+  denied = true;
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  expect(await screen.findByText('当前无权查看这些记录')).toBeVisible();
+  expect(screen.queryByText('#108')).not.toBeInTheDocument();
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', keyCode: 27 });
+  await waitFor(() => expect(router.state.location.search).toBe('?sourceId=7&period=7'));
+});
+
+/**
+ * 聚合权限与业务列表权限分别核对，管理面板不可扩大个人明细的访问范围。
+ */
+it.each([true, false])('根据采集明细权限决定能否从总览下钻 %s', async (canDrill) => {
+  const point = { fromDate: '2026-12-01', toDate: '2026-12-03', succeeded: 4, failed: 0 };
+  vi.mocked(api).mockResolvedValue({
+    ...emptyReport,
+    sources: [{ id: '7', name: '验收源' }],
+    points: [point],
+    total: point,
+    panels: ['collections'],
+    authorizedSourceCount: 0,
+  });
+  const { router } = mount(
+    <DashboardOverview />,
+    '/dashboard?sourceId=7&period=7',
+    canDrill ? ['sources-dashboard.view', 'collections.view'] : ['sources-dashboard.view'],
+  );
+  await screen.findByRole('heading', { name: '采集运行' });
+  const button = screen.queryByRole('button', { name: /查看采集成功明细/ });
+  if (!canDrill) {
+    // 不能用统计读取资格获取记录链接。
+    expect(button).toBeNull();
+    expect(screen.queryByRole('link', { name: /采集记录/ })).toBeNull();
+    return;
+  }
+  expect(screen.getByRole('link', { name: /采集记录/ })).toHaveAttribute(
+    'href',
+    '/collections?source=7',
+  );
+  fireEvent.click(button!);
+  await waitFor(() => expect(router.state.location.pathname).toBe('/sources-dashboard'));
+  const search = new URLSearchParams(router.state.location.search);
+  expect(search.get('asOf')).toBe(emptyReport.asOf);
+  expect(search.get('detailToDate')).toBe(point.toDate);
+  expect(search.get('sourceId')).toBe('7');
+  expect(search.get('metric')).toBe('succeeded');
+});
