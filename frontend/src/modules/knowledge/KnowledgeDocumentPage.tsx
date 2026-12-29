@@ -347,8 +347,6 @@ function DocumentEditor({
         return;
       }
       const accepted = await modal.confirm({
-        className: 'app-confirm-dialog',
-        centered: true,
         title: '核对本节治理正文',
         width: 800,
         content: (

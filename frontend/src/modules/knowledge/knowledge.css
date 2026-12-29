@@ -1297,8 +1297,6 @@
 /* 原文与建议并排，长文本可换行以适应桌面缩放。 */
 /* 对照长章节时保留弹窗操作区，完整原文仅在内容区滚动。 */
 .knowledge-projection {
-  max-height: 58vh;
-  overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -1307,6 +1305,23 @@
 .knowledge-projection .knowledge-generation-comparison {
   margin-block: 16px;
   color: var(--do-text);
+}
+
+/* 原稿和建议各自滚动，短的一侧、标题和采纳后果始终可见。 */
+.knowledge-projection .knowledge-generation-comparison > div {
+  min-width: 0;
+  max-height: max(96px, min(48dvh, 100dvh - 296px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* 滚到长文末尾仍能辨认正在核对的是哪一版。 */
+.knowledge-projection .knowledge-generation-comparison strong {
+  position: sticky;
+  top: 0;
+  display: block;
+  padding-bottom: 4px;
+  background: var(--do-panel, #fff);
 }
 
 /* 对照变更中的段落保留原始换行。 */

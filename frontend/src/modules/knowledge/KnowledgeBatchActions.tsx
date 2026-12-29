@@ -1,8 +1,8 @@
-import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { selectSearchIcon } from '../../shared/controlAccessibility';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -337,7 +337,7 @@ export function BatchRollbackDialog({
 }) {
   const session = useSession();
   const cache = useQueryClient();
-  const { modal } = App.useApp();
+  const { modal } = useAppFeedback();
   const [form] = Form.useForm<{
     /** 需要整批回退的业务理由。 */
     reason: string;

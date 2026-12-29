@@ -1,7 +1,8 @@
-import { Alert, App, Button, Form, Input, Modal, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Table, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../shared/api';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useSession } from '../../shared/session';
 import { useReleaseCommand } from './useReleaseCommand';
@@ -85,7 +86,7 @@ export function KnowledgeWithdrawalDialog({
 }) {
   const session = useSession();
   const cache = useQueryClient();
-  const { modal } = App.useApp();
+  const { modal } = useAppFeedback();
   const [form] = Form.useForm<{
     /** 撤下当前版本及受影响依赖的理由。 */
     reason: string;
