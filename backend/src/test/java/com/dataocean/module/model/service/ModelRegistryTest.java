@@ -248,6 +248,60 @@ class ModelRegistryTest {
     }
 
     /**
+     * 发布前按实际节点重锁模型；历史修订可追溯，但失效的绑定不能继续发布。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"当前", "缺失", "停用", "换绑", "新修订"})
+    void rechecksPinnedModelAtPublication(String state) {
+        String node = "rag-embedding";
+        var config = new Config(
+                7, 8, 1, "向量验收", "OPENAI_EMBEDDINGS", "https://models.example.invalid/v1", "embedding", 20, true, 1, 9);
+        var current = new Config(
+                7,
+                "新修订".equals(state) ? 10 : 8,
+                2,
+                "向量验收",
+                config.protocol(),
+                config.endpoint(),
+                config.modelName(),
+                20,
+                !"停用".equals(state),
+                2,
+                9);
+        when(models.revision(8L)).thenReturn("缺失".equals(state) ? null : config);
+        when(models.lockModel(7L)).thenReturn(current);
+        when(models.lockAssignment(node))
+                .thenReturn(new ModelAssignmentPO(node, "EMBEDDING", "换绑".equals(state) ? 99L : 7L, 3));
+        if ("当前".equals(state)) {
+            when(models.binding(node)).thenReturn(8L);
+            assertThat(registry.requireBinding(node)).isEqualTo(8L);
+            registry.lockCurrentBinding(node, 8L);
+        } else {
+            assertThatThrownBy(() -> registry.lockCurrentBinding(node, 8L))
+                    .isInstanceOf(BizIllegalException.class)
+                    .hasMessageContaining("配置已变化");
+        }
+        if ("缺失".equals(state)) {
+            assertThatThrownBy(() -> registry.revisionReference(8L)).isInstanceOf(BizIllegalException.class);
+        } else {
+            assertThat(registry.revisionReference(8L).revisionId()).isEqualTo("8");
+            assertThat(registry.revisionReference(8L).modelName()).isEqualTo("embedding");
+        }
+        verify(models, never()).credential(anyLong(), anyLong());
+    }
+
+    /**
+     * 测试入口仅能使用保存时的同一修订，不得把后续配置作为原测试结果。
+     */
+    @Test
+    void refusesStaleConnectionTestBeforeReadingSecret() {
+        when(models.current(7L)).thenReturn(null, storedModel("https://models.example.invalid/v1"));
+        assertThatThrownBy(() -> registry.connectionTestInvocation(7L, 9L)).isInstanceOf(BizIllegalException.class);
+        assertThatThrownBy(() -> registry.connectionTestInvocation(7L, 9L)).isInstanceOf(BizIllegalException.class);
+        verify(models, never()).credential(anyLong(), anyLong());
+    }
+
+    /**
      * 构造版本一致且能力匹配的选择，单独验证调用入口的限制。
      */
     private ModelAssignmentDTO availableChoice(String node) {
