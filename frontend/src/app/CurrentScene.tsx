@@ -36,7 +36,9 @@ function createSchool(width: number, height: number, signal: boolean) {
   const mask = document.createElement('canvas');
   mask.width = Math.ceil(width / 2);
   mask.height = Math.ceil(height / 2);
-  const brush = mask.getContext('2d', { willReadFrequently: true })!;
+  const brush = mask.getContext('2d', { willReadFrequently: true });
+  // 浏览器可能只为主画布提供绘制上下文，不能因此中断状态页。
+  if (!brush) return [];
   const centerX = mask.width / 2;
   const centerY = mask.height * 0.48;
   const size = Math.min(mask.width * 0.42, mask.height * 0.85, 250);
@@ -234,7 +236,7 @@ export function CurrentScene({
      * 在静态模式按需绘制，普通模式复用已经安排的下一帧。
      */
     function schedule() {
-      if (!request) request = requestAnimationFrame(paint);
+      if (school.length && !request) request = requestAnimationFrame(paint);
     }
 
     /**
@@ -249,6 +251,15 @@ export function CurrentScene({
       canvas.height = Math.round(height * density);
       ctx.setTransform(density, 0, 0, density, 0, 0);
       school = createSchool(width, height, signal);
+      if (!school.length) {
+        // 尺寸变化时分配失败也要退出旧动画，静态字形和页面操作继续可用。
+        cancelAnimationFrame(request);
+        request = 0;
+        current.current = null;
+        delete canvas.dataset.ready;
+        canvas.tabIndex = -1;
+        return;
+      }
       canvas.dataset.ready = 'true';
       canvas.tabIndex = 0;
       schedule();
@@ -273,6 +284,7 @@ export function CurrentScene({
    * 将鼠标位置转换为水面内位置，拖动越过边缘时仍保持控制。
    */
   function updatePointer(event: PointerEvent<HTMLCanvasElement>) {
+    if (!event.currentTarget.dataset.ready) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     current.current = {
       x: event.clientX - bounds.left,
@@ -286,7 +298,7 @@ export function CurrentScene({
    * 在水面按下时捕获指针，松手和取消都能终止漩涡。
    */
   function beginDrag(event: PointerEvent<HTMLCanvasElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.currentTarget.dataset.ready) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     updatePointer(event);
   }
@@ -304,6 +316,7 @@ export function CurrentScene({
    */
   function steer(event: KeyboardEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget;
+    if (!canvas.dataset.ready) return;
     if (event.code === 'Space') {
       // 键盘漩涡从场景中心产生，不滚动页面。
       event.preventDefault();

@@ -38,6 +38,8 @@ globalThis.ResizeObserver = TestResizeObserver;
  * jsdom 提供组件媒体查询所需的稳定浏览器接口。
  */
 Object.defineProperty(window, 'matchMedia', {
+  // 动效与无障碍用例需要临时切换系统偏好，结束后恢复共用实现。
+  configurable: true,
   value: (query: string) => ({
     matches: false,
     media: query,
