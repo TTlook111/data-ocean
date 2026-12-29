@@ -60,7 +60,14 @@ public class DefinitionReview {
             String rule,
             String usage,
             RelationWindows.Window window,
-            MetricRulesDTO metricRules) {}
+            MetricRulesDTO metricRules,
+            List<JoinKey> joinKeys) {}
+
+    /**
+     * @param name 该固定列的人工业务名称
+     * @param primary 本列是否单独构成完整主键
+     */
+    public record JoinKey(String name, boolean primary) {}
 
     /**
      * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
@@ -79,7 +86,7 @@ public class DefinitionReview {
                 value.getRule(),
                 value.getUsage(),
                 relation ? RelationWindows.bounds(value.getRelationWindow()) : null,
-                value.getMetricRules()));
+                value.getMetricRules(), List.of()));
     }
 
     /**

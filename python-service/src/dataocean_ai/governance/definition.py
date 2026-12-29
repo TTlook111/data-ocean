@@ -25,6 +25,18 @@ class Window(BaseModel):
     validThrough: date | None = None  # noqa: N815
 
 
+class JoinKey(BaseModel):
+    """
+    同版连接列及其主键证据，不接收模型提供的数量关系。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 已确认的字段业务名称。
+    name: str
+    # 真实单列主键。
+    primary: bool
+
+
 class DefinitionInput(BaseModel):
     """
     内部协议不接受凭据、样本或任意 SQL 命令。
@@ -35,6 +47,8 @@ class DefinitionInput(BaseModel):
     kind: Literal["RELATION", "METRIC"] | None = None
     # 与当前公式同时审核，避免文字另定一套计量或筛选要求。
     metricRules: MetricRules | None = None  # noqa: N815
+    # 仅在回读实际单列关联时用于验证旧版键说明。
+    joinKeys: list[JoinKey] = Field(default_factory=list, max_length=2)  # noqa: N815
     # 待核验的业务含义。
     meaning: str | None = Field(default=None, max_length=4000)
     # 关联说明或计算公式原文。
@@ -112,6 +126,33 @@ def consistent_metric(rules: MetricRules, meaning: str, usage: str) -> bool:
     return True
 
 
+def repeats_join(clause: str, keys: list[JoinKey]) -> bool:
+    """
+    只接受确切两端名称构成的完整等值连接复述，不能从附加筛选中截取一段来放行。
+    """
+    if len(keys) != 2 or not all(key.name.strip() for key in keys):
+        return False
+    names = []
+    for key in keys:
+        # “主键”只有物理证据成立时才允许作为编号的角色称谓。
+        aliases = {key.name}
+        if key.primary and key.name.endswith("编号") and len(key.name) > 2:
+            aliases.add(key.name.removesuffix("编号") + "主键")
+        names.append(aliases)
+    note = clause.strip()
+    for left in names[0]:
+        for right in names[1]:
+            # 等式允许颠倒书写方向，但不能替换列或丢失其他限制。
+            if note in {
+                f"按{left}与{right}连接",
+                f"按{right}与{left}连接",
+                f"{left}={right}",
+                f"{right}={left}",
+            }:
+                return True
+    return False
+
+
 def inspect_definition(job: DefinitionInput) -> Decision:
     """
     只提取实际字段引用，字符串常量不能冒充依赖。
@@ -129,7 +170,11 @@ def inspect_definition(job: DefinitionInput) -> Decision:
             return Decision(allowed=False, references=refs)
         for clause in _CLAUSES.split(normalize("NFKC", job.usage or "")):
             # 只允许复述端点，不能把未识别的条件当作无限制。
-            if clause.strip() and not independent_note(job.window, clause):
+            if (
+                clause.strip()
+                and not independent_note(job.window, clause)
+                and not repeats_join(clause, job.joinKeys)
+            ):
                 return Decision(allowed=False, references=refs)
     if job.kind == "METRIC" and (
         job.metricRules is None

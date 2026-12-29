@@ -120,6 +120,26 @@ def test_relation_separates_usage_from_join_purpose(purpose):
     assert not inspect_definition(job.model_copy(update={"rule": "{}"})).allowed
 
 
+def test_legacy_key_description_requires_both_referenced_columns_and_actual_primary_key():
+    """
+    历史用途里的键说明必须有实际依据，不能吞掉对象或状态限制。
+    """
+    note = "按站点编号与设备主键连接。"
+    job = DefinitionInput(
+        kind="RELATION",
+        rule="多对一",
+        usage=note,
+        window={},
+        joinKeys=[{"name": "设备编号", "primary": True}, {"name": "站点编号", "primary": False}],
+    )
+    assert inspect_definition(job).allowed
+    job.usage = note + "匹配范围为已核验的设备。"
+    assert not inspect_definition(job).allowed
+    job.usage = note
+    job.joinKeys[0].primary = False
+    assert not inspect_definition(job).allowed
+
+
 def test_metric_and_rendering_share_scope_checks():
     """
     不允许文字指定另一单位，或让固定值静默代替本次请求的独立条件。
