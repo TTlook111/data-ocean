@@ -835,3 +835,68 @@ def test_current_member_takes_priority_over_historical_set(monkeypatch):
     monkeypatch.setattr(turns, "generate", call)
     assert asyncio.run(turns.select_turn(item, {"4": 4}, current)) is None
     call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("phrase", ["净入库重量", "已验收净入库重量"])
+def test_missing_net_measure_never_substitutes_gross(monkeypatch, restored, phrase):
+    """
+    同单位且共享输入的毛重不能代替净重。独立选择和实际计划复核都需完整证据。
+    """
+    from dataocean_ai.query.contracts import MetricChoice
+
+    net = {
+        "name": "净入库重量",
+        "meaning": "扣除包装后的实际净重",
+        "metricRules": {"unit": "千克", "operation": "SUM", "fields": [FIELD]},
+    }
+    gross = {
+        "name": "毛重",
+        "meaning": "含包装的总重",
+        "metricRules": {"unit": "千克", "operation": "SUM", "fields": [SITE]},
+    }
+    goal = {
+        "measure": phrase,
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": phrase,
+                "unit": "千克",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    item = job(
+        goal=goal, evidence=[{"binding": "1", "metrics": [gross, *([net] if restored else [])]}]
+    )
+    item.question = "本月" + phrase + "是多少千克？"
+    wrong = Plan(decision="READY", binding="1", metric="毛重", operation="SUM", fields=[SITE])
+    correct = Plan(
+        decision="READY", binding="1", metric="净入库重量", operation="SUM", fields=[FIELD]
+    )
+    if not restored:
+        call = provider(monkeypatch, MetricChoice(index=None))
+        assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_awaited_once()
+    else:
+        # 完整名称确定时不必再次选择；状态限定的别名必须独立核验。
+        answers = [correct] if phrase == net["name"] else [MetricChoice(index=0), correct]
+        provider(monkeypatch, *answers)
+        assert asyncio.run(planning.decide("plan", item)).metric == net["name"]
+    item.plan = wrong
+    # 即使后续普通语义审核本来会放行，完全缺失或不匹配的度量不能通过。
+    answers = (
+        [] if restored and phrase == net["name"] else [MetricChoice(index=0 if restored else None)]
+    )
+    call = provider(monkeypatch, *answers, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == (
+        "MISMATCH" if restored else "INSUFFICIENT"
+    )
+    assert call.await_count == len(answers)
+    if restored:
+        item.plan = correct
+        provider(monkeypatch, *answers, Check(decision="ALLOW"))
+        assert asyncio.run(planning.decide("semantic", item)).decision == "ALLOW"
