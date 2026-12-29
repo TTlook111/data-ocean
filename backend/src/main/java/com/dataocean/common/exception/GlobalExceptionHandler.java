@@ -9,9 +9,12 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
@@ -46,15 +49,24 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 缺少防重请求头或查询类型不匹配属于输入错误。
+     * 缺少必要参数、请求头或查询类型不匹配属于输入错误。
      */
     @ExceptionHandler({
         MissingRequestHeaderException.class,
+        MissingServletRequestParameterException.class,
         MethodArgumentTypeMismatchException.class,
         MissingServletRequestPartException.class
     })
     ResponseEntity<Result<ErrorVO>> invalidBinding(Exception error) {
         return ResponseEntity.badRequest().body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "请求参数或必要请求头不完整"));
+    }
+
+    /**
+     * 只提示请求格式不被支持，不回显原始请求体。
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    ResponseEntity<Result<ErrorVO>> unsupportedMediaType() {
+        return ResponseEntity.status(415).body(Result.fail(ErrorCode.VALIDATION_FAILED.getCode(), "不支持此请求内容类型"));
     }
 
     /**
@@ -109,7 +121,8 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(DuplicateKeyException.class)
     ResponseEntity<Result<ErrorVO>> duplicate(DuplicateKeyException error) {
-        String text = error.getMostSpecificCause().getMessage();
+        // 部分驱动仅提供异常类型，没有约束名称时返回通用冲突。
+        String text = String.valueOf(error.getMostSpecificCause().getMessage());
         String code = text.contains("uk_user_username")
                 ? "IAM_LOGIN_NAME_EXISTS"
                 : text.contains("uk_role_name_key")
@@ -122,8 +135,8 @@ public class GlobalExceptionHandler {
     /**
      * 将平台持久化依赖故障准确映射为暂不可用，不伪装空结果。
      */
-    @ExceptionHandler(DataAccessException.class)
-    ResponseEntity<Result<ErrorVO>> storage(DataAccessException error, HttpServletResponse response) {
+    @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class})
+    ResponseEntity<Result<ErrorVO>> storage(Exception error, HttpServletResponse response) {
         // SQL 异常可能带绑定参数，常见依赖故障只记录请求关联与类型。
         log.warn(
                 "平台存储处理失败，traceId={}, errorType={}",
