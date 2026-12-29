@@ -2,6 +2,10 @@ package com.dataocean.common.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.dataocean.common.ErrorVO.FieldErrorVO;
+
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -74,6 +78,21 @@ class GlobalExceptionBoundaryTest {
     }
 
     /**
+     * 未知异常不回显诊断内容，字段校验则应返回用户可以定位的错误。
+     */
+    @Test
+    void distinguishesInternalFailureFromFieldError() throws Exception {
+        check(MockMvcRequestBuilders.get("/state?revision=7"), 500, ErrorCode.INTERNAL_ERROR);
+        var response = mvc.perform(MockMvcRequestBuilders.get("/state?revision=8"))
+                .andReturn()
+                .getResponse();
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(response.getContentAsString())
+                .contains("fieldErrors", "contact")
+                .doesNotContain("private-value");
+    }
+
+    /**
      * 比较 HTTP 状态和业务码，同时排除底层诊断与请求原文。
      */
     private void check(MockHttpServletRequestBuilder request, int status, ErrorCode code) throws Exception {
@@ -100,6 +119,9 @@ class GlobalExceptionBoundaryTest {
                 case 3 -> new DuplicateKeyException(null);
                 case 4 -> new DuplicateKeyException("private-value uk_user_username");
                 case 5 -> new DuplicateKeyException("private-value uk_role_name_key");
+                case 7 -> new IllegalStateException("internal-diagnostic");
+                case 8 -> new FieldValidationException(
+                        List.of(new FieldErrorVO("contact", "VALIDATION_FAILED", "请核对联系人")));
                 default -> new DuplicateKeyException("private-value uk_department_code");
             };
         }
