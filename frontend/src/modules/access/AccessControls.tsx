@@ -612,7 +612,8 @@ export function AccessSelect({
   placement,
   selected = [],
   remember,
-  id,
+  // 将 Form.Item 注入的编号和校验提示交给实际控件，便于键盘定位和读屏。
+  ...fieldProps
 }: {
   /** 决定读取来源、规则或审批人目录。 */
   kind: 'source' | 'rule' | 'approver';
@@ -654,7 +655,7 @@ export function AccessSelect({
   );
   return (
     <Select
-      id={id}
+      {...fieldProps}
       aria-label={label}
       placeholder={label}
       mode={multiple ? 'multiple' : undefined}

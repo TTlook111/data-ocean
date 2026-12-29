@@ -625,7 +625,10 @@ function AssignmentConfiguration({
     queryFn: () =>
       accessList<Responsibility>('/responsibilities', { keyword: source.name, pageSize: '100' }),
   });
-  const row = read.data?.items.find((entry) => entry.source.id === source.id);
+  // 重新核权失败时不得用上一次的审批责任绕过失败提示。
+  const row = read.isSuccess
+    ? read.data.items.find((entry) => entry.source.id === source.id)
+    : undefined;
   if (row) {
     // 使用数据源管理的原责任编辑器。
     return <ResponsibilityEditor row={row} close={close} />;
@@ -643,8 +646,8 @@ function AssignmentConfiguration({
  * 本人创建、保存草稿或按经办人要求补充。
  */
 function ApplicationEditor({
-  row,
-  item,
+  row: opened,
+  item: openedItem,
   close,
   done,
 }: {
@@ -657,6 +660,8 @@ function ApplicationEditor({
   /** 保存草稿或提交后刷新列表。 */
   done?: (id: string) => void;
 }) {
+  // 后台刷新不能把旧用途和补充资料套用到新修订上。
+  const [{ row, item }] = useState({ row: opened, item: openedItem });
   const [form] = Form.useForm<{
     /** 申请访问的具体业务用途。 */
     purpose: string;
@@ -809,7 +814,12 @@ export function RequestDrawer({
     queryFn: () =>
       api<AccessRequest>(`${accessPath}/requests/${id}${historyOnly ? '/handled' : ''}`),
   });
-  const row = read.data;
+  // 请求失败时不再显示缓存标题或继续办理，重读成功后也需重新选择动作。
+  const row = read.isSuccess ? read.data : undefined;
+  if (read.isError && (editing || action)) {
+    setEditing(false);
+    setAction(undefined);
+  }
   const mine = row?.applicant.id === session.userId;
   const canAct = !historyOnly && !readOnly;
   const canPlan = canAct && row?.planAvailable && !mine;
@@ -1097,7 +1107,7 @@ const decisions: Record<
  * 在同一操作上下文中核对源、关联规则及处理结果。
  */
 function DecisionEditor({
-  row,
+  row: opened,
   item,
   action,
   close,
@@ -1114,6 +1124,8 @@ function DecisionEditor({
   /** 提交成功后更新原申请。 */
   done: () => void;
 }) {
+  // 单据和所选子项按打开时的修订核对，提交不得借用后台更新后的版本。
+  const [row] = useState(opened);
   const [form] = Form.useForm<{
     /** 为当前子项选定的目标来源。 */
     sourceId?: string;
