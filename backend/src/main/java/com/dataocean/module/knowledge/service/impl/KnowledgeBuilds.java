@@ -526,6 +526,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
         if (remaining(dispatched) > 0
                 && (status == null
                         || status.runVersion() != 1
+                        || status.state() == null
                         || !Set.of("FAILED", "SUCCEEDED").contains(status.state()))) {
             // 未接收、排队或丢失回包都保留同一请求定位及预算。
             builds.postpone(dispatched.id(), dispatched.dispatchToken());

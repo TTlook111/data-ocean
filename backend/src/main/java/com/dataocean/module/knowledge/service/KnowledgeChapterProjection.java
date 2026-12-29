@@ -72,7 +72,7 @@ public class KnowledgeChapterProjection {
                 throw BizIllegalException.invalid("请为第 " + (index + 1) + " 节选择已确认治理依据");
             }
             var section = sections.get(index);
-            jobs.add(new Chapter(new Section(section.getTitle(), section.getBody()), selected));
+            jobs.add(new Chapter(section.withoutEditorNote(), selected));
         }
         var client = worker.getIfAvailable();
         if (client == null) {

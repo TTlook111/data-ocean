@@ -164,6 +164,13 @@ public class KnowledgeDocumentVO {
         public Section(String title, String body) {
             this(title, body, null);
         }
+
+        /**
+         * 生成与核对只读取标题、正文，另建副本以保留编辑区的私有备注。
+         */
+        public Section withoutEditorNote() {
+            return new Section(title, body);
+        }
     }
 
     /**

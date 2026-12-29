@@ -44,6 +44,7 @@ import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Status;
 import com.dataocean.module.query.service.QueryTrial;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -59,8 +60,12 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.client.RestClient;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -299,6 +304,36 @@ class KnowledgeQueryValidationTest {
         verify(checks).start(4, "independent");
         verify(runs).settle("run", "AGENT_RUNNING");
         verify(runs, never()).advance(anyLong(), anyString(), anyString());
+    }
+
+    /**
+     * 不完整或含混的回包不得进入题单判定或创建新的验证任务。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"runVersion\":1}",
+                "{\"runVersion\":1,\"state\":\"RUNNING\",\"result\":null}",
+                "{\"runVersion\":\"1\",\"state\":\"FAILED\"}",
+                "{\"runVersion\":1,\"state\":\"RUNNING\",\"state\":\"SUCCEEDED\"}"
+            })
+    void postponesInvalidValidationReplyOnOriginalLease(String reply) {
+        var current = run("RUNNING");
+        when(runs.next()).thenReturn(current.id());
+        when(runs.get(current.id())).thenReturn(current);
+        var client = RestClient.builder()
+                .baseUrl("http://127.0.0.1")
+                .requestInterceptor((request, bytes, execution) -> {
+                    // 通过真实消息转换器核对请求和代次，不访问外网。
+                    assertThat(request.getURI().getPath()).endsWith("/tasks/knowledge/validations/run/1");
+                    var response = new MockClientHttpResponse(reply.getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+                    response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+                    return response;
+                })
+                .build();
+        new KnowledgeValidationDispatch(client, validations).tick();
+        verify(runs).postpone(current.id(), current.dispatchToken());
+        verifyNoInteractions(catalog, trials, checks);
     }
 
     /**

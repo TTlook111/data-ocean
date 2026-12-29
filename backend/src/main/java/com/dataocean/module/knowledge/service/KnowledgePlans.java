@@ -46,6 +46,8 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import tools.jackson.core.JacksonException;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -240,11 +242,13 @@ public class KnowledgePlans {
                     },
                     "knowledge.view",
                     GENERATE);
-            var result = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/knowledge/document-plans")
                     .body(new Request(Ids.text(id), model, snapshot))
                     .retrieve()
-                    .body(Response.class);
+                    .body(byte[].class);
+            // 引用序号必须来自原始整数，不能在反序列化时截断后指向别的治理依据。
+            var result = bytes == null ? null : JsonCodec.readStrict(bytes, Response.class);
             actors.asActor(
                     job.getRequestedBy(),
                     job.getAuthenticationVersion(),
@@ -265,7 +269,7 @@ public class KnowledgePlans {
         } catch (ResourceAccessException unknown) {
             // 传输中断后可能已经产生提供方调用，保留未知并不重放。
             plans.fail(id, "MODEL_RESULT_UNKNOWN");
-        } catch (RestClientException rejected) {
+        } catch (RestClientException | JacksonException rejected) {
             // 模型端错误只以受控状态进入前台。
             plans.fail(id, "MODEL_FAILED");
         } catch (BizIllegalException changed) {
@@ -391,13 +395,22 @@ public class KnowledgePlans {
      * 接受结构化建议，引用只能来自本轮实际快照。
      */
     private boolean valid(Response result, Snapshot snapshot) {
-        if (result == null || result.documents() == null) {
+        if (result == null || result.documents() == null || result.documents().size() > 12) {
             return false;
         }
         var existing = new HashSet<String>();
         snapshot.existingDocuments().forEach(document -> existing.add(document.id()));
         return result.documents().stream()
                 .allMatch(document -> document != null
+                        && document.title() != null
+                        && !document.title().isBlank()
+                        && document.title().length() <= 120
+                        && document.purpose() != null
+                        && !document.purpose().isBlank()
+                        && document.purpose().length() <= 400
+                        && validItems(document.questions())
+                        && validItems(document.exclusions())
+                        && validItems(document.gaps())
                         && document.basis() != null
                         && !document.basis().isEmpty()
                         && document.basis().size() <= 24
@@ -408,5 +421,14 @@ public class KnowledgePlans {
                                         && number >= 1
                                         && number <= snapshot.facts().size())
                         && (document.existingDocumentId() == null || existing.contains(document.existingDocumentId())));
+    }
+
+    /**
+     * 问题、排除范围和待治理项共用规划协议的列表上限，不解释文本业务含义。
+     */
+    private boolean validItems(List<String> items) {
+        return items != null
+                && items.size() <= 5
+                && items.stream().allMatch(item -> item != null && item.length() <= 180);
     }
 }

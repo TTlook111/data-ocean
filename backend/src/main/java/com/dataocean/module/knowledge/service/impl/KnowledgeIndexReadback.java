@@ -17,6 +17,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import tools.jackson.core.JacksonException;
+
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -70,11 +72,13 @@ public class KnowledgeIndexReadback {
                 build.collectionName(),
                 fragments);
         try {
-            var result = client.post()
+            // 先取原始回执，禁止把小数、字符串或冲突的重复计数转换为核实结果。
+            var bytes = client.post()
                     .uri("/internal/v1/knowledge-index/readback")
                     .body(proof)
                     .retrieve()
-                    .body(Readback.class);
+                    .body(byte[].class);
+            var result = bytes == null ? null : JsonCodec.readRequired(bytes, Readback.class);
             if (result == null
                     || !proof.collection().equals(result.collection())
                     || !proof.fingerprint().equals(result.fingerprint())
@@ -83,7 +87,7 @@ public class KnowledgeIndexReadback {
                 throw unavailable();
             }
             return result.verified();
-        } catch (RestClientException failure) {
+        } catch (RestClientException | JacksonException failure) {
             // 源端错误正文可能含连接信息，仅返回可读业务原因。
             throw unavailable();
         }

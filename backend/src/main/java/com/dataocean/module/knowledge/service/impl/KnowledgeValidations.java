@@ -415,6 +415,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         if (remaining(dispatched) > 0
                 && (status == null
                         || status.runVersion() != 1
+                        || status.state() == null
                         || !Set.of("FAILED", "SUCCEEDED").contains(status.state()))) {
             // 未确定的工作只在同一编号再次核实。
             runs.postpone(dispatched.id(), dispatched.dispatchToken());

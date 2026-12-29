@@ -1,6 +1,7 @@
 package com.dataocean.module.knowledge.service;
 
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Content;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO.Section;
 import com.dataocean.module.model.service.ModelInvocation;
 
 import java.util.List;
@@ -26,7 +27,22 @@ final class KnowledgeTestSuggestionWire {
      * @param document 同源确切确认正文
      * @param existingQuestions 用于减少重复的近期题干
      */
-    record Input(Content document, List<String> existingQuestions) {}
+    record Input(Content document, List<String> existingQuestions) {
+
+        /**
+         * 只将确认正文计入题单建议的输入预算，旧快照重读也不外发人工备注。
+         */
+        Input {
+            document = new Content(
+                    document.getTitle(),
+                    document.getPurpose(),
+                    document.getExclusions(),
+                    document.getQuestions(),
+                    document.getSections().stream()
+                            .map(Section::withoutEditorNote)
+                            .toList());
+        }
+    }
 
     /**
      * @param taskId 回执使用的实际任务编号
