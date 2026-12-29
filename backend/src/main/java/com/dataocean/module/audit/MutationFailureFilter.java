@@ -102,6 +102,10 @@ public class MutationFailureFilter extends OncePerRequestFilter {
         if (path.length == 5 && "POST".equals(method)) {
             return "create";
         }
+        if (path.length == 6 && "DELETE".equals(method)) {
+            // 受保护资源不提供直接删除，仍须记录被拒绝的删除尝试。
+            return "delete";
+        }
         if (path.length == 6 && "PUT".equals(method)) {
             return "edit";
         }

@@ -67,6 +67,7 @@ class MutationFailureRouteTest {
         "POST,departments/12/member-transfers,departments.transfer-members,department",
         "PUT,roles/12/grant-limit,roles.protected,role",
         "PUT,roles/12/protected-permissions,roles.protected,role",
+        "DELETE,users/12,users.delete,user",
         "POST,roles/12/archive,roles.archive,role"
     })
     void keepsCanonicalMutationOperation(String method, String route, String action, String target) throws Exception {
