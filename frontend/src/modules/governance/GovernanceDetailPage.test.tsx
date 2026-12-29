@@ -207,6 +207,15 @@ it('字段编辑区的单行、多行和下拉控件均能从对应的中文标�
     expect(target).toHaveRole(label === '单位要求' ? 'combobox' : 'textbox');
   }
 
+  // 切换到标识时，空的计量项收起，已有业务说明不能被隐藏或清除。
+  fireEvent.change(screen.getByRole('textbox', { name: '使用注意事项' }), {
+    target: { value: '编号含前导零' },
+  });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '字段角色' }));
+  fireEvent.click(await screen.findByText('标识'));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: '单位要求' })).toBeNull());
+  expect(screen.getByRole('textbox', { name: '使用注意事项' })).toHaveValue('编号含前导零');
+  fireEvent.click(screen.getByRole('button', { name: '显示其他项' }));
   // 编码行没有常驻标签，按当前行序号标明三个输入的用途。
   fireEvent.click(screen.getByRole('button', { name: '添加编码' }));
   for (const name of ['编码 1', '编码含义 1', '取值别名 1，用分号分隔']) {

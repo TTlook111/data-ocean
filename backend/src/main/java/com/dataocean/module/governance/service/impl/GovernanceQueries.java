@@ -528,6 +528,7 @@ public class GovernanceQueries implements GovernanceQueryService {
                     name,
                     type,
                     comment,
+                    context.physical(),
                     action);
         }
         var affected = impacts.forItem(item.getId());
@@ -565,6 +566,7 @@ public class GovernanceQueries implements GovernanceQueryService {
                 name,
                 type,
                 comment,
+                context.physical(),
                 action);
     }
 

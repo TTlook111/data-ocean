@@ -92,6 +92,7 @@ public class DefinitionReview {
         unit,
         valueDescription,
         timeSemantics,
+        timeZoneMode,
         businessTimeZone
     }
 

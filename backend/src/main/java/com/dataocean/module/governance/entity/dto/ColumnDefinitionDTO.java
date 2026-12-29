@@ -16,6 +16,16 @@ public class ColumnDefinitionDTO {
     private String businessName;
 
     /**
+     * 人工核实的业务角色。未声明时保留原修订语义。
+     */
+    private String fieldRole;
+
+    /**
+     * 时刻是否需要具体业务时区，与业务时间说明分别保存。
+     */
+    private String timeZoneMode;
+
+    /**
      * 可用于定位此字段的业务别名，以换行或分号分隔。
      */
     private String queryAliases;

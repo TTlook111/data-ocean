@@ -88,6 +88,15 @@ public class GovernanceContent {
                         if ("unitRequirement".equals(key) && !UNIT_REQUIREMENTS.contains(value)) {
                             throw invalid(key, "请选择单位要求");
                         }
+                        if ("fieldRole".equals(key)
+                                && !Set.of("IDENTIFIER", "CATEGORY", "MEASURE", "TIME", "TEXT").contains(value)) {
+                            // 仅校验受支持的传输枚举，业务角色由审核人确定。
+                            throw invalid(key, "请选择字段角色");
+                        }
+                        if ("timeZoneMode".equals(key) && !Set.of("LOCAL", "ZONED").contains(value)) {
+                            // 缺省和明确不使用时区是不同的决定。
+                            throw invalid(key, "请选择时区方式");
+                        }
                         // 使用 Unicode 字符计数，字符边界通过接口正面反馈。
                         checkLength(key, value, SHORT_FIELDS.contains(key) ? 160 : 4000);
                         result.put(key, value);
@@ -131,7 +140,8 @@ public class GovernanceContent {
                         case unit -> "请填写业务单位或单位来源";
                         case valueDescription -> "请说明实际适用的编码和取值";
                         case timeSemantics -> "请说明业务时间含义";
-                        case businessTimeZone -> "请明确业务时区或说明无时区含义";
+                        case businessTimeZone -> "请填写业务时区或选择无时区";
+                        case timeZoneMode -> "无时区与已填时区冲突，请核对";
                     };
             errors.add(error(key.name(), message));
         }

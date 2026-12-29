@@ -148,6 +148,7 @@ class ContentDecision(BaseModel):
             "unit",
             "valueDescription",
             "timeSemantics",
+            "timeZoneMode",
             "businessTimeZone",
         ]
     ]
@@ -173,20 +174,34 @@ def check_content(job: ContentInput) -> ContentDecision:
     if not job.column:
         return ContentDecision(missing=[key for key in ("purpose", "rowGrain") if not known(key)])
     required = ["meaning"]
-    if data.get("unitRequirement") == "REQUIRED":
+    role = data.get("fieldRole")
+    if data.get("unitRequirement") == "REQUIRED" or (
+        role == "MEASURE" and data.get("unitRequirement") != "OPTIONAL"
+    ):
+        # 有计量角色时须给出单位或明确选填，普通编号不因数值类型承担计量要求。
         required.append("unit")
     description = " ".join(
         [data.get("meaning") or "", data.get("businessName") or "", job.comment or ""]
     )
-    if not data.get("valueMappings") and re.search(
-        r"状态|编码|\bstatus\b|\benum\b", description, re.I
+    if not data.get("valueMappings") and (
+        role == "CATEGORY"
+        or not role
+        and re.search(r"状态|编码|\bstatus\b|\benum\b", description, re.I)
     ):
+        # 未分类的旧修订沿用原检查，人工标识列不再靠名称误判为枚举。
         required.append("valueDescription")
     native = (job.nativeType or "").upper()
-    if "TIME" in native or native == "DATE":
+    if role == "TIME" or "TIME" in native or native == "DATE":
+        # 物理时间列不能通过选择其他角色跳过业务时间检查。
         required.append("timeSemantics")
-    if ("TIMESTAMP" in native or "DATETIME" in native) and "无时区" not in (
-        data.get("timeSemantics") or ""
-    ):
+    mode = data.get("timeZoneMode")
+    local = mode == "LOCAL" or (not mode and data.get("timeSemantics") in {"无时区", "本地无时区"})
+    if local and known("businessTimeZone"):
+        # 新旧无时区声明均不得同时带有时区编号。
+        required.append("timeZoneMode")
+    if mode == "ZONED" or (not local and ("TIMESTAMP" in native or "DATETIME" in native)):
+        # 只接受完整的历史无时区声明，否定句不能解除时区要求。
         required.append("businessTimeZone")
-    return ContentDecision(missing=[key for key in required if not known(key)])
+    return ContentDecision(
+        missing=[key for key in required if key == "timeZoneMode" or not known(key)]
+    )

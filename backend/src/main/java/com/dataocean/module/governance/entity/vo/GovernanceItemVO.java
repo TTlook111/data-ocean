@@ -88,6 +88,11 @@ public class GovernanceItemVO {
     private String sourceComment;
 
     /**
+     * 与展示来源同版的键组和可空性。
+     */
+    private GovernanceStructureVO physical;
+
+    /**
      * 当前各动作按钮是否具备权限。
      */
     private GovernanceActionsVO actions;

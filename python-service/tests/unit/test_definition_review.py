@@ -75,3 +75,32 @@ def test_table_grain_and_business_time_are_independent():
     assert check_content(sample).missing == ["timeSemantics", "businessTimeZone"]
     sample.content.update(timeSemantics="本地无时区")
     assert check_content(sample).missing == []
+
+
+@pytest.mark.parametrize(
+    ("role", "native", "extra", "missing"),
+    [
+        ("IDENTIFIER", "varchar", {"meaning": "设备编码"}, []),
+        ("CATEGORY", "varchar", {}, ["valueDescription"]),
+        ("MEASURE", "decimal", {}, ["unit"]),
+        ("MEASURE", "int", {"unitRequirement": "OPTIONAL"}, []),
+        ("TIME", "date", {}, ["timeSemantics"]),
+        ("TIME", "timestamp", {"timeSemantics": "并非无时区字段"}, ["businessTimeZone"]),
+        ("TIME", "timestamp", {"timeSemantics": "登记时刻", "timeZoneMode": "LOCAL"}, []),
+        (
+            "TIME",
+            "date",
+            {"timeSemantics": "业务日", "timeZoneMode": "LOCAL", "businessTimeZone": "UTC"},
+            ["timeZoneMode"],
+        ),
+    ],
+)
+def test_role_drives_content_requirements(role, native, extra, missing):
+    """
+    人工角色、时区方式与现有类型检查共同决定真实缺项。
+    """
+    content = {"fieldRole": role, "meaning": "监测值", **extra}
+    assert (
+        check_content(ContentInput(column=True, nativeType=native, content=content)).missing
+        == missing
+    )
