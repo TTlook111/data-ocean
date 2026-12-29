@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -24,9 +25,11 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricValuesDTO.Point;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeTestDraftDTO.CountRule;
+import com.dataocean.module.knowledge.entity.dto.KnowledgeValidationDTO.Judgment;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeValidationDTO.Start;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO.Content;
 import com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper.Check;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper.Question;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper.Run;
@@ -361,5 +364,107 @@ class KnowledgeValidationLifecycleTest extends KnowledgeReleaseFixture {
         assertThat(engine.recoveryIssue(source, recovery)).contains("题单已变化");
         when(pauses.active(110)).thenReturn(null);
         assertThat(engine.recoveryIssue(source, recovery)).contains("暂停已变化");
+    }
+
+    /**
+     * 原题答案与固定对账都通过后，仍要按冻结身份和当前问数回执判定是否可发布。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"正常", "原问缺失", "模型切换", "执行人撤权", "运行不匹配", "题单为空", "未通过"})
+    void revalidatesLiveTrialBeforePublishing(String change) {
+        var task = task(binding(41, 10, null, null, false), "READY_TO_PUBLISH");
+        var ready = new Run(
+                run.id(), 341, "build-41", 7, 8, "releases.test", 2, "READY_TO_PUBLISH", null, now, null, null, 241, 1);
+        when(runs.get(run.id())).thenReturn(ready);
+        when(runs.questions(run.id())).thenReturn(List.of(row(numeric(), "未通过".equals(change) ? "FAILED" : "PASSED")));
+        when(checks.checks(run.id())).thenReturn(List.of(new Check(5L, "q", "PASSED", "MATCHED", new byte[] {1})));
+        when(trials.current("q", 341L)).thenReturn(true);
+        var candidate = builds.candidate(1, 341);
+        var build = builds.get(task.currentBuildId());
+        switch (change) {
+            case "正常" -> {
+                engine.requirePublishable(source, build, candidate);
+                engine.requireRollbackEvidence(source, binding(41, 10, null, 41L, true));
+                verify(preflight).requireRollbackTests(1L, 10L, 441L, List.of(), List.of(6L));
+                return;
+            }
+            case "原问缺失" -> when(checks.checks(run.id())).thenReturn(List.of());
+            case "模型切换" -> when(trials.current("q", 341L)).thenReturn(false);
+            case "执行人撤权" -> when(access.findSource(17, 1)).thenReturn(Optional.empty());
+            case "运行不匹配" -> when(runs.get(run.id())).thenReturn(run);
+            case "题单为空" -> when(runs.questions(run.id())).thenReturn(List.of());
+            case "未通过" -> assertThat(runs.questions(run.id()).get(0).state()).isEqualTo("FAILED");
+            default -> throw new AssertionError(change);
+        }
+        assertThatThrownBy(() -> engine.requirePublishable(source, build, candidate))
+                .isInstanceOf(BizIllegalException.class);
+        verifyNoInteractions(audit);
+    }
+
+    /**
+     * 人工裁定不能替换失败的问数回执，失权、旧验证轮次和已裁定的问题不得重复提交。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"通过", "问数失败", "旧轮次", "已完成", "无查看权", "原执行人失权", "错误题号", "任务已切版"})
+    void bindsJudgmentToCurrentQuestionAndTrial(String state) {
+        task(binding(41, 10, null, null, false), "AWAITING_JUDGMENT");
+        when(permissions.has("test-cases.view")).thenReturn(!"无查看权".equals(state));
+        var input = new Judgment();
+        input.setExpectedVersion("任务已切版".equals(state) ? 3 : 4);
+        input.setDecision("PASSED");
+        input.setReason(" 核对原始依据 ");
+        if ("旧轮次".equals(state)) builds.candidate(1, 341).setCurrentValidationId("newer");
+        if ("原执行人失权".equals(state)) when(access.findSource(17, 1)).thenReturn(Optional.empty());
+        var body =
+                new Content("EXPLANATION", "BOUNDARY", "没有依据时能否返回结果", null, "应停止", "说明", null, "441", null, null, null);
+        var pending = row(body, "已完成".equals(state) ? "PASSED" : "PENDING_JUDGMENT");
+        var judged = new Question(
+                5,
+                6,
+                7,
+                2,
+                17,
+                18L,
+                pending.accessDigest(),
+                pending.content(),
+                "PENDING_JUDGMENT",
+                null,
+                null,
+                "[0]",
+                null,
+                null,
+                "PASSED",
+                "核对原始依据",
+                7L,
+                now);
+        when(runs.questions(run.id()))
+                .thenReturn(List.of(pending))
+                .thenReturn(List.of(pending))
+                .thenReturn(List.of(judged));
+        when(checks.checks(run.id()))
+                .thenReturn(List.of(new Check(5L, "q", "问数失败".equals(state) ? "FAILED" : "PASSED", "MATCHED", null)));
+        if (!List.of("通过", "问数失败").contains(state)) {
+            assertThatThrownBy(() -> engine.judge(1, 241, run.id(), "错误题号".equals(state) ? 8 : 5, command, input))
+                    .isInstanceOf(BizIllegalException.class);
+            verify(runs, never()).judge(anyLong(), any(), any(), anyLong());
+            verifyNoInteractions(audit);
+            return;
+        }
+        engine.judge(1, 241, run.id(), 5L, command, input);
+        verify(runs).judge(5L, "PASSED", "核对原始依据", 7L);
+        verify(runs).settle(run.id(), "通过".equals(state) ? "READY_TO_PUBLISH" : "VALIDATION_FAILED");
+        verify(audit).record(any());
+        var visible = engine.validationDetail(1L, run, List.of(run));
+        assertThat(visible.getQuestions()).singleElement().satisfies(question -> {
+            assertThat(question.getJudgment().getReason()).isEqualTo("核对原始依据");
+            assertThat(question.getEvidence()).hasSize(1);
+        });
+        when(permissions.has("knowledge.view")).thenReturn(false);
+        var limited = engine.validationDetail(1L, run, List.of(run));
+        assertThat(limited.getQuestions().get(0).getJudgment().getReason()).isNull();
+        assertThat(limited.getQuestions().get(0).getEvidence()).isEmpty();
+        when(access.findSource(7L, 1L)).thenReturn(Optional.empty());
+        assertThat(engine.validationDetail(1L, run, List.of(run)).getQuestions())
+                .isEmpty();
     }
 }

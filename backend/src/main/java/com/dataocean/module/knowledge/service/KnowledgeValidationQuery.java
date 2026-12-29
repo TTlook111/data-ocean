@@ -84,9 +84,9 @@ public class KnowledgeValidationQuery {
      * 只接受双表单键关联、主键去重计数和主表字段等值过滤。
      */
     private CountPlan resolve(Source source, List<Reference> evidence, CountRule rule) {
-        var filter = reference(evidence, "COLUMN", rule.getCategoryId());
-        var metric = definition(source, reference(evidence, "METRIC", rule.getMetricId()));
-        var relation = definition(source, reference(evidence, "RELATION", rule.getRelationId()));
+        var filter = reference(source, evidence, "COLUMN", rule.getCategoryId());
+        var metric = definition(source, reference(source, evidence, "METRIC", rule.getMetricId()));
+        var relation = definition(source, reference(source, evidence, "RELATION", rule.getRelationId()));
         var window = RelationWindows.bounds(relation.getRelationWindow());
         if (window == null
                 || !window.unrestricted()
@@ -102,8 +102,8 @@ public class KnowledgeValidationQuery {
             throw unsupported();
         }
         var links = relation.getPairs().get(0);
-        var left = reference(evidence, "COLUMN", links.left());
-        var right = reference(evidence, "COLUMN", links.right());
+        var left = reference(source, evidence, "COLUMN", links.left());
+        var right = reference(source, evidence, "COLUMN", links.right());
         var key = left.objectId() == filter.objectId() ? left : right;
         var foreign = key == left ? right : left;
         if (key.objectId() != filter.objectId()
@@ -150,10 +150,10 @@ public class KnowledgeValidationQuery {
     /**
      * 从本次文档或实际召回片段的同版引用中找到真实依据。
      */
-    private Reference reference(List<Reference> evidence, String kind, String id) {
+    private Reference reference(Source source, List<Reference> evidence, String kind, String id) {
         long target = Ids.parse(id);
         return evidence.stream()
-                .filter(item -> kind.equals(item.kind()) && item.targetId() == target)
+                .filter(item -> item.sourceId() == source.id() && kind.equals(item.kind()) && item.targetId() == target)
                 .findFirst()
                 .orElseThrow(this::unsupported);
     }
@@ -164,7 +164,7 @@ public class KnowledgeValidationQuery {
     private Definition definition(Source source, Reference ref) {
         var fact = governance.require(
                 source, new GovernanceTarget(source.id(), ref.objectId(), ref.kind(), ref.targetId()));
-        if (Ids.parse(fact.getRevisionId()) != ref.factRevisionId()) {
+        if (Ids.parse(fact.getRevisionId()) != ref.factRevisionId() || fact.getGeneration() != ref.generation()) {
             // 执行依据变化后只能回到新候选。
             throw unsupported();
         }
@@ -176,7 +176,11 @@ public class KnowledgeValidationQuery {
      */
     private String column(Entry entry, Reference ref) {
         var column = entry == null ? null : entry.column(ref.targetId());
-        if (column == null || entry.retired() || column.revisionId() != ref.structureRevisionId()) {
+        if (column == null
+                || entry.retired()
+                || entry.id() != ref.objectId()
+                || entry.generation() != ref.generation()
+                || column.revisionId() != ref.structureRevisionId()) {
             // 不使用含义不确定、消失或替代的列。
             throw unsupported();
         }

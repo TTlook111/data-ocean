@@ -240,7 +240,10 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
     private void requireQueryAccess(long sourceId) {
         permissions.require("query.view");
         permissions.require("query.ask");
-        access.requireSource(UserContext.getUser(), sourceId);
+        // 来源失权属于预期拒绝。由当前事务抛出，避免内层查询把只读事务标成只能回滚并掩盖 403。
+        if (access.findSource(UserContext.getUser(), sourceId).isEmpty()) {
+            throw BizIllegalException.denied();
+        }
     }
 
     /**

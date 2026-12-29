@@ -22,6 +22,7 @@ import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.feedback.service.FeedbackChapterAccess;
+import com.dataocean.module.feedback.service.FeedbackChapterAccess.Scope;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
@@ -29,6 +30,7 @@ import com.dataocean.module.iam.entity.vo.MutationVO;
 import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ServiceActorPermission;
+import com.dataocean.module.knowledge.entity.dto.FeedbackChapterDraftDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentDraftDTO.Fact;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDocumentUpdateDTO;
 import com.dataocean.module.knowledge.entity.dto.KnowledgeDraftAdoptionDTO;
@@ -52,6 +54,7 @@ import com.dataocean.module.model.service.ModelRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -467,5 +470,106 @@ class KnowledgeGenerationFlowTest {
         assertThatThrownBy(() -> suggestions.adopt(1, 100, command, choice)).isInstanceOf(BizIllegalException.class);
         job.setRequestedBy(99);
         assertThatThrownBy(() -> suggestions.detail(1, 100)).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 反馈只向生成端交付所选章节，响应的局部序号映射回原位置。
+     */
+    private void prepareFeedbackDraft(String response) {
+        var document = documents.detail(1, 10, null);
+        var untouched = new Section("测量误差", "按仪器精度披露", "原仪器备注");
+        document.getContent().setSections(List.of(untouched, old));
+        var first = new KnowledgeDocumentVO.Reference(0, target.view(), "4", 1, "6", true, "观测");
+        var second = new KnowledgeDocumentVO.Reference(1, target.view(), "4", 1, "6", true, "观测");
+        document.setReferences(List.of(first, second));
+        var ref = new Reference(1, 1, 3, 1, "TABLE", 3, 4, 6, true, "观测");
+        when(references.refreshChapter(source, document, 1)).thenReturn(List.of(ref));
+        var fact = governance.require(source, target);
+        when(references.readVerified(source, List.of(ref))).thenReturn(Map.of(ref, fact));
+        var scope = new Scope(31L, 4, 10L, 1, null, null, null, null);
+        drafts.createFeedback(1L, scope, command);
+        var snapshot = ArgumentCaptor.forClass(String.class);
+        verify(jobs)
+                .insertFeedbackDraft(
+                        anyLong(), eq(1L), eq(7L), eq(8L), eq(15L), snapshot.capture(), eq(31L), eq(10L), eq(1));
+        job.setSnapshot(snapshot.getValue());
+        job.setOperation("FEEDBACK_WRITE");
+        // 正式插入语句把原章节序号同时存入任务行，用于详情回读。
+        job.setSuggestionIndex(1);
+        when(jobs.latestFeedbackDraft(31L, 10L, 1, 7L)).thenReturn(job);
+        reply = response;
+        plans.dispatch();
+        assertThat(sent).contains("按采集时刻记录").doesNotContain("按仪器精度披露", "原仪器备注", "作者私有备注", "editorNote");
+    }
+
+    /**
+     * 旧范围、跨事项和已采纳任务都不能再次修改草稿。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"有效建议", "过期修订", "范围变化", "跨事项", "已采纳", "更新依据", "草稿竞争"})
+    void adoptsOnlyCurrentFeedbackChapter(String mode) {
+        prepareFeedbackDraft(
+                """
+            {"changes":[{"sectionIndex":0,"title":"测点","body":"以采集时刻为准","basis":[1]}]}
+            """);
+        assertThat(drafts.feedbackDetail(1L, 31L, 100L)
+                        .changes()
+                        .get(0)
+                        .original()
+                        .getTitle())
+                .isEqualTo("测点");
+        var input = new FeedbackChapterDraftDTO(4, "20", "以采集时刻为准", null, "10", 1);
+        if ("过期修订".equals(mode)) input.setDocumentRevisionId("19");
+        if ("范围变化".equals(mode)) input.setScopeVersion(3);
+        if ("已采纳".equals(mode)) job.setAppliedDocumentId(10L);
+        if ("更新依据".equals(mode)) input.setBasisFingerprint("0".repeat(64));
+        when(documents.saveDraft(eq(1L), eq(10L), eq(command), any()))
+                .thenReturn(new MutationVO(command, "knowledge_document", "10", 3));
+        when(jobs.applied(100, 10)).thenReturn("草稿竞争".equals(mode) ? 0 : 1);
+        if (!"有效建议".equals(mode)) {
+            assertThatThrownBy(() -> drafts.adoptFeedback(1L, "跨事项".equals(mode) ? 32L : 31L, 100L, command, input))
+                    .isInstanceOf(BizIllegalException.class);
+            if (!"草稿竞争".equals(mode)) {
+                verify(documents, never()).saveDraft(anyLong(), anyLong(), anyString(), any());
+            }
+            return;
+        }
+        drafts.adoptFeedback(1L, 31L, 100L, command, input);
+        var draft = ArgumentCaptor.forClass(KnowledgeDocumentUpdateDTO.class);
+        verify(documents).saveDraft(eq(1L), eq(10L), eq(command), draft.capture());
+        var sections = draft.getValue().getSections();
+        assertThat(sections.get(0).getBody()).isEqualTo("按仪器精度披露");
+        assertThat(sections.get(0).getEditorNote()).isEqualTo("原仪器备注");
+        assertThat(sections.get(1).getBody()).isEqualTo("以采集时刻为准");
+        assertThat(sections.get(1).getEditorNote()).contains("作者私有备注", "按采集时刻记录");
+        verify(documents, never()).confirm(anyLong(), anyLong(), anyString(), any());
+    }
+
+    /**
+     * 反馈请求范围只有一个章节，多个响应、错位响应和未知字段均不得部分落库。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"重复", "越界", "异常格式", "空建议"})
+    void neverAppliesUnusableFeedbackResponse(String mode) {
+        var change =
+                """
+            {"sectionIndex":0,"title":"测点","body":"以采集时刻为准","basis":[1]}
+            """.strip();
+        var data =
+                switch (mode) {
+                    case "越界" -> change.replace(":0,", ":1,");
+                    case "重复" -> change + "," + change;
+                    case "空建议" -> "";
+                    default -> change.replace("sectionIndex", "unsupported");
+                };
+        prepareFeedbackDraft("{\"changes\":[" + data + "]}");
+        if ("空建议".equals(mode)) {
+            var input = new FeedbackChapterDraftDTO(4, "20", "以采集时刻为准", null, "10", 1);
+            assertThatThrownBy(() -> drafts.adoptFeedback(1L, 31L, 100L, command, input))
+                    .hasMessageContaining("未生成");
+        } else {
+            verify(jobs).fail(100L, "异常格式".equals(mode) ? "MODEL_FAILED" : "INVALID_DRAFT");
+        }
+        verify(documents, never()).saveDraft(anyLong(), anyLong(), anyString(), any());
     }
 }

@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.security.IamPrincipal;
+import com.dataocean.module.access.entity.vo.AccessScopeVO;
 import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.audit.service.AuditService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
@@ -33,6 +34,7 @@ import com.dataocean.module.model.service.ModelRegistry;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -110,6 +112,7 @@ class KnowledgeVersionUseTest {
      */
     @BeforeEach
     void setup() {
+        when(access.findSource(7L, 1L)).thenReturn(Optional.of(mock(AccessScopeVO.class)));
         var catalog = mock(GovernanceCatalog.class);
         when(catalog.source(1L, false)).thenReturn(source);
         when(mapper.get(1L, 20L)).thenReturn(binding(20L, 2L, 21L));
@@ -202,7 +205,10 @@ class KnowledgeVersionUseTest {
      */
     @Test
     void keepsRevocationEffectiveForRetainedBindings() {
-        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        when(access.findSource(7L, 1L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> versions.requireForQuery(1L, 21L))
+                .isInstanceOfSatisfying(BizIllegalException.class, error -> assertThat(error.getStatus())
+                        .isEqualTo(403));
         assertThatThrownBy(() -> versions.requirePinnedForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
         verify(mapper, never()).get(1L, 20L);
         assertThatThrownBy(() -> versions.requireCurrentEvidenceForQuery(1L, 21L))
@@ -229,7 +235,7 @@ class KnowledgeVersionUseTest {
         assertThatThrownBy(() -> versions.readPinnedEvidenceForQuery(1L, 20L))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("暂停");
-        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        when(access.findSource(7L, 1L)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> versions.readPinnedEvidenceForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
     }
 
@@ -246,7 +252,7 @@ class KnowledgeVersionUseTest {
         verify(documents).references(40L);
         verify(references).readVerified(source, List.of());
 
-        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        when(access.findSource(7L, 1L)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> versions.validationEvidence(1L, "request")).isInstanceOf(BizIllegalException.class);
     }
 
