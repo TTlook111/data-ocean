@@ -665,6 +665,49 @@ def whole_group_echo(plan: Plan, evidence: list[Evidence], job: Input, field: Co
     return {c.value for c in proposed} == {m["code"] for m in mappings}
 
 
+def repeats_grouped_count(
+    clause: str, question: str, goal: QueryGoal, plan: Plan, evidence: list[Evidence]
+) -> bool:
+    """
+    核实独立计次分句的两个对象是否恰好由当前分组和正式去重键承担。
+    """
+    if (
+        len(plan.fields) != 1
+        or not plan.grouping
+        or not goal.dimension
+        or not goal.measure
+        or goal.measure not in question
+        or goal.link
+        or goal.memberCount
+        or question.count(clause) != 1
+        or clause not in (part.strip() for part in re.split(r"[，,。！？!?；;]", question))
+    ):
+        # 不从含其他条件的长句截取部分计次说明，也不改变历史编辑或名单。
+        return False
+    # 只识别两个对象之间明确的单次计数关系，对象词和单位必须另有同版依据。
+    match = re.fullmatch(
+        r"(?:同一|每一?)个?(.{2,40}?)(?:中|内|下)的?(?:同一|每一?)个?(.{2,40}?)"
+        r"(?:只|仅)(?:算|计|计算|统计)(?:作|为)?(?:一|1)(\S{1,12})",
+        clause,
+    )
+    if not match or match[3] not in ("次", plan.unit):
+        # 不同次数、数量或其他量纲不能解释为当前去重规则。
+        return False
+    left, right = match[1], match[2]
+    key = left if right == goal.dimension else right
+    if goal.dimension not in (left, right) or key == goal.dimension or key not in goal.measure:
+        # 其中一个对象必须是分组原词，另一个必须独立出现在计量原词中。
+        return False
+    # 两个词分别核对实际采用的列，不能借同版其他列的名称证明当前身份。
+    return all(
+        any(
+            field == column and any(name.startswith(word) for name in names(fact))
+            for field, fact in fields(evidence)
+        )
+        for column, word in ((plan.fields[0], key), (plan.grouping.field, goal.dimension))
+    )
+
+
 def apply_terms(
     job: Input,
     plan: Plan,
@@ -729,6 +772,18 @@ def apply_terms(
             # 内部条件已在对应聚合中生效，不能扩大到公共筛选。
             continue
         if not term.action and not term.field and term.mode == "INCLUDE" and value:
+            if (
+                plan.operation == "COUNT_DISTINCT"
+                and goal
+                and term.source == "QUESTION"
+                and not term.replyDimension
+                and not context.supplement
+                and value in term.phrase
+                and value not in words
+                and repeats_grouped_count(value, source, goal, plan, evidence)
+            ):
+                # 只消除已由实际分组去重实现的整句回声，完整原话仍交给独立语义复核。
+                continue
             if (
                 not term.replyDimension
                 and not base
