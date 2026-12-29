@@ -73,7 +73,7 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
     job = runtime.context["job"]
     if (
         state["phase"] == "amend"
-        and job.workflowVersion == 3
+        and job.scoped_workflow
         and job.prior
         and job.originalQuestion
         and not job.prior.answers
@@ -97,7 +97,7 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
             raise ModelFailure("MODEL_INVALID_RESPONSE")
         comparison = False
         if (
-            job.workflowVersion == 3
+            job.scoped_workflow
             and state["phase"] == "intent"
             and (job.memory or {}).get("timeAnchor")
         ):
@@ -161,7 +161,7 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     """
     job = runtime.context["job"]
     result = state["result"]
-    if not isinstance(job, ContextJob) or job.workflowVersion not in (2, 3):
+    if not isinstance(job, ContextJob) or not job.structured_answer:
         return {"result": result}
     goal = result.goal or QueryGoal()
     answer = job.prior.goal.answer if job.prior and job.prior.goal else goal.answer
@@ -171,7 +171,7 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     required = list(dict.fromkeys(answer.calculations))
     hint = calculation_hint(job.originalQuestion or job.question)
     if (
-        job.workflowVersion == 3
+        job.scoped_workflow
         and "DIVISION" in required
         and not hint
         and not (goal.subset and goal.population)

@@ -391,3 +391,28 @@ def test_new_question_cannot_claim_a_clarification_receipt():
         )
         assert reply.scopeReference == "站点" and reply.resolvesClarification is None
         assert "resolvesClarification" not in reply.model_dump()
+
+
+@pytest.mark.parametrize(
+    "version,structured,scoped",
+    [(None, False, False), (2, True, False), (3, True, True), (4, True, True)],
+)
+def test_frozen_intent_protocol_keeps_scope_semantics(version, structured, scoped):
+    """
+    新旧请求版本具有明确且一致的答复、范围能力，不改变旧输入序列化形状。
+    """
+    item = ContextJob(
+        question="查询已确认净额",
+        model={
+            "revisionId": "1",
+            "protocol": "OPENAI_CHAT_COMPLETIONS",
+            "modelName": "local",
+            "endpoint": "local",
+        },
+        workflowVersion=version,
+    )
+    assert item.structured_answer is structured
+    assert item.scoped_workflow is scoped
+    assert item.model_dump().get("workflowVersion") == version
+    assert "structured_answer" not in item.model_dump()
+    assert "scoped_workflow" not in item.model_dump()

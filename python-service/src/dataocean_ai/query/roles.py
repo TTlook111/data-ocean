@@ -485,7 +485,7 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
     """
     goal = result.goal or QueryGoal()
     if (
-        job.workflowVersion != 3
+        not job.scoped_workflow
         or not goal.answer
         or goal.answer.mode == "KNOWLEDGE"
         or goal.filterOnly
@@ -507,7 +507,7 @@ async def verify_roles(job: ContextJob, result: Intent, hint: dict | None) -> In
         )
     ):
         # 不额外调用模型，旧请求及历史筛选回执保持不变。
-        if job.workflowVersion == 3 and not goal.filterOnly and not goal.link:
+        if job.scoped_workflow and not goal.filterOnly and not goal.link:
             return retain_measure(result, job.question)
         return result
     payload = {

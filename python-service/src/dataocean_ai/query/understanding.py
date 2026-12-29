@@ -1462,7 +1462,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "撤销整列限制填写 action=REMOVE 和原文 field，value、mode 均为空。"
             "本轮修改的字段不填 scopeReference。日期、指标、分组或排名变化不能标为只改筛选。"
         )
-    if job.workflowVersion in (2, 3):
+    if job.structured_answer:
         # 由独立理解节点先确定输出类型。用户问法只作为业务输入，不能跳过权限核验。
         prompt += (
             "必须给出 goal.answer，包含 mode 和 calculations 两个键。"
@@ -1471,7 +1471,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
             "成数 TENTHS、百分比 PERCENT、相除 DIVISION、平均 AVERAGE、乘积 PRODUCT、"
             "并列输出多个量 PARALLEL。不能把多个筛选成员或维度当成多个量。"
         )
-    if job.workflowVersion == 3:
+    if job.scoped_workflow:
         prompt += (
             "普通单指标查询即使有时间、单位、汇总或筛选，calculations 仍是空数组。"
             "DIVISION 必须包含两个独立操作数。按时间展开只使用 axis。"
@@ -1484,7 +1484,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 "不能将这种提问视为要求新增或删除筛选。不得只处理第一句。"
             )
     prompt += schema_prompt(
-        QuestionIntent, numbers, share, history, len(clauses) if job.workflowVersion == 3 else 0
+        QuestionIntent, numbers, share, history, len(clauses) if job.scoped_workflow else 0
     )
     if hint:
         # 运算类型只在本节点定位原文，字段的实际值由治理映射确认。
@@ -1503,15 +1503,15 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
     try:
         # 初审和回指复核共用同一个节点时间窗。
         async with asyncio.timeout(job.model.timeout):
-            if history and job.workflowVersion == 3:
+            if history and job.scoped_workflow:
                 # 先理解当前原话，再对照可用历史判断哪些部分允许沿用。
                 user_input.pop("memory")
                 data = json.dumps(user_input, ensure_ascii=False)
             try:
                 result, _ = await generate(job.model, prompt, data, QuestionIntent)
-                if job.workflowVersion == 3:
+                if job.scoped_workflow:
                     result = normalize_roles(result, clauses, job.question)
-                if job.workflowVersion in (2, 3) and not (result.goal and result.goal.answer):
+                if job.structured_answer and not (result.goal and result.goal.answer):
                     raise StructuredOutputError("MODEL_FORMAT", ("goal.answer",))
                 if (
                     not result.scopeReference
@@ -1589,11 +1589,11 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                         "没有说出字段名则 field 为 null，日期范围不列为等值筛选。"
                     )
                 result, _ = await generate(job.model, correction + prompt, data, QuestionIntent)
-                if job.workflowVersion == 3:
+                if job.scoped_workflow:
                     result = normalize_roles(result, clauses, job.question)
             if (
                 result.conditions is None
-                or job.workflowVersion in (2, 3)
+                or job.structured_answer
                 and not (result.goal and result.goal.answer)
             ):
                 # 当前首次生成缺少条件字段时不能沿用旧回执的默认行为。
@@ -1602,7 +1602,7 @@ async def understand_question(job: ContextJob, amendment: bool = False) -> Inten
                 # 提供方无权填写内部审计字段。
                 raise ModelFailure("MODEL_INVALID_RESPONSE")
             link = None
-            if history and job.workflowVersion == 3:
+            if history and job.scoped_workflow:
                 # 仅对明确独立的历史维度引用恢复原词，不能把它再次当作分组或未给定名单。
                 first = re.split(r"[,，。；;！？!?]", job.question, maxsplit=1)[0].strip()
                 if (

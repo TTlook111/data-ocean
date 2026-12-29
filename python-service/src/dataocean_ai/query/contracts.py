@@ -667,7 +667,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2, 3] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3, 4] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -676,6 +676,20 @@ class ContextJob(BaseModel):
     originalQuestion: str | None = Field(default=None, max_length=600, repr=False)  # noqa: N815
     # 名单待补数量由原始意图扣除已有成员得到，最后一次可以只缺一个。
     memberCount: int | None = Field(default=None, ge=1)  # noqa: N815
+
+    @property
+    def structured_answer(self) -> bool:
+        """
+        第二版起冻结答复目标，后续协议不降低已有意图核验。
+        """
+        return self.workflowVersion in (2, 3, 4)
+
+    @property
+    def scoped_workflow(self) -> bool:
+        """
+        第四版只增加发布身份依据，继续沿用第三版意图和范围核验。
+        """
+        return self.workflowVersion in (3, 4)
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:
