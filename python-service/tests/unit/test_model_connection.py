@@ -331,7 +331,9 @@ def test_model_receipts_borrow_a_separate_pool_without_sharing_request_state(mon
         seen.append(
             (request.url.path, request.headers["authorization"], request.headers.get("cookie"))
         )
-        return httpx.Response(200, json={"data": True}, headers={"Set-Cookie": "fixture=unused"})
+        return httpx.Response(
+            200, json={"code": 200, "data": True}, headers={"Set-Cookie": "fixture=unused"}
+        )
 
     async def run():
         """
