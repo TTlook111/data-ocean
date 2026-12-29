@@ -1283,9 +1283,39 @@ class QuerySqlTest {
         definition.put("usage", "自 2026-11-25 开始生效（含当日）");
         definition.putObject("relationWindow").put("mode", "DATE_RANGE").put("validFrom", "2026-11-25");
         var basis = orderBasis(orderOutlet, outletRegion);
+        // 单列区域关联可以核对两端字段身份。网点复合主键中的单列不能独立证明唯一。
+        var names = JsonMapper.builder().build();
+        basis.facts()
+                .put(
+                        "COLUMN:23",
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("2", "COLUMN", "23"),
+                                "23",
+                                1,
+                                "10",
+                                "所属区域",
+                                names.readTree("{\"businessName\":\"所属区域\"}"),
+                                List.of()));
+        basis.facts()
+                .put(
+                        "COLUMN:31",
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("3", "COLUMN", "31"),
+                                "31",
+                                1,
+                                "10",
+                                "区域编号",
+                                names.readTree("{\"businessName\":\"区域编号\"}"),
+                                List.of()));
         var reviewer = mock(DefinitionReview.class);
-        when(reviewer.inspect(any(DefinitionReview.Input.class)))
-                .thenReturn(new DefinitionReview.Decision(true, List.of()));
+        when(reviewer.inspect(any(DefinitionReview.Input.class))).thenAnswer(call -> {
+            // 交给 Python 的主键标记来自该次编译的同版物理结构。
+            var input = call.<DefinitionReview.Input>getArgument(0);
+            assertThat(input.joinKeys())
+                    .containsExactly(
+                            new DefinitionReview.JoinKey("所属区域", false), new DefinitionReview.JoinKey("区域编号", true));
+            return new DefinitionReview.Decision(true, List.of());
+        });
         var compiler = new QuerySql(reviewer);
         var date = new Field("orders", "business_day");
         var outside = orderRegionPlan(new Condition(date, "2026-11-24"));
