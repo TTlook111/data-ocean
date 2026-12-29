@@ -37,7 +37,14 @@ from dataocean_ai.query.history import (
     select_reference,
     shifted_month,
 )
-from dataocean_ai.query.roles import covers_all, names, negated_atom, object_tail, series_member
+from dataocean_ai.query.roles import (
+    covers_all,
+    grouped_scope,
+    names,
+    negated_atom,
+    object_tail,
+    series_member,
+)
 from dataocean_ai.query.terms import (
     Evidence,
     Predicate,
@@ -1445,6 +1452,13 @@ async def resolve(job: Input) -> Resolution:
         return gap
     # 每次计划只建立一份授权目录索引，所有范围检查使用同一组候选。
     words = mapped_words(evidence)
+    if goal and goal.dimension and intent.conditions and not (reuse or job.context.supplement):
+        # 旧的范围回执可能保留了完整复合词。只在本次选中的发布内重建原词边界。
+        intent = grouped_scope(intent, job.context.question, [fact for _, fact in fields(evidence)])
+        if intent.ambiguous:
+            # 用户已补答过的旧回执不得反复要求澄清。
+            return gap if intent.resolvesClarification else wait(intent.prompt)
+        job = job.model_copy(update={"intent": intent})
     if (
         time
         and time.mode == "MONTH_COMPARE"

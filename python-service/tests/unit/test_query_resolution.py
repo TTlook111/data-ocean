@@ -5,6 +5,7 @@
 import asyncio
 import json
 from datetime import date
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.encoders import jsonable_encoder
@@ -13,9 +14,18 @@ from pydantic import ValidationError
 from dataocean_ai.query import planning
 from dataocean_ai.query.binding import bind_metric
 from dataocean_ai.query.calendar_scope import repeats_comparison_period
-from dataocean_ai.query.contracts import Column, Condition, Intent, ModelJob, Plan, RequestedTerm
+from dataocean_ai.query.contracts import (
+    Column,
+    Condition,
+    Intent,
+    MetricChoice,
+    ModelJob,
+    Plan,
+    RequestedTerm,
+)
 from dataocean_ai.query.frame import FrameInput, frame, tables
 from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.roles import ScopeBinding, bind_scope
 from dataocean_ai.query.terms import Evidence
 
 DAY = {"table": "line", "column": "day"}
@@ -615,6 +625,254 @@ def test_dimension_and_member_share_a_span_only_with_one_confirmed_binding():
     )
     site["mappings"][-1] = {"code": "C", "meaning": "东站"}
     assert decide("东站网点", intent=intent(term("东站网点")), proof=proof).action == "WAIT"
+
+
+def test_grouped_order_count_reuses_confirmed_member_instead_of_foreign_key(monkeypatch):
+    """
+    回放原问的冻结角色和错列提案。新规划及旧回执都必须按订单去重，保留范围和排名。
+    """
+    text = (
+        "2026年11月，水果蔬菜类商品按已支付成交订单笔数从高到低列出前三种商品名称"
+        "和成交订单笔数，同一订单中的同一商品只算一笔。"
+    )
+    raw = "水果蔬菜类商品"
+    ask = intent(
+        term(raw, text),
+        whole=raw,
+        dimension="商品",
+        measure="成交订单笔数",
+        qualifier="已支付",
+        ranking={"order": "DESC", "limit": 3},
+        answer={
+            "mode": "DATA",
+            "calculations": ["PARALLEL"],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "成交订单笔数",
+                "unit": "笔",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    key = Column(table="retail_order", column="order_id")
+    day = Column(table="retail_order", column="order_date")
+    paid = Condition(field=Column(table="retail_order", column="order_status"), value="PAID")
+    group = Column(table="retail_product", column="product_name")
+    foreign = Column(table="retail_product", column="category_id")
+    name = Column(table="retail_category", column="category_name")
+    member = Condition(field=name, value="水果蔬菜")
+    rule = {
+        "operation": "COUNT_DISTINCT",
+        "fields": [key.model_dump()],
+        "dateField": day.model_dump(),
+        "unitMode": "FIXED",
+        "unit": "笔",
+        "fixedFilters": [paid.model_dump()],
+    }
+    # 与发布一致，只有名称列持有该枚举，关联键没有值域。
+    domain = {
+        "kind": "COLUMN",
+        "objectId": "1",
+        "id": "2",
+        "revision": "3",
+        "label": "retail_category.category_name",
+        "businessName": "类目名称",
+        "mappings": [{"code": "水果蔬菜", "meaning": "水果蔬菜"}],
+    }
+    snippet = {
+        "binding": "1",
+        "tables": {"retail_product": {"product_name": "商品名称", "category_id": "商品类目编号"}},
+        "metrics": [{"name": "成交订单数", "metricRules": rule}],
+        "semantic": {
+            "version": 1,
+            "concepts": [
+                domain,
+                dict(
+                    domain,
+                    id="20",
+                    label="retail_product.category_id",
+                    businessName="商品类目编号",
+                    mappings=[],
+                ),
+            ],
+        },
+    }
+    draft = Plan(
+        decision="READY",
+        binding="1",
+        metric="成交订单数",
+        operation="COUNT_DISTINCT",
+        fields=[key],
+        unit="笔",
+        filters=[paid, Condition(field=foreign, value=member.value)],
+        time={"field": day, "mode": "RANGE", "start": "2026-11-01", "end": "2026-11-30"},
+        grouping={"field": group, "order": "DESC", "limit": 3},
+    )
+    job = ModelJob(
+        model={
+            "protocol": "OPENAI_CHAT_COMPLETIONS",
+            "revisionId": "1",
+            "endpoint": "https://test.invalid/v1",
+            "modelName": "test",
+            "timeoutSeconds": 8,
+            "apiKey": "fixture-only",
+        },
+        question=text,
+        goal=ask.goal,
+        requestedTerms=ask.conditions,
+        evidence=[snippet, snippet],
+    )
+    # 一次口径选择和一次原始提议，无需请求模型重写其余字段。
+    generate = AsyncMock(side_effect=[(MetricChoice(index=0), None), (draft, None)])
+    monkeypatch.setattr(planning, "generate", generate)
+    planned = asyncio.run(planning.decide("plan", job))
+    assert generate.await_count == 2
+    assert json.loads(generate.await_args.args[2])["confirmedMembers"] == [
+        {"binding": "1", "field": name.model_dump(), "value": member.value, "mode": "INCLUDE"}
+    ]
+    assert planned == draft.model_copy(update={"filters": [paid, member]})
+    proof = Evidence(
+        snippet=snippet,
+        dates=[day],
+        fields={"2": name, "3": key, "6": day, "7": paid.field, "19": group, "20": foreign},
+    )
+    for proposal in (planned, draft):
+        # 直接送入原始错误提议也不能把显示词传给外键，且不改写冻结对象。
+        result = decide(text, plan=bind_metric(job, proposal), intent=ask, proof=proof)
+        assert result.action == "READY" and result.conditions == [member]
+        assert result.plan == draft.model_copy(
+            update={
+                "filters": [member, paid],
+                "time": draft.time.model_copy(update={"defaulted": False}),
+            }
+        )
+    assert draft.filters[1].field == foreign and ask.conditions[0].value == raw
+    # 即使跳过正常规划，独立复核仍须阻断错误外键和丢失范围的计划。
+    for filters in (draft.filters, [paid], [paid, member.model_copy(update={"exclude": True})]):
+        # 去重键、时间和排名正确不能弥补物理条件错误。
+        job.plan = draft.model_copy(update={"filters": filters})
+        assert asyncio.run(planning.verify_scope_names(job)).decision == "MISMATCH"
+    job.plan = planned
+    assert asyncio.run(planning.verify_scope_names(job)) is None
+    # 被截断的值域不能从其他发布借用，正式外键有自身值域时也不能直接换列。
+    other = dict(snippet, binding="2", semantic={"version": 1, "concepts": []})
+    job.evidence = [snippet, other]
+    hints = planning.member_hints(job)
+    assert [h["binding"] for h in hints] == ["1"]
+    alternate = draft.model_copy(update={"binding": "2"})
+    assert planning.restore_member_column(job, alternate, hints) == alternate
+    snippet["semantic"]["concepts"][1]["mappings"] = [{"code": "1", "meaning": "其他"}]
+    assert planning.restore_member_column(job, draft, hints) == draft
+    assert decide(text, plan=draft, intent=ask, proof=proof).action != "READY"
+
+
+@pytest.mark.parametrize(
+    "raw,dimension,label,alias",
+    [
+        ("冷藏仓线路", "线路", "仓区名称", "冷藏"),
+        ("精密组的设备", "设备", "组别", "精密"),
+        ("华东的班组", "班组", "区域名称", "华东"),
+    ],
+)
+def test_grouped_member_keeps_code_and_detects_competing_identities(raw, dimension, label, alias):
+    """
+    只有成员、同列简称与分组对象完整覆盖原词才可拆分，保留前导零和同名冲突。
+    """
+    text = raw + "按运费排名"
+    ask = intent(term(raw, text), dimension=dimension, whole=raw, measure="运费")
+    proof = evidence()
+    state, site = proof.snippet["semantic"]["concepts"]
+    site.update(businessName=label, aliases="", mappings=[{"code": "007", "meaning": alias}])
+    group = Column(table="line", column="name")
+    proof.fields["5"] = group
+    proof.snippet["semantic"]["concepts"].append(
+        {"id": "5", "kind": "COLUMN", "label": "line.name", "businessName": dimension}
+    )
+    draft = Plan.model_validate(BASE.model_dump() | {"grouping": {"field": group}})
+    result = decide(text, plan=draft, intent=ask, proof=proof)
+    assert result.action == "READY" and result.plan.filters == [Condition(field=SITE, value="007")]
+    # 完整的真实成员和编码优先于可拆分的较短别名。
+    state["mappings"].append({"code": "Z", "meaning": raw})
+    result = decide(text, plan=draft, intent=ask, proof=proof)
+    assert result.plan.filters == [Condition(field=STATE, value="Z")]
+    # 另一列出现相同成员时，即便模型已经指定某列，也只能针对原词澄清。
+    state["mappings"][-1]["meaning"] = alias
+    draft.filters = [Condition(field=SITE, value="007")]
+    result = decide(text, plan=draft, intent=ask, proof=proof)
+    assert result.action == "WAIT" and raw in result.prompt and "字段" in result.prompt
+
+
+def test_grouped_scope_checks_all_revisions_before_truncation():
+    """
+    前置范围核验保留完整原词供所选发布核对，冲突修订不能因后续截断而消失。
+    """
+    raw = "冷藏仓线路"
+    text = raw + "按运费排名"
+    ask = intent(
+        term(raw, text),
+        dimension="线路",
+        whole=raw,
+        measure="运费",
+        answer={
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "运费",
+                "unit": "元",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    )
+    ask.ambiguous, ask.ambiguity = True, "SCOPE"
+    column = {
+        "kind": "COLUMN",
+        "objectId": "1",
+        "id": "1",
+        "revision": "1",
+        "label": "areas.code",
+        "businessName": "仓区名称",
+        "mappings": [{"meaning": "冷藏", "code": "01"}],
+    }
+    scope = ScopeBinding(question=text, intent=ask, domains=[column, column])
+    confirmed = asyncio.run(bind_scope(scope))
+    assert not confirmed.ambiguous and confirmed.conditions == ask.conditions
+    scope.domains[1].revision = "2"
+    conflict = asyncio.run(bind_scope(scope))
+    assert conflict.ambiguous and raw in conflict.prompt
+    # 不同编码、同列同义和更长的正式词都不依赖遍历次序。
+    scope.domains.pop()
+    mapping = scope.domains[0].mappings[0]
+    scope.domains[0].mappings.append(mapping.model_copy(update={"code": "02"}))
+    assert asyncio.run(bind_scope(scope)).prompt == conflict.prompt
+
+
+@pytest.mark.parametrize(
+    "phrase,raw,mode",
+    [
+        ("非冷藏仓线路", "冷藏仓线路", "INCLUDE"),
+        ("冷藏仓线路以外", "冷藏仓线路", "INCLUDE"),
+        ("冷藏仓线路", "冷藏仓线路", "EXCLUDE"),
+        ("冷藏临时线路", "冷藏临时线路", "INCLUDE"),
+        ("冷藏仓线路和普通线路", "冷藏仓线路", "INCLUDE"),
+        ("冷藏仓线路绩效", "冷藏仓线路", "INCLUDE"),
+    ],
+)
+def test_grouped_member_cannot_shorten_unknown_or_negated_restrictions(phrase, raw, mode):
+    """
+    单独一个正确的成员编码不能证明整段未知限定、反向限制、名单或更长正式值。
+    """
+    proof = evidence()
+    site = proof.snippet["semantic"]["concepts"][1]
+    site.update(
+        businessName="仓区名称",
+        mappings=[{"code": "A", "meaning": "冷藏"}, {"code": "B", "meaning": "冷藏仓线路绩效"}],
+    )
+    draft = BASE.model_copy(update={"filters": [Condition(field=SITE, value="A")]})
+    ask = intent(term(raw, phrase, mode=mode), dimension="线路", whole=raw)
+    assert decide(phrase, plan=draft, intent=ask, proof=proof).action != "READY"
 
 
 def test_filter_edit_preserves_the_bound_period():
