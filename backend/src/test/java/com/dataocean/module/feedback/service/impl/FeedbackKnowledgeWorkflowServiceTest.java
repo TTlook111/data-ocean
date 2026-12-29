@@ -342,6 +342,43 @@ class FeedbackKnowledgeWorkflowServiceTest {
     }
 
     /**
+     * 只有正文或正式引用变化才算完成修订，维护备注不属于知识依据。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"备注", "正文", "引用", "旧版本", "写入冲突"})
+    void confirmsEffectiveChapterRevision(String change) {
+        var prior = affectedDocument();
+        var current = affectedDocument();
+        current.setRevisionId("32");
+        current.getDocument().setVersion(2);
+        current.getDocument().setHeadRevisionId("32");
+        current.getContent().getSections().get(0).setEditorNote("维护记录");
+        if ("引用".equals(change)) {
+            current.getReferences().get(0).setFactRevisionId("74");
+        } else if (!"备注".equals(change)) {
+            current.getContent().getSections().get(0).setBody("按已确认的单位与原始符号求和");
+        }
+        when(documents.detail(2L, 30L, 31L)).thenReturn(prior);
+        when(workflows.selectById(9L))
+                .thenReturn(
+                        new FeedbackWorkflowPO(9L, 8, "KNOWLEDGE", "DOCUMENT", null, null, null, null, 30L, 31L, 0));
+        when(workflows.chapters(9L, 8)).thenReturn(List.of(new Chapter(30L, 0, 31L, null, null, "能耗口径", "日末净值")));
+        when(workflows.confirmChapter(9L, 8, 30L, 0, 32L)).thenReturn("写入冲突".equals(change) ? 0 : 1);
+        var input = new FeedbackChapterRevisionDTO(8, "30", 0, "旧版本".equals(change) ? "31" : "32");
+        if (List.of("旧版本", "备注", "写入冲突").contains(change)) {
+            assertThatThrownBy(() -> service.confirmChapter("9", "command", input))
+                    .isInstanceOf(BizIllegalException.class);
+            verify(workflows, never()).step(9L, "RELEASE");
+            verify(feedback, never()).touchIssue(9L);
+            return;
+        }
+        service.confirmChapter("9", "command", input);
+        verify(documents).confirm(eq(2L), eq(30L), eq("command"), argThat(value -> "32".equals(value.getRevisionId())));
+        verify(workflows).step(9L, "RELEASE");
+        verify(feedback).appendActivity(argThat(row -> "STEP_COMPLETED".equals(row.action())));
+    }
+
+    /**
      * 章节保留旧字段引用，治理服务可回读其实际新修订。
      */
     private KnowledgeDocumentVO affectedDocument() {
