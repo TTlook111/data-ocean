@@ -18,6 +18,7 @@ import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
+import { OperationContext } from '../../shared/OperationContext';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
@@ -550,6 +551,7 @@ function SourceLifecycleDialog({
       open
       centered
       title={title}
+      className="operation-dialog ds-lifecycle-dialog"
       onCancel={close}
       onOk={form.submit}
       okText="核对影响"
@@ -557,30 +559,44 @@ function SourceLifecycleDialog({
       okButtonProps={{ disabled: restore && !test?.canEnable }}
       mask={{ closable: false }}
     >
-      <p>{detail.source.name}</p>
+      {/* 当前来源、连接检查和办理原因分区，连接失败时仍能原位重试。 */}
+      <OperationContext
+        icon={<DatabaseOutlined />}
+        title={detail.source.name}
+        action={
+          restore && (
+            <Button loading={busy} onClick={() => void testConnection()}>
+              测试当前连接
+            </Button>
+          )
+        }
+        warning={
+          action === 'RETIRE_SOURCE'
+            ? '退役将删除此数据源的连接凭据，保留历史目录和配置记录。'
+            : action === 'DISABLE_SOURCE'
+              ? '停用后将阻止新的访问和采集。'
+              : undefined
+        }
+      >
+        <DatasourceStatus value={detail.source.lifecycle} />
+        <span>{datasourceLabel(detail.source.databaseType)}</span>
+      </OperationContext>
       {error && <Alert type="error" showIcon title={error} />}
-      {restore && (
-        <Space orientation="vertical">
-          <Button loading={busy} onClick={() => void testConnection()}>
-            测试当前连接
-          </Button>
-          {test && (
-            <Alert
-              type={test.canEnable ? 'success' : 'error'}
-              showIcon
-              title={test.canEnable ? '当前连接和必要读取检查通过' : '当前连接不满足恢复条件'}
-              description={test.items
-                // 分项探测回传 FAIL，采集任务另有独立的结束状态。
-                .filter((item) => item.status === 'FAIL')
-                .map((item) => item.label)
-                .join('、')}
-            />
-          )}
-        </Space>
+      {restore && test && (
+        <Alert
+          type={test.canEnable ? 'success' : 'error'}
+          showIcon
+          title={test.canEnable ? '当前连接和必要读取检查通过' : '当前连接不满足恢复条件'}
+          description={test.items
+            // 分项探测回传 FAIL，采集任务另有独立的结束状态。
+            .filter((item) => item.status === 'FAIL')
+            .map((item) => item.label)
+            .join('、')}
+        />
       )}
       <Form form={form} layout="vertical" onFinish={(values) => void preview(values)}>
         <Form.Item name="reason" label="操作原因" rules={[{ required: true, whitespace: true }]}>
-          <Input.TextArea maxLength={500} rows={3} />
+          <Input.TextArea maxLength={500} autoSize={{ minRows: 3, maxRows: 6 }} />
         </Form.Item>
       </Form>
     </Modal>

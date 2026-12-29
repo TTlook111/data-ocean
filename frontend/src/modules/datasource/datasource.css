@@ -500,6 +500,11 @@
   flex-wrap: wrap;
 }
 
+/* 检查结论占满阅读宽度，并与下方的操作原因保持清晰间隔。 */
+.ds-lifecycle-dialog .ant-alert {
+  margin-bottom: 16px;
+}
+
 /* 基本连接信息作为独立分区，定时采集在下方展示。 */
 .ds-source-detail > .ant-descriptions:first-child {
   padding: 16px;

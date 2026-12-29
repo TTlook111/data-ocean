@@ -83,6 +83,7 @@ it('恢复时展示失败检查项，重试通过后保留原因并重新核对'
   review.mockRejectedValueOnce(new ApiError(409001, '请重新核对'));
   fireEvent.click(await screen.findByText(source.name));
   await click('恢复数据源');
+  expect(screen.getByRole('region', { name: '操作对象' })).toHaveTextContent('监测库');
   await click('测试当前连接');
   expect(await screen.findByText('网络连通性')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '核对影响' })).toBeDisabled();
@@ -253,4 +254,26 @@ it('未改动的草稿按已保存修订测试和启用，不重交连接配置'
     { expectedVersion: 4, checkId: 'c2', reviewToken: 'checked' },
     'sources.enable',
   ]);
+});
+
+/** 危险动作先展示当前对象与具体后果，取消不核对也不提交。 */
+it.each([
+  ['ENABLED', 'sources.disable', '停用数据源', '停用后将阻止新的访问和采集。'],
+  [
+    'DISABLED',
+    'sources.retire',
+    '退役数据源',
+    '退役将删除此数据源的连接凭据，保留历史目录和配置记录。',
+  ],
+])('办理%s来源前可看清危险操作的实际后果', async (state, right, title, warning) => {
+  const { review } = setup([right], state);
+  fireEvent.click(await screen.findByText(source.name));
+  await click(title);
+  const summary = await screen.findByRole('region', { name: '操作对象' });
+  expect(summary).toHaveTextContent(source.name);
+  expect(summary).toHaveTextContent(warning);
+  await click('取消');
+  await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+  expect(review).not.toHaveBeenCalled();
+  expect(mutation).not.toHaveBeenCalled();
 });
