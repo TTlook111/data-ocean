@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.mapper.CatalogMapper.Observation;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
@@ -127,7 +128,8 @@ class CandidateMetricExecutorTest {
                         metric, metric(metric)));
         when(jdbc.compile(any(), any())).thenAnswer(call -> new QuerySql()
                 .compile(call.getArgument(0, Basis.class), call.getArgument(1, Plan.class), true, "energy"));
-        executor = new CandidateMetricExecutor(catalog, references, jdbc, new JsonCodec(mapper));
+        executor =
+                new CandidateMetricExecutor(catalog, references, jdbc, new JsonCodec(mapper), mock(Fingerprints.class));
     }
 
     /**

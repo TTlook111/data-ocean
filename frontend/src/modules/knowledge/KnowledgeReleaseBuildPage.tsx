@@ -384,6 +384,8 @@ function BuildWorkspace({
     data.history.length > 0;
   const validation = useQuery({
     queryKey: ['release-validation', source, row.id, row.version, selectedRun],
+    // 问数阶段不会为每题单独变更候选版本，当前页只轮询仍在验证的任务。
+    refetchInterval: !selectedRun && row.status === 'VALIDATING' ? 3000 : false,
     enabled: hasValidationArea,
     placeholderData: keepPreviousData,
     queryFn: () =>

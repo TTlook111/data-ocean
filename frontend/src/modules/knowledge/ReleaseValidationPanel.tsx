@@ -33,7 +33,7 @@ export type ValidationRun = {
   /** 实际检索的索引构建编号。 */
   buildId: string;
   /** 当前验证的执行或裁定状态。 */
-  state: ReleaseTask['status'] | 'QUEUED' | 'RUNNING' | 'RECOVERY_PASSED';
+  state: ReleaseTask['status'] | 'QUEUED' | 'RUNNING' | 'AGENT_RUNNING' | 'RECOVERY_PASSED';
   /** 本轮验证任务建立时间。 */
   createdAt: string;
 };
@@ -64,6 +64,12 @@ export type ValidationQuestion = {
   basis: string;
   /** 只读源端实际去重计数。 */
   actualCount: string | null;
+  /** 实际问数结果，与固定规则结论独立。 */
+  queryState?: 'PENDING' | 'PASSED' | 'FAILED' | null;
+  /** 真实交付类型或核对失败原因。 */
+  queryOutcome?: string | null;
+  /** 题目审核时确定的预期动作。 */
+  expectedAction?: string | null;
   /** 本轮验证可回看的执行说明。 */
   statement: string | null;
   /** 未完成验证时的受控故障代码。 */
@@ -142,6 +148,33 @@ function ValidationReferences({
   );
 }
 
+/** 两类验证共用稳定动作名称，不展示原始模型响应或受限结果。 */
+const outcomes: Record<string, string> = {
+  RESULT_DELIVERED: '返回数值',
+  KNOWLEDGE_DELIVERED: '返回知识说明',
+  KNOWLEDGE_INSUFFICIENT: '缺少知识依据',
+  PERMISSION_DENIED: '拒绝越权请求',
+  WAITING: '追问澄清',
+  OUT_OF_SCOPE: '超出范围',
+  INPUT_STALE: '验证条件已变化',
+  WRONG_BINDING: '实际版本不符',
+  WRONG_METRIC: '实际指标不符',
+  PLAN_MISMATCH: '实际查询条件与参考计划不符',
+  WRONG_RELATION: '实际关联不符',
+  RESULT_MISMATCH: '数值、单位或日期不符',
+  UNEXPECTED_SQL: '本题不应执行查询',
+  MISSING_EXECUTION: '执行证据不完整',
+  TRIAL_MISMATCH: '问数与题目不匹配',
+  ACCESS_CHANGED: '执行权限已变化',
+  TECHNICAL_FAILURE: '问数执行异常',
+  QUERY_SEMANTIC_MISMATCH: '语义复核不一致',
+  MODEL_RESULT_UNKNOWN: '模型调用结果待核实',
+  QUERY_STEP_FAILED: '问数节点执行失败',
+  RESOURCE_EXCEEDED: '超过执行限制',
+  USER_CANCELLED: '已取消',
+  WAIT_EXPIRED: '等待超时',
+};
+
 /**
  * 与原型一致的逐题状态名称。
  */
@@ -193,7 +226,14 @@ export function ValidationSummary({
   if (!data.run || !data.canReadResults || ['QUEUED', 'RUNNING'].includes(data.run.state)) {
     return null;
   }
-  const states = data.questions.map(resultState);
+  // 固定对账和真实问数都完成后才能计入通过。历史记录保留当次实际覆盖。
+  const states = data.questions.map((row) =>
+    row.queryState === 'FAILED'
+      ? 'FAILED'
+      : row.queryState === 'PENDING'
+        ? 'PENDING'
+        : resultState(row),
+  );
   const metrics = [
     { label: '通过', count: states.filter((state) => state === 'PASSED').length, tone: 'success' },
     { label: '未通过', count: states.filter((state) => state === 'FAILED').length, tone: 'error' },
@@ -211,6 +251,7 @@ export function ValidationSummary({
   ];
   return (
     <div className="knowledge-validation-summary" aria-label="验证结果汇总">
+      {data.run.state === 'AGENT_RUNNING' && <Tag color="processing">问数验证中</Tag>}
       {/* 数量为零时使用中性色，避免误认为存在待办。 */}
       {metrics.map(({ label, count, tone }) => (
         <Tag key={label} color={count ? tone : undefined}>
@@ -258,7 +299,7 @@ export function ValidationReport({
     PASSED: 3,
   };
   const list = [...data.questions].sort((a, b) => order[resultState(a)] - order[resultState(b)]);
-  const judging = canJudge && data.run?.id === activeRun;
+  const judging = canJudge && data.run?.id === activeRun && data.run?.state !== 'AGENT_RUNNING';
   return (
     <section className="knowledge-build-section" aria-label={title}>
       {/* 原型的独立报告区承载运行切换及逐题结果。 */}
@@ -277,7 +318,9 @@ export function ValidationReport({
                   label:
                     displayTime(run.createdAt) +
                     ' · ' +
-                    (run.state === 'QUEUED' || run.state === 'RUNNING'
+                    (run.state === 'QUEUED' ||
+                    run.state === 'RUNNING' ||
+                    run.state === 'AGENT_RUNNING'
                       ? '验证中'
                       : run.state === 'RECOVERY_PASSED'
                         ? '验证已完成'
@@ -298,7 +341,7 @@ export function ValidationReport({
               rowKey="id"
               size="middle"
               pagination={false}
-              scroll={{ x: 700 }}
+              scroll={{ x: 850 }}
               dataSource={list}
               columns={[
                 { title: '标准题', dataIndex: 'question', ellipsis: true },
@@ -324,9 +367,29 @@ export function ValidationReport({
                             : '—')),
                 },
                 {
-                  title: '结果',
-                  width: 100,
+                  title: '固定对账',
+                  width: 108,
                   render: (_, row) => <Tag>{results[resultState(row)]}</Tag>,
+                },
+                {
+                  title: '真实问数',
+                  width: 108,
+                  render: (_, row) =>
+                    row.queryState ? (
+                      <Tag
+                        color={
+                          row.queryState === 'FAILED'
+                            ? 'error'
+                            : row.queryState === 'PASSED'
+                              ? 'success'
+                              : 'processing'
+                        }
+                      >
+                        {row.queryState === 'PENDING' ? '验证中' : results[row.queryState]}
+                      </Tag>
+                    ) : (
+                      '—'
+                    ),
                 },
                 {
                   title: '操作',
@@ -482,10 +545,45 @@ export function ValidationQuestionDialog({
           <p>{row.basis}</p>
         </section>
         <section tabIndex={0} aria-label="完整实际结果">
-          <h3>实际结果</h3>
+          {/* 用同一标题行对齐两侧数值。问数失败时再对照预期动作。 */}
+          <div className="knowledge-validation-outcome">
+            <h3>{row.queryState ? '固定规则结果' : '实际结果'}</h3>
+            {row.queryState && (
+              <Tag
+                color={
+                  row.queryState === 'PASSED'
+                    ? 'success'
+                    : row.queryState === 'FAILED'
+                      ? 'error'
+                      : 'processing'
+                }
+              >
+                {row.queryState === 'PENDING'
+                  ? '问数验证中'
+                  : row.queryState === 'PASSED'
+                    ? '问数通过'
+                    : '问数未通过'}
+              </Tag>
+            )}
+          </div>
           {row.actualMetric && <MetricValuesTable data={row.actualMetric} />}
           {row.actualCount !== null && (
             <p className="knowledge-validation-count">{row.actualCount}</p>
+          )}
+          {row.queryState === 'FAILED' && (
+            <Alert
+              type="error"
+              showIcon
+              title={
+                '问数预期' +
+                (outcomes[row.expectedAction ?? ''] ?? '待核实') +
+                '，实际' +
+                (outcomes[row.queryOutcome ?? ''] ?? '未取得有效回执')
+              }
+            />
+          )}
+          {row.queryState === 'PASSED' && row.mode === 'EXPLANATION' && (
+            <p>{outcomes[row.queryOutcome ?? ''] ?? '已核实'}，未派发业务 SQL</p>
           )}
           {row.failureCode && (
             <Alert
@@ -496,7 +594,7 @@ export function ValidationQuestionDialog({
           )}
           {row.statement && (
             <details>
-              <summary>查询语句</summary>
+              <summary>固定对账 SQL</summary>
               <pre>{row.statement}</pre>
             </details>
           )}

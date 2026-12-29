@@ -16,6 +16,7 @@ import com.dataocean.module.knowledge.entity.dto.KnowledgeVersionPauseDTO;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeWithdrawalMapper;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
@@ -104,6 +105,36 @@ public class KnowledgeVersionUse implements KnowledgeVersionService {
      * 业务库访问资格继续使用现行授权。
      */
     private final AccessScopeService access;
+
+    /**
+     * 验收中的请求不能持有未生效的正式发布指针。
+     */
+    private final KnowledgeQueryCheckMapper checks;
+
+    /**
+     * 实际查询仍需原审核人、源授权、有效模型和完整依赖，禁止访问旧任务或其他候选。
+     */
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public PinnedEvidence validationEvidence(long sourceId, String request) {
+        requireQueryAccess(sourceId);
+        permissions.require("test-cases.view");
+        permissions.require("test-cases.review");
+        var trial = checks.candidate(sourceId, request, UserContext.getUser());
+        if (trial == null || isPaused(trial.scopeId()) || bindings.get(sourceId, trial.id()) != null) {
+            // 未生效候选借用自身编号作为本轮临时身份，绝不与正式绑定重号。
+            throw BizIllegalException.state("候选验证身份已变化");
+        }
+        var origin = catalog.source(sourceId, false);
+        requireScopeBasis(origin, trial);
+        models.verifyActive(trial.embeddingRevisionId());
+        for (var dependency : links.prepare(sourceId, trial.documentId(), trial.documentRevisionId())) {
+            // 验收不能通过已暂停或不可用的关联文档。
+            requireQueryableBinding(sourceId, dependency);
+        }
+        var refs = documents.references(trial.documentRevisionId());
+        return new PinnedEvidence(origin, trial, references.readVerified(origin, refs));
+    }
 
     /**
      * 暂停整个当前单文档范围，保留原版本和索引。

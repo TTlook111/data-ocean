@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper">
+    <!-- 问数轮次和验收关系在同一事务受理。 -->
+    <insert id="start">
+        INSERT INTO kn_query_check(question_id,request_id,state) VALUES(#{question},#{request},'PENDING')
+    </insert>
+
+    <!-- 只认服务端从冻结题单登记的执行人、来源、候选、构建、模型、正文和基础指针。 -->
+    <select id="candidate" resultType="com.dataocean.module.knowledge.service.KnowledgeVersionService$Binding">
+        SELECT c.id,c.scope_id,s.source_id,c.task_id,c.id AS candidate_id,s.document_id,c.document_revision_id,
+               d.revision,c.title,b.id AS build_id,v.id AS validation_id,c.embedding_revision_id,
+               c.base_binding_id AS previous_binding_id,s.active_binding_id,b.collection_name,
+               v.requested_by AS published_by,v.created_at,NULL AS verified_at,s.binding_epoch
+        FROM kn_query_check a
+        JOIN qry_request q ON q.id=a.request_id AND q.conversation_id='KNOWLEDGE_VALIDATION'
+        JOIN kn_release_validation_result r ON r.id=a.question_id AND q.authentication_version=r.authentication_version
+        JOIN kn_test_review t ON t.revision_id=r.test_revision_id AND t.executor_id=q.user_id
+        JOIN kn_release_validation v ON v.id=r.run_id AND v.state='AGENT_RUNNING' AND v.recovery_pause_id IS NULL
+        JOIN kn_release_candidate c ON c.id=v.candidate_id AND c.current_validation_id=v.id AND c.status='VALIDATING'
+        JOIN kn_release_build b ON b.id=v.build_id AND b.id=c.current_build_id AND b.candidate_id=c.id
+        JOIN kn_release_scope s ON s.id=c.scope_id AND s.source_id=q.source_id
+        JOIN kn_document_revision d ON d.id=c.document_revision_id AND d.document_id=s.document_id
+        JOIN kn_document doc ON doc.id=s.document_id AND doc.confirmed_revision_id=d.id AND doc.source_id=s.source_id
+        JOIN ds_source src ON src.id=s.source_id AND src.current_connection_revision_id=v.connection_revision_id
+        WHERE a.request_id=#{request} AND q.user_id=#{actor} AND q.source_id=#{source} AND a.state='PENDING'
+          AND b.state='SUCCEEDED' AND s.binding_epoch=c.base_binding_epoch AND s.active_binding_id &lt;=&gt; c.base_binding_id
+    </select>
+
+    <!-- 历史运行按原问题次序回看。 -->
+    <select id="checks" resultType="com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper$Check">
+        SELECT a.question_id,a.request_id,a.state,a.outcome,r.reference_fingerprint FROM kn_query_check a
+        JOIN kn_release_validation_result r ON r.id=a.question_id
+        WHERE r.run_id=#{run} ORDER BY r.id
+    </select>
+
+    <!-- 仅由问数验收观察者领取，不向向量队列重复派发。 -->
+    <select id="next" resultType="java.lang.String">
+        SELECT id FROM kn_release_validation WHERE state='AGENT_RUNNING' AND poll_at&lt;=UTC_TIMESTAMP(3)
+        ORDER BY poll_at,id LIMIT 1
+    </select>
+    <update id="defer">
+        UPDATE kn_release_validation SET poll_at=UTC_TIMESTAMP(3)+INTERVAL 2 SECOND
+        WHERE id=#{run} AND state='AGENT_RUNNING'
+    </update>
+    <update id="finish">
+        UPDATE kn_query_check SET state=#{state},outcome=#{outcome},completed_at=UTC_TIMESTAMP(3)
+        WHERE question_id=#{id} AND state='PENDING'
+    </update>
+</mapper>

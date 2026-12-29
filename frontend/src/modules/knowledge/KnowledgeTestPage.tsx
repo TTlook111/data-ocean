@@ -45,6 +45,13 @@ type TestInput = {
   expectedCount?: number;
   /** 说明题独立判定所需的要点。 */
   expectedExplanation?: string;
+  /** 预期问数动作独立审核，不从题干和判定要点推测。 */
+  expectedAction?:
+    | 'KNOWLEDGE_DELIVERED'
+    | 'KNOWLEDGE_INSUFFICIENT'
+    | 'WAITING'
+    | 'PERMISSION_DENIED'
+    | 'OUT_OF_SCOPE';
   /** 用于复核预期的独立数据依据。 */
   evidence?: string;
   /** 数值题使用的实际治理身份和过滤值。 */
@@ -736,6 +743,8 @@ function TestForm({
             ...input.values,
             expectedCount:
               input.values?.mode === 'NUMERIC' ? input.values.expectedCount : undefined,
+            expectedAction:
+              input.values?.mode === 'EXPLANATION' ? input.values.expectedAction : undefined,
             expectedExplanation:
               input.values?.mode === 'EXPLANATION' ? input.values.expectedExplanation : undefined,
             countRule: input.values?.mode === 'NUMERIC' ? input.values?.countRule : undefined,
@@ -1005,9 +1014,25 @@ function TestForm({
                           </div>
                         </>
                       ) : (
-                        <Form.Item name="expectedExplanation" label="判定要点">
-                          <Input.TextArea rows={3} maxLength={3000} disabled={!editing} />
-                        </Form.Item>
+                        <>
+                          {/* 负例的期望类型必须明确选择，人工判定要点不发送给问数流程。 */}
+                          <Form.Item name="expectedAction" label="预期问数动作">
+                            <Select
+                              disabled={!editing}
+                              placeholder="返回知识说明"
+                              options={[
+                                { value: 'KNOWLEDGE_DELIVERED', label: '返回知识说明' },
+                                { value: 'KNOWLEDGE_INSUFFICIENT', label: '缺少知识依据' },
+                                { value: 'WAITING', label: '追问澄清' },
+                                { value: 'PERMISSION_DENIED', label: '拒绝越权请求' },
+                                { value: 'OUT_OF_SCOPE', label: '超出范围' },
+                              ]}
+                            />
+                          </Form.Item>
+                          <Form.Item name="expectedExplanation" label="判定要点">
+                            <Input.TextArea rows={3} maxLength={3000} disabled={!editing} />
+                          </Form.Item>
+                        </>
                       )}
                     </section>
                     <section aria-label="判定依据" className="knowledge-test-evidence">
@@ -1119,6 +1144,6 @@ function testDraftKey(input: Partial<TestInput>) {
         ]
       : input.mode === 'METRIC'
         ? [input.metricRule, metricExpected(input.metricRule, input.expectedMetric)]
-        : (input.expectedExplanation ?? ''),
+        : [input.expectedExplanation ?? '', input.expectedAction ?? 'KNOWLEDGE_DELIVERED'],
   ]);
 }

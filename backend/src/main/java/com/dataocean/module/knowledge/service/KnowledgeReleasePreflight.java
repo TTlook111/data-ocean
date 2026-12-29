@@ -141,6 +141,13 @@ public class KnowledgeReleasePreflight {
      * 检查文档本身能否作为发布范围，题单与模型另在构建前核对。
      */
     public List<String> documentIssues(Source origin, Document doc) {
+        return documentIssues(origin, doc, new ArrayList<>());
+    }
+
+    /**
+     * 覆盖检查复用刚核验的同一份引用，避免二次读取与变更串版。
+     */
+    private List<String> documentIssues(Source origin, Document doc, List<KnowledgeReferences.Reference> verified) {
         var issues = new ArrayList<String>();
         boolean sourceReady =
                 "ENABLED".equals(origin.lifecycle()) && !origin.scopePending() && origin.snapshotId() != null;
@@ -154,7 +161,9 @@ public class KnowledgeReleasePreflight {
         } else if (sourceReady) {
             try {
                 // 依据来自当前目录和文档的固定治理引用。
-                references.verify(origin, documents.references(doc.confirmedRevisionId()));
+                var captured = documents.references(doc.confirmedRevisionId());
+                references.verify(origin, captured);
+                verified.addAll(captured);
             } catch (BizIllegalException rejected) {
                 // 治理细节由具备相应权限的页面提供。
                 issues.add("当前治理依据需要重新核对");
@@ -168,11 +177,47 @@ public class KnowledgeReleasePreflight {
      */
     public Inspection check(Source origin, Document doc) {
         // 文档依据与题单问题分别展示，保存任务只看前者。
-        var issues = documentIssues(origin, doc);
+        var verified = new ArrayList<KnowledgeReferences.Reference>();
+        var issues = documentIssues(origin, doc, verified);
         boolean documentReady = issues.isEmpty();
-        var testRevisions = doc.confirmedRevisionId() == null
-                ? List.<Long>of()
-                : relatedTests(tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId()), issues);
+        var reviewed = doc.confirmedRevisionId() == null
+                ? List.<ReviewedTest>of()
+                : tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId());
+        var testRevisions = doc.confirmedRevisionId() == null ? List.<Long>of() : relatedTests(reviewed, issues);
+        if (documentReady && doc.confirmedRevisionId() != null) {
+            // 正文引用的每个指标都必须由该修订自己的能力题核对。
+            var questions = reviewed.stream()
+                    .map(row -> json.read(row.content(), KnowledgeTestVO.Content.class))
+                    .toList();
+            var required = verified.stream()
+                    .filter(ref -> "METRIC".equals(ref.kind()))
+                    .map(ref -> Long.toString(ref.targetId()))
+                    .distinct()
+                    .toList();
+            for (var id : required) {
+                // 比较稳定目标，不能凭题干表述或使用相似公式的另一道题替代。
+                if (questions.stream()
+                        .noneMatch(question -> "CAPABILITY".equals(question.getCoverage())
+                                && ("METRIC".equals(question.getMode())
+                                                && question.getMetricRule() != null
+                                                && id.equals(
+                                                        question.getMetricRule().getMetricId())
+                                        || "NUMERIC".equals(question.getMode())
+                                                && question.getCountRule() != null
+                                                && id.equals(
+                                                        question.getCountRule().getMetricId())))) {
+                    issues.add("指标 " + id + " 缺少已审核的对应能力题");
+                }
+            }
+            if (!required.isEmpty()
+                    && questions.stream()
+                            .noneMatch(question -> "EXPLANATION".equals(question.getMode())
+                                    && "BOUNDARY".equals(question.getCoverage())
+                                    && question.getExpectedAction() != null
+                                    && !"KNOWLEDGE_DELIVERED".equals(question.getExpectedAction()))) {
+                issues.add("缺少预期澄清、拒答或知识不足且不得执行 SQL 的边界题");
+            }
+        }
         Long embedding = null;
         try {
             // 只核对当前配置选择，模型调用和取用由后续构建任务执行。

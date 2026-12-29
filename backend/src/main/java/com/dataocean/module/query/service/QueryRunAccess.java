@@ -9,6 +9,7 @@ import com.dataocean.module.access.service.AccessScopeService;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.iam.service.ServiceActorPermission;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 
@@ -83,6 +84,10 @@ class QueryRunAccess {
     AccessScopeVO actorScope(Request row) {
         actors.require(row.userId(), row.authenticationVersion(), "query.view", "query.ask");
         var scope = access.requireSource(row.userId(), row.sourceId());
+        if (row.validation()) {
+            // 领取、模型外发及执行中均受原审核人的当前权限约束。
+            actors.require(row.userId(), row.authenticationVersion(), "test-cases.view", "test-cases.review");
+        }
         if (row.recheckOriginId() != null) {
             // 空历史追问也要响应原提问人的撤权、停用和输出规则变更。
             var original = requests.get(row.recheckOriginId());
@@ -174,8 +179,27 @@ class QueryRunAccess {
                 // 已经冻结的执行只能使用原来的实际连接修订。
                 throw QueryFailure.technical();
             }
+            if (row.validation()) {
+                // 即使命中了同源其他正式章节，验收交付也必须来自待发布候选。
+                var trial = trial(row).binding();
+                if (trial.id() != binding) {
+                    // 选错版本是验收失败，不能命中“知识不足”的负例预期。
+                    throw QueryFailure.technical("VALIDATION_WRONG_BINDING");
+                }
+                return trial;
+            }
             return versions.requirePinnedForQuery(row.sourceId(), binding);
         });
+    }
+
+    /**
+     * 调用者已安装真实执行人的授权上下文，只能取得这道题登记的候选。
+     */
+    PinnedEvidence trial(Request row) {
+        if (!row.validation()) {
+            throw QueryFailure.denied();
+        }
+        return versions.validationEvidence(row.sourceId(), row.id());
     }
 
     /**

@@ -48,6 +48,12 @@ public class KnowledgeTestDraftDTO {
     private String mode;
 
     /**
+     * 说明题的预期动作，不能由问句或人工判定要点反推。
+     */
+    @Pattern(regexp = "KNOWLEDGE_DELIVERED|KNOWLEDGE_INSUFFICIENT|PERMISSION_DENIED|WAITING|OUT_OF_SCOPE")
+    private String expectedAction;
+
+    /**
      * 独立于实际执行结果的期望数值。
      */
     @PositiveOrZero

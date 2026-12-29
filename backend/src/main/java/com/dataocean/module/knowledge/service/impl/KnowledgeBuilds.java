@@ -675,13 +675,10 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
             if (evidence.isEmpty()) {
                 throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "确认章节缺少治理依据");
             }
-            String text = String.join(
-                    "\n",
-                    body.getTitle(),
-                    "用途：" + body.getPurpose(),
-                    "适用边界：" + body.getExclusions(),
-                    section.getTitle(),
-                    section.getBody());
+            // 可选的文档边界没有内容时不生成空标签，已存在的限制仍随整节披露。
+            String text = body.getTitle() + "\n用途：" + body.getPurpose()
+                    + (body.getExclusions().isBlank() ? "" : "\n适用边界：" + body.getExclusions())
+                    + "\n" + section.getTitle() + "\n" + section.getBody();
             // 检索表达由同版 Python 核对产生，与阅读正文、完整引用共同绑定到这一代索引。
             String search = chapters.get(number).searchText();
             String digest = DigestUtil.sha256Hex(fingerprints.canonical(List.of(text, evidence, search), false));

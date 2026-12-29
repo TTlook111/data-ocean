@@ -30,7 +30,7 @@
         </if>
         LEFT JOIN qry_explanation e ON e.request_id=q.id AND e.revision=(
             SELECT MAX(x.revision) FROM qry_explanation x WHERE x.request_id=q.id)
-        WHERE q.user_id=#{user}
+        WHERE q.user_id=#{user} AND q.conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
         <if test="source != null"> AND q.source_id=#{source}</if>
         <if test="conversation != null"> AND q.conversation_id=#{conversation}</if>
         AND q.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
@@ -39,6 +39,7 @@
     <!-- 仅在受限输出尚无当前已核验版本时，批量取回实际结果做单元格检查。 -->
     <select id="readResultContents" resultType="com.dataocean.module.query.mapper.QueryRequestMapper$SavedResult">
         SELECT id,result FROM qry_request WHERE user_id=#{user} AND source_id=#{source}
+            AND conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
             AND state='RESULT_DELIVERED' AND rule_signature=#{signature} AND result IS NOT NULL
             AND id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
     </select>
@@ -61,12 +62,14 @@
 
     <!-- 仅锁和当前提问人匹配的回答。 -->
     <select id="lockOwned" resultType="com.dataocean.module.query.mapper.QueryRequestMapper$Request">
-        SELECT * FROM qry_request WHERE id=#{id} AND user_id=#{user} FOR UPDATE
+        SELECT * FROM qry_request WHERE id=#{id} AND user_id=#{user}
+            AND conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION' FOR UPDATE
     </select>
 
     <!-- 同用户的同一原命令可恢复提交。 -->
     <select id="byCommand" resultType="com.dataocean.module.query.mapper.QueryRequestMapper$Request">
         SELECT * FROM qry_request WHERE user_id=#{user} AND command_id=#{command}
+            AND conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
     </select>
 
     <!-- 源端执行尚未核实时，同样的问题不能借新编号重复派发。 -->
@@ -91,6 +94,7 @@
     <select id="history" resultType="com.dataocean.module.query.mapper.QueryRequestMapper$History">
         SELECT id,question,state,created_at FROM qry_request
         WHERE user_id=#{user} AND source_id=#{source} AND created_at &gt;= UTC_TIMESTAMP(3)-INTERVAL 90 DAY
+            AND conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
         ORDER BY created_at DESC,id DESC LIMIT 30
     </select>
 
@@ -308,6 +312,7 @@
     <!-- 分批从已经提交的失败中领取原请求，历史终态没有该标记。 -->
     <select id="pendingIssueRequests" resultType="java.lang.String">
         SELECT id FROM qry_request WHERE failure_event_id IS NULL AND failure_code IS NOT NULL
+          AND conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
             AND recheck_origin_id IS NULL
             AND state IN ('KNOWLEDGE_INSUFFICIENT','TECHNICAL_FAILURE') ORDER BY updated_at,id LIMIT 50
     </select>

@@ -116,7 +116,9 @@ class QueryEvidenceRetrieval {
             // 只为可信原发起者取得当前仍有权使用的索引。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            return corpus.indexes(row.sourceId(), frozen.bindings());
+            return row.validation()
+                    ? corpus.indexes(row.sourceId(), frozen.bindings(), runAccess.trial(row))
+                    : corpus.indexes(row.sourceId(), frozen.bindings());
         });
         if (indexes.isEmpty()) {
             // 正式知识范围为空时按知识不足结束。
@@ -272,7 +274,9 @@ class QueryEvidenceRetrieval {
             // 补查仍受本轮发布、原发起者和当前权限约束。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            var scope = corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, targets);
+            var scope = row.validation()
+                    ? corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, targets, runAccess.trial(row))
+                    : corpus.targetedScope(row.sourceId(), frozen.bindings(), recalled, targets);
             runAccess.requireRules(row, signature);
             return scope;
         });
@@ -287,7 +291,9 @@ class QueryEvidenceRetrieval {
             // 复核查询权限、检索表述依赖的历史，以及每条片段的确切身份。
             runAccess.requireRules(row, signature);
             context.verify(row, signature, memory);
-            return corpus.bases(row.sourceId(), hits);
+            return row.validation()
+                    ? corpus.bases(row.sourceId(), hits, runAccess.trial(row))
+                    : corpus.bases(row.sourceId(), hits);
         });
     }
 

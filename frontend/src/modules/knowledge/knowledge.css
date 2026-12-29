@@ -423,6 +423,22 @@
   max-height: clamp(160px, 54vh, 560px);
 }
 
+/* 两列使用同一标题行，问数状态不挤压数值比对表。 */
+.knowledge-validation-outcome {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 为预期值和实测值预留一致的标题下方间距。 */
+.knowledge-validation-comparison > section > h3,
+.knowledge-validation-outcome {
+  min-height: 24px;
+  margin: 0 0 12px;
+}
+
+/* 两栏内容各自滚动。 */
 .knowledge-validation-comparison > section + section {
   border-inline-start: 1px solid var(--do-line);
 }

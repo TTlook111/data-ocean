@@ -322,7 +322,8 @@ public class KnowledgeTests {
                 numeric ? input.getCountRule() : null,
                 Long.toString(revision),
                 "METRIC".equals(input.getMode()) ? input.getMetricRule() : null,
-                "METRIC".equals(input.getMode()) ? input.getExpectedMetric() : null);
+                "METRIC".equals(input.getMode()) ? input.getExpectedMetric() : null,
+                "EXPLANATION".equals(input.getMode()) ? input.getExpectedAction() : null);
     }
 
     /**

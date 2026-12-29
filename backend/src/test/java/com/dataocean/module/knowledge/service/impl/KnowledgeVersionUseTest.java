@@ -21,6 +21,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeDocumentDependencyMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationBatchMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgePublicationMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeVersionPauseMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeWithdrawalMapper;
 import com.dataocean.module.knowledge.service.KnowledgeDocumentLinks;
@@ -124,7 +125,8 @@ class KnowledgeVersionUseTest {
                 mock(MutationService.class),
                 mock(AuditService.class),
                 mock(PermissionService.class),
-                access);
+                access,
+                mock(KnowledgeQueryCheckMapper.class));
         var actor = new IamPrincipal(7L, 1L, "viewer", "验收人");
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor, null));
     }

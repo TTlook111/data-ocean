@@ -3,6 +3,9 @@ package com.dataocean.module.knowledge.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -11,6 +14,7 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
+import com.dataocean.module.knowledge.entity.dto.KnowledgeMetricRuleDTO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 import com.dataocean.module.knowledge.entity.vo.KnowledgeTestVO;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
@@ -55,10 +59,10 @@ class KnowledgeReleasePreflightTest {
         when(tests.rollbackReviewed(1, 2, 19)).thenReturn(List.of(boundary, numeric));
         when(json.read("number", KnowledgeTestVO.Content.class))
                 .thenReturn(new KnowledgeTestVO.Content(
-                        "NUMERIC", "CAPABILITY", null, 2L, null, null, null, "19", null, null));
+                        "NUMERIC", "CAPABILITY", null, 2L, null, null, null, "19", null, null, null));
         when(json.read("judgment", KnowledgeTestVO.Content.class))
                 .thenReturn(new KnowledgeTestVO.Content(
-                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null));
+                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null, null));
         var original = List.of(31L, 32L);
         preflight.requireRollbackTests(1, 2, 19, original, original);
         assertThrows(BizIllegalException.class, () -> preflight.requireRelatedTests(1, 2, 19));
@@ -98,10 +102,10 @@ class KnowledgeReleasePreflightTest {
                 .thenReturn(List.of(new ReviewedTest(31, "number"), new ReviewedTest(32, "judgment")));
         when(json.read("number", KnowledgeTestVO.Content.class))
                 .thenReturn(new KnowledgeTestVO.Content(
-                        numericMode, "CAPABILITY", null, 2L, null, null, null, "19", null, null));
+                        numericMode, "CAPABILITY", null, 2L, null, null, null, "19", null, null, null));
         when(json.read("judgment", KnowledgeTestVO.Content.class))
                 .thenReturn(new KnowledgeTestVO.Content(
-                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null));
+                        "EXPLANATION", "BOUNDARY", null, null, null, null, null, "19", null, null, null));
         when(models.requireBinding("rag-embedding")).thenThrow(BizIllegalException.state("缺少模型"));
 
         var result = new KnowledgeReleasePreflight(
@@ -121,6 +125,51 @@ class KnowledgeReleasePreflightTest {
         assertNull(result.getEmbeddingRevisionId());
         assertEquals(List.of("知识检索向量化节点未分配可用模型"), result.getIssues());
         verify(documents).references(19);
+    }
+
+    /**
+     * 有数量题和说明题也可能遗漏指标。只能由同一指标的审核题与明确负例解除缺测。
+     */
+    @Test
+    void requiresEveryMetricAndAnExplicitBoundary() {
+        var documents = mock(KnowledgeDocumentMapper.class);
+        var tests = mock(KnowledgeTestMapper.class);
+        var json = mock(JsonCodec.class);
+        var origin = mock(GovernanceCatalog.Source.class);
+        when(origin.id()).thenReturn(1L);
+        when(origin.lifecycle()).thenReturn("ENABLED");
+        when(origin.snapshotId()).thenReturn(10L);
+        var doc = new Document(2, 1, "设备", 19, 19L, 5L, null, 3);
+        var metric = new KnowledgeMetricRuleDTO();
+        metric.setMetricId("2");
+        var capability =
+                new KnowledgeTestVO.Content("METRIC", "CAPABILITY", "读数", null, "", "", null, "19", metric, null, null);
+        var boundary = new KnowledgeTestVO.Content(
+                "EXPLANATION", "BOUNDARY", "说明", null, "核实", "", null, "19", null, null, null);
+        when(tests.reviewed(1, 2, 19))
+                .thenReturn(List.of(new ReviewedTest(31, "number"), new ReviewedTest(32, "boundary")));
+        when(json.read("number", KnowledgeTestVO.Content.class)).thenReturn(capability);
+        when(json.read("boundary", KnowledgeTestVO.Content.class)).thenReturn(boundary);
+        when(documents.references(19))
+                .thenReturn(List.of(new KnowledgeReferences.Reference(0, 1, 8, 1, "METRIC", 3, 9, 1, true, "工单数")));
+        var fingerprints = mock(Fingerprints.class);
+        when(fingerprints.canonical(any(), eq(false))).thenReturn("confirmed");
+        var service = new KnowledgeReleasePreflight(
+                mock(GovernanceCatalog.class),
+                documents,
+                tests,
+                mock(KnowledgeReferences.class),
+                mock(ModelRegistry.class),
+                json,
+                mock(KnowledgeReleaseCandidateMapper.class),
+                fingerprints);
+        var missing = service.check(origin, doc).issues();
+        assertTrue(missing.stream().anyMatch(issue -> issue.contains("指标 3")));
+        assertTrue(missing.stream().anyMatch(issue -> issue.contains("不得执行 SQL")));
+        // 补上对应修订后，两个覆盖条件独立解除。
+        metric.setMetricId("3");
+        boundary.setExpectedAction("WAITING");
+        assertTrue(service.check(origin, doc).issues().isEmpty());
     }
 
     /**

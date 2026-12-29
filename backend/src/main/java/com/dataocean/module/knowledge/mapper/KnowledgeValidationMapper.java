@@ -153,7 +153,7 @@ public interface KnowledgeValidationMapper {
     /**
      * 按原运行行一次写入实际数值、召回章节和无参数模板，重复回报不会覆盖结论。
      */
-    void metricResult(long id, String state, String actual, String hits, String statement);
+    void metricResult(long id, String state, String actual, String hits, String statement, byte[] fingerprint);
 
     /**
      * 原始技术结果不修改，人工依据以独立记录保留。

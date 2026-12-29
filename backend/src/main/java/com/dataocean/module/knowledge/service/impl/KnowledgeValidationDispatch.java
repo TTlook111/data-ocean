@@ -33,6 +33,14 @@ public class KnowledgeValidationDispatch {
     private final KnowledgeValidations validations;
 
     /**
+     * 自然语言阶段仅观察已登记问数，恢复后不得从固定计划直接构造交付。
+     */
+    @Scheduled(fixedDelay = 1500)
+    public void observeQueries() {
+        validations.observeQueries();
+    }
+
+    /**
      * 网络结果未知时只重投原运行编号。
      */
     @Scheduled(fixedDelay = 1000)

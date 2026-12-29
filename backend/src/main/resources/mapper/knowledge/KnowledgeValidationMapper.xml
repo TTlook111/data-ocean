@@ -109,7 +109,8 @@
     <!-- 按原运行行一次写入实际数值、召回章节和无参数模板，重复回报不会覆盖结论。 -->
     <update id="metricResult">
         UPDATE kn_release_validation_result SET state=#{state},actual_metric=#{actual},observed_chunks=#{hits},
-            statement_text=#{statement},observed_at=UTC_TIMESTAMP(3) WHERE id=#{id} AND state='PENDING'
+            statement_text=#{statement},reference_fingerprint=#{fingerprint},observed_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND state='PENDING'
     </update>
 
     <!-- 原始技术结果不修改，人工依据以独立记录保留。 -->
