@@ -411,20 +411,36 @@ public class QueryCorpus {
     }
 
     /**
-     * 只为缺少分组列的具名指标补充一份同版维度依据。原片段必须独立证明公式及全部指标依赖。
-     * 补充片段须覆盖度量所在表，跨表联接、时间适用性和行粒度仍由编译器逐一证明。
+     * 从已经绑定的严格计划提取辅助范围的物理列，不解析原问。
      */
-    static List<Basis> groupedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
-        if (plan.grouping() == null
-                || plan.grouping().field() == null
-                || plan.fields().isEmpty()) {
-            // 缺少明确的分组或度量时不做组合。
+    static List<Field> scopeFields(Plan plan) {
+        var fields = new ArrayList<Field>();
+        if (plan.grouping() != null) {
+            // 分组字段与筛选字段均须有同版确切引用。
+            fields.add(plan.grouping().field());
+        }
+        if (plan.filters() != null) {
+            // 只读取 Python 绑定后的真实筛选列；参数值不参与候选选择。
+            for (var filter : plan.filters()) {
+                fields.add(filter == null ? null : filter.field());
+            }
+        }
+        return fields;
+    }
+
+    /**
+     * 仅补具名指标缺少的已绑定范围列。原片段必须独立证明公式及全部指标依赖。
+     * 单份辅助片段须覆盖所有缺少的范围列和度量表，实际连接、权限及参数仍由编译器逐项验证。
+     */
+    static List<Basis> scopedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
+        var scope = scopeFields(plan);
+        if (scope.isEmpty() || scope.contains(null) || plan.fields() == null || plan.fields().isEmpty()) {
+            // 缺少明确物理范围或度量时不做组合。
             return List.of();
         }
-        var group = plan.grouping().field();
         var result = new ArrayList<Basis>();
         for (var metric : metrics) {
-            // 不允许借另一片段补造公式输入或缺失的固定条件。
+            // 不允许借另一片段补造公式输入、固定条件或缺失的正式指标依赖。
             if (metric.binding() == null
                     || metric.composed()
                     || !metric.labels().keySet().containsAll(plan.fields())
@@ -437,13 +453,21 @@ public class QueryCorpus {
                                             .allMatch(ref -> metric.fields().containsKey(ref.getTargetId())))) {
                 continue;
             }
+            var missing = scope.stream()
+                    .filter(field -> confirmedColumn(metric, field) == null)
+                    .distinct()
+                    .toList();
+            if (missing.isEmpty()) {
+                // 原证据已经完整时不扩张候选，仍由编译器检查其真实关联。
+                continue;
+            }
             for (var dimension : recalled) {
                 // 同一次授权回读共用固定发布和目录实例。不得跨版本、跨来源或递归扩展。
                 if (metric.binding() != dimension.binding()
                         || metric.source() != dimension.source()
                         || dimension.composed()
                         || metric.ordinal() == dimension.ordinal()
-                        || confirmedColumn(dimension, group) == null
+                        || missing.stream().anyMatch(field -> confirmedColumn(dimension, field) == null)
                         || !dimension.tables().containsKey(plan.fields().get(0).table())
                         || dimension.tables().entrySet().stream()
                                 .anyMatch(entry -> metric.tables().containsKey(entry.getKey())
@@ -485,7 +509,7 @@ public class QueryCorpus {
                 metric.source(),
                 metric.binding(),
                 metric.ordinal(),
-                metric.text() + "\n同版分组依据（仅用于维度和关联）\n" + dimension.text(),
+                metric.text() + "\n同版范围依据（仅用于筛选、分组和关联）\n" + dimension.text(),
                 tables,
                 fields,
                 facts,
@@ -495,7 +519,7 @@ public class QueryCorpus {
 
     /**
      * Java 唯一可信的片段结构，模型不能回填 SQL 标识。
-     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供分组与关联的同版片段。
+     * 组合时 ordinal 仍标识指标正文，dimensionOrdinal 标识提供筛选、分组与关联的同版片段。
      */
     record Basis(
             Source source,

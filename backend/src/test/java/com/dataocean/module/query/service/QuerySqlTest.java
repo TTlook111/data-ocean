@@ -132,7 +132,7 @@ class QuerySqlTest {
                 new Grouping(group, null, null));
         var sql = new QuerySql();
         assertThatThrownBy(() -> sql.compile(metric, plan, true, "sales")).isInstanceOf(QueryFailure.class);
-        var merged = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan)
+        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(dimension), plan)
                 .get(0);
         assertThat(metric.labels()).doesNotContainKey(group);
         var compiled = sql.compile(merged, plan, true, "sales");
@@ -147,7 +147,7 @@ class QuerySqlTest {
                 null, mock(Binding.class), 1, "其他版本", data.tables(), data.fields(), data.facts(), data.labels());
         var replaced =
                 new Basis(null, binding, 2, "不同目录", orderBasis().tables(), data.fields(), data.facts(), data.labels());
-        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(foreign, replaced, merged), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(foreign, replaced, merged), plan))
                 .isEmpty();
         // 有分组字段但没有治理连接键时，不得产生笛卡尔积。
         var disconnected = new Plan(
@@ -161,10 +161,65 @@ class QuerySqlTest {
                 List.of(),
                 null,
                 new Grouping(data.fields().get("32"), null, null));
-        var incomplete = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), disconnected)
+        var incomplete = QueryCorpus.scopedBases(List.of(metric), List.of(dimension), disconnected)
                 .get(0);
         assertThatThrownBy(() -> sql.compile(incomplete, disconnected, true, "sales"))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 统计键和分组已确认，独立筛选位于同版另一片段时保留真实 COUNT DISTINCT 和全部条件。
+     */
+    @Test
+    void bindsMissingFilterFromOneAuthorizedScopeWithoutChangingCount() {
+        var data = orderBasis(relation("81", "{\"pairs\":[{\"left\":\"14\",\"right\":\"31\"}]}"));
+        var count = calculation(data, "COUNT(DISTINCT orders.order_id)", "COUNT_DISTINCT", "笔", "103");
+        var id = data.fields().get("103");
+        var group = data.fields().get("15");
+        var filter = data.fields().get("32");
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        when(binding.documentRevisionId()).thenReturn(2L);
+        var metric = new Basis(
+                null,
+                binding,
+                0,
+                "去重订单",
+                Map.of("orders", data.tables().get("orders")),
+                Map.of("103", id, "15", group),
+                Map.of("80", data.facts().get("80")),
+                Map.of(id, "订单编号", group, "网点"));
+        var auxiliary = new Basis(null, binding, 1, "区域筛选", data.tables(), data.fields(), data.facts(), data.labels());
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                count.operation(),
+                count.metric(),
+                count.unit(),
+                count.fields(),
+                List.of(new Condition(filter, "一区")),
+                null,
+                new Grouping(group, "DESC", 3));
+        var compiler = new QuerySql();
+        assertThat(QueryCorpus.scopeFields(plan)).containsExactly(group, filter);
+        assertThatThrownBy(() -> compiler.compile(metric, plan, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(auxiliary), plan).get(0);
+        var compiled = compiler.compile(merged, plan, true, "sales");
+        assertThat(compiled.sql())
+                .contains("COUNT(DISTINCT", "GROUP BY", "outlet_label", " JOIN `sales`.`region`", "`name` = ?", "LIMIT ?");
+        assertThat(compiled.parameters()).contains("一区", 3);
+        assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).knowledge())
+                .extracting(QueryUsage.KnowledgeRef::fragment)
+                .containsExactly(0, 1);
+        // 缺失完整筛选列的候选、异版本及已组合的片段均不可替代授权依据。
+        var absent = new Basis(null, binding, 2, "缺筛选列", data.tables(), Map.of(), Map.of(), Map.of());
+        var foreign = new Basis(
+                null, mock(Binding.class), 1, "其他发布", data.tables(), data.fields(), data.facts(), data.labels());
+        assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(absent, foreign, merged), plan))
+                .isEmpty();
+        assertThat(QueryCorpus.scopedBases(List.of(merged), List.of(auxiliary), plan)).isEmpty();
     }
 
     /**
@@ -1985,25 +2040,25 @@ class QuerySqlTest {
                 data.fields(),
                 Map.of("COLUMN:15", column, "other", data.facts().get("80")),
                 data.labels());
-        var composed = QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan)
+        var composed = QueryCorpus.scopedBases(List.of(metric), List.of(dimension), plan)
                 .get(0);
         assertThat(composed.facts()).containsKey("COLUMN:15").doesNotContainKey("other");
         assertThat(Basis.evidenceSnippet(composed, 3).getSection()).isNull();
         var foreign =
                 new Basis(mock(Source.class), binding, 1, "外源", data.tables(), data.fields(), Map.of(), data.labels());
         var missing = new Basis(null, binding, 2, "无字段", data.tables(), Map.of(), Map.of(), Map.of());
-        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(metric, composed, foreign, missing), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(metric, composed, foreign, missing), plan))
                 .isEmpty();
         var withoutFields = new Basis(null, binding, 2, "无度量", data.tables(), Map.of(), Map.of(), Map.of());
-        assertThat(QueryCorpus.groupedBases(
+        assertThat(QueryCorpus.scopedBases(
                         List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
                 .isEmpty();
         var fact = data.facts().get("80");
         fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));
-        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(dimension), plan))
                 .isEmpty();
         fact.setDependencies(null);
-        assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(dimension), plan))
                 .isEmpty();
         for (var incomplete : List.of(
                 new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), List.of()),
@@ -2019,7 +2074,7 @@ class QuerySqlTest {
                         null,
                         new Grouping(null, null, null)),
                 new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(), List.of(), null, group))) {
-            assertThat(QueryCorpus.groupedBases(List.of(metric), List.of(dimension), incomplete))
+            assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(dimension), incomplete))
                     .isEmpty();
         }
     }

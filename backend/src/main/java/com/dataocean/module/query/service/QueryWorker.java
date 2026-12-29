@@ -1009,20 +1009,22 @@ class QueryWorker {
                                                 && plan.metric().equals(fact.getLabel())))
                         .toList()
                 : List.<QueryCorpus.Basis>of();
+        var requiredScope = QueryCorpus.scopeFields(plan);
+        if (requiredScope.contains(null)) {
+            // 绑定后的筛选或分组必须提供确切物理列。
+            throw QueryFailure.knowledge();
+        }
         var matching = (named.isEmpty() ? sameBinding : named)
                 .stream()
-                        .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
-                        .filter(value -> plan.grouping() == null
-                                || plan.grouping().field() != null
-                                        && value.labels()
-                                                .containsKey(plan.grouping().field()))
-                        .toList();
+                .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
+                .filter(value -> requiredScope.stream().allMatch(value.labels()::containsKey))
+                .toList();
         if (matching.isEmpty() && !named.isEmpty()) {
-            // 原片段能独立支持时不扩大依据范围。只在已授权、已重排的同版候选中补分组。
-            matching = QueryCorpus.groupedBases(named, sameBinding, plan);
+            // 只在已授权、同版的候选中补缺少的范围列，不能借其他指标替换公式。
+            matching = QueryCorpus.scopedBases(named, sameBinding, plan);
         }
         if (matching.isEmpty()) {
-            // 找不到本发布支持指定投影的候选时，不能换用另一发布。
+            // 找不到本发布支持指定投影及范围的候选时，不能换用另一发布。
             throw QueryFailure.knowledge();
         }
         return matching;
