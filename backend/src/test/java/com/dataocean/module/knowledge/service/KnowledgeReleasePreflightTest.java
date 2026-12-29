@@ -164,6 +164,9 @@ class KnowledgeReleasePreflightTest {
                 mock(KnowledgeReleaseCandidateMapper.class),
                 fingerprints);
         var missing = service.check(origin, doc).issues();
+        // 预检复用同一批解码后的题目，不为每个指标重复读取。
+        verify(json).read("number", KnowledgeTestVO.Content.class);
+        verify(json).read("boundary", KnowledgeTestVO.Content.class);
         assertTrue(missing.stream().anyMatch(issue -> issue.contains("指标 3")));
         assertTrue(missing.stream().anyMatch(issue -> issue.contains("不得执行 SQL")));
         // 补上对应修订后，两个覆盖条件独立解除。

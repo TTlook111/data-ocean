@@ -638,8 +638,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     public void cancelCurrent(long source, long candidateId) {
         var candidate = builds.candidate(source, candidateId);
         String id = candidate.getCurrentValidationId();
-        if (id != null
-                && (running(readRun(id)) || "AGENT_RUNNING".equals(readRun(id).state()))) {
+        if (id == null) {
+            return;
+        }
+        var run = readRun(id);
+        if (running(run) || "AGENT_RUNNING".equals(run.state())) {
             for (var row : runs.questions(id)) {
                 if (pending(row)) {
                     // 已运行的证据不被取消操作改写。
@@ -799,6 +802,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         if (id == null) {
             return;
         }
+        // 先确定来源，再在来源锁中重读状态，防止其他轮询或取消操作已经推进运行。
         var source = catalog.source(readRun(id).sourceId(), true);
         var run = readRun(id);
         if (!"AGENT_RUNNING".equals(run.state())) {

@@ -118,63 +118,92 @@ public class QueryTrial {
             // 未冻结真实意图或模型修订的失败不能算作正确的知识缺口。
             return new Result(false, "INPUT_STALE");
         }
-        if (!"RESULT_DELIVERED".equals(row.state())) {
-            // 拒答、追问和知识说明均不得派发业务 SQL。
-            if (!"NOT_SUBMITTED".equals(row.executionState())
-                    || row.executionId() != null
-                    || row.executedAt() != null) {
-                return new Result(false, "UNEXPECTED_SQL");
-            }
-            if ("KNOWLEDGE_DELIVERED".equals(row.state())
-                    && (!Objects.equals(row.bindingId(), candidate) || row.reasoning() == null)) {
-                return new Result(false, "WRONG_BINDING");
-            }
+        return "RESULT_DELIVERED".equals(row.state())
+                ? assessResult(row, candidate, build, test, reference)
+                : assessReply(row, candidate, test);
+    }
+
+    /**
+     * 拒答、追问和知识说明均不得派发业务 SQL。说明还须能定位原审核修订和实际章节。
+     */
+    private Result assessReply(Request row, long candidate, Content test) {
+        if (!"NOT_SUBMITTED".equals(row.executionState()) || row.executionId() != null || row.executedAt() != null) {
+            // 已有派发痕迹时，拒答也不能作为正确负例。
+            return new Result(false, "UNEXPECTED_SQL");
+        }
+        if (!"KNOWLEDGE_DELIVERED".equals(row.state())) {
+            // 非知识说明无需片段定位，仍须满足前面的模型与动作检查。
             return new Result(true, row.state());
         }
+        if (!Objects.equals(row.bindingId(), candidate) || row.reasoning() == null) {
+            // 仅凭动作名称不能证明交付来自待发布候选。
+            return new Result(false, "WRONG_BINDING");
+        }
+        var reasoning = json.read(row.reasoning(), Reasoning.class);
+        if (reasoning.sql() != null) {
+            // 纯知识说明没有可执行语句。
+            return new Result(false, "UNEXPECTED_SQL");
+        }
+        var evidence = reasoning.evidence();
+        var plan = reasoning.plan();
+        if (evidence == null
+                || plan == null
+                || !test.getDocumentRevisionId().equals(evidence.getRevisionId())
+                || !Ids.text(candidate).equals(plan.binding())
+                || !Objects.equals(plan.section(), evidence.getFragment())) {
+            // 原题、计划和交付证据须指向同一修订的同一节。
+            return new Result(false, "WRONG_BINDING");
+        }
+        return new Result(true, row.state());
+    }
+
+    /**
+     * 按执行凭据、知识血缘、治理目标和结果依次核对，不把辅助参数片段当成查询依据。
+     */
+    private Result assessResult(Request row, long candidate, String build, Content test, byte[] reference) {
         if (!Objects.equals(row.bindingId(), candidate)
                 || !"SUCCEEDED".equals(row.executionState())
                 || row.executionId() == null
                 || row.result() == null
                 || row.usageRefs() == null
                 || row.reasoning() == null) {
+            // 只有完整工作者交付才具备数值对账条件。
             return new Result(false, "MISSING_EXECUTION");
         }
         var usage = json.read(row.usageRefs(), QueryUsage.class);
-        var actual = json.read(row.result(), QueryDataVO.class);
-        var reasoning = json.read(row.reasoning(), Reasoning.class);
-        if (actual.isTruncated()
-                || usage.knowledge().stream()
-                        .noneMatch(ref -> build.equals(ref.buildId())
-                                && test.getDocumentRevisionId().equals(ref.documentRevisionId())
-                                && Ids.text(candidate).equals(ref.bindingId()))) {
+        if (usage.knowledge().stream()
+                .noneMatch(ref -> build.equals(ref.buildId())
+                        && test.getDocumentRevisionId().equals(ref.documentRevisionId())
+                        && Ids.text(candidate).equals(ref.bindingId())
+                        && ref.usages().contains("QUERY_BASIS"))) {
+            // 数据命中与参数命中在同一个构建内也可能是不同片段。
             return new Result(false, "WRONG_BINDING");
         }
-        var metric = test.getMetricRule() == null
-                ? test.getCountRule().getMetricId()
-                : test.getMetricRule().getMetricId();
-        if (usage.facts().stream().noneMatch(ref -> "METRIC".equals(ref.kind()) && metric.equals(ref.targetId()))) {
+        var count = test.getCountRule();
+        var metric = count == null ? test.getMetricRule().getMetricId() : count.getMetricId();
+        if (!usage.hasFact("METRIC", metric)) {
             return new Result(false, "WRONG_METRIC");
         }
-        if (test.getCountRule() != null
-                && usage.facts().stream()
-                        .noneMatch(ref -> "RELATION".equals(ref.kind())
-                                && test.getCountRule().getRelationId().equals(ref.targetId()))) {
-            return new Result(false, "WRONG_RELATION");
+        var plan = json.read(row.reasoning(), Reasoning.class).plan();
+        if (count != null) {
+            // 旧计数题没有独立指纹，仍须逐项核对关联与筛选范围。
+            if (!usage.hasFact("RELATION", count.getRelationId())) {
+                return new Result(false, "WRONG_RELATION");
+            }
+            if (!countScope(test, usage, plan)) {
+                return new Result(false, "PLAN_MISMATCH");
+            }
+        } else {
+            // 指标题须核对两个独立入口的实际编译结果与绑定参数。
+            var fingerprint = row.executionFingerprint();
+            if (reference == null || fingerprint == null || !MessageDigest.isEqual(reference, fingerprint)) {
+                return new Result(false, "PLAN_MISMATCH");
+            }
         }
-        if (test.getCountRule() != null && !countScope(test, usage, reasoning.plan())) {
-            // 指标相同但分类值、方向或列不同，仍可能碰巧返回相同笔数。
-            return new Result(false, "PLAN_MISMATCH");
-        }
-        if ("METRIC".equals(test.getMode())
-                && (reference == null
-                        || row.executionFingerprint() == null
-                        || !MessageDigest.isEqual(reference, row.executionFingerprint()))) {
-            // 相同数值不足以证明范围一致。核对两个独立入口的实际编译结果与绑定参数。
-            return new Result(false, "PLAN_MISMATCH");
-        }
-        if (reasoning.plan() == null
-                || reasoning.plan().grouping() != null
-                || !matches(test, actual, reasoning.plan().time())) {
+        if (plan == null
+                || plan.grouping() != null
+                || !matches(test, json.read(row.result(), QueryDataVO.class), plan.time())) {
+            // 单一审核题不接受额外分组或只交付部分结果。
             return new Result(false, "RESULT_MISMATCH");
         }
         return new Result(true, row.state());

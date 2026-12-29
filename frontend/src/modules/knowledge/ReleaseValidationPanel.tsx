@@ -157,10 +157,10 @@ const outcomes: Record<string, string> = {
   WAITING: '追问澄清',
   OUT_OF_SCOPE: '超出范围',
   INPUT_STALE: '验证条件已变化',
-  WRONG_BINDING: '实际版本不符',
-  WRONG_METRIC: '实际指标不符',
-  PLAN_MISMATCH: '实际查询条件与参考计划不符',
-  WRONG_RELATION: '实际关联不符',
+  WRONG_BINDING: '版本不符',
+  WRONG_METRIC: '指标不符',
+  PLAN_MISMATCH: '查询条件与参考计划不符',
+  WRONG_RELATION: '关联不符',
   RESULT_MISMATCH: '数值、单位或日期不符',
   UNEXPECTED_SQL: '本题不应执行查询',
   MISSING_EXECUTION: '执行证据不完整',
@@ -186,6 +186,13 @@ const results = {
   CONDITIONS_INVALID: '条件失效',
   PENDING: '待执行',
   CANCELED: '已取消',
+} as const;
+
+/** 对账表和详情共享同一组状态，详情单独标明问数来源。 */
+const queryResults = {
+  PASSED: { color: 'success', label: '通过' },
+  FAILED: { color: 'error', label: '未通过' },
+  PENDING: { color: 'processing', label: '验证中' },
 } as const;
 
 /**
@@ -227,13 +234,10 @@ export function ValidationSummary({
     return null;
   }
   // 固定对账和真实问数都完成后才能计入通过。历史记录保留当次实际覆盖。
-  const states = data.questions.map((row) =>
-    row.queryState === 'FAILED'
-      ? 'FAILED'
-      : row.queryState === 'PENDING'
-        ? 'PENDING'
-        : resultState(row),
-  );
+  const states = data.questions.map((row) => {
+    if (row.queryState === 'FAILED' || row.queryState === 'PENDING') return row.queryState;
+    return resultState(row);
+  });
   const metrics = [
     { label: '通过', count: states.filter((state) => state === 'PASSED').length, tone: 'success' },
     { label: '未通过', count: states.filter((state) => state === 'FAILED').length, tone: 'error' },
@@ -374,22 +378,12 @@ export function ValidationReport({
                 {
                   title: '真实问数',
                   width: 108,
-                  render: (_, row) =>
-                    row.queryState ? (
-                      <Tag
-                        color={
-                          row.queryState === 'FAILED'
-                            ? 'error'
-                            : row.queryState === 'PASSED'
-                              ? 'success'
-                              : 'processing'
-                        }
-                      >
-                        {row.queryState === 'PENDING' ? '验证中' : results[row.queryState]}
-                      </Tag>
-                    ) : (
-                      '—'
-                    ),
+                  render: (_, row) => {
+                    // 历史轮次可能只有固定对账记录。
+                    if (!row.queryState) return '—';
+                    const result = queryResults[row.queryState];
+                    return <Tag color={result.color}>{result.label}</Tag>;
+                  },
                 },
                 {
                   title: '操作',
@@ -549,20 +543,8 @@ export function ValidationQuestionDialog({
           <div className="knowledge-validation-outcome">
             <h3>{row.queryState ? '固定规则结果' : '实际结果'}</h3>
             {row.queryState && (
-              <Tag
-                color={
-                  row.queryState === 'PASSED'
-                    ? 'success'
-                    : row.queryState === 'FAILED'
-                      ? 'error'
-                      : 'processing'
-                }
-              >
-                {row.queryState === 'PENDING'
-                  ? '问数验证中'
-                  : row.queryState === 'PASSED'
-                    ? '问数通过'
-                    : '问数未通过'}
+              <Tag color={queryResults[row.queryState].color}>
+                问数{queryResults[row.queryState].label}
               </Tag>
             )}
           </div>

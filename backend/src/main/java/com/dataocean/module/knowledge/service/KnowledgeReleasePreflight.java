@@ -21,6 +21,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeTestMapper.ReviewedTest;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -180,44 +181,9 @@ public class KnowledgeReleasePreflight {
         var verified = new ArrayList<KnowledgeReferences.Reference>();
         var issues = documentIssues(origin, doc, verified);
         boolean documentReady = issues.isEmpty();
-        var reviewed = doc.confirmedRevisionId() == null
-                ? List.<ReviewedTest>of()
-                : tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId());
-        var testRevisions = doc.confirmedRevisionId() == null ? List.<Long>of() : relatedTests(reviewed, issues);
-        if (documentReady && doc.confirmedRevisionId() != null) {
-            // 正文引用的每个指标都必须由该修订自己的能力题核对。
-            var questions = reviewed.stream()
-                    .map(row -> json.read(row.content(), KnowledgeTestVO.Content.class))
-                    .toList();
-            var required = verified.stream()
-                    .filter(ref -> "METRIC".equals(ref.kind()))
-                    .map(ref -> Long.toString(ref.targetId()))
-                    .distinct()
-                    .toList();
-            for (var id : required) {
-                // 比较稳定目标，不能凭题干表述或使用相似公式的另一道题替代。
-                if (questions.stream()
-                        .noneMatch(question -> "CAPABILITY".equals(question.getCoverage())
-                                && ("METRIC".equals(question.getMode())
-                                                && question.getMetricRule() != null
-                                                && id.equals(
-                                                        question.getMetricRule().getMetricId())
-                                        || "NUMERIC".equals(question.getMode())
-                                                && question.getCountRule() != null
-                                                && id.equals(
-                                                        question.getCountRule().getMetricId())))) {
-                    issues.add("指标 " + id + " 缺少已审核的对应能力题");
-                }
-            }
-            if (!required.isEmpty()
-                    && questions.stream()
-                            .noneMatch(question -> "EXPLANATION".equals(question.getMode())
-                                    && "BOUNDARY".equals(question.getCoverage())
-                                    && question.getExpectedAction() != null
-                                    && !"KNOWLEDGE_DELIVERED".equals(question.getExpectedAction()))) {
-                issues.add("缺少预期澄清、拒答或知识不足且不得执行 SQL 的边界题");
-            }
-        }
+        var testRevisions = doc.confirmedRevisionId() == null
+                ? List.<Long>of()
+                : relatedTests(tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId()), verified, issues);
         Long embedding = null;
         try {
             // 只核对当前配置选择，模型调用和取用由后续构建任务执行。
@@ -285,7 +251,7 @@ public class KnowledgeReleasePreflight {
      */
     private List<Long> requireCoverage(List<ReviewedTest> reviewed) {
         var issues = new ArrayList<String>();
-        var ids = relatedTests(reviewed, issues);
+        var ids = relatedTests(reviewed, List.of(), issues);
         if (!issues.isEmpty()) {
             // 缺少任一类关键题都不得放行。
             throw new BizIllegalException(ErrorCode.KNOWLEDGE_NOT_READY, String.join("；", issues));
@@ -296,18 +262,58 @@ public class KnowledgeReleasePreflight {
     /**
      * 核对关键能力与使用边界，并按修订编号生成稳定的题单。
      */
-    private List<Long> relatedTests(List<ReviewedTest> reviewed, List<String> issues) {
-        var content = reviewed.stream()
-                .map(test -> json.read(test.content(), KnowledgeTestVO.Content.class))
-                .toList();
-        if (content.stream()
-                .noneMatch(test -> ("NUMERIC".equals(test.getMode()) || "METRIC".equals(test.getMode()))
-                        && "CAPABILITY".equals(test.getCoverage()))) {
+    private List<Long> relatedTests(
+            List<ReviewedTest> reviewed, List<KnowledgeReferences.Reference> verified, List<String> issues) {
+        var uncovered = new LinkedHashSet<String>();
+        for (var ref : verified) {
+            // 同一指标在多个章节出现时只提示一次，顺序与正文一致。
+            if ("METRIC".equals(ref.kind())) {
+                uncovered.add(Long.toString(ref.targetId()));
+            }
+        }
+        boolean capability = false;
+        boolean boundary = false;
+        boolean noSql = false;
+        // 已命中的目标从待核集合移出，负例要求仍以原始指标集合为准。
+        boolean needsBoundaryCheck = !uncovered.isEmpty();
+        for (var row : reviewed) {
+            // 每个审核修订只解析一次。指标按治理编号比对，不能从题干推断。
+            var test = json.read(row.content(), KnowledgeTestVO.Content.class);
+            if ("BOUNDARY".equals(test.getCoverage()) && "EXPLANATION".equals(test.getMode())) {
+                // 有指标时还需要一条明确预期追问或拒答的边界题。
+                boundary = true;
+                noSql |= test.getExpectedAction() != null && !"KNOWLEDGE_DELIVERED".equals(test.getExpectedAction());
+                continue;
+            }
+            if (!"CAPABILITY".equals(test.getCoverage())) {
+                continue;
+            }
+            if ("METRIC".equals(test.getMode())) {
+                // 审核题存在不代表已覆盖本节指标。
+                capability = true;
+                if (test.getMetricRule() != null) {
+                    uncovered.remove(test.getMetricRule().getMetricId());
+                }
+            } else if ("NUMERIC".equals(test.getMode())) {
+                // 旧计数题缺少规则时不能证明具体指标。
+                capability = true;
+                if (test.getCountRule() != null) {
+                    uncovered.remove(test.getCountRule().getMetricId());
+                }
+            }
+        }
+        if (!capability) {
             issues.add("缺少已审核的关键能力数值题");
         }
-        if (content.stream()
-                .noneMatch(test -> "EXPLANATION".equals(test.getMode()) && "BOUNDARY".equals(test.getCoverage()))) {
+        if (!boundary) {
             issues.add("缺少已审核的使用边界说明题");
+        }
+        for (var id : uncovered) {
+            // 保留每一个未被审核题覆盖的确切编号。
+            issues.add("指标 " + id + " 缺少已审核的对应能力题");
+        }
+        if (needsBoundaryCheck && !noSql) {
+            issues.add("缺少预期澄清、拒答或知识不足且不得执行 SQL 的边界题");
         }
         return reviewed.stream().map(ReviewedTest::revisionId).sorted().toList();
     }

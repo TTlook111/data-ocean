@@ -111,6 +111,14 @@ record QueryUsage(
     }
 
     /**
+     * 仅以执行时登记的治理目标回答验证题，不从题干或其他候选补足。
+     */
+    boolean hasFact(String kind, String target) {
+        return facts != null
+                && facts.stream().anyMatch(ref -> kind.equals(ref.kind()) && target.equals(ref.targetId()));
+    }
+
+    /**
      * 读取 JOIN 实际用到的关联修订，兼容缺少事实列表的旧单表记录。
      */
     private Set<FactRef> relationFacts() {

@@ -91,6 +91,11 @@ class KnowledgeVersionUseTest {
     private final KnowledgeReferences references = mock(KnowledgeReferences.class);
 
     /**
+     * 只有独立验收登记的请求可以读取候选。
+     */
+    private final KnowledgeQueryCheckMapper checks = mock(KnowledgeQueryCheckMapper.class);
+
+    /**
      * 实际核对使用的当前来源目录。
      */
     private final Source source = new Source(1L, "隔离源", "ENABLED", 10L, 11L, 1, false, null, null, null, null);
@@ -126,7 +131,7 @@ class KnowledgeVersionUseTest {
                 mock(AuditService.class),
                 mock(PermissionService.class),
                 access,
-                mock(KnowledgeQueryCheckMapper.class));
+                checks);
         var actor = new IamPrincipal(7L, 1L, "viewer", "验收人");
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor, null));
     }
@@ -226,6 +231,44 @@ class KnowledgeVersionUseTest {
                 .hasMessageContaining("暂停");
         when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
         assertThatThrownBy(() -> versions.readPinnedEvidenceForQuery(1L, 20L)).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 审核人的当前权限和候选本身都有效时，才读取该修订的实际引用。
+     */
+    @Test
+    void readsOnlyTheRegisteredCandidate() {
+        var trial = binding(40L, 4L, null);
+        when(checks.candidate(1L, "request", 7L)).thenReturn(trial);
+        var checked = versions.validationEvidence(1L, "request");
+        assertThat(checked.binding()).isEqualTo(trial);
+        verify(models).verifyActive(140L);
+        verify(documents).references(40L);
+        verify(references).readVerified(source, List.of());
+
+        when(access.requireSource(7L, 1L)).thenThrow(BizIllegalException.denied());
+        assertThatThrownBy(() -> versions.validationEvidence(1L, "request")).isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 未登记、暂停、与正式发布重号或依赖暂停时，均不得借用正式查询路径。
+     */
+    @Test
+    void refusesStaleOrAmbiguousCandidateBindings() {
+        assertThatThrownBy(() -> versions.validationEvidence(1L, "unknown")).isInstanceOf(BizIllegalException.class);
+        when(checks.candidate(1L, "live", 7L)).thenReturn(binding(21L, 2L, 21L));
+        assertThatThrownBy(() -> versions.validationEvidence(1L, "live")).isInstanceOf(BizIllegalException.class);
+        when(checks.candidate(1L, "trial", 7L)).thenReturn(binding(40L, 4L, null));
+        when(pauses.isPaused(4L)).thenReturn(true);
+        assertThatThrownBy(() -> versions.validationEvidence(1L, "trial")).isInstanceOf(BizIllegalException.class);
+        when(pauses.isPaused(4L)).thenReturn(false);
+        when(dependencies.requiredDocuments(40L)).thenReturn(List.of(1003L));
+        when(mapper.activeForDocument(1L, 1003L)).thenReturn(binding(31L, 3L, 31L));
+        when(pauses.isPaused(3L)).thenReturn(true);
+        assertThatThrownBy(() -> versions.validationEvidence(1L, "trial"))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("暂停");
+        verify(documents, never()).references(40L);
     }
 
     /**
