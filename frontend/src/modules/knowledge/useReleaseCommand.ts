@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, mutation, queryString } from '../../shared/api';
 
 /** 当前用户、源和目标下恢复的写入命令。 */
@@ -37,8 +37,22 @@ export function useReleaseCommand<T extends object>({
   /** 不同权限动作只核实该动作的原回执。 */
   operationCode?: string;
 }) {
-  const [pending, setPending] = useState(() => read(key, parse));
+  const [saved, setSaved] = useState(() => ({ key, pending: read(key, parse) }));
+  if (saved.key !== key) {
+    // 同一组件切到其他版本时，先恢复新对象的命令，不能沿用旧对象的请求正文。
+    setSaved({ key, pending: read(key, parse) });
+  }
+  const pending = saved.pending;
+  const active = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    // 原命令仍可从存储回查，离开后到达的响应不得改变新对象的页面。
+    return () => {
+      active.current = undefined;
+    };
+  }, [key]);
+
   const request = useMutation({
+    mutationKey: ['release-command', key],
     /** 核实只读取原命令；重试始终沿用原始编号及输入。 */
     mutationFn: async ({
       attempt,
@@ -73,19 +87,30 @@ export function useReleaseCommand<T extends object>({
       return { state: 'COMMITTED', targetId: receipt.targetId };
     },
     /** 以实际提交回执推动页面更新。 */
-    onSuccess: async (outcome) => {
-      if (outcome.state !== 'COMMITTED' || !outcome.targetId) return;
+    onSuccess: async (outcome, { attempt }) => {
+      if (active.current !== attempt.command || outcome.state !== 'COMMITTED' || !outcome.targetId)
+        return;
       save(key);
-      setPending(undefined);
+      setSaved({ key, pending: undefined });
       await committed(outcome.targetId);
     },
     /** 明确拒绝可结束原操作，网络故障则保留原编号。 */
-    onError: (error, { verify }) => {
-      if (verify || !(error instanceof ApiError) || error.code >= 500000 || error.code === 409004)
+    onError: (error, { attempt, verify }) => {
+      if (
+        active.current !== attempt.command ||
+        verify ||
+        !(error instanceof ApiError) ||
+        error.code >= 500000 ||
+        error.code === 409004
+      )
         return;
       save(key);
-      setPending(undefined);
+      setSaved({ key, pending: undefined });
       if ([409001, 409002, 409301, 409302].includes(error.code)) conflict();
+    },
+    /** 只释放本次正在核实或提交的命令。 */
+    onSettled: (_outcome, _error, { attempt }) => {
+      if (active.current === attempt.command) active.current = undefined;
     },
   });
 
@@ -93,15 +118,17 @@ export function useReleaseCommand<T extends object>({
    * 写入前保存恢复资料，以便刷新或返回原任务时继续核实。
    */
   function submit(body: T) {
-    if (pending || request.isPending) return;
+    if (pending || request.isPending || active.current) return;
     const attempt = { command: crypto.randomUUID(), body };
+    // 表单校验可能连续回调，在 React 提交下一帧前也只能生成一个命令。
+    active.current = attempt.command;
     save(key, attempt);
-    setPending(attempt);
+    setSaved({ key, pending: attempt });
     beforeWrite?.();
     request.mutate({ attempt, verify: false });
   }
 
-  const retry = request.data?.state === 'NOT_FOUND';
+  const retry = request.data?.state === 'NOT_FOUND' && request.variables?.attempt === pending;
   const sending = request.isPending && request.variables?.verify === false;
   const action = sending ? '正在提交' : retry ? '重试原提交' : '核实原提交';
   const note = sending
@@ -116,7 +143,8 @@ export function useReleaseCommand<T extends object>({
    * 先核实，再决定是否以原编号重送。
    */
   function resolve() {
-    if (!pending || request.isPending) return;
+    if (!pending || request.isPending || active.current) return;
+    active.current = pending.command;
     if (retry) beforeWrite?.();
     request.mutate({ attempt: pending, verify: !retry });
   }

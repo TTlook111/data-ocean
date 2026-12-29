@@ -2,6 +2,7 @@ import { Alert, App, Button, Form, Input, Modal, Radio, Select, Table, Tag } fro
 import { useState } from 'react';
 import { displayTime } from '../../shared/Records';
 import { useSession } from '../../shared/session';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { metricPointText, metricSummary, type MetricValues } from './metricTest';
 import { factKindNames, releaseStates, type ReleaseTask } from './types';
 import { useReleaseCommand } from './useReleaseCommand';
@@ -487,6 +488,7 @@ export function ValidationQuestionDialog({
     if (command.busy) return;
     if (administrable && form.isFieldsTouched()) {
       modal.confirm({
+        ...discardChangesOptions,
         title: '放弃本次裁定？',
         content: '已填写的依据将丢失。',
         okText: '放弃修改',

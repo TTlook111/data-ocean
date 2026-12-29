@@ -127,3 +127,37 @@ it.each([
   if (message) expect(dialog.getByText(message)).toBeVisible();
   expect(dialog.queryByText(/private-failure/)).toBeNull();
 });
+
+/**
+ * 未提交的裁定内容应有独立确认，默认焦点保留编辑输入。
+ */
+it('取消人工裁定可以继续填写，只有明确放弃才关闭', async () => {
+  const close = vi.fn();
+  renderPage(
+    <ValidationQuestionDialog
+      row={{ ...original, state: 'PENDING_JUDGMENT' }}
+      run={{ ...run, state: 'AWAITING_JUDGMENT' }}
+      path="/releases/1"
+      version={3}
+      judge
+      canReadEvidence
+      close={close}
+      refresh={async () => undefined}
+    />,
+    '/',
+    ['releases.view', 'knowledge.view', 'test-cases.judge'],
+  );
+  const input = await screen.findByLabelText('裁定依据');
+  fireEvent.change(input, { target: { value: '按台账逐日对比' } });
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  const keep = await screen.findByRole('button', { name: '继续裁定' });
+  expect(keep.closest('[role="dialog"]')).toHaveClass('app-confirm-dialog');
+  await waitFor(() => expect(keep).toHaveFocus());
+  fireEvent.click(keep);
+  await waitFor(() => expect(keep).not.toBeInTheDocument());
+  expect(input).toHaveValue('按台账逐日对比');
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+});

@@ -350,7 +350,20 @@ export function BatchRollbackDialog({
   const path = batches(source) + '/' + id;
   const preview = useQuery({
     queryKey: ['knowledge-rollback-preview', source, id],
-    queryFn: () => api<BatchPreview>(path + '/rollback-preview'),
+    queryFn: async () => {
+      // 阻断原因仍须逐行展示，缺失原成员或目标版本的成功回执则不能用于回退。
+      const result = await api<BatchPreview>(path + '/rollback-preview');
+      if (
+        !result.rows?.length ||
+        (result.reviewToken &&
+          result.rows.some(
+            (row) => row.issue || !row.targetBindingId || row.targetRevision == null,
+          ))
+      ) {
+        throw new Error('回退范围不完整，请重新加载');
+      }
+      return result;
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -551,8 +564,23 @@ export function BatchPublishDialog({
   });
   const others = eligible.data?.filter((row) => row.documentId !== task.documentId) ?? [];
   const preview = useMutation({
-    mutationFn: (members: Selection[]) =>
-      api<BatchPreview>(path + '/impact-preview', { method: 'POST', body: { members } }),
+    mutationFn: async (members: Selection[]) => {
+      // 服务按任务编号排序。逐项核对集合，拒绝漏项、重复以及带有阻断原因的成功回执。
+      const result = await api<BatchPreview>(path + '/impact-preview', {
+        method: 'POST',
+        body: { members },
+      });
+      const tasks = new Set(result.rows?.map((row) => row.taskId));
+      if (
+        result.rows?.length !== members.length ||
+        tasks.size !== members.length ||
+        members.some((member) => !tasks.has(member.taskId)) ||
+        (result.reviewToken && result.rows.some((row) => row.issue || row.targetRevision == null))
+      ) {
+        throw new Error('核对结果与所选文档不一致，请重新核对');
+      }
+      return result;
+    },
     onSuccess: (checked, members) => setReviewed({ members, preview: checked }),
   });
   const command = useReleaseCommand({

@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react';
 import { pollingRead } from '../../shared/polling';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { KnowledgeWithdrawalDialog } from './KnowledgeWithdrawal';
 import { BatchRollbackDialog } from './KnowledgeBatchActions';
 import { useReleaseCommand } from './useReleaseCommand';
@@ -404,10 +405,10 @@ function VersionControlDialog({
     if (command.busy) return;
     if (form.getFieldValue('reason')?.trim() && !command.pending) {
       modal.confirm({
+        ...discardChangesOptions,
         title: '放弃已填写的说明？',
         okText: '放弃填写',
         cancelText: '继续填写',
-        autoFocusButton: 'cancel',
         onOk: () => setOpen(false),
       });
       return;

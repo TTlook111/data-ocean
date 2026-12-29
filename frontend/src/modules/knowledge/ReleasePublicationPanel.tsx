@@ -1,4 +1,4 @@
-import { Alert, Modal, Space, Table, Tag } from 'antd';
+import { Alert, Button, Modal, Space, Table, Tag } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, ApiError } from '../../shared/api';
@@ -202,11 +202,21 @@ export function PublishReleaseDialog({
   const [baseline] = useState(version);
   const preview = useQuery({
     queryKey: ['release-publish-preview', source, id, baseline],
-    queryFn: () =>
-      api<PublicationPreview>(path + '/impact-preview', {
+    queryFn: async () => {
+      // 没有可核实的片段和确认凭据时，不显示“全部通过”。
+      const result = await api<PublicationPreview>(path + '/impact-preview', {
         method: 'POST',
         body: { action: 'PUBLISH', expectedVersion: baseline },
-      }),
+      });
+      if (
+        !result.reviewToken ||
+        !Number.isInteger(result.verifiedChunks) ||
+        result.verifiedChunks < 1
+      ) {
+        throw new Error('发布核对结果不完整，请重新加载');
+      }
+      return result;
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -261,7 +271,30 @@ export function PublishReleaseDialog({
       }}
     >
       {/* 与原型一致，在同一确认窗口给出范围、候选与验证结果。 */}
-      {rejected && <Alert type="warning" showIcon title="发布检查未通过" description={rejected} />}
+      {/* 索引暂时无法核实时只重读当前预检，不代用户提交发布或采用新任务版本。 */}
+      {rejected && (
+        <Alert
+          type="warning"
+          showIcon
+          title="发布检查未通过"
+          description={rejected}
+          action={
+            preview.error instanceof ApiError &&
+            preview.error.code === 409302 &&
+            version === baseline &&
+            ready &&
+            !command.pending && (
+              <Button
+                size="small"
+                loading={preview.isFetching}
+                onClick={() => void preview.refetch()}
+              >
+                重新核对
+              </Button>
+            )
+          }
+        />
+      )}
       {!rejected && (
         <ReadState
           loading={preview.isPending}

@@ -97,7 +97,15 @@ export function KnowledgeWithdrawalDialog({
   const scopeHeading = useRef<HTMLHeadingElement>(null);
   const preview = useQuery({
     queryKey: ['withdrawal-preview', path],
-    queryFn: () => api<Preview>(path + '/withdrawal-preview'),
+    queryFn: async () => {
+      // 只有当前正式绑定能作为撤下目标，不能仅凭核对号提交空范围或其他版本。
+      const result = await api<Preview>(path + '/withdrawal-preview');
+      const roots = result.members?.filter((member) => member.depth === 0);
+      if (!result.reviewToken || roots?.length !== 1 || !path.endsWith('/' + roots[0].bindingId)) {
+        throw new Error('撤下范围不完整，请重新加载');
+      }
+      return result;
+    },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
