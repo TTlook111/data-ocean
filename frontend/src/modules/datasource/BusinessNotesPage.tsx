@@ -458,7 +458,7 @@ function NoteDrawer({
  * 企业说明直接保存当前正文和完整的附件集合。
  */
 function NoteEditor({
-  detail,
+  detail: loaded,
   sourceId,
   sourceName,
   close,
@@ -472,6 +472,8 @@ function NoteEditor({
   /** 取消编辑或返回资料列表。 */
   close: () => void;
 }) {
+  // 正文、保留附件及并发版本来自同一次打开，后台刷新不能替旧稿认领新版本。
+  const [detail] = useState(loaded);
   const [form] = Form.useForm<NoteFields>();
   const { message, modal } = useAppFeedback();
   const cache = useQueryClient();

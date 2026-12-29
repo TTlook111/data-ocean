@@ -22,17 +22,23 @@ afterEach(() => vi.unstubAllGlobals());
  * 两次核对分别中断在读版本和读影响，只有第三次的版本与凭据能用于提交。
  */
 it('取消采集失败后保留原因并重新核对最新任务', async () => {
+  let notify: (() => void) | undefined;
+  const disconnected = vi.fn();
   vi.stubGlobal(
     'EventSource',
     class {
       /**
-       * 测试不接收任务推送。
+       * 模拟取消输入仍打开时进度推送触发的后台核权。
        */
-      addEventListener() {}
+      addEventListener(name: string, handle: () => void) {
+        if (name === 'collection.progress') notify = handle;
+      }
       /**
        * 卸载时结束模拟订阅。
        */
-      close() {}
+      close() {
+        disconnected();
+      }
     },
   );
   const task = {
@@ -78,6 +84,11 @@ it('取消采集失败后保留原因并重新核对最新任务', async () => {
   for (const error of ['读取最新任务失败', '取消影响预览失败']) {
     // 失败仍停留在原弹窗，任务不变且没有提交。
     step++;
+    if (step === 1) {
+      // 先确认后台读取也已失败，再手动重试，避免依赖一秒轮询是否恰好执行。
+      notify?.();
+      await waitFor(() => expect(disconnected).toHaveBeenCalled());
+    }
     fireEvent.click(dialog.getByRole('button', { name: '核对' }));
     // 嵌套弹窗的节点可能先于可见状态挂载，等到用户确实能看到错误才继续核对。
     await waitFor(() => expect(dialog.getByText(error)).toBeVisible());
@@ -107,4 +118,103 @@ it('取消采集失败后保留原因并重新核对最新任务', async () => {
     'collections.cancel',
     expect.any(String),
   );
+});
+
+/** 终态任务的重试按原始编号创建新任务，不能把原任务当成新回执。 */
+it('重置采集筛选并重试原任务，核对失败后保留原详情，成功转到新任务', async () => {
+  const task = {
+    taskId: '6',
+    sourceId: '1',
+    taskNo: 'COL-006',
+    state: 'FAILED',
+    actor: { id: '1', name: '操作员' },
+    triggerKind: 'MANUAL',
+    scopeLabel: '全部对象',
+    version: 3,
+  };
+  const review = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('配置变化'))
+    .mockResolvedValue({ changes: [], affected: [], warnings: [], reviewToken: 'checked' });
+  vi.mocked(mutation).mockReset().mockResolvedValue({ taskId: '8' });
+  vi.mocked(api)
+    .mockClear()
+    .mockImplementation(async (path, options) => {
+      if (path.includes('/options?'))
+        return [{ id: '1', version: 7, name: '导出样本', lifecycle: 'ENABLED' }];
+      if (path.endsWith('/impact-preview')) return review(options?.body);
+      if (path === '/collection-tasks/6') return task;
+      if (path === '/collection-tasks/8')
+        return { ...task, taskId: '8', taskNo: 'COL-008', state: 'SUCCEEDED', snapshotId: '55' };
+      return { items: [task], total: 21, pageNum: 1, pageSize: 10 };
+    });
+  renderPage(<CollectionPage />, '/collections?source=1&taskNoKeyword=COL', [
+    'collections.view',
+    'collections.retry',
+    'catalog.view',
+  ]);
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole('button', { name }));
+  await screen.findByText(task.taskNo);
+  await click('重置');
+  await waitFor(() => expect(screen.getByLabelText('采集编号')).toHaveValue(''));
+  fireEvent.click(await screen.findByText('2'));
+  await waitFor(() =>
+    expect(vi.mocked(api).mock.calls.some(([path]) => path.includes('pageNum=2'))).toBe(true),
+  );
+  fireEvent.click(await screen.findByText(task.taskNo));
+  await click('重新采集');
+  await waitFor(() => expect(review).toHaveBeenCalledOnce());
+  expect(mutation).not.toHaveBeenCalled();
+  await click('重新采集');
+  await click('开始采集');
+  await screen.findByText(/COL-008/);
+  expect(vi.mocked(mutation).mock.calls[0].slice(0, 4)).toEqual([
+    '/datasources/1/collections',
+    'POST',
+    { expectedVersion: 7, retryOfTaskId: '6', reviewToken: 'checked' },
+    'collections.retry',
+  ]);
+});
+
+it('取消前任务已经结束，不能继续使用排队时的版本提交', async () => {
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      addEventListener = vi.fn();
+      close = vi.fn();
+    },
+  );
+  const task = {
+    taskId: '6',
+    sourceId: '1',
+    taskNo: 'COL-006',
+    state: 'QUEUED',
+    actor: { id: '1', name: '操作员' },
+    triggerKind: 'MANUAL',
+    scopeLabel: '全部对象',
+    version: 3,
+  };
+  let ended = false;
+  vi.mocked(mutation).mockReset();
+  vi.mocked(api)
+    .mockClear()
+    .mockImplementation(async (path) => {
+      if (path.includes('/options?'))
+        return [{ id: '1', version: 7, name: '导出样本', lifecycle: 'ENABLED' }];
+      if (path === '/collection-tasks/6')
+        return ended ? { ...task, state: 'SUCCEEDED', version: 4 } : task;
+      return { items: [task], total: 1, pageNum: 1, pageSize: 10 };
+    });
+  renderPage(<CollectionPage />, '/collections?source=1&task=6', [
+    'collections.view',
+    'collections.cancel',
+  ]);
+  fireEvent.click(await screen.findByRole('button', { name: '取消采集' }));
+  fireEvent.change(await screen.findByLabelText('取消原因'), { target: { value: '停止维护' } });
+  ended = true;
+  fireEvent.click(screen.getByRole('button', { name: '核对' }));
+  await waitFor(() => expect(screen.queryByLabelText('取消原因')).toBeNull());
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.endsWith('/impact-preview'))).toBe(false);
+  expect(mutation).not.toHaveBeenCalled();
 });

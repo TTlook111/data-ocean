@@ -570,7 +570,8 @@ function SourceLifecycleDialog({
               showIcon
               title={test.canEnable ? '当前连接和必要读取检查通过' : '当前连接不满足恢复条件'}
               description={test.items
-                .filter((item) => item.status === 'FAILED')
+                // 分项探测回传 FAIL，采集任务另有独立的结束状态。
+                .filter((item) => item.status === 'FAIL')
                 .map((item) => item.label)
                 .join('、')}
             />
@@ -855,8 +856,10 @@ function SourceEditor({
   });
   const immutable = source?.source.lifecycle === 'ENABLED';
   const canTest = allowed(session, 'sources.test');
-  const canEnable = allowed(session, 'sources.enable');
-  const enableReady = canEnable && !immutable && Boolean(check?.canEnable);
+  // 停用的来源必须经恢复流程，单独的启用接口只接受已保存的草稿。
+  const canEnable =
+    allowed(session, 'sources.enable') && (!source || source.source.lifecycle === 'DRAFT');
+  const enableReady = canEnable && Boolean(check?.canEnable);
   const id = source?.source.id;
   const path = '/datasources' + (id ? '/' + id : '');
   const options =
@@ -984,6 +987,11 @@ function SourceEditor({
    */
   async function prepare(mode: 'draft' | 'save' | 'enable') {
     setError(null);
+    // 已有草稿只提交检查号。先明确提醒保存，避免启用时丢掉用户刚修改的配置。
+    if (id && mode === 'enable' && form.isFieldsTouched()) {
+      setError('请先保存连接修改，再测试并启用');
+      return;
+    }
     if (!(await validateSettings())) return;
     setPreparing(mode);
     try {
@@ -1103,7 +1111,7 @@ function SourceEditor({
                     {check ? '重新测试' : '测试连接'}
                   </Button>
                 )}
-                {canEnable && !immutable && (
+                {canEnable && (
                   <Button
                     type="primary"
                     loading={preparing === 'enable'}
