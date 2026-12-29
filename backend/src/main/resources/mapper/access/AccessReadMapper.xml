@@ -50,7 +50,7 @@
         SELECT r.* FROM access_request r JOIN iam_user applicant ON applicant.id=r.applicant_id
         WHERE 1=1
         <if test="request != null">AND r.id=#{request}</if>
-        <if test="keyword != null">AND LOWER(r.purpose) LIKE #{keyword} ESCAPE '!'</if>
+        <if test="keyword != null and queue != 'HANDLED'">AND LOWER(r.purpose) LIKE #{keyword} ESCAPE '!'</if>
         <if test="applicant != null">AND (LOWER(applicant.display_name) LIKE #{applicant} ESCAPE '!' OR LOWER(applicant.username) LIKE #{applicant} ESCAPE '!')</if>
         <if test="from != null">AND r.submitted_at &gt;= #{from}</if>
         <if test="until != null">AND r.submitted_at &lt; #{until}</if>
@@ -61,16 +61,25 @@
             LEFT JOIN access_responsibility rs ON rs.source_id=i.source_id
             <if test="queue == 'HANDLED'">
                 JOIN access_request_item_action a ON a.item_id=i.id AND a.actor_id=#{actor}
-                <if test="source != null or state != null">
-                    LEFT JOIN access_request_revision h ON h.request_id=i.request_id AND h.version=a.decision_version
+                LEFT JOIN access_request_revision h ON h.request_id=i.request_id AND h.version=a.decision_version
+                <if test="source != null or state != null or keyword != null">
                     LEFT JOIN JSON_TABLE(h.snapshot, '$.items[*]' COLUMNS (
                         item_id BIGINT UNSIGNED PATH '$.id',
                         source_id BIGINT UNSIGNED PATH '$.source.id',
-                        state VARCHAR(24) PATH '$.state'
+                        state VARCHAR(24) PATH '$.state',
+                        purpose VARCHAR(500) PATH '$.application.purpose'
                     )) earlier ON earlier.item_id=i.id
                 </if>
             </if>
             WHERE i.request_id=r.id
+            <if test="queue == 'HANDLED'">
+                <!-- 重提后按经办版本匹配用途，不能凭新的申请正文命中旧记录。 -->
+                AND (i.handled_by=#{actor} OR h.version IS NOT NULL)
+                <if test="keyword != null">
+                    AND LOWER(CASE WHEN i.handled_by=#{actor} THEN COALESCE(i.application_purpose,r.purpose)
+                        ELSE COALESCE(earlier.purpose,h.snapshot-&gt;&gt;'$.purpose') END) LIKE #{keyword} ESCAPE '!'
+                </if>
+            </if>
             <if test="source != null">
                 <choose>
                     <when test="queue == 'HANDLED'">
