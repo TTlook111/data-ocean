@@ -32,8 +32,20 @@ from dataocean_ai.query.contracts import (
     SubjectChoice,
     TimeSelection,
 )
-from dataocean_ai.query.resolution import locate, narrowed_counts, proposed_enum, series_filter
-from dataocean_ai.query.roles import covers_all, names, ranked_measure, series_member
+from dataocean_ai.query.resolution import (
+    locate,
+    narrowed_counts,
+    proposed_enum,
+    repeats_mapped_value,
+    series_filter,
+)
+from dataocean_ai.query.roles import (
+    covers_all,
+    grouped_member,
+    names,
+    ranked_measure,
+    series_member,
+)
 from dataocean_ai.query.terms import (
     Evidence,
     exact_terms,
@@ -412,6 +424,16 @@ async def verify_scope_names(job: ModelJob) -> Check | None:
     words = mapped_words(evidence)
     # 按与计划绑定相同的边界区分真实字段名和清单成员。
     for term in exact_terms(terms, job.plan, words, job.question):
+        if job.goal and job.goal.dimension:
+            # 复核实际计划，不让错列提案、丢失的成员或相反的筛选方向获得模型放行。
+            member = grouped_member(term, job.goal, job.question, (f for _, f in fields(evidence)))
+            if member is None:
+                return Check(decision="INSUFFICIENT")
+            if member != term:
+                # 正式编码已确定，其他筛选及分组仍交给完整语义复核。
+                if locate(member, evidence, job.plan) not in job.plan.filters:
+                    return Check(decision="MISMATCH")
+                continue
         if paired_values(term, evidence, job.plan, words):
             # 本次意图的两个成员均有同版确切映射，交给完整语义复核，避免将另一成员误作字段别称。
             continue
@@ -776,19 +798,70 @@ def member_hints(job: ModelJob) -> list[dict]:
             # 没有完整原话时不生成提示。
             if term.phrase not in job.question or term.source == "SUPPLEMENT":
                 continue
-            match = proposed_enum(term, evidence, None)
-            if match:
-                # 只提供原先可见的确切列和值，不外发整份值域。
+            member = grouped_member(term, job.goal, job.question, (f for _, f in fields(evidence)))
+            if not member:
+                # 同名异列不能依靠模型提案或召回顺序选定。
+                continue
+            if member != term:
+                # 分离分组对象后的成员必须在本次发布内落到唯一列和真实编码。
+                matches = mapped_words(evidence).get(member.value, ())
+                if len(matches) != 1:
+                    continue
+                table, column, value = next(iter(matches))
+                item = Condition(field=Column(table=table, column=column), value=value)
+            elif match := proposed_enum(term, evidence, None):
+                # 普通字段简称仍需满足原有的方向与复核约束。
                 item = match.condition
-                hint = {
-                    "binding": binding,
-                    "field": item.field.model_dump(),
-                    "value": item.value,
-                    "mode": term.mode,
-                }
-                if hint not in hints:
-                    hints.append(hint)
+            else:
+                continue
+            # 只提供原先可见的确切列和值，不外发整份值域。
+            hint = {
+                "binding": binding,
+                "field": item.field.model_dump(),
+                "value": item.value,
+                "mode": term.mode,
+            }
+            if hint not in hints:
+                hints.append(hint)
     return hints
+
+
+def restore_member_column(job: ModelJob, plan: Plan, hints: list[dict]) -> Plan:
+    """
+    模型把已确认的成员原词复述到无值域的另一列时，复用唯一绑定，保留其他全部提议。
+    """
+    if (
+        not hints
+        or plan.decision != "READY"
+        or not plan.grouping
+        or not job.goal
+        or len(job.requestedTerms or []) != 1
+    ):
+        # 多条件或没有已核实绑定的提案继续走原有纠正与拒绝路径。
+        return plan
+    selected = [h for h in hints if h["binding"] == plan.binding and h["mode"] == "INCLUDE"]
+    if len(selected) != 1:
+        # 不借用其他发布的列或反向限制。
+        return plan
+    target = Condition(field=selected[0]["field"], value=selected[0]["value"])
+    evidence = selected_evidence(job, plan.binding)
+    member = grouped_member(
+        job.requestedTerms[0], job.goal, job.question, (f for _, f in fields(evidence))
+    )
+    if (
+        not member
+        or member == job.requestedTerms[0]
+        or any(c.field == target.field for c in plan.filters)
+    ):
+        # 不覆盖目标列已经存在的相反方向或其他编码。
+        return plan
+    echoes = [c for c in plan.filters if repeats_mapped_value(c, [member], evidence, [target])]
+    if len(echoes) != 1:
+        # 提案中的新增值或其他正式枚举不能冒充用户所指的成员。
+        return plan
+    return plan.model_copy(
+        update={"filters": [target if c == echoes[0] else c for c in plan.filters]}
+    )
 
 
 def conflicts_with_members(plan: Plan, hints: list[dict]) -> bool:
@@ -1504,6 +1577,8 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         ):
                             # 对明确缩窄范围的错误提案，只允许在同一次规划预算内更正。
                             raise StructuredOutputError("MODEL_FORMAT", ("metric.fixedFilters",))
+                        # 只有唯一的原词错列可直接恢复，不重写其余合法计划。
+                        result = restore_member_column(job, result, hints)
                         if conflicts_with_members(result, hints):
                             # 本轮唯一结构纠正也适用于错把成员名称放入另一列的提案。
                             raise StructuredOutputError(
@@ -1610,6 +1685,8 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         result, _receipt = await generate(
                             job.model, correction + system, text, schema
                         )
+                        # 其他结构问题已消耗纠错次数时，仍按相同的正式成员检查这份提案。
+                        result = restore_member_column(job, result, hints)
                     if (
                         selected
                         and result.decision == "READY"

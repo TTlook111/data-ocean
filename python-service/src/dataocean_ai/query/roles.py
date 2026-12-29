@@ -4,6 +4,7 @@
 
 import json
 import re
+from collections.abc import Iterable
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -555,6 +556,110 @@ def names(column: dict) -> set[str]:
     return {word.strip() for word in words if word and word.strip()}
 
 
+def grouped_member(
+    term: RequestedTerm, goal: QueryGoal, question: str, domains: Iterable[dict]
+) -> RequestedTerm | None:
+    """
+    分组对象紧随成员时，只分离已证实的原词。无依据保留原状，多个正式解释返回未决。
+    """
+    raw, dimension = term.value, goal.dimension
+    if (
+        not raw
+        or not dimension
+        or len(dimension) < 2
+        or not raw.endswith(dimension)
+        or raw == dimension
+        or goal.link
+        or goal.filterOnly
+        or goal.memberCount
+        or goal.subset
+        or goal.population
+        or goal.answer
+        and goal.answer.requirement
+        and goal.answer.requirement.kind == "SHARE"
+        or term.field
+        or term.replyDimension
+        or term.action
+        or term.source == "SUPPLEMENT"
+        or term.mode != "INCLUDE"
+        or covers_all(raw)
+        or raw not in term.phrase
+        or term.phrase not in question
+    ):
+        # 不把名单、否定、补答或只出现于模型改写的对象当成正向单值。
+        return term
+    prefix = raw[: -len(dimension)].rstrip()
+    members, composed = set(), set()
+    identities = {}
+    for column in domains:
+        # 同一修订被多段引用只算一次，不合并不同列、不同修订或不同编码。
+        if column["kind"] != "COLUMN":
+            continue
+        labels = names(column)
+        for entry in column.get("mappings", []):
+            # 名称只用于核对原话，源库编码始终从选中发布的映射读取。
+            key = (column["id"], column.get("revision"), column["label"], entry["code"])
+            for word in names(entry):
+                # 原句另有包含整段原词的正式取值，不得截去其余语义。
+                if raw != word and raw in word and word in question:
+                    return None
+                if not prefix.startswith(word) and word != raw:
+                    # 不从原词中间任意抽取一段含义。
+                    continue
+                # 同名值即使只有一列能匹配简称，也不能仅凭简称选列。
+                identities.setdefault(word, set()).add(key)
+                if word == prefix or word + "的" == prefix:
+                    # 只有分组对象和可选的连接词在成员之外。
+                    members.add(word)
+                elif len(word) >= 2 and (tail := object_tail(prefix, word)):
+                    # 只接受本列已确认名称的开头，不能任意截断限定词。
+                    marker = tail.removesuffix("的").strip()
+                    if marker and any(label.startswith(marker) for label in labels):
+                        composed.add(word)
+    # 完整命名值优先于任何拆分。
+    matches = {raw} if raw in identities else members or composed
+    if not identities:
+        # 没有可拆分的枚举前缀时仍由常规绑定核对原词。
+        return term
+    if not matches or not complete_subset(question, raw):
+        # 不能仅凭模型选中了某个真实编码，就忽略剩余限定、并列成员或否定方向。
+        return None
+    if len({key for word in matches for key in identities[word]}) != 1:
+        # 已知同名冲突必须在规划前澄清，不能由错误提案打破平局。
+        return None
+    # 同一编码的多个别名保留最长的原词，避免遍历顺序影响回执。
+    return term if raw in matches else term.model_copy(update={"value": max(matches, key=len)})
+
+
+def grouped_scope(intent: Intent, question: str, domains: list[dict]) -> Intent:
+    """
+    选路与旧回执绑定共用同一份范围判断，原问、目标及其他条件保持不变。
+    """
+    if not intent.goal or not intent.goal.dimension:
+        # 没有分组对象时不能剥离任何对象后缀。
+        return intent
+    terms = []
+    for term in intent.conditions or []:
+        # 已确认的分组和筛选角色分开保存，物理列仍需在选中的发布内核验。
+        member = grouped_member(term, intent.goal, question, domains)
+        if member is None:
+            # 在候选截断或生成提案前保留重名冲突，防止误用另一字段。
+            return intent.model_copy(
+                update={
+                    "ambiguous": True,
+                    "ambiguity": "SCOPE",
+                    "prompt": f"“{term.value}”指哪个字段的哪些取值？请说明要包含还是排除。",
+                }
+            )
+        terms.append(member)
+    if not terms or terms == intent.conditions:
+        # 全量、排除和无法确认的原词保留已有处理方式。
+        return intent
+    return intent.model_copy(
+        update={"conditions": terms, "ambiguous": False, "ambiguity": None, "prompt": None}
+    )
+
+
 class ScopeInput(BaseModel):
     """
     平台仅给出当前授权字段的确认映射，不接受模型自造值。
@@ -682,6 +787,12 @@ async def bind_scope(job: ScopeBinding) -> Intent:
     term = intent.conditions[0]
     if job.question.count(term.phrase) != 1:
         return intent
+    if goal.dimension:
+        # 候选截断前的值域没有发布编号，仅用于识别或消解歧义。
+        # 保留完整原词到选版后，防止成员列落出窗口后把缩短的名称当成另一列的自由文本。
+        scoped = grouped_scope(intent, job.question, [c.model_dump() for c in job.domains])
+        if scoped != intent:
+            return scoped.model_copy(update={"conditions": intent.conditions})
     choice = await align_scope(ScopeInput(term=term, domains=job.domains))
     value = choice.value
     if not value or term.phrase.count(value) != 1:
