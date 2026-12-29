@@ -59,11 +59,18 @@ public class QueryEvidenceSnippetDTO {
     private Integer section;
 
     /**
+     * 同一已授权发布的指标名称索引，仅供 Python 判断显式具名指标是否缺少召回依据。
+     * 不携带其他章节正文或计算规则，旧协议省略。
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> publishedMetricNames;
+
+    /**
      * 未定位到具体分组时保持原有证据形状。
      */
     public QueryEvidenceSnippetDTO(
             String binding, String text, Map<String, Map<String, String>> tables, List<Metric> metrics) {
-        this(binding, text, tables, metrics, null, null, null);
+        this(binding, text, tables, metrics, null, null, null, null);
     }
 
     /**

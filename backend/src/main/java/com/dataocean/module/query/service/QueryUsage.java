@@ -88,7 +88,8 @@ record QueryUsage(
                         basis.fields(),
                         selected,
                         basis.labels(),
-                        basis.dimensionOrdinal());
+                        basis.dimensionOrdinal(),
+                        basis.publishedMetricNames());
     }
 
     /**

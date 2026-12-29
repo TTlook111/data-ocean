@@ -965,6 +965,13 @@ class ModelJob(BaseModel):
         在写入节点指纹前核验新目录，旧回执仍使用原始键集合。
         """
         for snippet in evidence:
+            if "publishedMetricNames" in snippet:
+                # 名称索引仅由固定发布身份提供，异常输入不能变成静默的无约束候选。
+                names = snippet["publishedMetricNames"]
+                if not isinstance(names, list) or any(
+                    not isinstance(name, str) or not name.strip() for name in names
+                ):
+                    raise ValueError("INVALID_PUBLISHED_METRIC_NAMES")
             if "semantic" in snippet:
                 # 保留原始形状，不为旧调用追加缺省字段。
                 SemanticCatalog.model_validate(snippet["semantic"])

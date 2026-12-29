@@ -760,6 +760,36 @@ def explicit_measure(job: ModelJob) -> str:
     return need.expression
 
 
+def published_metric_request(job: ModelJob) -> set[str]:
+    """
+    只用同版已授权名称索引核验直接度量原话；缺失正文不能被同单位候选代替。
+    """
+    expression = explicit_measure(job)
+    if not expression:
+        return set()
+    names_ = {
+        name
+        for snippet in job.evidence
+        if snippet.get("binding")
+        for name in snippet.get("publishedMetricNames") or []
+        if name
+    }
+    matches = [
+        (name, match.start(), match.end())
+        for name in names_
+        for match in re.finditer(re.escape(name), expression)
+    ]
+    # 只消除被同一位置的完整名称覆盖的短名，不吞掉不同位置的独立度量。
+    return {
+        name
+        for name, start, end in matches
+        if not any(
+            other_start <= start and end <= other_end and other_end - other_start > end - start
+            for _, other_start, other_end in matches
+        )
+    }
+
+
 def metric_choice_payload(job: ModelJob, choices: list[dict]) -> dict:
     """
     从正式发布读取指标本身和独立筛选证据；不把尚待绑定的范围当成指标缺失。
@@ -841,6 +871,16 @@ async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
                 if choice not in choices:
                     # 相同发布的重复片段不增加选中机会。
                     choices.append(choice)
+    published_names = published_metric_request(job)
+    if published_names:
+        # 用户逐字指明了已发布指标时，只允许该名称的正式召回定义参与选择。
+        # 其他章节的名称证据只用于拒绝替代，不补造可执行公式。
+        if len(published_names) != 1:
+            return Plan(decision="NO_KNOWLEDGE")
+        choices = [choice for choice in choices if choice["name"] in published_names]
+        if not choices:
+            logger.info("问数已发布具名指标未进入规划窗口")
+            return Plan(decision="NO_KNOWLEDGE")
     if expression:
         # 完整名称优先于原话末尾的短名称；状态、对象等修饰仍需独立核实。
         literals = [c for c in choices if expression.endswith(c["name"])]
@@ -1147,6 +1187,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     # 输出规则由规划与独立输出节点处理，语义复核只读取查询口径。
     excluded = {"model", "rules"} if kind == "semantic" else {"model"}
     data = job.model_dump(exclude=excluded, exclude_none=True)
+    for snippet in data.get("evidence", []):
+        # 全发布名称仅在 Python 本地作拒绝边界，不增加供应商可见的召回正文。
+        snippet.pop("publishedMetricNames", None)
     blocked_counts = set()
     if planning and any(t.mode == "EXCLUDE" for t in job.requestedTerms or []):
         # 对同版确认编码的排除，不能由某个仅保留另一成员的固定条件代替。

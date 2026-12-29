@@ -305,9 +305,18 @@ public class QueryCorpus {
                     .orElseThrow(QueryFailure::technical);
             verifiedFacts.add(verified);
         }
-        return assemble(source, pinned.binding(), chunk.ordinal(), chunk.body(), verifiedFacts, id -> published
+        var basis = assemble(source, pinned.binding(), chunk.ordinal(), chunk.body(), verifiedFacts, id -> published
                 .directories()
                 .computeIfAbsent(id, key -> catalog.current(source, key)));
+        // 只携带经同一次已授权发布回读核实的指标名称，不扩大候选正文和可执行公式。
+        var names = pinned.facts().values().stream()
+                .filter(fact -> "METRIC".equals(fact.getTarget().getKind()))
+                .map(GovernanceFactVO::getLabel)
+                .filter(name -> name != null && !name.isBlank())
+                .distinct()
+                .sorted()
+                .toList();
+        return basis.withPublishedMetricNames(names);
     }
 
     /**
@@ -514,7 +523,8 @@ public class QueryCorpus {
                 fields,
                 facts,
                 labels,
-                dimension.ordinal());
+                dimension.ordinal(),
+                metric.publishedMetricNames());
     }
 
     /**
@@ -530,7 +540,24 @@ public class QueryCorpus {
             Map<String, Field> fields,
             Map<String, GovernanceFactVO> facts,
             Map<Field, String> labels,
-            Integer dimensionOrdinal) {
+            Integer dimensionOrdinal,
+            List<String> publishedMetricNames) {
+
+        /**
+         * 组合片段的旧形状以及测试构造不携带完整发布名称索引。
+         */
+        Basis(
+                Source source,
+                Binding binding,
+                int ordinal,
+                String text,
+                Map<String, Table> tables,
+                Map<String, Field> fields,
+                Map<String, GovernanceFactVO> facts,
+                Map<Field, String> labels,
+                Integer dimensionOrdinal) {
+            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of());
+        }
 
         /**
          * 普通发布片段和候选验证均只有一份来源。
@@ -545,6 +572,14 @@ public class QueryCorpus {
                 Map<String, GovernanceFactVO> facts,
                 Map<Field, String> labels) {
             this(source, binding, ordinal, text, tables, fields, facts, labels, null);
+        }
+
+        /**
+         * 完整名称索引只由通过固定发布和引用检查的服务端数据构成。
+         */
+        Basis withPublishedMetricNames(List<String> names) {
+            return new Basis(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal,
+                    List.copyOf(names));
         }
 
         /**
@@ -571,6 +606,10 @@ public class QueryCorpus {
                 if (!basis.composed()) {
                     result.setSection(basis.ordinal());
                 }
+            }
+            if (Integer.valueOf(4).equals(version)) {
+                // 旧节点输入不得增加字段，以便使用原检查点指纹恢复。
+                result.setPublishedMetricNames(basis.publishedMetricNames());
             }
             return result;
         }

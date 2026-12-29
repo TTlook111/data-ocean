@@ -223,6 +223,24 @@ class QuerySqlTest {
     }
 
     /**
+     * 新版节点得到已授权发布的名称索引，旧协议保持原证据形状以恢复历史回执。
+     */
+    @Test
+    void publishedMetricIdentityIndexOnlyAppearsInNewWorkflow() {
+        var data = orderBasis();
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(1L);
+        var basis = new Basis(null, binding, 0, "确认指标", data.tables(), data.fields(), data.facts(), data.labels())
+                .withPublishedMetricNames(List.of("订单金额", "另外一个已发布指标"));
+        assertThat(Basis.evidenceSnippet(basis, 3).getPublishedMetricNames()).isNull();
+        var evidence = Basis.evidenceSnippet(basis, 4);
+        assertThat(evidence.getPublishedMetricNames()).containsExactly("订单金额", "另外一个已发布指标");
+        assertThat(evidence.getMetrics()).extracting(metric -> metric.getName())
+                .containsExactly("订单金额");
+        assertThat(QueryProtocol.dispatched(4)).isTrue();
+    }
+
+    /**
      * 固定同版指标的有序输入和独立于公式的输出单位。
      */
     private Plan calculation(Basis basis, String rule, String operation, String unit, String... ids) {

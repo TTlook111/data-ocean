@@ -36,10 +36,17 @@ public final class QueryProtocol {
      * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
      */
     static boolean structured(Integer version) {
-        if (version != null && version != 2 && version != 3) {
+        if (version != null && version != 2 && version != 3 && version != 4) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         return version != null;
+    }
+
+    /**
+     * 第四版只追加获准发布的名称索引，仍沿用第三版跨阶段调度协议。
+     */
+    static boolean dispatched(Integer version) {
+        return Integer.valueOf(3).equals(version) || Integer.valueOf(4).equals(version);
     }
 
     /**

@@ -24,6 +24,7 @@ from dataocean_ai.query.contracts import (
     ScopeEdit,
     TurnLink,
 )
+from dataocean_ai.query.workflow import run as run_workflow
 
 FIELD = {"table": "line", "column": "fee"}
 SITE = {"table": "line", "column": "site"}
@@ -1140,3 +1141,95 @@ def test_unnamed_measure_keeps_confirmed_calculation_evidence(monkeypatch):
     call = provider(monkeypatch, MetricChoice(index=None))
     assert asyncio.run(planning.select_qualified_metric(item)).decision == "NO_KNOWLEDGE"
     call.assert_awaited_once()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_published_name_index_prevents_nearby_amount_substitution(monkeypatch, restored):
+    """
+    完整发布名称存在但正文未召回时，不能把同单位指标作为替代，更不能依赖模型自行拒绝。
+    """
+    wanted = {
+        "name": "货物净金额",
+        "meaning": "扣除运费后的净额",
+        "metricRules": {"unit": "元", "operation": "SUM", "fields": [FIELD]},
+    }
+    gross = {
+        "name": "原始金额",
+        "metricRules": {"unit": "元", "operation": "SUM", "fields": [SITE]},
+    }
+    text = "东站货物净金额是多少元？按验收记录统计"
+    item = job(
+        goal={
+            "measure": "净金额",
+            "qualifier": "按验收记录统计",
+            "answer": {
+                "mode": "DATA",
+                "calculations": [],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": "东站货物净金额",
+                    "unit": "元",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            },
+        },
+        evidence=[
+            {
+                "binding": "1",
+                "publishedMetricNames": ["净金额", "货物净金额", "原始金额"],
+                "metrics": [gross, *([wanted] if restored else [])],
+            }
+        ],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"货物净金额"}
+    wrong = Plan(decision="READY", binding="1", metric="原始金额", operation="SUM", fields=[SITE])
+    correct = Plan(
+        decision="READY", binding="1", metric="货物净金额", operation="SUM", fields=[FIELD]
+    )
+    if restored:
+        # 只提供所求正式身份的召回定义，不向模型发送完整名称目录。
+        call = provider(monkeypatch, MetricChoice(index=0), correct)
+        assert asyncio.run(planning.decide("plan", item)) == correct
+        assert [c["name"] for c in json.loads(call.await_args_list[0].args[2])["choices"]] == [
+            "货物净金额"
+        ]
+        assert "publishedMetricNames" not in call.await_args.args[2]
+    else:
+        # 即使模型本来会选择错误金额，也不得再外发。
+        call = provider(monkeypatch, MetricChoice(index=0), wrong)
+        assert asyncio.run(planning.decide("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_not_awaited()
+        # 实际工作流先于普通计划及表达式选择拒绝，而不是仅测试辅助函数。
+        assert asyncio.run(run_workflow("plan", item)).decision == "NO_KNOWLEDGE"
+        call.assert_not_awaited()
+    item.plan = wrong
+    call = provider(monkeypatch, MetricChoice(index=0), Check(decision="ALLOW"))
+    result = asyncio.run(planning.decide("semantic", item))
+    assert result.decision == ("MISMATCH" if restored else "INSUFFICIENT")
+
+
+def test_named_index_keeps_independent_spans_not_just_longest_name():
+    """
+    同一位置的子串不覆盖不同位置点名的另一个指标；不把并列量伪装为单一指标。
+    """
+    text = "比较净金额和货物净金额"
+    item = job(
+        goal={
+            "answer": {
+                "mode": "DATA",
+                "calculations": ["PARALLEL"],
+                "requirement": {
+                    "kind": "MEASURE",
+                    "expression": text,
+                    "unit": "",
+                    "numerator": "UNKNOWN",
+                    "denominator": "",
+                },
+            }
+        },
+        evidence=[{"binding": "1", "publishedMetricNames": ["净金额", "货物净金额"]}],
+    )
+    item.question = text
+    assert planning.published_metric_request(item) == {"净金额", "货物净金额"}

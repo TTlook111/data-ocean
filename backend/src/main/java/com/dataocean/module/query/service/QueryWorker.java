@@ -1017,11 +1017,17 @@ class QueryWorker {
         var matching = (named.isEmpty() ? sameBinding : named)
                 .stream()
                 .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
-                .filter(value -> requiredScope.stream().allMatch(value.labels()::containsKey))
+                .filter(value -> plan.grouping() == null
+                        || value.labels().containsKey(plan.grouping().field()))
                 .toList();
-        if (matching.isEmpty() && !named.isEmpty()) {
-            // 只在已授权、同版的候选中补缺少的范围列，不能借其他指标替换公式。
-            matching = QueryCorpus.scopedBases(named, sameBinding, plan);
+        boolean completeScope = matching.stream()
+                .anyMatch(value -> requiredScope.stream().allMatch(value.labels()::containsKey));
+        if (!completeScope && !named.isEmpty()) {
+            // 只有独立片段均无法覆盖范围时才补同版依据；保留原编译失败的精确诊断和候选顺序。
+            var composed = QueryCorpus.scopedBases(named, sameBinding, plan);
+            if (!composed.isEmpty()) {
+                matching = composed;
+            }
         }
         if (matching.isEmpty()) {
             // 找不到本发布支持指定投影及范围的候选时，不能换用另一发布。

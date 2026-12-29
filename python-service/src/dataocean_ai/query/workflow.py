@@ -22,6 +22,7 @@ from dataocean_ai.query.calendar_scope import CalendarInput, calendar_scope, com
 from dataocean_ai.query.clarification import accumulate, annotate, prepare_answer
 from dataocean_ai.query.contracts import (
     ChapterChoice,
+    Check,
     ContextJob,
     ExplanationJob,
     Intent,
@@ -32,7 +33,7 @@ from dataocean_ai.query.contracts import (
     Retrieval,
 )
 from dataocean_ai.query.explanation import explain_result
-from dataocean_ai.query.planning import decide, select_expression
+from dataocean_ai.query.planning import decide, published_metric_request, select_expression
 from dataocean_ai.query.retrieval import rank_documents, recall
 from dataocean_ai.query.understanding import (
     confirm_ranking,
@@ -269,8 +270,33 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
     规划、参数修正及独立复核沿用分开的实际模型修订。
     """
     job = runtime.context["job"]
+    phase = state["phase"]
+    published_names = (
+        published_metric_request(job)
+        if phase in ("plan", "repair-parameter", "semantic", "semantic-retry")
+        else set()
+    )
+    if published_names:
+        # 统一覆盖普通规划、表达式及参数修正；名称索引不能供执行，仍需本次正式片段。
+        matched = any(
+            metric.get("name") in published_names and metric.get("metricRules")
+            for snippet in job.evidence
+            if snippet.get("binding")
+            for metric in snippet.get("metrics") or []
+        )
+        if len(published_names) != 1 or not matched:
+            # 已编译提案缺乏该定义时禁止派发 SQL。
+            result = (
+                Check(decision="INSUFFICIENT")
+                if phase.startswith("semantic")
+                else Plan(decision="NO_KNOWLEDGE")
+            )
+            return {"result": result}
+        if phase.startswith("semantic") and job.plan and job.plan.metric not in published_names:
+            # 即使其他口径同单位，实际计划也必须采用用户所指定的名称。
+            return {"result": Check(decision="MISMATCH")}
     # 只有计算范围明确且存在已发布运算树时才使用索引契约。复核使用完整原始证据。
-    choices = expression_choices(job) if state["phase"] in ("plan", "repair-parameter") else None
+    choices = expression_choices(job) if phase in ("plan", "repair-parameter") else None
     if isinstance(choices, Plan):
         return {"result": choices}
     if choices:
@@ -282,6 +308,14 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
             raise ModelFailure("MODEL_RESULT_UNKNOWN") from None
     else:
         result = await decide(state["phase"], job)
+    if (
+        isinstance(result, Plan)
+        and result.decision == "READY"
+        and published_names
+        and result.metric not in published_names
+    ):
+        # 不论模型选择路径，实际提案不得跳过明确的已发布度量身份。
+        return {"result": Plan(decision="NO_KNOWLEDGE")}
     if isinstance(result, Plan) and (
         result.factor is not None
         or any(c.member for c in result.filters)
