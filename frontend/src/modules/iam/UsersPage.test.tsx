@@ -170,7 +170,8 @@ it('停用其他账号时展示最后恢复途径的拦截原因', async () => {
   fireEvent.change(await screen.findByLabelText('停用原因'), { target: { value: '人员离职' } });
   fireEvent.click(screen.getByRole('button', { name: '核对影响' }));
   fireEvent.click(await screen.findByRole('button', { name: '确认停用人员' }));
-  expect(await screen.findByText(reason)).toBeVisible();
+  // 核对弹窗进入完成后，拒绝原因必须对用户可见。
+  await waitFor(() => expect(screen.getByText(reason)).toBeVisible());
   expect(service.assigned).toBe(false);
 });
 
