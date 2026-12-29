@@ -585,6 +585,16 @@ class MetricChoice(BaseModel):
     ambiguous: bool = False
 
 
+class SubjectChoice(BaseModel):
+    """
+    仅选择点名对象对应的同版确认列，不生成值、操作符或整份查询计划。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 零起始的候选序号，无法核实对象的字段时显式返回 null。
+    index: StrictInt | None = Field(ge=0)
+
+
 class Intent(BaseModel):
     """
     检索表述和独立于任何发布定义的明确用户筛选。
