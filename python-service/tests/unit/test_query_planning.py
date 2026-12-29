@@ -15,6 +15,7 @@ from dataocean_ai.query.contracts import (
     Condition,
     ContextJob,
     ExpressionSelection,
+    MetricChoice,
     ModelJob,
     Plan,
     QuestionIntent,
@@ -843,8 +844,6 @@ def test_missing_net_measure_never_substitutes_gross(monkeypatch, restored, phra
     """
     同单位且共享输入的毛重不能代替净重。独立选择和实际计划复核都需完整证据。
     """
-    from dataocean_ai.query.contracts import MetricChoice
-
     net = {
         "name": "净入库重量",
         "meaning": "扣除包装后的实际净重",
@@ -906,8 +905,6 @@ def test_absent_quantity_is_knowledge_gap_not_unit_conversion(monkeypatch):
     """
     只检索到金额、均值或对象数时没有累计件数的依据，不进入字段规划或复核。
     """
-    from dataocean_ai.query.contracts import MetricChoice
-
     text = "每天入库多少箱"
     goal = {
         "axis": "日期",
@@ -952,3 +949,49 @@ def test_absent_quantity_is_knowledge_gap_not_unit_conversion(monkeypatch):
     call = provider(monkeypatch, MetricChoice(index=0), valid)
     assert asyncio.run(planning.decide("plan", item)) == valid
     assert [c["name"] for c in json.loads(call.await_args_list[0].args[2])["choices"]] == ["入库量"]
+
+
+@pytest.mark.parametrize(
+    "metric,op,field,verdict",
+    [
+        ("毛重", "SUM", SITE, "ALLOW"),
+        ("净重", "SUM", FIELD, "MISMATCH"),
+        ("毛重", "SUM_PRODUCT", [FIELD, SITE], "MISMATCH"),
+    ],
+)
+def test_named_gross_measure_remains_valid_and_wrong_formula_is_rejected(
+    monkeypatch, metric, op, field, verdict
+):
+    """
+    明确询问调整前指标时仍允许原有口径；同名但不同运算或计算列必须阻断。
+    """
+    choices = [
+        {"name": "毛重", "metricRules": {"unit": "千克", "operation": "SUM", "fields": [SITE]}},
+        {"name": "净重", "metricRules": {"unit": "千克", "operation": "SUM", "fields": [FIELD]}},
+    ]
+    goal = {
+        "measure": "毛重",
+        "answer": {
+            "mode": "DATA",
+            "calculations": [],
+            "requirement": {
+                "kind": "MEASURE",
+                "expression": "毛重",
+                "unit": "千克",
+                "numerator": "UNKNOWN",
+                "denominator": "",
+            },
+        },
+    }
+    item = job(goal=goal, evidence=[{"binding": "1", "metrics": choices}])
+    item.question = "本月毛重为多少千克"
+    item.plan = Plan(
+        decision="READY",
+        binding="1",
+        metric=metric,
+        operation=op,
+        fields=field if isinstance(field, list) else [field],
+    )
+    call = provider(monkeypatch, Check(decision="ALLOW"))
+    assert asyncio.run(planning.decide("semantic", item)).decision == verdict
+    assert call.await_count == (1 if verdict == "ALLOW" else 0)

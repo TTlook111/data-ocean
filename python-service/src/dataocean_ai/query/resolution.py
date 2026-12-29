@@ -1615,7 +1615,13 @@ async def resolve(job: Input) -> Resolution:
         ):
             # 旧回执缺少条件列表时只接受独立的完整字面量。
             conditions.append(item)
-        elif not (goal and goal.whole and plan.grouping and item.field == plan.grouping.field):
+        elif not (
+            goal
+            and goal.whole
+            and covers_all(goal.whole)
+            and plan.grouping
+            and item.field == plan.grouping.field
+        ):
             # 只保留拒绝阶段及封闭原因，不记录具体原词和参数。
             logger.info("问数范围绑定拒绝，原因=UNVERIFIED_FILTER")
             return gap

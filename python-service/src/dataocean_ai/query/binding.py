@@ -144,6 +144,14 @@ def unit_key(text: str) -> str:
     return text.strip().replace("／", "/").replace("每", "/")
 
 
+def metric_unit_matches(metric: dict, requested: str) -> bool:
+    """
+    依据同一指标的正式单位核对写法差异，不执行数量级转换。
+    """
+    unit = (metric.get("metricRules") or {}).get("unit")
+    return bool(unit and requested and unit_key(unit) == unit_key(requested))
+
+
 def program(metric: dict) -> Expression | None:
     """
     排序阶段和最终绑定读取同一份正式公式，不执行任意文本。
@@ -573,11 +581,7 @@ async def prioritize(job: Priority) -> RerankOrder:
         for i in ids
         if requested
         and requested.unit
-        and any(
-            (unit := (m.get("metricRules") or {}).get("unit"))
-            and unit_key(unit) == unit_key(requested.unit)
-            for m in job.metrics[i]
-        )
+        and any(metric_unit_matches(m, requested.unit) for m in job.metrics[i])
     ]
     # 同名与单位必须由同一指标定义证明。短名称命中但单位矛盾时，
     # 优先保留实际计量候选，不让不相关的同名片段消耗整个窗口。
@@ -585,13 +589,12 @@ async def prioritize(job: Priority) -> RerankOrder:
         i
         for i in units
         if any(
-            m.get("name") == goal.measure
-            and (unit := (m.get("metricRules") or {}).get("unit"))
-            and unit_key(unit) == unit_key(requested.unit)
+            m.get("name") == goal.measure and metric_unit_matches(m, requested.unit)
             for m in job.metrics[i]
         )
     ]
-    preferred = matching or named_units or units or named
+    # 保留不匹配单位的具名定义，避免把真实单位换算缺口误变成另一个指标。
+    preferred = matching or named_units or list(dict.fromkeys([*units, *named]))
     if len(preferred) > MAX_PLAN_EVIDENCE:
         # 同名定义超过容量时不能按召回先后静默挑选。
         from dataocean_ai.adapters.chat import ModelFailure
@@ -620,8 +623,7 @@ async def prioritize(job: Priority) -> RerankOrder:
             if any(
                 len(name := m.get("name") or "") >= 2
                 and (goal.measure or requested.expression).endswith(name)
-                and (unit := (m.get("metricRules") or {}).get("unit"))
-                and unit_key(unit) == unit_key(requested.unit)
+                and metric_unit_matches(m, requested.unit)
                 for m in job.metrics[i]
             )
         ]

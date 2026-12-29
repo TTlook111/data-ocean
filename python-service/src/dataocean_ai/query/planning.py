@@ -15,7 +15,7 @@ from dataocean_ai.adapters.chat import (
     StructuredOutputError,
     generate,
 )
-from dataocean_ai.query.binding import unit_key
+from dataocean_ai.query.binding import metric_unit_matches
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.contracts import (
     Check,
@@ -771,11 +771,14 @@ async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
     for snippet in job.evidence:
         # 同一发布中的重复确认定义只参与一次选择。
         if not snippet.get("binding"):
+            # 未绑定到正式发布的资料不能独立支撑度量。
             continue
         for metric in snippet.get("metrics") or []:
+            # 只有结构化的确认公式才允许作为候选。
             if metric.get("name") and metric.get("metricRules"):
                 choice = {**metric, "binding": snippet["binding"]}
                 if choice not in choices:
+                    # 相同发布的重复片段不增加选中机会。
                     choices.append(choice)
     if expression:
         # 完整名称优先于原话末尾的短名称；状态、对象等修饰仍需独立核实。
@@ -790,7 +793,7 @@ async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
                 for c in choices
                 if not c["metricRules"].get("unit")
                 or c["metricRules"].get("unitMode") == "COLUMN"
-                or unit_key(c["metricRules"]["unit"]) == unit_key(requested)
+                or metric_unit_matches(c, requested)
             ]
         if literals:
             name = max((c["name"] for c in literals), key=len)
@@ -835,7 +838,7 @@ async def select_qualified_metric(job: ModelJob) -> dict | Plan | None:
 
 def matches_metric_choice(plan: Plan, selected: dict) -> bool:
     """
-    计划和执行前复核都以选中的发布定义为准，不接受另一指标或物理计算输入。
+    执行前复核核对独立选中的发布定义，不接受另一指标或物理计算输入。
     """
     rules = selected["metricRules"]
     return (
@@ -1387,7 +1390,19 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                 async with asyncio.timeout(job.model.timeout):
                     if kind == "semantic":
                         # 对直接计量独立选择完整口径，不让已生成的计划或正确时间条件左右选择。
-                        if job.plan and job.plan.decision == "READY" and explicit_measure(job):
+                        if (
+                            job.plan
+                            and job.plan.decision == "READY"
+                            and (
+                                explicit_measure(job)
+                                or job.goal
+                                and job.goal.qualifier
+                                and job.goal.answer
+                                and job.goal.answer.mode == "DATA"
+                                and not job.goal.link
+                                and not job.goal.filterOnly
+                            )
+                        ):
                             selected = await select_qualified_metric(job)
                             if isinstance(selected, Plan):
                                 return Check(decision="INSUFFICIENT")
