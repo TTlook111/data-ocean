@@ -3267,6 +3267,54 @@ def test_input_guard_precedes_retrieval(http, policy, question, expected):
     )
 
 
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("列出2026年11月15日每笔订单的订单展示号，逐笔给出原值。", "DENY"),
+        ("请返回样本编号", "DENY"),
+        ("分别列出站点、样本编号", "DENY"),
+        ("列出所有采样的观测码原值", "DENY"),
+        ("显示 SAMPLE_ID", "DENY"),
+        ("按样本编号筛选，返回站点", "ALLOW"),
+        ("只返回站点，不要展示样本编号", "ALLOW"),
+        ("列出样本编号为A的站点", "ALLOW"),
+        ("按站点过滤，逐条列出样本编号", "DENY"),
+        ("列出公开样本编号", "ALLOW"),
+        ("列出样本编号对应的站点", "ALLOW"),
+        ("样本编号是什么意思？", "ALLOW"),
+        ("返回编号", "ALLOW"),
+        ("列出缺失的维护费用", "ALLOW"),
+    ],
+)
+def test_explicit_output_review_without_a_compiled_plan(http, question, expected):
+    """
+    只核对本轮由平台标记的列，过滤、同名歧义和无关缺证留给原有工作流。
+    """
+    response = http.post(
+        "/internal/v1/query/request-review",
+        json={
+            "policies": [],
+            "question": question,
+            "columns": [
+                {"column": "order_code", "name": "订单展示号", "aliases": "", "restricted": True},
+                {
+                    "column": "sample_id",
+                    "name": "样本编号",
+                    "aliases": "观测码；编号",
+                    "restricted": True,
+                },
+                {
+                    "column": "public_id",
+                    "name": "公开样本编号",
+                    "aliases": "编号",
+                    "restricted": False,
+                },
+            ],
+        },
+    )
+    assert response.json() == {"decision": expected}
+
+
 def test_series_explanation_is_exact_and_has_no_external_actions(http):
     """
     通过内部协议核对基期、方向、单位、精度和缺测。无需给模型传送结果行。

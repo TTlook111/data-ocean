@@ -12,6 +12,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.core.text import utf16_units
 from dataocean_ai.query.contracts import Check
+from dataocean_ai.query.roles import names
+
+
+class OutputColumn(BaseModel):
+    """
+    受信平台按当前表和规则核实的列称呼，仅用于拒绝明确披露，不作为问数依据。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 源字段名称，不含表内实际取值。
+    column: str = Field(min_length=1, repr=False)
+    # 同版已确认业务名称。
+    name: str = Field(repr=False)
+    # 确认别名原文，由 Python 按统一分隔符读取。
+    aliases: str = Field(repr=False)
+    # 同名可见列用于排除歧义，只有平台命中规则的列能触发拒绝。
+    restricted: bool
 
 
 class RequestReview(BaseModel):
@@ -22,8 +39,10 @@ class RequestReview(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     # 经过身份校验的原话及同轮补答。
     question: str = Field(min_length=1, max_length=1210)
-    # 稳定列级限制由平台按真实投影核对。
-    policies: list[Literal["PROCUREMENT", "CUSTOMER_PHONE"]] = Field(min_length=1, max_length=2)
+    # 既有通用预检只收到策略编号。
+    policies: list[Literal["PROCUREMENT", "CUSTOMER_PHONE"]] = Field(max_length=2)
+    # 召回后按本轮可核实的列名补查明确披露，实际投影仍由平台核权。
+    columns: list[OutputColumn] = Field(default_factory=list, repr=False)
 
 
 # 迁移既有访问控制的输入检查，规则仅拦截直接披露，不能据此选择度量或授权字段。
@@ -42,11 +61,53 @@ _RESTRICTED = {
 _CONDITION = re.compile(r"(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)", re.S)
 
 
+def asks_for_restricted_column(text: str, columns: list[OutputColumn]) -> bool:
+    """
+    对明确索取的完整字段名核权。筛选、否定、同名歧义和未匹配的字段继续由投影检查。
+    """
+    restricted = set()
+    visible = set()
+    for field in columns:
+        # 复用问数别名解析，不读取说明正文、示例值或规则标题。
+        labels = names({"code": field.column, "businessName": field.name, "aliases": field.aliases})
+        target = restricted if field.restricted else visible
+        target.update(unicodedata.normalize("NFKC", label).casefold() for label in labels)
+    candidates = restricted - visible
+    for clause in re.split(r"[,;。!?\n]", text.casefold()):
+        # 仅在本分句内识别直接输出，不能由另一分句提到的筛选或否定替代。
+        request = re.search(r"返回|展示|显示|给出|列出|输出|提供|查看|导出", clause)
+        if not request or re.search(
+            r"(?:不(?:要|必|用|得|需|允许)?|勿|无需|禁止|(?<!分)别)\s*$", clause[: request.start()]
+        ):
+            # 否定只约束紧随其后的动作，不误伤“分别列出”等肯定要求。
+            continue
+        for item in clause[request.end() :].split("、"):
+            # 已知公开名称优先排除，不能截取更长字段的后缀当作限制。
+            subject = item.strip()
+            if subject in visible:
+                continue
+            if subject in candidates:
+                return True
+            subject = re.sub(r"(?:的)?(?:原值|明细|列表)$", "", subject).strip()
+            if subject not in visible and any(
+                subject == label or subject.endswith("的" + label) for label in candidates
+            ):
+                # 只接受完整宾语或有明确所属关系的末项。
+                return True
+    return False
+
+
 def review_request(job: RequestReview) -> Check:
     """
     只有明确要求披露时才提前拒绝。通过后还有独立的投影、输出和实际数据检查。
     """
     text = unicodedata.normalize("NFKC", job.question).strip()
+    if not job.policies and not any(column.restricted for column in job.columns):
+        # 空策略或仅提供公开字段不能成为有效核权凭据。
+        return Check(decision="DENY")
+    if job.columns and asks_for_restricted_column(text, job.columns):
+        # 明确披露命中时，即使还没有可编译计划也不能进入执行。
+        return Check(decision="DENY")
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
     blocked = any(
         _RESTRICTED[code].search(words) or _RESTRICTED[code].search(text) for code in job.policies

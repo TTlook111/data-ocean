@@ -74,6 +74,25 @@ class QueryModelsTest {
     }
 
     /**
+     * 受限字段走纯计算原问核验，不向模型提供内部规则和治理说明。
+     */
+    @Test
+    void fieldReviewSendsOnlyNamesAndRequiresExplicitPermission() {
+        var deny = client((request, bytes, execution) -> {
+            // 只送核权所需的名称及标记，不能带入内部编号或查询计划。
+            assertThat(request.getURI().getPath()).endsWith("/request-review");
+            assertThat(new String(bytes, StandardCharsets.UTF_8))
+                    .contains("\"policies\":[]", "\"columns\":[", "\"restricted\":true", "线路编号")
+                    .doesNotContain("revisionId", "plan", "model");
+            return response(HttpStatus.OK, "{\"decision\":\"DENY\"}");
+        });
+        var fields = List.of(new QueryCorpus.OutputColumn("route", "线路编号", "", true));
+        assertThatThrownBy(() -> deny.checkRequest("q", "列出线路编号", List.of(), fields))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("PERMISSION_DENIED");
+    }
+
+    /**
      * 显式引用可越过相邻轮次，但不能从摘要或其它会话自行恢复原始条件。
      */
     @Test

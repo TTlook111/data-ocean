@@ -21,6 +21,7 @@ import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.knowledge.entity.po.KnowledgeReleaseCandidatePO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
@@ -118,10 +119,56 @@ class QueryCorpusTest {
     private final ModelRegistry models = mock(ModelRegistry.class);
 
     /**
+     * 缺少受限字段章节时只读当前确认，不能把结果回填到可查询依据。
+     */
+    private final GovernanceKnowledgeService governance = mock(GovernanceKnowledgeService.class);
+
+    /**
      * 仅替换平台读写，使用实际补查、片段验证和 SQL 编译。
      */
-    private final QueryCorpus corpus =
-            new QueryCorpus(new KnowledgeQueryIndex(publications, candidates, builds), versions, catalog, models, json);
+    private final QueryCorpus corpus = new QueryCorpus(
+            new KnowledgeQueryIndex(publications, candidates, builds), versions, catalog, models, json, governance);
+
+    /**
+     * 命中同一张表但缺少受限列时只为核权提供同版名称，结构改变后不得借用。
+     */
+    @Test
+    void verifiesOnlyTheCurrentRestrictedColumnWithoutExpandingTheCandidate() {
+        var basis = corpus.basis(SOURCE, new Hit("6", 0, "b"));
+        var target = GovernanceTarget.column(SOURCE, 21, 22);
+        var fact = new GovernanceFactVO(
+                target.view(),
+                "105",
+                1,
+                "22",
+                "配送",
+                mapper.readTree(
+                        """
+                        {"businessName":"线路编码","queryAliases":"运单线路","meaning":"内部说明"}
+                        """),
+                List.of());
+        when(governance.require(source, target)).thenReturn(fact);
+        assertThat(corpus.outputColumns(SOURCE, List.of(basis, basis), Set.of(22L)))
+                .containsExactly(new QueryCorpus.OutputColumn("route", "线路编码", "运单线路", true));
+        verify(governance).require(source, target);
+        assertThat(basis.fields()).isEmpty();
+        assertThat(basis.fact("COLUMN", 22)).isNull();
+        fact.setStructureRevisionId("23");
+        assertThat(corpus.outputColumns(SOURCE, List.of(basis), Set.of(22L))).isEmpty();
+        assertThatThrownBy(() -> corpus.outputColumns(SOURCE + 1, List.of(basis), Set.of(22L)))
+                .hasMessage("PERMISSION_DENIED");
+    }
+
+    /**
+     * 已有字段引用时直接使用正式修订，不以新的治理内容覆盖旧发布。
+     */
+    @Test
+    void usesPinnedColumnWithoutConsultingLaterDefinitions() {
+        var basis = corpus.basis(SOURCE, new Hit("6", 1, "a"));
+        assertThat(corpus.outputColumns(SOURCE, List.of(basis), Set.of(12L)))
+                .containsExactly(new QueryCorpus.OutputColumn("route", "", "", true));
+        verify(governance, never()).require(any(), any());
+    }
 
     /**
      * 创建同一发布中两个不同物理对象的片段。

@@ -2,11 +2,14 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
+import com.dataocean.module.governance.service.GovernanceKnowledgeService;
+import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.MetricFormula;
 import com.dataocean.module.governance.service.SemanticCatalog;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Evidence;
@@ -83,6 +86,85 @@ public class QueryCorpus {
      * 已持久化的治理证据。
      */
     private final JsonCodec json;
+
+    /**
+     * 仅在受限列未被本轮章节引用时核对其当前确认名称，不能用来扩展可查询字段。
+     */
+    private final GovernanceKnowledgeService governance;
+
+    /**
+     * 纯计算核权只需要字段称呼和平台判定的限制状态。
+     *
+     * @param column 同版目录中的列名
+     * @param name 已确认的业务名称
+     * @param aliases 确认别名原文
+     * @param restricted 当前规则是否限制该稳定列
+     */
+    record OutputColumn(String column, String name, String aliases, boolean restricted) {}
+
+    /**
+     * 核对当前召回表内的受限字段，保留已发布的其他列名供 Python 排除歧义。
+     */
+    List<OutputColumn> outputColumns(long source, List<Basis> bases, Set<Long> restricted) {
+        var columns = new LinkedHashSet<OutputColumn>();
+        var missing = new LinkedHashMap<Long, GovernanceCatalog.Entry>();
+        var found = new LinkedHashSet<Long>();
+        for (var basis : bases) {
+            // 拒绝混入其他来源的目录或确认修订。
+            if (basis.source().id() != source) {
+                throw QueryFailure.denied();
+            }
+            for (var table : basis.tables().values()) {
+                // 只按权威稳定编号关联规则，不使用规则名称或用户原话猜测列。
+                for (var column : table.entry().columns()) {
+                    long id = column.columnId();
+                    var fact = basis.fact("COLUMN", id);
+                    if (fact != null) {
+                        // 同版已核实的正式引用优先，其他列只用于消歧。
+                        columns.add(outputColumn(column, fact, restricted.contains(id)));
+                        found.add(id);
+                    } else if (restricted.contains(id)) {
+                        // 各召回片段都无此列时才读取治理，禁止改变原有证据。
+                        missing.putIfAbsent(id, table.entry());
+                    }
+                }
+            }
+        }
+        missing.keySet().removeAll(found);
+        missing.forEach((id, entry) -> {
+            // 所有片段已核实同源，缺少章节时只读该受限列，不交给规划或生成。
+            var column = entry.column(id);
+            try {
+                // 现行确认需与当前成功目录的世代和列修订一致。
+                var fact = governance.require(bases.get(0).source(), GovernanceTarget.column(source, entry.id(), id));
+                if (fact.getGeneration() == entry.generation()
+                        && Ids.text(column.revisionId()).equals(fact.getStructureRevisionId())) {
+                    // 同一字段在多个片段出现时也只追加一次。
+                    columns.add(outputColumn(column, fact, true));
+                }
+            } catch (BizIllegalException unavailable) {
+                // 无确认或已失效时保留原工作流判断，撤权和服务异常不能降级。
+                if (unavailable.getCode() != ErrorCode.DEPENDENCY_STALE.getCode()
+                        && unavailable.getCode() != ErrorCode.RESOURCE_NOT_FOUND.getCode()) {
+                    // 非失效类错误保留原有授权和故障语义。
+                    throw unavailable;
+                }
+            }
+        });
+        return columns.stream().anyMatch(OutputColumn::restricted) ? List.copyOf(columns) : List.of();
+    }
+
+    /**
+     * 限制纯核权输入，不传业务值、技术编号、原始注释及其他治理正文。
+     */
+    private OutputColumn outputColumn(Column column, GovernanceFactVO fact, boolean restricted) {
+        var content = fact.getContent();
+        return new OutputColumn(
+                column.name(),
+                content.path("businessName").asString(""),
+                content.path("queryAliases").asString(""),
+                restricted);
+    }
 
     /**
      * 按发布编号扫描当前绑定，可用版本才计入本轮检索上限。
