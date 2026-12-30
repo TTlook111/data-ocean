@@ -238,7 +238,36 @@ def test_special_values_cannot_bypass_evidence_in_free_text():
         ("meaning", "采样流量。零值表示实际测量结果为零，空值表示未进行测量或无有效读数。"),
         ("nullMeaning", "没有读数"),
     )
-    assert receipt.content == {"nullMeaning": "没有读数"}
+    expected = {"nullMeaning": "没有读数", "zeroMeaning": "实际测得零"}
+    assert receipt.content == expected
     assert receipt.issues["meaning"] == "MISSING_EVIDENCE"
-    assert result(context, ("meaning", "采样流量")).content == {"meaning": "采样流量"}
-    assert result(context, ("zeroMeaning", "实际测得零")).content == {"zeroMeaning": "实际测得零"}
+    # 模型整项漏报或改写缺失原因时只采信目标注释中的完整声明。
+    assert result(context).content == expected
+    assert result(context, ("nullMeaning", "设备停机")).content == expected
+    assert result(context, ("meaning", "采样流量")).content == {**expected, "meaning": "采样流量"}
+
+
+def test_comment_completion_preserves_conditions_and_respects_scope():
+    """
+    仅补当前申请的独立声明，冲突、历史确认、条件前缀与不可空约束不可绕过。
+    """
+    context = SourceContext(
+        objectName="loans",
+        sourceComment="空值表示已延期",
+        columns=[],
+        notes=[],
+        targetColumn={
+            "name": "days",
+            "type": "int",
+            "comment": "零表示已归还，空值表示未登记，仅限旧记录。",
+        },
+        contentPaths=["nullMeaning"],
+    )
+    assert result(context).content == {"nullMeaning": "未登记，仅限旧记录"}
+    context.targetColumn.comment = "空值表示未登记。空值表示已延期。"
+    assert result(context, ("nullMeaning", "未登记")).issues == {"nullMeaning": "CONFLICT"}
+    context.targetColumn.comment = "仅在历史期间，空值表示未登记。"
+    assert result(context).issues == {"nullMeaning": "MISSING_EVIDENCE"}
+    context.targetColumn.comment = "空值表示未登记。"
+    context.targetColumn.nullable = False
+    assert result(context).issues == {"nullMeaning": "CONFLICT"}

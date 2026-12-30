@@ -5,7 +5,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from functools import partial
 from itertools import islice
 from typing import Literal, TypedDict
@@ -1142,28 +1142,34 @@ _VALUE_START = rf"(?:{'|'.join(_VALUE_SUBJECTS.values())}){_VALUE_LINK}"
 _PARALLEL_VALUES = re.compile(rf"[,，]\s*(?={_VALUE_START})", re.I)
 
 
+def value_declarations(
+    key: str, text: str, *, standalone: bool = False
+) -> Iterator[tuple[str, str]]:
+    """
+    逐条保留声明和完整释义。自动补项只接受从句首开始的独立声明。
+    """
+    prefix = "^" if standalone else "(?:^|[：:])"
+    declaration = re.compile(
+        rf"{prefix}\s*((?:{_VALUE_SUBJECTS[key]}){_VALUE_LINK}(.+))$",
+        re.IGNORECASE,
+    )
+    for clause in re.split(r"[。；;\n]", text):
+        # 条件句、否定句不能从中间切开后变成无条件结论。
+        clause = clause.strip()
+        parts = _PARALLEL_VALUES.split(clause) if re.match(_VALUE_START, clause, re.I) else [clause]
+        for part in parts:
+            # 保留逗号后的适用条件和例外，不从中截取一部分。
+            match = declaration.search(part)
+            if match and match[2].strip():
+                yield match[1].strip(), match[2].strip()
+
+
 def supported_value_meaning(key: str, quote: str, sources: list[str]) -> bool:
     """
     只接受有明确主语的原句或完整释义，防止将空值、空串和数值零的处理要求混用。
     """
-    declaration = re.compile(
-        rf"(?:^|[：:])\s*((?:{_VALUE_SUBJECTS[key]}){_VALUE_LINK}(.+))$",
-        re.IGNORECASE,
-    )
     submitted = quote.strip().rstrip("。；;").strip()
-    for text in sources:
-        # 条件句、否定句不能从中间切开后变成无条件结论。
-        for clause in re.split(r"[。；;\n]", text):
-            clause = clause.strip()
-            parts = (
-                _PARALLEL_VALUES.split(clause) if re.match(_VALUE_START, clause, re.I) else [clause]
-            )
-            for part in parts:
-                # 只使用当前字段本次可回读的原始声明。
-                match = declaration.search(part)
-                if match and submitted in (match[1].strip(), match[2].strip()):
-                    return True
-    return False
+    return any(submitted in pair for text in sources for pair in value_declarations(key, text))
 
 
 def supported_unit(value: str, sources: list[str]) -> bool:
@@ -1414,6 +1420,29 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         # 冲突优先；同版确认无变化时原样沿用，不制造人工采纳或重复来源。
         if issues.get(field) == "CONFLICT":
             continue
+        if target and field in _VALUE_SUBJECTS and target.get("comment"):
+            # 只补本列唯一明示的释义，不从邻列、样本或企业级说明猜测缺失原因。
+            declarations = list(value_declarations(field, target["comment"], standalone=True))
+            meanings = {meaning for _, meaning in declarations}
+            accepted = {form for pair in declarations for form in pair}
+            if len(meanings) > 1 or (
+                meanings
+                and any(
+                    value not in accepted
+                    for value in (content.get(field), retained.get(field))
+                    if value
+                )
+            ):
+                # 多个不同释义或与有效确认、已核实引文相反时，保留冲突交由人工处理。
+                issues[field] = "CONFLICT"
+                content.pop(field, None)
+                continue
+            if meanings and field not in retained and field not in content:
+                # 结构注释与模型生成走同一适用性检查，超长说明不能截断。
+                meaning = meanings.pop()
+                if utf16_units(meaning) <= 4000:
+                    content[field] = meaning
+                    issues.pop(field, None)
         if field in retained:
             proposed = content.pop(field, None)
             if isinstance(proposed, list):
