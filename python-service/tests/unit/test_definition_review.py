@@ -140,6 +140,61 @@ def test_legacy_key_description_requires_both_referenced_columns_and_actual_prim
     assert not inspect_definition(job).allowed
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [
+        "用已确认的外键和目标主键连接，按业务粒度聚合。",
+        "通过外键与主键关联；按已确认的指标粒度汇总。",
+        "按主键与外键连接",
+    ],
+)
+def test_legacy_join_roles_require_a_paired_foreign_key(usage):
+    """
+    旧稿使用键角色而非具体列名时，必须有对应的实际引用与单列主键。
+    """
+    keys = [
+        {"name": "观测点编号", "primary": True, "referencesPeer": False},
+        {"name": "设备所属站点", "primary": False, "referencesPeer": True},
+    ]
+    for pair in (keys, keys[::-1]):
+        # 同一组两端可以反向描述，缺失、错向或未采集的证据均不能替代。
+        job = DefinitionInput(kind="RELATION", window={}, usage=usage, joinKeys=pair)
+        assert inspect_definition(job).allowed
+        for extra in ("仅适用于已启用记录", "按部门汇总", "按班次去重", "匹配范围为有效记录"):
+            assert not inspect_definition(
+                job.model_copy(update={"usage": usage + "；" + extra})
+            ).allowed
+        assert not inspect_definition(job.model_copy(update={"joinKeys": []})).allowed
+    keys[1]["referencesPeer"] = False
+    assert not inspect_definition(
+        DefinitionInput(kind="RELATION", window={}, usage=usage, joinKeys=keys)
+    ).allowed
+    keys[0]["referencesPeer"] = True
+    assert not inspect_definition(
+        DefinitionInput(kind="RELATION", window={}, usage=usage, joinKeys=keys)
+    ).allowed
+
+
+def test_generic_grain_note_does_not_supply_join_or_aggregation_evidence():
+    """单独的粒度提醒不能建立关联，带有具体维度或额外约束的复述也不能放行。"""
+    job = DefinitionInput(
+        kind="RELATION",
+        window={},
+        joinKeys=[
+            {"name": "车次编号", "primary": True, "referencesPeer": False},
+            {"name": "乘车班次", "primary": False, "referencesPeer": True},
+        ],
+    )
+    for text in (
+        "按业务粒度聚合",
+        "使用外键与目标主键连接后筛选",
+        "按主键与主键连接",
+        "按外键与主键关联，按业务粒度聚合后再排除空值",
+        "按外键与主键连接，2026年以前使用",
+    ):
+        assert not inspect_definition(job.model_copy(update={"usage": text})).allowed
+
+
 def test_metric_and_rendering_share_scope_checks():
     """
     不允许文字指定另一单位，或让固定值静默代替本次请求的独立条件。

@@ -51,8 +51,9 @@ public class DefinitionReview {
     /**
      * @param name 该固定列的人工业务名称
      * @param primary 本列是否单独构成完整主键
+     * @param referencesPeer 同版目录中本列是否以完整单列外键指向对端列
      */
-    public record JoinKey(String name, boolean primary) {}
+    public record JoinKey(String name, boolean primary, boolean referencesPeer) {}
 
     /**
      * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
