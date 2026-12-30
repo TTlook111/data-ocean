@@ -281,7 +281,10 @@ def inapplicable(target: dict, confirmed: dict) -> set[str]:
     if role and role != "TIME" and "TIME" not in native and native != "DATE":
         # 非时间角色无需日期或时区解释。
         result.update(("businessTimeZone", "timeSemantics"))
-    if role in {"IDENTIFIER", "CATEGORY", "TEXT"}:
+    if (
+        role in {"IDENTIFIER", "CATEGORY", "TEXT"} or (native == "DATE" and role != "MEASURE")
+    ) and not (confirmed.get("unit") or confirmed.get("unitRequirement")):
+        # 日历日期不等于以天计量的时长。显式声明和度量角色仍需按原规则核实。
         result.update(("unitRequirement", "unit"))
     if role == "IDENTIFIER":
         result.update(("zeroMeaning", "valueMappings"))
