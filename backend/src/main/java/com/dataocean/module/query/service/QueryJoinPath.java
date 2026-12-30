@@ -1,5 +1,7 @@
 package com.dataocean.module.query.service;
 
+import com.dataocean.module.datasource.source.SourceMetadata.Key;
+import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.RelationWindows;
@@ -329,17 +331,36 @@ final class QueryJoinPath {
             if (fact == null) {
                 return List.of();
             }
-            var primary = basis.tables()
-                    .get(field.table())
-                    .entry()
-                    .observation()
-                    .structure()
-                    .primaryKeys();
+            var peer = field.equals(pair.left()) ? pair.right() : pair.left();
+            var structure =
+                    basis.tables().get(field.table()).entry().observation().structure();
+            var target = basis.tables().get(peer.table()).entry().observation().structure();
+            var primary = structure.primaryKeys();
             result.add(new DefinitionReview.JoinKey(
                     fact.getContent().path("businessName").asString(""),
-                    primary.size() == 1 && field.column().equals(primary.get(0).field())));
+                    primary.size() == 1
+                            && primary.get(0).ordinal() == 1
+                            && field.column().equals(primary.get(0).field()),
+                    referencesPeer(structure, field.column(), target, peer.column())));
         }
         return result;
+    }
+
+    /**
+     * 仅传递采集目录可证明的键方向。同名跨模式目标、错误列及复合键的部分成员都不能代替该引用。
+     */
+    static boolean referencesPeer(Structure source, String field, Structure target, String targetField) {
+        var object = target.object();
+        String qualified = object.schema() == null || object.schema().isBlank()
+                ? object.name()
+                : object.schema() + "." + object.name();
+        return Key.groups(source.foreignKeys()).stream()
+                .filter(group -> group.size() == 1)
+                .map(group -> group.get(0))
+                .anyMatch(key -> key.ordinal() == 1
+                        && field.equals(key.field())
+                        && qualified.equals(key.referencedObject())
+                        && targetField.equals(key.referencedField()));
     }
 
     /**

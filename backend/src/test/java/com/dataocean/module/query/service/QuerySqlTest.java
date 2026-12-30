@@ -1313,7 +1313,8 @@ class QuerySqlTest {
             var input = call.<DefinitionReview.Input>getArgument(0);
             assertThat(input.joinKeys())
                     .containsExactly(
-                            new DefinitionReview.JoinKey("所属区域", false), new DefinitionReview.JoinKey("区域编号", true));
+                            new DefinitionReview.JoinKey("所属区域", false, true),
+                            new DefinitionReview.JoinKey("区域编号", true, false));
             return new DefinitionReview.Decision(true, List.of());
         });
         var compiler = new QuerySql(reviewer);
@@ -1558,6 +1559,31 @@ class QuerySqlTest {
     }
 
     /**
+     * 两张表实际建立的外键才能证明历史关联，不能借同名表、另一列或半个复合键。
+     */
+    @Test
+    void requiresCompleteForeignKeyToExactPeer() {
+        var source = new ObjectRef("lab", "raw", "reading", "TABLE", "", null, null);
+        var station = new ObjectRef("lab", "public", "station", "TABLE", "", null, null);
+        var target = new Structure(station, List.of(), List.of(), List.of(), List.of());
+        var key = new Key("fk_station", "site", 1, "public.station", "id", false);
+        var second = new Key("fk_station", "area", 2, "public.station", "area", false);
+        var single = new Structure(source, List.of(), List.of(), List.of(key), List.of());
+        assertThat(QueryJoinPath.referencesPeer(single, "site", target, "id")).isTrue();
+        assertThat(QueryJoinPath.referencesPeer(single, "site", target, "area")).isFalse();
+        assertThat(QueryJoinPath.referencesPeer(single, "area", target, "id")).isFalse();
+        for (var keys : List.of(
+                List.of(key, second),
+                List.of(new Key(null, "site", 2, "public.station", "id", false)),
+                List.of(new Key(null, "site", 1, "other.station", "id", false)))) {
+            // 键组必须完整，且目标引用使用源端提供的限定路径。
+            var invalid = new Structure(source, List.of(), List.of(), keys, List.of());
+            assertThat(QueryJoinPath.referencesPeer(invalid, "site", target, "id"))
+                    .isFalse();
+        }
+    }
+
+    /**
      * 为每张测试表保留独立目录对象编号，用于核对实际血缘。
      */
     private Table orderTable(long id, String name, String type, List<String> primaryKey, Column... columns) {
@@ -1565,7 +1591,11 @@ class QuerySqlTest {
         var primary = primaryKey.stream()
                 .map(field -> new Key("PRIMARY", field, 1, null, null, true))
                 .toList();
-        var structure = new Structure(ref, List.of(), primary, List.of(), List.of());
+        // 网点与区域的外键在目录中按一个独立的完整约束登记。
+        List<Key> foreign = "outlet".equals(name)
+                ? List.of(new Key("fk_region", "region_id", 1, "region", "id", false))
+                : List.of();
+        var structure = new Structure(ref, List.of(), primary, foreign, List.of());
         var observation = new Observation(id, 1, 1L, 10L, null, null, null, structure, null);
         return new Table(new Entry(id, 1, false, observation, List.of(columns)), Map.of());
     }

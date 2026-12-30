@@ -35,6 +35,8 @@ class JoinKey(BaseModel):
     name: str
     # 真实单列主键。
     primary: bool
+    # 仅限同一次快照中完整指向另一端列的外键，旧请求缺少证据时保持关闭。
+    referencesPeer: bool = False  # noqa: N815
 
 
 class DefinitionInput(BaseModel):
@@ -84,6 +86,15 @@ _RANGE_NOTE = re.compile(
 )
 _CLAUSES = re.compile("[\\r\\n。；;，,]+")
 _QUALIFIED = re.compile(r"(?:[^\W\d]\w*\.){1,2}[^\W\d]\w*")
+# 键角色复述只描述技术端点，不得夹带表名、业务维度、筛选或运算方式。
+_KEY_ROLES = re.compile(
+    r"(?:按|用|使用|通过|以)(?:已确认的?)?"
+    r"(?:外键(?:与|和)(?:目标)?主键|(?:目标)?主键(?:与|和)外键)(?:进行)?(?:连接|关联)"
+)
+# 泛指已定义粒度的提醒不提供具体分组、去重或聚合算子，不能自行建立关联。
+_GRAIN_REMINDER = re.compile(
+    r"(?:按|根据|依据)(?:已确认的?)?(?:业务|指标)粒度(?:进行)?(?:聚合|汇总)"
+)
 
 
 def independent_note(window: Window, clause: str) -> bool:
@@ -132,6 +143,10 @@ def repeats_join(clause: str, keys: list[JoinKey]) -> bool:
     """
     if len(keys) != 2 or not all(key.name.strip() for key in keys):
         return False
+    if _KEY_ROLES.fullmatch("".join(clause.split())):
+        # 两端顺序不决定引用方向。被引用的一侧必须独立构成物理主键。
+        left, right = keys
+        return (left.referencesPeer and right.primary) or (right.referencesPeer and left.primary)
     names = []
     for key in keys:
         # “主键”只有物理证据成立时才允许作为编号的角色称谓。
@@ -168,13 +183,15 @@ def inspect_definition(job: DefinitionInput) -> Decision:
             or (job.rule or "").lstrip().startswith("{")
         ):
             return Decision(allowed=False, references=refs)
+        # 逐句核实整段说明。粒度提醒只能跟随已证实的键复述，实际防放大检查仍独立执行。
+        joined = False
         for clause in _CLAUSES.split(normalize("NFKC", job.usage or "")):
-            # 只允许复述端点，不能把未识别的条件当作无限制。
-            if (
-                clause.strip()
-                and not independent_note(job.window, clause)
-                and not repeats_join(clause, job.joinKeys)
-            ):
+            if not clause.strip() or independent_note(job.window, clause):
+                continue
+            if repeats_join(clause, job.joinKeys):
+                joined = True
+                continue
+            if not joined or not _GRAIN_REMINDER.fullmatch("".join(clause.split())):
                 return Decision(allowed=False, references=refs)
     if job.kind == "METRIC" and (
         job.metricRules is None
