@@ -44,14 +44,18 @@ class KnowledgeDraftGenerationsTest {
                 List.of(),
                 List.of(),
                 List.of(new Basis(1, true, null), new Basis(2, true, null)));
-        assertThat(KnowledgeDraftGenerations.valid(result(null, 1), new Snapshot(7L, two, null)))
-                .isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(result(null, 1), fresh)).isTrue();
-        assertThat(KnowledgeDraftGenerations.valid(result(null, 2), fresh)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(result(null, 9), fresh)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(result(0, 1), fresh)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), fresh))
-                .isFalse();
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(null, 1), new Snapshot(7L, two, null)))
+                .isEqualTo("MISSING_BASIS@2");
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(null, 1), fresh))
+                .isNull();
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(null, 2), fresh))
+                .isEqualTo("SECTION_BASIS@1");
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(null, 9), fresh))
+                .isEqualTo("SECTION_BASIS@1");
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(0, 1), fresh))
+                .isEqualTo("SECTION_INDEX@1");
+        assertThat(KnowledgeDraftGenerations.validationProblem(new Response(List.of()), fresh))
+                .isEqualTo("SECTION_COUNT");
     }
 
     /**
@@ -62,13 +66,16 @@ class KnowledgeDraftGenerationsTest {
         var old = new Original("8", "9", 2, List.of(new Section("原始说明", "人工正文")));
         var update = new Snapshot(7L, brief, old);
         var change = result(0, 1).changes().get(0);
-        assertThat(KnowledgeDraftGenerations.valid(result(0, 1), update)).isTrue();
-        assertThat(KnowledgeDraftGenerations.valid(result(null, 1), update)).isTrue();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of()), update))
-                .isTrue();
-        assertThat(KnowledgeDraftGenerations.valid(result(1, 1), update)).isFalse();
-        assertThat(KnowledgeDraftGenerations.valid(new Response(List.of(change, change)), update))
-                .isFalse();
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(0, 1), update))
+                .isNull();
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(null, 1), update))
+                .isNull();
+        assertThat(KnowledgeDraftGenerations.validationProblem(new Response(List.of()), update))
+                .isNull();
+        assertThat(KnowledgeDraftGenerations.validationProblem(result(1, 1), update))
+                .isEqualTo("SECTION_INDEX@1");
+        assertThat(KnowledgeDraftGenerations.validationProblem(new Response(List.of(change, change)), update))
+                .isEqualTo("SECTION_INDEX@2");
     }
 
     /**

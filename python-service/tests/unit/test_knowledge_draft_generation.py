@@ -192,6 +192,59 @@ def test_review_refuses_unsupported_or_oversized_dependency_text(declaration):
     assert failure.value.detail == "CHAPTER_FACTS_INCOMPLETE"
 
 
+def test_fresh_draft_covers_twelve_roots_without_rewriting_updates():
+    """
+    以十二项主动依据和一项依赖重放缺引，新增节须能独立通过正式核对。
+    """
+    brief = measurement_brief("METRIC", {"name": "测点记录", "meaning": "按测点统计"})
+    for number in range(6, 17):
+        # 各确认项有独立身份，不能让模型正文或未选依赖代替。
+        item = brief.facts[0].model_copy(deep=True)
+        item.number = number
+        item.selected = True
+        item.fact.target.targetId = str(number)
+        item.fact.content = {"meaning": f"第{number}测点"}
+        brief.facts.append(item)
+    proposal = proposed_section()
+    proposal.changes[0].basis = list(range(5, 16))
+    fresh = draft_generation.ground_changes(proposal, brief, create=True)
+    assert [row.basis for row in fresh.changes] == [list(range(5, 16)), [16]]
+    extra = fresh.changes[1]
+    assert extra.body == "第16测点" and extra.sectionIndex is None
+    review = draft_generation.ChapterReview(
+        original=draft_generation.OriginalSection(title=extra.title, body=extra.body),
+        facts=[brief.facts[-1]],
+    )
+    assert draft_generation.chapter_review(review).consistent
+    # 局部更新不能自动补入未选择替换的章节，空回包也不能伪造成功。
+    proposal.changes[0].sectionIndex = 0
+    assert len(draft_generation.ground_changes(proposal, brief).changes) == 1
+    empty = draft_generation.DraftResult(changes=[])
+    assert not draft_generation.ground_changes(empty, brief, create=True).changes
+
+
+def test_historical_grouping_language_does_not_create_aliases():
+    """
+    历史正文和编辑备注中的分组说法不能自动进入当前字段别名或检索内容。
+    """
+    brief = measurement_brief("METRIC", {"meaning": "按类目统计"})
+    field = brief.facts[0]
+    field.selected = True
+    field.fact.content = {"businessName": "类目名称", "meaning": "商品归属分类"}
+    original = draft_generation.OriginalSection(
+        title="类目名称", body="商品类目、商品品类和各品类都表示类目名称。"
+    )
+    job = draft_generation.ChapterReview(original=original, facts=[field])
+    before = draft_generation.chapter_review(job)
+    assert not before.consistent and "商品品类" not in before.searchText
+    # 仅模拟经人工裁定后形成的新修订，按组提问的表达仍不充当别名。
+    field.fact.revisionId = "11"
+    field.fact.content["queryAliases"] = "商品类目；商品品类"
+    after = draft_generation.chapter_review(job)
+    assert "商品类目；商品品类" in after.body and "各品类" not in after.searchText
+    assert not after.consistent and before.searchText != after.searchText
+
+
 def test_only_selected_roots_can_be_restored():
     """
     中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。

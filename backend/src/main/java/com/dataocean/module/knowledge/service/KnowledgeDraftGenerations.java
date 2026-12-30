@@ -407,8 +407,10 @@ public class KnowledgeDraftGenerations {
                 // 模型只知道局部序号，服务端映射回冻结的实际章节编号。
                 result = feedbackResponse(result, snapshot.feedback().chapterIndex());
             }
-            if (!valid(result, snapshot)) {
-                // 模型结果只引用核对过的章节和主动治理依据。
+            String problem = validationProblem(result, snapshot);
+            if (problem != null) {
+                // 限定为任务和本轮序号，不记录正文、模型响应及治理资料。
+                log.warn("知识正文校验失败，task={}，原因={}", id, problem);
                 tasks.fail(id, "INVALID_DRAFT");
                 return;
             }
@@ -704,31 +706,37 @@ public class KnowledgeDraftGenerations {
     }
 
     /**
-     * 拒绝缺少有效依据、伪造原章序号和结构不完整的结果。
+     * 只返回首个校验问题和任务内序号，校验通过时返回空值。
      */
-    static boolean valid(Response response, Snapshot snapshot) {
-        if (response == null
-                || response.changes() == null
-                || response.changes().size() > MAX_SECTIONS
+    static String validationProblem(Response response, Snapshot snapshot) {
+        if (response == null || response.changes() == null) {
+            // 包含反馈修订返回了错误章节的情形。
+            return "INVALID_RESPONSE";
+        }
+        if (response.changes().size() > MAX_SECTIONS
                 || (snapshot.original() == null && response.changes().isEmpty())) {
             // 仅已有文档允许明确得到无需修改的结果。
-            return false;
+            return "SECTION_COUNT";
         }
         var replaced = new HashSet<Integer>();
         var covered = new HashSet<Integer>();
         var basis = snapshot.brief().facts();
         int originalCount =
                 snapshot.original() == null ? 0 : snapshot.original().sections().size();
-        for (var change : response.changes()) {
+        for (int i = 0; i < response.changes().size(); i++) {
             // 每个章节都携带可保存的正文与本轮主动事实编号。
+            var change = response.changes().get(i);
             if (change == null
                     || change.title() == null
                     || change.title().isBlank()
                     || change.title().length() > 100
                     || change.body() == null
                     || change.body().isBlank()
-                    || change.body().length() > 6000
-                    || change.basis() == null
+                    || change.body().length() > 6000) {
+                // 跨端长度限制按平台实际可保存的内容检查。
+                return "SECTION_TEXT@" + (i + 1);
+            }
+            if (change.basis() == null
                     || change.basis().isEmpty()
                     || change.basis().size() > 24
                     || new HashSet<>(change.basis()).size() != change.basis().size()
@@ -737,18 +745,27 @@ public class KnowledgeDraftGenerations {
                                     || n < 1
                                     || n > basis.size()
                                     || !basis.get(n - 1).selected())) {
-                return false;
+                // 只定位问题章节，不把不可信的外部编号写入日志。
+                return "SECTION_BASIS@" + (i + 1);
             }
             covered.addAll(change.basis());
             Integer index = change.sectionIndex();
             if (index != null && (index < 0 || index >= originalCount || !replaced.add(index))) {
                 // 每个现有章节最多有一次待采纳替换。
-                return false;
+                return "SECTION_INDEX@" + (i + 1);
             }
         }
         // 新建不能静默漏掉已选依据。更新只返回差异，未改章节仍以原文为准。
-        return snapshot.original() != null
-                || basis.stream().filter(Basis::selected).allMatch(item -> covered.contains(item.number()));
+        if (snapshot.original() == null) {
+            // 只使用任务快照中的可信编号定位缺引。
+            for (var item : basis) {
+                // 必要依赖不要求作为独立章节依据。
+                if (item.selected() && !covered.contains(item.number())) {
+                    return "MISSING_BASIS@" + item.number();
+                }
+            }
+        }
+        return null;
     }
 
     /**
