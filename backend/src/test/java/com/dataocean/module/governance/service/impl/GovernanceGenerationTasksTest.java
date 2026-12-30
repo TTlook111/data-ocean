@@ -172,7 +172,8 @@ class GovernanceGenerationTasksTest {
         revision.setColumnRevisionId(6L);
         revision.setContent(
                 """
-                {"meaning":"场站编号","fieldRole":"IDENTIFIER","timeZoneMode":"LOCAL","usageNotes":"不应外发"}
+                {"meaning":"场站编号","fieldRole":"IDENTIFIER","timeZoneMode":"LOCAL",
+                 "unitRequirement":"OPTIONAL","usageNotes":"不应外发"}
                 """);
         when(tasks.selectById(id)).thenReturn(task);
         when(catalog.source(1, false)).thenReturn(source);
@@ -189,6 +190,11 @@ class GovernanceGenerationTasksTest {
         assertThat(input.confirmed().revisionId()).isEqualTo("9");
         assertThat(input.confirmed().content().propertyNames())
                 .containsExactlyInAnyOrder("meaning", "fieldRole", "timeZoneMode");
+        // 单独生成单位时仍需把同版声明交给 Python 核对，不能扩大到其他内容。
+        when(records.target(id))
+                .thenReturn(new GovernanceGenerationRecords.Target(2L, 1, 4, 6L, "[\"unit\"]", "COLUMN", 5));
+        assertThat(service.context(id, 1).confirmed().content().propertyNames())
+                .containsExactlyInAnyOrder("unitRequirement", "fieldRole", "timeZoneMode");
         revision.setColumnRevisionId(10L);
         assertThat(service.context(id, 1).confirmed()).isNull();
         revision.setObjectRevisionId(11L);

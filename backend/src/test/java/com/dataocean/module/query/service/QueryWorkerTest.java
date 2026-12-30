@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -20,6 +21,7 @@ import static org.mockito.Mockito.when;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
+import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
@@ -58,6 +60,25 @@ import org.junit.jupiter.params.provider.ValueSource;
  * 通过实际工作者入口验证回包约束、跨节点调度和执行接管。
  */
 class QueryWorkerTest extends QueryServiceFixture {
+    /**
+     * 规划前核权明确拒绝时，不能改记知识不足或进入任何业务 SQL 路径。
+     */
+    @Test
+    void stopsRestrictedOutputBeforePlanningAndDispatch() throws SQLException {
+        ready();
+        var names = List.of(new QueryCorpus.OutputColumn("route", "线路", "配送线路", true));
+        grant.setRules(List.of(new OutputRuleVO("7", "字段限制", "不得返回字段：12", 1, null)));
+        String question = "逐条列出配送线路";
+        when(row.question()).thenReturn(question);
+        when(corpus.outputColumns(eq(SOURCE), anyList(), eq(Set.of(12L)))).thenReturn(names);
+        doThrow(QueryFailure.denied()).when(models).checkRequest(id, question, List.of(), names);
+        worker.work();
+        verify(requests).stop(eq(id), eq(2), eq("PERMISSION_DENIED"), eq("NOT_SUBMITTED"), any(), any(), isNull());
+        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(requests, never()).permit(any());
+        verify(jdbc, never()).execute(any(), anyString(), any(), any(), any());
+    }
+
     /**
      * 知识交付只能携带唯一正文定位，禁止夹带可执行计划、缺失正文或未通过复核的片段。
      */

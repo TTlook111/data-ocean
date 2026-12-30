@@ -11,10 +11,10 @@ export default tseslint.config(
     ignores: ['dist', 'node_modules'],
   },
   ...tseslint.configs.recommended,
-  // React 与 TypeScript 的项目规则只作用于正式源码。
+  // React 与 TypeScript 的项目规则覆盖正式源码和测试。
   {
-    // 覆盖正式前端的 TypeScript 和 TSX 文件。
-    files: ['src/**/*.{ts,tsx}'],
+    // 覆盖正式前端及测试的 TypeScript 和 TSX 文件。
+    files: ['src/**/*.{ts,tsx}', 'tests/**/*.{ts,tsx}'],
 
     // 注册 React Hook 检查插件。
     plugins: {

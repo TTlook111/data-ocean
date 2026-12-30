@@ -361,19 +361,29 @@ class QueryModels {
      *
      * @param question 当前原问及实际补答
      * @param policies 当前访问策略的受控标识
+     * @param columns 仅用于内部核权的列称呼，不进入模型输入
      */
-    private record RequestReview(String question, List<String> policies) {}
+    private record RequestReview(String question, List<String> policies, List<QueryCorpus.OutputColumn> columns) {}
 
     /**
      * 受限请求必须在模型外发前获得明确许可，不能因服务失败而跳过。
      */
     void checkRequest(String id, String question, List<String> policies) {
-        if (policies.isEmpty()) {
+        checkRequest(id, question, policies, List.of());
+    }
+
+    /**
+     * 同一纯计算入口核对检索前策略或检索后的稳定列称呼，不申请或复用模型回执。
+     */
+    void checkRequest(String id, String question, List<String> policies, List<QueryCorpus.OutputColumn> columns) {
+        if (policies.isEmpty() && columns.isEmpty()) {
+            // 没有适用策略时不发起空核验。
             return;
         }
         requireWorker();
-        var check = pure(id, "request-review", new RequestReview(question, policies), Check.class);
+        var check = pure(id, "request-review", new RequestReview(question, policies, columns), Check.class);
         if (!"ALLOW".equals(check.decision())) {
+            // 任何非明确许可都不能继续。
             throw QueryFailure.denied();
         }
     }

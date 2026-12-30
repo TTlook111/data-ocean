@@ -551,8 +551,12 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         var saved = json.mapper().readTree(revision.getContent());
         var selected = json.mapper().createObjectNode();
         for (String path : saved.propertyNames()) {
-            // 人工角色和时区方式用于已授权目标的适用性判断，不传确认人。
-            if (paths.contains(path) || "fieldRole".equals(path) || "timeZoneMode".equals(path)) {
+            // Python 在同版目标内核对单位与单位声明，未选的配对项只用于本地适用性判断。
+            if (paths.contains(path)
+                    || "fieldRole".equals(path)
+                    || "timeZoneMode".equals(path)
+                    || ("unit".equals(path) && paths.contains("unitRequirement"))
+                    || ("unitRequirement".equals(path) && paths.contains("unit"))) {
                 selected.set(path, saved.get(path));
             }
         }

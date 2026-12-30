@@ -565,6 +565,8 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
                 if len(compact_json(payload).encode()) > MAX_PROMPT_BYTES // 2:
                     selected.pop(key)
                     limits.add("INPUT_BUDGET")
+            # 局部生成只在本地核对配对声明，未选单位内容不进入供应商输入。
+            retained.update(context.confirmed.content)
     if context.discovery is not None:
         # 优先保留发起表和同行目录，结构不能挤掉全部业务资料。
         tables: list[dict] = []
@@ -1134,24 +1136,33 @@ _VALUE_SUBJECTS = {
     "zeroMeaning": r"零值|数值\s*0|0\s*值|0|零",
 }
 
+# 仅在并列的特殊值声明之间拆分，普通逗号后的限制条件仍属于原声明。
+_VALUE_LINK = r"(?:的?含义)?\s*(?:表示|代表|指|意味着|意为|视为|解释为|为|是|[:：=])\s*"
+_VALUE_START = rf"(?:{'|'.join(_VALUE_SUBJECTS.values())}){_VALUE_LINK}"
+_PARALLEL_VALUES = re.compile(rf"[,，]\s*(?={_VALUE_START})", re.I)
+
 
 def supported_value_meaning(key: str, quote: str, sources: list[str]) -> bool:
     """
     只接受有明确主语的原句或完整释义，防止将空值、空串和数值零的处理要求混用。
     """
     declaration = re.compile(
-        rf"(?:^|[：:])\s*((?:{_VALUE_SUBJECTS[key]})(?:的?含义)?"
-        r"\s*(?:表示|代表|指|意味着|意为|视为|解释为|为|是|[:：=])\s*(.+))$",
+        rf"(?:^|[：:])\s*((?:{_VALUE_SUBJECTS[key]}){_VALUE_LINK}(.+))$",
         re.IGNORECASE,
     )
     submitted = quote.strip().rstrip("。；;").strip()
     for text in sources:
-        # 保留逗号后的补充条件和否定，不能只引用一个结论片段。
+        # 条件句、否定句不能从中间切开后变成无条件结论。
         for clause in re.split(r"[。；;\n]", text):
-            match = declaration.search(clause.strip())
-            if match and submitted in (match[1].strip(), match[2].strip()):
+            clause = clause.strip()
+            parts = (
+                _PARALLEL_VALUES.split(clause) if re.match(_VALUE_START, clause, re.I) else [clause]
+            )
+            for part in parts:
                 # 只使用当前字段本次可回读的原始声明。
-                return True
+                match = declaration.search(part)
+                if match and submitted in (match[1].strip(), match[2].strip()):
+                    return True
     return False
 
 
@@ -1207,7 +1218,12 @@ def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> b
     """
     if key in {"businessName", "unit", "format", "businessTimeZone"} and len(value) > 160:
         return False
-    if key in {"businessName", "meaning", "queryAliases", "unitRequirement"}:
+    if key == "meaning":
+        # 结构只支持起草普通含义。特殊值说明统一由专项核验，避免自由文字绕过缺证。
+        return not re.search(
+            rf"空值|缺失值|为空|空串|空字符串|零值|NULL|(?<!\d){_VALUE_START}", value, re.I
+        )
+    if key in {"businessName", "queryAliases", "unitRequirement"}:
         return True
     if key == "format" and value.casefold() == target["type"].casefold():
         return True

@@ -314,9 +314,13 @@ class QueryWorker {
      */
     private PreparedPlan preparePlan(Request row, String signature, String question, List<OutputRuleVO> rules) {
         models.requireWorker();
-        // 稳定字段规则由编译后的实际投影执行，无需模型猜测平台字段编号。
-        boolean onlyFieldRules =
-                rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
+        // 只解析已支持的规则协议，稳定编号不进入模型输入。
+        var fieldRules = rules.stream()
+                .map(rule -> OutputRuleSupport.protectedColumn(rule.getContent()))
+                .filter(Objects::nonNull)
+                .map(Long::valueOf)
+                .toList();
+        boolean onlyFieldRules = fieldRules.size() == rules.size();
         var frozen = prepare(row, signature, onlyFieldRules);
         if (row.validation()) {
             // 验收要先固定候选和模型身份，再做同一个纯计算预检。拒答不进入模型或 JDBC。
@@ -407,6 +411,16 @@ class QueryWorker {
                 return corpus.retainHistory(row.sourceId(), frozen.bindings(), retrieval.bases(), usage);
             });
             evidenceOrder = new QueryEvidenceRetrieval.RetrievedBasis(retained, retrieval.modelRevision(), intent);
+        }
+        if (!fieldRules.isEmpty()) {
+            // 先核对明确要求披露的字段，避免规划、绑定或编译提前结束时遗漏权限拒绝。
+            var candidates = evidenceOrder.bases();
+            var columns = runAccess.asActor(row, () -> {
+                // 原发起人的当前规则必须仍与本轮冻结签名相符。
+                runAccess.requireRules(row, signature);
+                return corpus.outputColumns(row.sourceId(), candidates, Set.copyOf(fieldRules));
+            });
+            models.checkRequest(row.id(), question, List.of(), columns);
         }
         var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, evidenceOrder, frame.targets());
         var bases = scope.bases();

@@ -107,7 +107,7 @@
 
 ### 构建与测试
 
-[package.json](package.json) 定义开发、构建和检查命令，[vite.config.ts](vite.config.ts) 维护构建、开发代理和 Vitest 配置。测试文件 `*.test.ts(x)` 与对应应用、业务模块和共用组件同目录，[setup.ts](src/shared/test/setup.ts) 提供组件测试的共用初始化。
+[package.json](package.json) 定义开发、构建和检查命令，[vite.config.ts](vite.config.ts) 维护构建、开发代理和 Vitest 配置。测试文件 `*.test.ts(x)` 集中在 `tests/`，按 `app`、`modules`、`shared` 与 `src/` 对应组织；[setup.ts](tests/helpers/setup.ts) 和公共渲染工具位于 `tests/helpers/`。`tsconfig.test.json` 独立检查测试类型，覆盖率仍以正式源码为分母。
 
 ## 本地开发
 

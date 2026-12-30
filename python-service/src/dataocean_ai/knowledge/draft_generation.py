@@ -395,7 +395,7 @@ async def review_chapters(request: Request) -> list[ChapterProjection]:
         raise HTTPException(status_code=422, detail="CHAPTER_REVIEW_INPUT_INVALID") from None
 
 
-def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
+def ground_changes(result: DraftResult, brief: Brief, *, create: bool = False) -> DraftResult:
     """
     模型负责章节组织与依据选择。标题和正文只能从本节获准的确认事实产生，原文档仍由人工按节采纳。
     """
@@ -413,6 +413,16 @@ def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
         changes.append(
             Change(sectionIndex=change.sectionIndex, title=title, body=body, basis=change.basis)
         )
+    if create and changes and all(row.sectionIndex is None for row in changes):
+        # 新建时，漏排的主动定义独立成节供人工核对，不把它挂到模型的其他章节上。
+        covered = {number for row in changes for number in row.basis}
+        missing = [number for number in selected if number not in covered]
+        if len(changes) + len(missing) <= 12:
+            # 超出容量时保持原回包，由平台报告缺引，不能截断、覆盖或擅自合并章节。
+            for number in missing:
+                # 沿用确认预览的渲染规则，自动依赖与原稿文字均不能作为新增事实。
+                title, body = render_section([selected[number]], brief.facts)
+                changes.append(Change(sectionIndex=None, title=title, body=body, basis=[number]))
     return DraftResult(changes=changes)
 
 
@@ -442,7 +452,8 @@ async def document_drafts(request: Request) -> DraftResult:
         '只输出一个 JSON 对象，结构为 {"changes":[{"sectionIndex":null,"title":"章节标题",'
         '"body":"与依据一致的说明","basis":[1]}]}。每项必须有这四个字段，字段名保持一致。'
         "basis 仅填写 facts 中 selected 为 true 的实际 number，必要依赖随主动依据使用。"
-        "新建时每项 sectionIndex 为 null，至少写一节。仅对确有依据变化的章节提出更新。"
+        "新建时每项 sectionIndex 为 null，至少写一节，逐一核对所有主动编号均已覆盖。"
+        "更新时仅对确有依据变化的章节提出建议。"
         "替换原节时填原文数组的零起始序号，同一原节只给一项。标题与正文按所选事实整节渲染，"
         "保留原节中仍适用的全部依据，原人工稿由平台另存，"
         "新增节填 null。无需更新时返回空 changes。"
@@ -474,7 +485,7 @@ async def document_drafts(request: Request) -> DraftResult:
         # 对应实际目录中已确认的计算分支，明确分母与分子条件。
         payload["semantic"] = job.semantic.model_dump(exclude_defaults=True)
         system += (
-            "按相同目标身份读取 semantic。新建必须逐一覆盖全部 selected 依据，按关联职责组织，"
+            "按相同目标身份读取 semantic，按关联职责组织，"
             "每节只引用真正解释的定义。区分分子条件、总体、去重键、统计粒度、时间口径和可用维度。"
             "字段编码与同义词只能使用确认映射，每节应能单独回答对应的业务问题。"
         )
@@ -483,7 +494,7 @@ async def document_drafts(request: Request) -> DraftResult:
         with model_call_scope(module, node, job.taskId):
             # 适配器复用固定修订、预算及真实用量记账。
             result, _ = await generate(job.model, system, data, DraftResult)
-        return ground_changes(restore_numbers(result, numbers), job.brief)
+        return ground_changes(restore_numbers(result, numbers), job.brief, create=not job.original)
     except ModelFailure as failure:
         # 返回稳定失败分类，提供方正文不进入对外诊断。
         raise HTTPException(status_code=503, detail=str(failure)) from None

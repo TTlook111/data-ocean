@@ -7,6 +7,7 @@ import json
 import pytest
 
 from dataocean_ai.adapters.chat import CallReceipt
+from dataocean_ai.governance.definition import ContentInput, check_content
 from dataocean_ai.governance.table_description import (
     MAX_PROMPT_BYTES,
     ModelAnswer,
@@ -177,3 +178,67 @@ def test_unscoped_range_does_not_become_a_master_table_constraint():
     assert result(context, ("dataScope", "仅包含已验收的记录")).issues == {
         "dataScope": "MISSING_EVIDENCE"
     }
+
+
+@pytest.mark.parametrize(
+    "native,role,declared,expected",
+    [
+        ("DATE", "TIME", {}, "NOT_APPLICABLE"),
+        ("date", "TIME", {"unitRequirement": "REQUIRED"}, "MISSING_EVIDENCE"),
+        ("DATE", "TIME", {"unit": "天"}, "CONFIRMED"),
+        ("TIMESTAMP", "TIME", {}, "MISSING_EVIDENCE"),
+        ("INT", "MEASURE", {}, "MISSING_EVIDENCE"),
+        ("DATE", "MEASURE", {}, "MISSING_EVIDENCE"),
+    ],
+)
+def test_unit_applicability_matches_confirmation(native, role, declared, expected):
+    """
+    同一修订的日期、时间戳和持续时长在局部重新生成与完整性检查中应一致。
+    """
+    content = {"fieldRole": role, "meaning": "观测周期", "timeSemantics": "采集日", **declared}
+    decision = check_content(ContentInput(column=True, nativeType=native, content=content))
+    context = SourceContext(
+        objectName="observations",
+        sourceComment=None,
+        columns=[],
+        notes=[],
+        targetColumn={"name": "period", "type": native, "comment": None},
+        contentPaths=["unit"],
+        confirmed={"revisionId": "7", "content": content},
+    )
+    assert result(context).issues == {"unit": expected}
+    sent = json.loads(prepare({"context": context})["prompt"])["confirmed"]["content"]
+    assert "unitRequirement" not in sent
+    assert ("unit" in decision.notApplicable) == (expected == "NOT_APPLICABLE")
+    if expected == "NOT_APPLICABLE":
+        # 日期没有单位声明时，两项一起排除，新的计量证据仍需交给人核实。
+        assert "unitRequirement" in decision.notApplicable
+        context.targetColumn.comment = "单位为秒。"
+        assert result(context, ("unit", "秒")).issues == {"unit": "CONFLICT"}
+
+
+def test_special_values_cannot_bypass_evidence_in_free_text():
+    """
+    重放同句含两项声明的传感器注释，拒绝模型附加的缺测原因。
+    """
+    context = SourceContext(
+        objectName="samples",
+        sourceComment=None,
+        columns=[],
+        notes=[],
+        targetColumn={
+            "name": "flow_ml",
+            "type": "decimal",
+            "comment": "计量单位为毫升。零表示实际测得零，空值表示没有读数",
+        },
+        contentPaths=["meaning", "nullMeaning", "zeroMeaning"],
+    )
+    receipt = result(
+        context,
+        ("meaning", "采样流量。零值表示实际测量结果为零，空值表示未进行测量或无有效读数。"),
+        ("nullMeaning", "没有读数"),
+    )
+    assert receipt.content == {"nullMeaning": "没有读数"}
+    assert receipt.issues["meaning"] == "MISSING_EVIDENCE"
+    assert result(context, ("meaning", "采样流量")).content == {"meaning": "采样流量"}
+    assert result(context, ("zeroMeaning", "实际测得零")).content == {"zeroMeaning": "实际测得零"}

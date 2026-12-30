@@ -45,6 +45,7 @@ FIELD_SYSTEM_PROMPT = (
     "physical 的技术约束不代表业务含义。confirmed 是同版已确认定义，无变化时无需重写，"
     "冲突时引用新依据并报告冲突。单位必填或选填可按资料明确声明提取，不从数据类型推断。"
     "format 是显示格式。nullMeaning、emptyMeaning、zeroMeaning 分别说明空值、空字符串与零。"
+    "特殊值的解释只填对应专项，按原文保留条件，不在 meaning 中补写缺失原因。"
     "timeSemantics 表达业务时间含义，businessTimeZone 是明确的业务时区。"
     "usageRule 是计量或筛选规则，usageNotes 是使用注意事项，sensitivityNotes 是敏感性使用限制。"
     "别名、编码映射和单位要求必须有企业说明的真实出处。其余约束须从已引用资料或目标列注释中"
