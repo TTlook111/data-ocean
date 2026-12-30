@@ -118,7 +118,8 @@ it('凭据回执读取失败后只重读原操作', async () => {
   const retry = await screen.findByRole('button', { name: '重新加载' });
   expect(screen.queryByText('network disconnected')).toBeNull();
   fireEvent.click(retry);
-  expect(await screen.findByText('collection-9')).toBeVisible();
+  // 回执可能先于弹窗完成进入，等原任务号实际可见后再验证重读次数。
+  await waitFor(() => expect(screen.getByText('collection-9')).toBeVisible());
   expect(read).toHaveBeenCalledTimes(2);
   expect(screen.queryByLabelText('数据库密码')).toBeNull();
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);

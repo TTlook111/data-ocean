@@ -100,3 +100,16 @@ it.each([
   expect(queries.at(-1)?.get('pageNum')).toBe('1');
   expect(queries.at(-1)?.get('actor')).toBe('demo');
 });
+
+/** 检索未命中后从原分页恢复，清空后不带回已失效的动作编码。 */
+it('重置审计筛选后可继续翻页，不恢复旧条件', async () => {
+  const queries = openAudit(['users.edit'], '?actionCode=users.enable&pageNum=2&pageSize=10');
+  await waitFor(() => expect(queries[0]?.get('actionCode')).toBe('users.enable'));
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await screen.findByText('测试记录');
+  expect(queries.at(-1)?.has('actionCode')).toBe(false);
+  fireEvent.click(screen.getByText('3'));
+  await waitFor(() => expect(queries.at(-1)?.get('pageNum')).toBe('3'));
+  expect(queries.at(-1)?.get('pageSize')).toBe('10');
+  expect(queries.at(-1)?.has('actionCode')).toBe(false);
+});

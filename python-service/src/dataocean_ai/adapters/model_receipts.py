@@ -116,7 +116,14 @@ async def _write(call: str, action: str, payload: dict) -> bool:
                 except httpx.RequestError:
                     continue
                 if response.is_success:
-                    return response.json().get("data") is True
+                    # HTTP 成功仅表示收到响应。业务登记必须同时返回整数成功码和明确的布尔确认。
+                    receipt = response.json()
+                    return (
+                        isinstance(receipt, dict)
+                        and type(receipt.get("code")) is int
+                        and receipt["code"] == 200
+                        and receipt.get("data") is True
+                    )
                 if response.status_code < 500:
                     # 身份、参数或原记录不匹配时不重复提交。
                     return False

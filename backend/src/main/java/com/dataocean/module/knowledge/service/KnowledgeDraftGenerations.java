@@ -54,6 +54,8 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import tools.jackson.core.JacksonException;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -394,11 +396,13 @@ public class KnowledgeDraftGenerations {
                 // 反馈只外发正在修订的一节，不发送无关章节。
                 original = List.of(original.get(snapshot.feedback().chapterIndex()));
             }
-            var result = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/knowledge/document-drafts")
                     .body(new Request(Ids.text(id), model, snapshot.brief(), original, chapter))
                     .retrieve()
-                    .body(Response.class);
+                    .body(byte[].class);
+            // 引用序号必须来自原始整数，不能在反序列化时截断后指向别的治理依据。
+            var result = bytes == null ? null : JsonCodec.readStrict(bytes, Response.class);
             if (chapter) {
                 // 模型只知道局部序号，服务端映射回冻结的实际章节编号。
                 result = feedbackResponse(result, snapshot.feedback().chapterIndex());
@@ -422,7 +426,7 @@ public class KnowledgeDraftGenerations {
         } catch (ResourceAccessException unknown) {
             // 传输超时无法断言未发生模型请求。
             tasks.fail(id, "MODEL_RESULT_UNKNOWN");
-        } catch (RestClientException failed) {
+        } catch (RestClientException | JacksonException failed) {
             // 业务状态不包含内部模型的 HTTP 响应。
             tasks.fail(id, "MODEL_FAILED");
         } catch (BizIllegalException changed) {
@@ -790,6 +794,7 @@ public class KnowledgeDraftGenerations {
             var section = new Section();
             section.setTitle(prior.getTitle());
             section.setBody(prior.getBody());
+            section.setEditorNote(prior.getEditorNote());
             section.setFacts(current.getReferences().stream()
                     .filter(ref -> ref.isSelected() && ref.getSectionIndex() == index)
                     .map(ref -> factInput(
@@ -806,6 +811,20 @@ public class KnowledgeDraftGenerations {
             if (change.sectionIndex() == null) {
                 sections.add(section);
             } else {
+                // 原有人工文字和既有备注均保留；若过长则先由作者整理，不截断。
+                var before = sections.get(change.sectionIndex());
+                var retained = before.getEditorNote();
+                if (!Objects.equals(before.getBody(), section.getBody())
+                        || !Objects.equals(before.getTitle(), section.getTitle())) {
+                    // 仅换绑依据不复制相同正文，保留原备注和真实版本差异。
+                    retained = String.join(
+                                    "\n\n", Objects.toString(retained, ""), before.getTitle() + "\n" + before.getBody())
+                            .strip();
+                    if (retained.length() > 24000) {
+                        throw BizIllegalException.invalid("原稿和备注过长，请先整理本节的编辑备注");
+                    }
+                }
+                section.setEditorNote(retained);
                 sections.set(change.sectionIndex(), section);
             }
         }

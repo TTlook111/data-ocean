@@ -30,6 +30,7 @@ import com.dataocean.module.knowledge.entity.vo.KnowledgeValidationVO;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeBuildMapper.Build;
 import com.dataocean.module.knowledge.mapper.KnowledgeDocumentMapper;
+import com.dataocean.module.knowledge.mapper.KnowledgeQueryCheckMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper;
 import com.dataocean.module.knowledge.mapper.KnowledgeReleaseTaskMapper.Task;
 import com.dataocean.module.knowledge.mapper.KnowledgeValidationMapper;
@@ -53,6 +54,7 @@ import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Status;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.model.service.ModelRegistry;
+import com.dataocean.module.query.service.QueryTrial;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -215,6 +217,16 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      * 生成当前业务来源的稳定授权指纹。
      */
     private final Fingerprints fingerprints;
+
+    /**
+     * 只关联当前候选题单和真实问数，不向代理下发参考值。
+     */
+    private final KnowledgeQueryCheckMapper checks;
+
+    /**
+     * 正式问数队列及交付比较。
+     */
+    private final QueryTrial trials;
 
     /**
      * 随已核验的构建回执一起提交，重启后仍可调度。
@@ -403,6 +415,7 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         if (remaining(dispatched) > 0
                 && (status == null
                         || status.runVersion() != 1
+                        || status.state() == null
                         || !Set.of("FAILED", "SUCCEEDED").contains(status.state()))) {
             // 未确定的工作只在同一编号再次核实。
             runs.postpone(dispatched.id(), dispatched.dispatchToken());
@@ -597,7 +610,8 @@ public class KnowledgeValidations implements KnowledgeValidationService {
                 matches ? "PASSED" : "FAILED",
                 json.write(actual.values()),
                 json.write(hits),
-                actual.statement());
+                actual.statement(),
+                actual.executionFingerprint());
     }
 
     /**
@@ -625,7 +639,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     public void cancelCurrent(long source, long candidateId) {
         var candidate = builds.candidate(source, candidateId);
         String id = candidate.getCurrentValidationId();
-        if (id != null && running(readRun(id))) {
+        if (id == null) {
+            return;
+        }
+        var run = readRun(id);
+        if (running(run) || "AGENT_RUNNING".equals(run.state())) {
             for (var row : runs.questions(id)) {
                 if (pending(row)) {
                     // 已运行的证据不被取消操作改写。
@@ -710,7 +728,14 @@ public class KnowledgeValidations implements KnowledgeValidationService {
      */
     public void requirePublishable(Source source, Build build, KnowledgeReleaseCandidatePO candidate) {
         verifyBasis(source, build, candidate.getId());
-        requirePassed(source, build.id(), candidate.getId(), candidate.getCurrentValidationId());
+        var questions = requirePassed(source, build.id(), candidate.getId(), candidate.getCurrentValidationId());
+        var verified = checks.checks(candidate.getCurrentValidationId());
+        if (!covered(questions, verified)
+                || questions.stream().anyMatch(question -> !eligibleForQuery(question))
+                || verified.stream().anyMatch(check -> !trials.current(check.requestId(), candidate.getId()))) {
+            // 旧候选的固定对账和其他模型的问数成绩均不能代替本次检查。
+            throw new BizIllegalException(ErrorCode.KNOWLEDGE_NOT_READY, "候选问数未通过或模型已变化，请重新验证");
+        }
     }
 
     /**
@@ -754,10 +779,101 @@ public class KnowledgeValidations implements KnowledgeValidationService {
     }
 
     /**
+     * 账号丧失问数资格属于测试条件失效，绝不能作为预期的业务拒答通过。
+     */
+    private boolean eligibleForQuery(Question question) {
+        try {
+            if (question.authenticationVersion() == null) {
+                return false;
+            }
+            actors.require(question.executorId(), question.authenticationVersion(), "query.view", "query.ask");
+            return true;
+        } catch (BizIllegalException denied) {
+            // 当前权限无法证明原审核人仍可执行此题。
+            return false;
+        }
+    }
+
+    /**
+     * 观察当前候选在真实工作者中的逐题结果，不重发问数或直接修改执行记录。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void observeQueries() {
+        var id = checks.next();
+        if (id == null) {
+            return;
+        }
+        // 先确定来源，再在来源锁中重读状态，防止其他轮询或取消操作已经推进运行。
+        var source = catalog.source(readRun(id).sourceId(), true);
+        var run = readRun(id);
+        if (!"AGENT_RUNNING".equals(run.state())) {
+            // 其他进程可能已完成本次核验。
+            return;
+        }
+        var questions = runs.questions(id);
+        var progress = checks.checks(id).stream()
+                .collect(Collectors.toMap(KnowledgeQueryCheckMapper.Check::questionId, Function.identity()));
+        var candidate = builds.candidate(source.id(), run.candidateId());
+        if (candidate == null
+                || !id.equals(candidate.getCurrentValidationId())
+                || !run.buildId().equals(candidate.getCurrentBuildId())
+                || !"VALIDATING".equals(candidate.getStatus())) {
+            // 已被替换的运行只结束自身，不能影响当前候选。
+            runs.settle(id, "CANCELED");
+            return;
+        }
+        boolean pending = false;
+        for (var row : questions) {
+            var check = progress.get(row.id());
+            if (check == null || !"PENDING".equals(check.state())) {
+                continue;
+            }
+            if (!authorizedQuestion(source, row)
+                    || !eligibleForQuery(row)
+                    || !Objects.equals(source.configurationId(), run.connectionRevisionId())) {
+                // 撤权不能被判作预期拒答。
+                checks.finish(row.id(), "FAILED", "ACCESS_CHANGED");
+                continue;
+            }
+            var result = trials.assess(
+                    check.requestId(),
+                    source.id(),
+                    run.candidateId(),
+                    run.buildId(),
+                    content(row),
+                    check.referenceFingerprint());
+            if (result == null) {
+                pending = true;
+                continue;
+            }
+            checks.finish(row.id(), result.passed() ? "PASSED" : "FAILED", result.outcome());
+        }
+        if (pending) {
+            checks.defer(id);
+            return;
+        }
+        settle(run);
+    }
+
+    /**
+     * 逐题身份集合和成绩都必须完整，不能以部分成功或历史同题替代。
+     */
+    private boolean covered(List<Question> questions, List<KnowledgeQueryCheckMapper.Check> results) {
+        return results.size() == questions.size()
+                && !questions.isEmpty()
+                && results.stream().allMatch(check -> "PASSED".equals(check.state()))
+                && results.stream()
+                        .map(KnowledgeQueryCheckMapper.Check::questionId)
+                        .collect(Collectors.toSet())
+                        .equals(questions.stream().map(Question::id).collect(Collectors.toSet()));
+    }
+
+    /**
      * 按技术异常、明确失败和待裁定的实际优先级推进。
      */
     private void settle(Run run) {
-        var values = runs.questions(run.id()).stream()
+        var questions = runs.questions(run.id());
+        var values = questions.stream()
                 .map(row -> row.decision() == null ? row.state() : row.decision())
                 .toList();
         String stage;
@@ -773,6 +889,38 @@ public class KnowledgeValidations implements KnowledgeValidationService {
             stage = "AWAITING_JUDGMENT";
         } else {
             stage = run.recoveryPauseId() == null ? "READY_TO_PUBLISH" : "RECOVERY_PASSED";
+        }
+        if (run.recoveryPauseId() == null && ("READY_TO_PUBLISH".equals(stage) || "AWAITING_JUDGMENT".equals(stage))) {
+            var results = checks.checks(run.id());
+            if (results.isEmpty() && running(run)) {
+                // 预期值仅留在审核题。每题按原执行人创建无用户会话、无历史继承的独立问数。
+                for (var row : questions) {
+                    var request = trials.enqueue(
+                            run.sourceId(),
+                            row.executorId(),
+                            row.authenticationVersion(),
+                            content(row).getQuestion());
+                    checks.start(row.id(), request);
+                }
+                // 此时原候选仍处于验证中，不提前显示可发布。
+                runs.settle(run.id(), "AGENT_RUNNING");
+                return;
+            }
+            if (!covered(questions, results)) {
+                stage = "VALIDATION_FAILED";
+            } else {
+                // 所有主动声明的关系必须有至少一次真实使用的列和键血缘。
+                var used = results.stream()
+                        .flatMap(check -> trials.relations(check.requestId()).stream())
+                        .collect(Collectors.toSet());
+                var revision = Ids.parse(content(questions.get(0)).getDocumentRevisionId());
+                if (documents.references(revision).stream()
+                        .anyMatch(ref -> ref.selected()
+                                && "RELATION".equals(ref.kind())
+                                && !used.contains(Ids.text(ref.targetId())))) {
+                    stage = "VALIDATION_FAILED";
+                }
+            }
         }
         runs.settle(run.id(), stage);
         if (run.recoveryPauseId() == null && runs.advance(run.candidateId(), run.id(), stage) != 1) {
@@ -829,8 +977,11 @@ public class KnowledgeValidations implements KnowledgeValidationService {
         var chunks = evidenceVisible
                 ? builds.chunks(run.buildId()).stream().collect(Collectors.toMap(Chunk::ordinal, Function.identity()))
                 : Map.<Integer, Chunk>of();
+        var results = checks.checks(run.id()).stream()
+                .collect(Collectors.toMap(KnowledgeQueryCheckMapper.Check::questionId, Function.identity()));
         return runs.questions(run.id()).stream()
                 .map(row -> {
+                    var check = results.get(row.id());
                     var content = content(row);
                     var actualMetric = row.actualMetric() == null
                             ? null
@@ -875,7 +1026,10 @@ public class KnowledgeValidations implements KnowledgeValidationService {
                             matches,
                             judgment,
                             content.getExpectedMetric(),
-                            actualMetric);
+                            actualMetric,
+                            check == null ? null : check.state(),
+                            check == null ? null : check.outcome(),
+                            QueryTrial.expectation(content));
                 })
                 .filter(Objects::nonNull)
                 .toList();

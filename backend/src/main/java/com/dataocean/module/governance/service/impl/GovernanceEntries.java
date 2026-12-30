@@ -8,14 +8,17 @@ import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Column;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Entry;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
+import com.dataocean.module.datasource.source.SourceMetadata.Key;
 import com.dataocean.module.governance.entity.dto.EntryPreconditionDTO;
 import com.dataocean.module.governance.entity.po.GovernanceImpactPO;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
 import com.dataocean.module.governance.entity.vo.GovernanceBasisVO;
+import com.dataocean.module.governance.entity.vo.GovernanceStructureVO;
 import com.dataocean.module.governance.mapper.GovernanceImpactMapper;
 import com.dataocean.module.governance.mapper.GovernanceItemMapper;
 import com.dataocean.module.governance.service.GovernanceTarget;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -271,6 +274,27 @@ public class GovernanceEntries {
             GovernanceItemPO item,
             String availability,
             int pending) {
+
+        /**
+         * 只投影当前目录完整声明的列组，表达式索引不能缩减为普通列唯一性。
+         */
+        public GovernanceStructureVO physical() {
+            var structure = entry.observation().structure();
+            var primary = structure.primaryKeys().stream()
+                    .sorted(Comparator.comparingInt(Key::ordinal))
+                    .map(Key::field)
+                    .toList();
+            var unique = Key.groups(structure.indexes()).stream()
+                    .filter(keys -> keys.stream()
+                            .allMatch(key -> key.unique()
+                                    && key.field() != null
+                                    && !key.field().isBlank()))
+                    .map(keys -> keys.stream().map(Key::field).toList())
+                    .filter(keys -> !keys.equals(primary))
+                    .distinct()
+                    .toList();
+            return new GovernanceStructureVO(primary, unique, field == null ? null : field.nullable());
+        }
 
         /**
          * 按业务条目层次选择外部并发核对的修订。

@@ -8,6 +8,7 @@ export function OperationContext({
   icon,
   title,
   children,
+  action,
   warning,
 }: {
   /** 与对象类型对应的现有图标。 */
@@ -16,6 +17,8 @@ export function OperationContext({
   title: string;
   /** 状态与识别对象所需的少量资料。 */
   children?: ReactNode;
+  /** 紧邻操作对象的前置检查，使用弹窗底栏承载最终提交。 */
+  action?: ReactNode;
   /** 危险操作必须知道的实际后果，普通操作不增加说明。 */
   warning?: string;
 }) {
@@ -30,6 +33,7 @@ export function OperationContext({
           <strong className="operation-object-name">{title}</strong>
           <div className="operation-object-meta">{children}</div>
         </div>
+        {action}
       </div>
       {/* 只有真实危险后果才占用这一层，不重复讲解正常业务规则。 */}
       {warning && (

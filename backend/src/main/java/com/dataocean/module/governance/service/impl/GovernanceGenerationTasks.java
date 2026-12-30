@@ -177,6 +177,11 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
     private final GovernanceEntries entries;
 
     /**
+     * 复用正式知识读取时的来源复核、禁止、待补和确认版本检查。
+     */
+    private final GovernanceQueries queries;
+
+    /**
      * 模型结果的验证、持久化及受控建议读取。
      */
     private final GovernanceGenerationResults results;
@@ -478,7 +483,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             throw stale();
         }
         var source = catalog.source(task.getSourceId(), false);
-        var current = eligible(task, source);
+        var destination = records.target(task.getRequestId());
+        var current = eligible(task, source, destination);
         var inputs = inputs(task);
         var inputLimits = new ArrayList<String>();
         var attachments = readAttachments(notes, inputs, inputLimits);
@@ -490,7 +496,8 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
         var field = current.field();
         var targetColumn = field == null
                 ? null
-                : new GovernanceGenerationWire.Column(field.name(), field.nativeType(), field.sourceComment());
+                : new GovernanceGenerationWire.Column(
+                        field.name(), field.nativeType(), field.sourceComment(), field.nullable());
         var discoveryScope = task.getDiscoveryKind() == null
                 ? null
                 : actors.asActor(
@@ -499,19 +506,22 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                         () -> discovery.promptScope(source, current.entry(), task.getDiscoveryKind()),
                         "governance.view",
                         "governance.suggest");
+        var paths = json.strings(destination.contentPaths());
         return new GovernanceGenerationWire.Context(
                 (Objects.toString(origin.schema(), "").isBlank() ? "" : origin.schema() + ".") + origin.name(),
                 origin.comment(),
                 current.entry().columns().stream()
                         .limit(100)
                         .map(column -> new GovernanceGenerationWire.Column(
-                                column.name(), column.nativeType(), column.sourceComment()))
+                                column.name(), column.nativeType(), column.sourceComment(), column.nullable()))
                         .toList(),
-                json.strings(records.target(task.getRequestId()).contentPaths()),
+                paths,
                 attachments,
                 inputLimits,
                 targetColumn,
                 discoveryScope,
+                discoveryScope == null ? current.physical() : null,
+                discoveryScope == null ? confirmedInput(current, paths) : null,
                 task.getSampleRowLimits() != null
                         && sampleAccess
                                 .readableScope(task.getRequestedBy(), source.id())
@@ -523,6 +533,30 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
                                                 field,
                                                 !scope.getRules().isEmpty()))
                                 .isPresent());
+    }
+
+    /**
+     * 同一目标只读本次基线修订，不扩展到其他表、历史草稿、人工核对理由和原始附件。
+     */
+    private GovernanceGenerationWire.Confirmed confirmedInput(GovernanceEntries.Context current, List<String> paths) {
+        var revision = queries.confirmedForKnowledge(current, false);
+        if (revision == null
+                || !Objects.equals(
+                        revision.getObjectRevisionId(),
+                        current.entry().observation().revisionId())
+                || !Objects.equals(revision.getColumnRevisionId(), current.columnRevision())) {
+            // 结构变化、开放问题或确认失效时不借用旧稿。
+            return null;
+        }
+        var saved = json.mapper().readTree(revision.getContent());
+        var selected = json.mapper().createObjectNode();
+        for (String path : saved.propertyNames()) {
+            // 人工角色和时区方式用于已授权目标的适用性判断，不传确认人。
+            if (paths.contains(path) || "fieldRole".equals(path) || "timeZoneMode".equals(path)) {
+                selected.set(path, saved.get(path));
+            }
+        }
+        return new GovernanceGenerationWire.Confirmed(revision.getId().toString(), selected);
     }
 
     /**
@@ -598,7 +632,7 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 另一个背景回读已经接管或结束此任务。
             return;
         }
-        if (status == null) {
+        if (status == null || status.state() == null) {
             // 外部接口未能确认时按同一个任务和代次有界回读。
             boolean expired = secondsRemaining(current) <= 0;
             String reason = current.getModelStartedAt() == null ? "QUEUE_UNAVAILABLE" : "MODEL_RESULT_UNKNOWN";
@@ -758,6 +792,16 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
      * 权限、源、结构及人工内容原版本需持续满足。
      */
     private GovernanceEntries.Context eligible(GovernanceGenerationPO task, GovernanceCatalog.Source source) {
+        return eligible(task, source, records.target(task.getRequestId()));
+    }
+
+    /**
+     * 资格检查和模型可见字段使用同一条任务快照，避免重复读取或跨修订装配。
+     */
+    private GovernanceEntries.Context eligible(
+            GovernanceGenerationPO task,
+            GovernanceCatalog.Source source,
+            GovernanceGenerationRecords.Target destination) {
         requireAi();
         if (task.getDiscoveryKind() != null && !Objects.equals(task.getSnapshotId(), source.snapshotId())) {
             // 多表发现只允许在接收时固定的整个成功目录上执行。
@@ -769,7 +813,6 @@ public class GovernanceGenerationTasks implements GovernanceGenerationService {
             // 发起人失去原资料资格时停止新的外发和结果应用。
             throw BizIllegalException.denied();
         }
-        var destination = records.target(task.getRequestId());
         var current = entries.get(source, savedTarget(task, destination));
         if (!"AVAILABLE".equals(current.availability())
                 || current.item() == null

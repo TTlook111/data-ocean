@@ -271,6 +271,11 @@ def metric_signature(metric: MetricDefinition) -> MetricSignature | None:
     ):
         return None
     filters = rules["fixedFilters"]
+    if {item["fieldId"] for item in filters}.intersection(
+        rules.get("requiredFilterFieldIds") or []
+    ):
+        # 矛盾范围不得参与正式判重。
+        return None
     if len({item["fieldId"] for item in filters}) != len(filters) or any(
         not item["value"].strip() for item in filters
     ):

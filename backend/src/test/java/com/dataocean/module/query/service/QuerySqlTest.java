@@ -203,12 +203,18 @@ class QuerySqlTest {
                 new Grouping(group, "DESC", 3));
         var compiler = new QuerySql();
         assertThat(QueryCorpus.scopeFields(plan)).containsExactly(group, filter);
-        assertThatThrownBy(() -> compiler.compile(metric, plan, true, "sales"))
-                .isInstanceOf(QueryFailure.class);
-        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(auxiliary), plan).get(0);
+        assertThatThrownBy(() -> compiler.compile(metric, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+        var merged = QueryCorpus.scopedBases(List.of(metric), List.of(auxiliary), plan)
+                .get(0);
         var compiled = compiler.compile(merged, plan, true, "sales");
         assertThat(compiled.sql())
-                .contains("COUNT(DISTINCT", "GROUP BY", "outlet_label", " JOIN `sales`.`region`", "`name` = ?", "LIMIT ?");
+                .contains(
+                        "COUNT(DISTINCT",
+                        "GROUP BY",
+                        "outlet_label",
+                        " JOIN `sales`.`region`",
+                        "`name` = ?",
+                        "LIMIT ?");
         assertThat(compiled.parameters()).contains("一区", 3);
         assertThat(compiled.usage().withBasis(merged, List.of(), List.of()).knowledge())
                 .extracting(QueryUsage.KnowledgeRef::fragment)
@@ -219,7 +225,8 @@ class QuerySqlTest {
                 null, mock(Binding.class), 1, "其他发布", data.tables(), data.fields(), data.facts(), data.labels());
         assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(absent, foreign, merged), plan))
                 .isEmpty();
-        assertThat(QueryCorpus.scopedBases(List.of(merged), List.of(auxiliary), plan)).isEmpty();
+        assertThat(QueryCorpus.scopedBases(List.of(merged), List.of(auxiliary), plan))
+                .isEmpty();
     }
 
     /**
@@ -231,12 +238,13 @@ class QuerySqlTest {
         var binding = mock(Binding.class);
         when(binding.id()).thenReturn(1L);
         var basis = new Basis(null, binding, 0, "确认指标", data.tables(), data.fields(), data.facts(), data.labels())
-                .withPublishedMetricNames(List.of("订单金额", "另外一个已发布指标"));
+                .withRetrieval(List.of("订单金额", "另外一个已发布指标"), "仅供重排的确认别名");
+        assertThat(basis.rankingText()).isEqualTo("仅供重排的确认别名");
+        assertThat(basis.text()).isEqualTo("确认指标");
         assertThat(Basis.evidenceSnippet(basis, 3).getPublishedMetricNames()).isNull();
         var evidence = Basis.evidenceSnippet(basis, 4);
         assertThat(evidence.getPublishedMetricNames()).containsExactly("订单金额", "另外一个已发布指标");
-        assertThat(evidence.getMetrics()).extracting(metric -> metric.getName())
-                .containsExactly("订单金额");
+        assertThat(evidence.getMetrics()).extracting(metric -> metric.getName()).containsExactly("订单金额");
         assertThat(QueryProtocol.dispatched(4)).isTrue();
     }
 
@@ -1275,9 +1283,39 @@ class QuerySqlTest {
         definition.put("usage", "自 2026-11-25 开始生效（含当日）");
         definition.putObject("relationWindow").put("mode", "DATE_RANGE").put("validFrom", "2026-11-25");
         var basis = orderBasis(orderOutlet, outletRegion);
+        // 单列区域关联可以核对两端字段身份。网点复合主键中的单列不能独立证明唯一。
+        var names = JsonMapper.builder().build();
+        basis.facts()
+                .put(
+                        "COLUMN:23",
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("2", "COLUMN", "23"),
+                                "23",
+                                1,
+                                "10",
+                                "所属区域",
+                                names.readTree("{\"businessName\":\"所属区域\"}"),
+                                List.of()));
+        basis.facts()
+                .put(
+                        "COLUMN:31",
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("3", "COLUMN", "31"),
+                                "31",
+                                1,
+                                "10",
+                                "区域编号",
+                                names.readTree("{\"businessName\":\"区域编号\"}"),
+                                List.of()));
         var reviewer = mock(DefinitionReview.class);
-        when(reviewer.inspect(any(DefinitionReview.Input.class)))
-                .thenReturn(new DefinitionReview.Decision(true, List.of()));
+        when(reviewer.inspect(any(DefinitionReview.Input.class))).thenAnswer(call -> {
+            // 交给 Python 的主键标记来自该次编译的同版物理结构。
+            var input = call.<DefinitionReview.Input>getArgument(0);
+            assertThat(input.joinKeys())
+                    .containsExactly(
+                            new DefinitionReview.JoinKey("所属区域", false), new DefinitionReview.JoinKey("区域编号", true));
+            return new DefinitionReview.Decision(true, List.of());
+        });
         var compiler = new QuerySql(reviewer);
         var date = new Field("orders", "business_day");
         var outside = orderRegionPlan(new Condition(date, "2026-11-24"));
@@ -2068,8 +2106,7 @@ class QuerySqlTest {
         assertThat(QueryCorpus.scopedBases(List.of(metric), List.of(metric, composed, foreign, missing), plan))
                 .isEmpty();
         var withoutFields = new Basis(null, binding, 2, "无度量", data.tables(), Map.of(), Map.of(), Map.of());
-        assertThat(QueryCorpus.scopedBases(
-                        List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
+        assertThat(QueryCorpus.scopedBases(List.of(data, composed, withoutFields, dimension), List.of(dimension), plan))
                 .isEmpty();
         var fact = data.facts().get("80");
         fact.setDependencies(List.of(new GovernanceTargetVO("1", "COLUMN", "18")));

@@ -7,6 +7,7 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.assi
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.optionalText;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requiredText;
+import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.sameChapter;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
@@ -598,24 +599,6 @@ public class FeedbackKnowledgeWorkflowServiceImpl implements FeedbackKnowledgeWo
         }
         var handler = workflows.handler(row.id(), "DOCUMENT");
         return Objects.equals(handler == null ? row.assigneeId() : handler, actor) && canUseStep("DOCUMENT", actor);
-    }
-
-    /**
-     * 按章对照正文与治理引用，其他章节修改不能充作本章修订。
-     */
-    private boolean sameChapter(KnowledgeDocumentVO before, KnowledgeDocumentVO after, int index) {
-        return index < before.getContent().getSections().size()
-                && index < after.getContent().getSections().size()
-                && before.getContent()
-                        .getSections()
-                        .get(index)
-                        .equals(after.getContent().getSections().get(index))
-                && Set.copyOf(before.getReferences().stream()
-                                .filter(ref -> ref.getSectionIndex() == index)
-                                .toList())
-                        .equals(Set.copyOf(after.getReferences().stream()
-                                .filter(ref -> ref.getSectionIndex() == index)
-                                .toList()));
     }
 
     /**

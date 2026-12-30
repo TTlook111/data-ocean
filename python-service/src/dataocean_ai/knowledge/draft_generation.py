@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from dataocean_ai.adapters.chat import ChatConfiguration, ModelFailure, generate
 from dataocean_ai.adapters.model_receipts import model_call_scope
 from dataocean_ai.core.text import utf16_units
+from dataocean_ai.governance.definition import consistent_metric
 from dataocean_ai.governance.discovery import MetricRules, Pair, RelationWindow
 from dataocean_ai.governance.security import verify_java
 from dataocean_ai.knowledge.planning import Definition, Identity
@@ -127,6 +128,7 @@ _TEXT_FIELDS = (
     ("rowGrain", "记录粒度"),
     ("rowIdentity", "识别与去重"),
     ("meaning", "含义"),
+    ("queryAliases", "业务别名"),
     ("dataScope", "适用范围"),
     ("timeSemantics", "业务时间"),
     ("businessTimeZone", "时区"),
@@ -192,6 +194,9 @@ def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> li
     except (ValueError, TypeError):
         # 无法还原执行条件时拒绝该建议，避免只保留公式。
         raise ModelFailure("MODEL_FORMAT") from None
+    if not consistent_metric(rules, content.get("meaning") or "", content.get("usage") or ""):
+        # 旧修订若存在冲突，拒绝生成相互矛盾的章节。
+        raise ModelFailure("MODEL_FORMAT")
     if rules.grain:
         lines.append(("统计粒度", rules.grain))
     if rules.dateMode == "BUSINESS_DAY":
@@ -228,10 +233,35 @@ def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tup
         for field, label in _TEXT_FIELDS
         if isinstance(value := content.get(field), str) and value.strip()
     ]
+    # 角色、单位要求、单位和时区方式分别表达，未声明时绝不从名称补造。
+    for key, label, options in (
+        (
+            "fieldRole",
+            "字段角色",
+            {
+                "IDENTIFIER": "标识",
+                "CATEGORY": "类别或状态",
+                "MEASURE": "度量",
+                "TIME": "业务日期或时刻",
+                "TEXT": "普通文本",
+            },
+        ),
+        ("unitRequirement", "单位要求", {"REQUIRED": "必填", "OPTIONAL": "选填"}),
+        ("timeZoneMode", "时区方式", {"LOCAL": "无时区", "ZONED": "指定时区"}),
+    ):
+        value = content.get(key)
+        if value is not None:
+            # 遇到未支持的声明不能省略后继续生成。
+            if not isinstance(value, str) or value not in options:
+                raise ModelFailure("MODEL_FORMAT")
+            lines.append((label, options[value]))
     for row in content.get("valueMappings") or []:
         # 只输出明确对应的编码和含义，前导零保留为字符串。
         if isinstance(row, dict) and isinstance(row.get("code"), str) and row.get("meaning"):
             lines.append((row["code"], row["meaning"]))
+            if aliases := row.get("queryAliases"):
+                # 成员别名留在确切编码之下，不能与字段定位术语混用。
+                lines.append((f"{row['code']} 的取值别名", aliases))
     lines.extend(confirmed_scope(fact, columns))
     if not lines or not isinstance(name, str) or not name.strip():
         # 没有可核实的正文时不采用模型填充内容。
@@ -263,16 +293,113 @@ def section_title(parts: list[tuple[str, str]]) -> str:
     return prefix + suffix
 
 
+class ChapterReview(BaseModel):
+    """
+    当前草稿的单节确认范围，不接受其他章节、模型配置或客户端宣称的有效性。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # 文档章节原文，与所属审核修订一同核实。
+    original: OriginalSection
+    # 平台已验证确切修订的主动依据及依赖。
+    facts: list[Basis] = Field(min_length=1)
+
+
+class ChapterProjection(OriginalSection):
+    """
+    唯一正式事实文本与本节原文是否一致。
+    """
+
+    # 一致性仅针对本次输入的确切章节。
+    consistent: bool
+    # 只供召回与重排，独立于阅读正文、文档元信息和编辑备注。
+    searchText: str = Field(min_length=1, repr=False)  # noqa: N815
+
+
+def render_section(selected: list[Definition], facts: list[Basis]) -> tuple[str, str]:
+    """
+    人工核对、自动生成和发布复用同一正式文本。引用次序不影响内容。
+    """
+    if not selected:
+        raise ModelFailure("MODEL_FORMAT")
+    columns = {
+        (item.fact.target.objectId, item.fact.target.targetId): item.fact.label
+        for item in facts
+        if item.fact.target.kind == "COLUMN"
+    }
+    ordered = sorted(
+        selected, key=lambda row: (row.target.objectId, row.target.kind, row.target.targetId)
+    )
+    parts = [confirmed_text(fact, columns) for fact in ordered]
+    body = (
+        parts[0][1] if len(parts) == 1 else "\n\n".join(f"{name}\n{text}" for name, text in parts)
+    )
+    if utf16_units(body) > 6000:
+        # 跨端上限以 UTF-16 为准，不能截断规则或例外。
+        raise ModelFailure("MODEL_FORMAT")
+    return section_title(parts), body
+
+
+def search_text(title: str, body: str, facts: list[Basis]) -> str:
+    """
+    索引保留完整正式章节，补入本节必要依赖的确认术语。不能跨节、跨修订查找最新别名。
+    """
+    parts = [title, body]
+    for item in sorted(facts, key=lambda entry: entry.fact.target.targetId):
+        # 已主动选择的事实完整出现在正文，不能让反复出现的公共描述支配相似度。
+        fact = item.fact
+        content = fact.content
+        if item.selected or fact.target.kind != "COLUMN" or not isinstance(content, dict):
+            continue
+        if any(
+            content.get(key) for key in ("queryAliases", "valueMappings", "unitRequirement", "unit")
+        ):
+            # 按依赖限定名称携带别名、编码及其适用限制，不拼接其他表同名列。
+            label, text = confirmed_text(fact, {})
+            parts.append(f"{fact.label}　{label}\n{text}")
+    result = "\n".join(parts)
+    if utf16_units(result) > 8192:
+        # 不能截断否定条件和编码组。让维护人员拆成完整的独立章节。
+        raise ModelFailure("MODEL_FORMAT")
+    return result
+
+
+def chapter_review(job: ChapterReview) -> ChapterProjection:
+    """
+    仅从本节固定依据生成核对稿。人工备注没有进入本服务的业务解释或索引。
+    """
+    try:
+        title, body = render_section([row.fact for row in job.facts if row.selected], job.facts)
+        search = search_text(title, body, job.facts)
+    except ModelFailure:
+        # 不向调用端回显业务原值。
+        raise HTTPException(status_code=422, detail="CHAPTER_FACTS_INCOMPLETE") from None
+    original = job.original
+    # 仅统一平台换行符，不删除编码空格、否定、单位或未知的人工增补。
+    consistent = original.title == title and original.body.replace("\r\n", "\n") == body
+    return ChapterProjection(title=title, body=body, consistent=consistent, searchText=search)
+
+
+@router.post("/chapter-review")
+async def review_chapters(request: Request) -> list[ChapterProjection]:
+    """
+    单节预览与整篇确认共用同一批量协议，不调用外部模型。
+    """
+    try:
+        jobs = await request.json()
+        if not isinstance(jobs, list) or not 1 <= len(jobs) <= 12:
+            raise ValueError
+        return [chapter_review(ChapterReview.model_validate(row)) for row in jobs]
+    except ValueError:
+        # 业务资料和输入内容不进入响应。
+        raise HTTPException(status_code=422, detail="CHAPTER_REVIEW_INPUT_INVALID") from None
+
+
 def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
     """
     模型负责章节组织与依据选择。标题和正文只能从本节获准的确认事实产生，原文档仍由人工按节采纳。
     """
     selected = {basis.number: basis.fact for basis in brief.facts if basis.selected}
-    columns = {
-        (basis.fact.target.objectId, basis.fact.target.targetId): basis.fact.label
-        for basis in brief.facts
-        if basis.fact.target.kind == "COLUMN"
-    }
     changes = []
     seen = set()
     for change in result.changes:
@@ -282,22 +409,9 @@ def ground_changes(result: DraftResult, brief: Brief) -> DraftResult:
             # 相同建议不能占用另一节的配额。
             continue
         seen.add(identity)
-        parts = [confirmed_text(selected[n], columns) for n in change.basis]
-        body = (
-            parts[0][1]
-            if len(parts) == 1
-            else "\n\n".join(f"{name}\n{text}" for name, text in parts)
-        )
-        if utf16_units(body) > 6000:
-            # 契约外的长文本不能截断后伪装为完整引用。
-            raise ModelFailure("MODEL_FORMAT")
+        title, body = render_section([selected[n] for n in change.basis], brief.facts)
         changes.append(
-            Change(
-                sectionIndex=change.sectionIndex,
-                title=section_title(parts),
-                body=body,
-                basis=change.basis,
-            )
+            Change(sectionIndex=change.sectionIndex, title=title, body=body, basis=change.basis)
         )
     return DraftResult(changes=changes)
 
@@ -328,8 +442,9 @@ async def document_drafts(request: Request) -> DraftResult:
         '只输出一个 JSON 对象，结构为 {"changes":[{"sectionIndex":null,"title":"章节标题",'
         '"body":"与依据一致的说明","basis":[1]}]}。每项必须有这四个字段，字段名保持一致。'
         "basis 仅填写 facts 中 selected 为 true 的实际 number，必要依赖随主动依据使用。"
-        "新建时每项 sectionIndex 为 null，至少写一节。已有正文仅提出真正有依据的最小更新，"
-        "替换原节时填原文数组的零起始序号，同一原节只给一项并保留其中无关的人工表述，"
+        "新建时每项 sectionIndex 为 null，至少写一节。仅对确有依据变化的章节提出更新。"
+        "替换原节时填原文数组的零起始序号，同一原节只给一项。标题与正文按所选事实整节渲染，"
+        "保留原节中仍适用的全部依据，原人工稿由平台另存，"
         "新增节填 null。无需更新时返回空 changes。"
     )
     module = "KNOWLEDGE"

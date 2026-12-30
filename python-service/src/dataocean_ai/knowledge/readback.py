@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.milvus import vector_client
 from dataocean_ai.governance.security import verify_java
-from dataocean_ai.knowledge.index import Fragment, index_identity, indexed_rows
+from dataocean_ai.knowledge.index import Fragment, index_identity, indexed_rows, matches_snapshot
 
 router = APIRouter(prefix="/internal/v1/knowledge-index", dependencies=[Depends(verify_java)])
 
@@ -75,7 +75,7 @@ def readback(snapshot: IndexSnapshot) -> Readback:
                 consistency_level="Strong",
                 timeout=4,
             )
-            if len(rows) != len(expected) or {row["id"]: row for row in rows} != expected:
+            if not matches_snapshot(rows, expected):
                 # 正文、治理依据或身份有任一不一致，都不返回成功回执。
                 raise HTTPException(status_code=409, detail="INDEX_READBACK_MISMATCH")
             return Readback(

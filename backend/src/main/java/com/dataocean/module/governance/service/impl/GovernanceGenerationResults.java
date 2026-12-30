@@ -134,10 +134,14 @@ class GovernanceGenerationResults {
         if (definition.isEmpty() && issues.isEmpty()
                 || !allowed.containsAll(definition.propertyNames())
                 || result.evidence() == null
+                || result.evidence().stream()
+                        .anyMatch(ref -> ref == null || ref.contentPath() == null || ref.noteId() == null)
                 || !allowed.containsAll(issues.keySet())
                 || issues.keySet().stream().anyMatch(definition::has)
                 || issues.values().stream()
-                        .anyMatch(reason -> !"CONFLICT".equals(reason) && !"MISSING_EVIDENCE".equals(reason))) {
+                        .anyMatch(reason -> reason == null
+                                || !Set.of("CONFLICT", "MISSING_EVIDENCE", "NOT_APPLICABLE", "CONFIRMED")
+                                        .contains(reason))) {
             // 回执不能增补未获准的业务字段。
             throw BizIllegalException.invalid("模型未给出可核对的建议");
         }
@@ -158,6 +162,7 @@ class GovernanceGenerationResults {
             refs.add(evidence.model(task.getSourceId(), inputs.get(citation.noteId()), citation));
         }
 
+        evidence.requireDistinct(refs);
         var call = recordCall(task, "SUCCEEDED", null, result.call(), result.inputLimits());
         var suggestion = new GovernanceSuggestionPO();
         suggestion.setRequestId(task.getRequestId());

@@ -15,7 +15,13 @@ from dataocean_ai.adapters.chat import ModelConfiguration, ModelFailure
 from dataocean_ai.adapters.embedding import embed
 from dataocean_ai.adapters.milvus import vector_client
 from dataocean_ai.adapters.model_receipts import model_call_scope
-from dataocean_ai.knowledge.index import BATCH_SIZE, Verified, authority
+from dataocean_ai.knowledge.index import (
+    BATCH_SIZE,
+    Verified,
+    authority,
+    index_identity,
+    verified_hits,
+)
 
 
 class Question(BaseModel):
@@ -125,13 +131,16 @@ def _search(job: ValidationInput, vectors: list[list[float]]) -> ValidationRecei
     """
     from pymilvus.exceptions import MilvusException
 
-    identity = {
-        "candidate": job.candidateId,
-        "revision": job.documentRevisionId,
-        "fingerprint": job.fingerprint,
-        "embedding": job.model.revision_id,
-        "generation": job.collection,
-    }
+    identity = index_identity(
+        job.candidateId,
+        job.documentRevisionId,
+        job.fingerprint,
+        job.model.revision_id,
+        job.collection,
+    )
+    if len(vectors) != len(job.questions):
+        # 问题向量必须逐一对应，不能用另一题的结果补齐。
+        raise ModelFailure("MODEL_FORMAT")
     expected = {fragment.ordinal: fragment.digest for fragment in job.fragments}
     matches: list[Hit] = []
     try:
@@ -139,6 +148,7 @@ def _search(job: ValidationInput, vectors: list[list[float]]) -> ValidationRecei
         with vector_client(8) as connection:
             for offset in range(0, len(vectors), BATCH_SIZE):
                 # 相似度结果必须绑定该题向量，保留搜索返回顺序。
+                batch = job.questions[offset : offset + BATCH_SIZE]
                 results = connection.search(
                     job.collection,
                     data=vectors[offset : offset + BATCH_SIZE],
@@ -147,23 +157,14 @@ def _search(job: ValidationInput, vectors: list[list[float]]) -> ValidationRecei
                     consistency_level="Strong",
                     timeout=10,
                 )
-                for group in results:
-                    fragments = []
-                    for hit in group:
-                        found = hit["entity"]
-                        ordinal = hit["id"]
-                        if (
-                            ordinal not in expected
-                            or found.get("digest") != expected[ordinal]
-                            or any(found.get(key) != value for key, value in identity.items())
-                        ):
-                            # 不允许其他代次或不同治理片段参与验证。
-                            raise ModelFailure("INDEX_READBACK_MISMATCH")
-                        fragments.append(Verified(ordinal=ordinal, digest=found["digest"]))
-                    matches.append(Hit(id=job.questions[len(matches)].id, fragments=fragments))
-            if len(matches) != len(job.questions):
-                # 不完整的批次不能伪造每题结果。
-                raise ModelFailure("INDEX_READBACK_MISMATCH")
+                if not isinstance(results, list) or len(results) != len(batch):
+                    # 只核对总数会让前一批少一题、后一批多一题的错误造成答案错位。
+                    raise ModelFailure("INDEX_READBACK_MISMATCH")
+                for question, group in zip(batch, results, strict=True):
+                    # 空召回仍按原题上报，由平台记录没有证据的实际结果。
+                    matches.append(
+                        Hit(id=question.id, fragments=verified_hits(group, identity, expected))
+                    )
             return ValidationReceipt(
                 collection=job.collection, fingerprint=job.fingerprint, matches=matches
             )

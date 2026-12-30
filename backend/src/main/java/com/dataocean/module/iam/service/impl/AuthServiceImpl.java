@@ -146,7 +146,9 @@ public class AuthServiceImpl implements AuthService {
             guard.shared();
             var current = users.lock(candidate.getId());
             var latest = credentials.selectById(candidate.getId());
-            if (!current.getLifecycle().equals("ENABLED")
+            if (current == null
+                    || latest == null
+                    || !current.getLifecycle().equals("ENABLED")
                     || current.getAuthenticationVersion() != candidate.getAuthenticationVersion()
                     || latest.getCredentialRevision() != credential.getCredentialRevision()) {
                 throw new BizIllegalException(ErrorCode.AUTH_INVALID_CREDENTIALS, "登录名或密码不正确");
@@ -241,6 +243,10 @@ public class AuthServiceImpl implements AuthService {
         }
         long id = UserContext.getUser();
         var credential = credentials.selectById(id);
+        if (credential == null) {
+            // 已登录身份失去凭据时拒绝改密，不暴露存储细节。
+            throw new BizIllegalException(ErrorCode.AUTH_EXPIRED, "登录已失效，请重新登录");
+        }
         if (!initial && !encoder.matches(currentPassword, credential.getPasswordHash())) {
             throw new BizIllegalException(ErrorCode.IAM_CURRENT_PASSWORD_INVALID, "原密码不正确");
         }
@@ -252,8 +258,11 @@ public class AuthServiceImpl implements AuthService {
             // guard 保证改密和最后恢复途径检查不能被其他管理写穿插。
             guard.lock();
             var user = users.lock(id);
-            if (user.getVersion() != version
-                    || credentials.selectById(id).getCredentialRevision() != credential.getCredentialRevision()) {
+            var latest = credentials.selectById(id);
+            if (user == null || latest == null) {
+                throw new BizIllegalException(ErrorCode.AUTH_EXPIRED, "登录已失效，请重新登录");
+            }
+            if (user.getVersion() != version || latest.getCredentialRevision() != credential.getCredentialRevision()) {
                 throw BizIllegalException.conflict();
             }
             if (user.getAuthenticationVersion() != UserContext.current().authenticationVersion()

@@ -423,6 +423,22 @@
   max-height: clamp(160px, 54vh, 560px);
 }
 
+/* 两列使用同一标题行，问数状态不挤压数值比对表。 */
+.knowledge-validation-outcome {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 为预期值和实测值预留一致的标题下方间距。 */
+.knowledge-validation-comparison > section > h3,
+.knowledge-validation-outcome {
+  min-height: 24px;
+  margin: 0 0 12px;
+}
+
+/* 两栏内容各自滚动。 */
 .knowledge-validation-comparison > section + section {
   border-inline-start: 1px solid var(--do-line);
 }
@@ -1295,6 +1311,41 @@
 }
 
 /* 原文与建议并排，长文本可换行以适应桌面缩放。 */
+/* 对照长章节时保留弹窗操作区，完整原文仅在内容区滚动。 */
+.knowledge-projection {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* 在同一阅读轴上对齐两版内容和采纳后果。 */
+.knowledge-projection .knowledge-generation-comparison {
+  margin-block: 16px;
+  color: var(--do-text);
+}
+
+/* 原稿和建议各自滚动，短的一侧、标题和采纳后果始终可见。 */
+.knowledge-projection .knowledge-generation-comparison > div {
+  min-width: 0;
+  max-height: max(96px, min(48dvh, 100dvh - 296px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* 滚到长文末尾仍能辨认正在核对的是哪一版。 */
+.knowledge-projection .knowledge-generation-comparison strong {
+  position: sticky;
+  top: 0;
+  display: block;
+  padding-bottom: 4px;
+  background: var(--do-panel, #fff);
+}
+
+/* 对照变更中的段落保留原始换行。 */
+.knowledge-projection p {
+  margin: 4px 0 0;
+}
+
+/* 每节独立对照原稿和当前治理事实。 */
 .knowledge-generation-comparison {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

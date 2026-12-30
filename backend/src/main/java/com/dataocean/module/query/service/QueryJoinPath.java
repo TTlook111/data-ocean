@@ -102,7 +102,7 @@ final class QueryJoinPath {
         var applicability = new LinkedHashMap<Relation, Applicability>();
         for (var relation : relations(basis)) {
             // 复核收到的适用性来自本次真实判断。
-            applicability.put(relation, appliesToDates(relation, relationDates));
+            applicability.put(relation, appliesToDates(basis, relation, relationDates));
         }
         var path = applicableJoinPath(basis, required, first, relationDates, applicability);
         // 去重键可以在关联后重复，参与求和的每一列都必须保持原始粒度。
@@ -162,7 +162,7 @@ final class QueryJoinPath {
                     String missingRule = unresolved.size() == 1
                                     && possiblePath != null
                                     && possiblePath.containsValue(unresolved.get(0))
-                                    && window(unresolved.get(0)) == null
+                                    && window(basis, unresolved.get(0)) == null
                             ? unresolved.get(0).fact().getRevisionId()
                             : null;
                     throw QueryFailure.join(
@@ -292,7 +292,7 @@ final class QueryJoinPath {
     /**
      * 结构化区间和正文明示的限制必须同时通过，不允许客户端缺失时跳过检查。
      */
-    private RelationWindows.Window window(Relation relation) {
+    private RelationWindows.Window window(Basis basis, Relation relation) {
         var content = relation.fact().getContent();
         var window = RelationWindows.bounds(content);
         if (window == null) {
@@ -307,17 +307,47 @@ final class QueryJoinPath {
         var allowed = checked.computeIfAbsent(
                 relation.fact().getRevisionId(),
                 id -> review != null
-                        && review.inspect(new DefinitionReview.Input(meaning, rule, usage, window))
+                        && review.inspect(new DefinitionReview.Input(
+                                        "RELATION", meaning, rule, usage, window, null, singlePair(basis, relation)))
                                 .allowed());
         return allowed ? window : null;
     }
 
     /**
+     * 只传递实际同版单列连接对，复合键不能拆成多个独立的唯一性证明。
+     */
+    private List<DefinitionReview.JoinKey> singlePair(Basis basis, Relation relation) {
+        if (relation.keys().size() != 1) {
+            return List.of();
+        }
+        var pair = relation.keys().get(0);
+        var result = new ArrayList<DefinitionReview.JoinKey>();
+        for (var field : List.of(pair.left(), pair.right())) {
+            // 与编译使用相同的元数据和确认修订，不猜测关系文字的含义。
+            var column = QueryCorpus.confirmedColumn(basis, field);
+            var fact = basis.fact("COLUMN", column.columnId());
+            if (fact == null) {
+                return List.of();
+            }
+            var primary = basis.tables()
+                    .get(field.table())
+                    .entry()
+                    .observation()
+                    .structure()
+                    .primaryKeys();
+            result.add(new DefinitionReview.JoinKey(
+                    fact.getContent().path("businessName").asString(""),
+                    primary.size() == 1 && field.column().equals(primary.get(0).field())));
+        }
+        return result;
+    }
+
+    /**
      * 通过人工确认的业务日期窗口判断适用性。历史正文只用于标记待核实。
      */
-    private Applicability appliesToDates(Relation relation, RelationDates dates) {
+    private Applicability appliesToDates(Basis basis, Relation relation, RelationDates dates) {
         var content = relation.fact().getContent();
-        var window = window(relation);
+        var window = window(basis, relation);
         if (window == null) {
             // 结构化日期与正文的其他条件共同决定关联能否使用。
             return Applicability.UNVERIFIABLE;

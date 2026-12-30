@@ -23,6 +23,14 @@ def test_semantic_catalog_rejects_unbound_inputs():
     }
     catalog = SemanticCatalog(version=1, concepts=[column, metric])
     assert catalog.concepts[1].dimensions == []
+    # 同版使用条件只接受获准路径，同一项目不能有多条互相覆盖的结论。
+    usage = {"path": "zeroMeaning", "value": "尚未登记"}
+    fact = column | {"usageFacts": [usage]}
+    assert SemanticCatalog(version=1, concepts=[fact]).concepts[0].usageFacts[0].value == "尚未登记"
+    for invalid in ([usage, usage], [{"path": "rawSample", "value": "x"}]):
+        # 结构错误必须在模型之前被拒绝。
+        with pytest.raises(ValidationError):
+            SemanticCatalog(version=1, concepts=[column | {"usageFacts": invalid}])
     for replacement in (
         {"dependencies": []},
         {"missing": ["COLUMN:1:2"]},
@@ -65,10 +73,13 @@ def test_index_checks_every_representative_question(monkeypatch):
     monkeypatch.setattr(index, "BATCH_SIZE", 2)
     job = SimpleNamespace(
         model=None,
-        fragments=[SimpleNamespace(body="正文")],
+        fragments=[
+            SimpleNamespace(body="正文", searchText=None),
+            SimpleNamespace(body="用途和原文", searchText="取值别名及同版证据"),
+        ],
         question="定义",
         additionalQuestions=["边界", "计算"],
     )
     runtime = SimpleNamespace(context={"source": job, "client": None, "endpoint": "", "run": 1})
-    assert len(asyncio.run(index._vectors({}, runtime))["vectors"]) == 4
-    assert seen == ["正文", "定义", "边界", "计算"]
+    assert len(asyncio.run(index._vectors({}, runtime))["vectors"]) == 5
+    assert seen == ["正文", "取值别名及同版证据", "定义", "边界", "计算"]

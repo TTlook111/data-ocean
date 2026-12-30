@@ -84,7 +84,9 @@ export function GovernanceNoteMapping({
     queryKey: ['governance', source, 'unmapped', page],
     queryFn: () => api<Page<NoteChange>>(path + '?' + queryString({ pageNum: page, pageSize: 5 })),
   });
-  const canMap = allowed(session, 'governance.edit') && allowed(session, 'business-notes.view');
+  // 权限变化时不得继续展示已缓存的资料标题或原文入口。
+  const canReadNotes = allowed(session, 'business-notes.view');
+  const canMap = canReadNotes && allowed(session, 'governance.edit');
   if (changes.error) {
     // 附属资料查询失败时独立恢复，主对象表仍可办理。
     return (
@@ -109,7 +111,7 @@ export function GovernanceNoteMapping({
       <ul className="gov-batch-results">
         {changes.data?.items.map((change) => {
           // 资料撤下时仍可以回看实际生效过的历史原文。
-          const origin = change.origin;
+          const origin = canReadNotes ? change.origin : null;
           const revision = origin?.afterRevision ?? origin?.beforeRevision;
           return (
             <li key={change.id}>
@@ -148,10 +150,10 @@ export function GovernanceNoteMapping({
           onChange={setPage}
         />
       )}
-      {peek && (
+      {canReadNotes && peek && (
         <GovernanceSourceDrawer source={source} peek={peek} close={() => setPeek(undefined)} />
       )}
-      {current && (
+      {canMap && current && (
         <MappingDialog
           key={current.id}
           base={base}
@@ -257,7 +259,14 @@ function MappingDialog({
       className="app-dialog"
       width={680}
       title="关联受影响条目"
-      onCancel={close}
+      onCancel={() => {
+        // 已经提交的清单只在回执明确后结束，不能关闭后再被迟到回执带走。
+        if (!save.isPending) close();
+      }}
+      keyboard={!save.isPending}
+      mask={{ closable: !save.isPending }}
+      closable={!save.isPending}
+      cancelButtonProps={{ disabled: save.isPending }}
       okText="确认关联"
       okButtonProps={{ disabled: targets.length === 0 || targets.length > 100 }}
       confirmLoading={save.isPending}
@@ -272,6 +281,7 @@ function MappingDialog({
           aria-label="治理对象"
           labelInValue
           value={table}
+          disabled={save.isPending}
           placeholder="搜索同源表或视图"
           showSearch={{ searchIcon: selectSearchIcon, filterOption: false, onSearch: setTableTerm }}
           loading={tables.isFetching}
@@ -296,7 +306,7 @@ function MappingDialog({
             mode="multiple"
             labelInValue
             value={pending}
-            disabled={!table}
+            disabled={!table || save.isPending}
             placeholder="选择受影响条目"
             showSearch={{
               searchIcon: selectSearchIcon,

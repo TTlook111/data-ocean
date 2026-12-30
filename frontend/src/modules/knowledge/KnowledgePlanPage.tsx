@@ -3,7 +3,7 @@ import { Alert, Button, Descriptions, Form, Input, Space } from 'antd';
 import { useRef } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { mutation, queryString } from '../../shared/api';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { readErrorMessage, ReadState } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
 import { SourceUnavailable, useSourceSelection } from '../datasource/CollectionPage';
@@ -94,6 +94,7 @@ export function KnowledgePlanPage() {
     enabled: mayPlan && Boolean(selected && id && !starting),
     queryFn: pollingRead<KnowledgePlan>(endpoint + '/' + id),
     refetchInterval: (query) => {
+      if (pollingDenied(query.state.error)) return false;
       // 只轮询未完成任务，终态用原编号回看。
       const state = query.state.data?.state;
       return state === 'QUEUED' || state === 'RUNNING' ? 1500 : false;
@@ -131,7 +132,7 @@ export function KnowledgePlanPage() {
     return <Alert type="warning" title="当前账号没有生成知识文档的权限" />;
   }
 
-  const report = plan.data;
+  const report = plan.isSuccess ? plan.data : undefined;
   // 读取、排队和生成共用规划正文中央的等待位置。
   const waitingText =
     report?.state === 'QUEUED'

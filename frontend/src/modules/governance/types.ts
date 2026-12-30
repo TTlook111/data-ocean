@@ -6,6 +6,10 @@ export type Definition = {
    * 表或字段的业务名称。
    */
   businessName?: string;
+  /** 人工选定的用途，用于收起不相关的空白项。 */
+  fieldRole?: 'IDENTIFIER' | 'CATEGORY' | 'MEASURE' | 'TIME' | 'TEXT';
+  /** 无时区和指定时区分别审核，不从说明文字猜测。 */
+  timeZoneMode?: 'LOCAL' | 'ZONED';
   /**
    * 表实际承载的业务用途。
    */
@@ -115,10 +119,14 @@ export interface Target {
 }
 
 /**
- * 同一表内的表说明与字段可能同号，按目标种类和编号定位。
+ * 跨表回读候选时同时核对所属对象、目标类型及稳定编号。
  */
 export function sameGovernanceTarget(left: Target | undefined, right: Target) {
-  return left?.targetId === right.targetId && left.kind === right.kind;
+  return (
+    left?.targetId === right.targetId &&
+    left.kind === right.kind &&
+    left.objectId === right.objectId
+  );
 }
 
 /**
@@ -391,6 +399,15 @@ export interface Item {
    * 固定结构中的技术原生类型。
    */
   nativeType?: string | null;
+  /** 与当前来源同版的只读约束，复合键保留完整成员。 */
+  physical?: {
+    /** 主键列序。 */
+    primaryKey: string[];
+    /** 一个索引对应一个列组。 */
+    uniqueKeys: string[][];
+    /** 未选定列时没有可空性结论。 */
+    nullable?: boolean | null;
+  };
   /**
    * 固定成功结构中的原注释。
    */
@@ -607,7 +624,9 @@ export interface Suggestion {
    */
   suggestionId: string;
   /** 只供审核，无法随建议填入草稿。 */
-  issues?: Partial<Record<keyof Definition, 'CONFLICT' | 'MISSING_EVIDENCE'>> | null;
+  issues?: Partial<
+    Record<keyof Definition, 'CONFLICT' | 'MISSING_EVIDENCE' | 'CONFIRMED' | 'NOT_APPLICABLE'>
+  > | null;
   /**
    * 由真实调用形成的候选内容。
    */

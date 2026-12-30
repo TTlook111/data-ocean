@@ -12,6 +12,7 @@ import { api, ApiError, mutation } from '../../shared/api';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { modelFailureLabels } from '../models/types';
 import { playGovernanceCue } from './governanceMotion';
+import { definitionValue } from './definitionValue';
 import {
   sameGovernanceTarget,
   type Definition,
@@ -237,6 +238,9 @@ export function GovernanceGeneration({
   // 同类缺口集中展示，避免多条告警淹没可填入的建议。
   const conflicts = choices.filter(({ key }) => suggestion?.issues?.[key] === 'CONFLICT');
   const missing = choices.filter(({ key }) => suggestion?.issues?.[key] === 'MISSING_EVIDENCE');
+  // 已确认和不适用均不可选作新建议，保留本次实际检查范围。
+  const retained = choices.filter(({ key }) => suggestion?.issues?.[key] === 'CONFIRMED');
+  const skipped = choices.filter(({ key }) => suggestion?.issues?.[key] === 'NOT_APPLICABLE');
   const differences = suggestion
     ? choices.filter(
         ({ key }) =>
@@ -250,6 +254,10 @@ export function GovernanceGeneration({
     differences.filter(({ key }) => key !== 'valueMappings' && !current[key]).map(({ key }) => key);
   const failed = (individual?.state ?? task.data?.state) === 'FAILED';
   const withheld = individual?.state === 'SUCCEEDED' && !suggestion;
+  // 已结束批次中没有本条目的回执时不继续等待，也不借用同号字段的内容。
+  const mismatched =
+    !individual && ['SUCCEEDED', 'PARTIAL_FAILED'].includes(task.data?.state ?? '');
+  const waiting = !suggestion && !failed && !withheld && !mismatched && !task.error;
 
   useEffect(() => {
     // 等弹窗完成自身焦点交接及实际差异读出，再将核对位置落到正文。
@@ -316,7 +324,7 @@ export function GovernanceGeneration({
         disabled: !request
           ? !preview.data || preview.isFetching || preview.isError
           : Boolean(suggestion && differences.length && item.actions.canEdit && !checked.length) ||
-            (!suggestion && !failed && !withheld),
+            waiting,
       }}
     >
       {/* 任务进度、失败与建议对比均保留明确的目标。 */}
@@ -344,12 +352,13 @@ export function GovernanceGeneration({
         </div>
       )}
       {/* 只展示已持久化的终态建议，模型错误保留当前输入。 */}
-      {request && !suggestion && !failed && !withheld && !task.error && (
+      {request && waiting && (
         <Space>
           <Spin size="small" />
           正在生成{subject}
         </Space>
       )}
+      {mismatched && <Alert type="warning" title="本次生成结果与当前条目不匹配" />}
       {withheld && <Alert type="warning" title="当前权限无法查看生成结果" />}
       {task.error && <Alert type="error" title={task.error.message} />}
       {failed && (
@@ -391,10 +400,10 @@ export function GovernanceGeneration({
                   </Checkbox>
                 </div>
                 <p className="gov-pre-line" role="cell">
-                  {renderValue(key, current[key])}
+                  {definitionValue(key, current[key])}
                 </p>
                 <p className="gov-pre-line gov-ai-proposal" role="cell">
-                  {renderValue(key, suggestion.content[key])}
+                  {definitionValue(key, suggestion.content[key])}
                 </p>
               </div>
             ))}
@@ -416,9 +425,24 @@ export function GovernanceGeneration({
           {missing.map(({ label }) => label).join('、')}
         </p>
       )}
-      {suggestion && !conflicts.length && !missing.length && !differences.length && (
-        <Alert type="info" title="建议与当前内容相同" />
+      {retained.length > 0 && (
+        <p className="gov-ai-missing">
+          <strong>沿用已确认</strong>
+          {retained.map(({ label }) => label).join('、')}
+        </p>
       )}
+      {skipped.length > 0 && (
+        <p className="gov-ai-missing">
+          <strong>不适用</strong>
+          {skipped.map(({ label }) => label).join('、')}
+        </p>
+      )}
+      {suggestion &&
+        !conflicts.length &&
+        !missing.length &&
+        !retained.length &&
+        !skipped.length &&
+        !differences.length && <Alert type="info" title="建议与当前内容相同" />}
       {/* 只列获准的实际读数和诊断语句，原始值不出现在任务页面。 */}
       {!!individual?.samples?.length && (
         <details className="gov-dependency-summary">
@@ -444,21 +468,4 @@ export function GovernanceGeneration({
       )}
     </Modal>
   );
-}
-
-/**
- * 不转换编码，保留前导零及同一编码的已记录别名。
- */
-function renderValue(key: keyof Definition, value: Definition[keyof Definition]) {
-  if (Array.isArray(value)) {
-    return (
-      value
-        .map(({ code, meaning, queryAliases }) =>
-          [code, meaning, queryAliases].filter(Boolean).join(' · '),
-        )
-        .join('\n') || '—'
-    );
-  }
-  if (key === 'unitRequirement' && value) return value === 'REQUIRED' ? '必填' : '选填';
-  return value || '—';
 }

@@ -663,8 +663,12 @@ public class GovernanceDiscovery {
         if ("METRIC".equals(kind)) {
             // 计算公式及独立的固定筛选均须能用已选目录字段执行。
             var formula = MetricFormula.parse(definition.getRule());
-            if (formula == null || formula.expression() != null && !reviewed.allowed()) {
+            if (formula == null) {
                 throw BizIllegalException.invalid("请填写使用已选依赖的纯计算公式。固定条件请在固定筛选中填写");
+            }
+            if (!reviewed.allowed()) {
+                // 计算树与普通公式均须通过同一业务复核。
+                throw BizIllegalException.invalid("请核对指标公式、计量单位及筛选范围，消除说明与执行规则的冲突");
             }
             // 只有实际选中的依赖字段才可定义业务日、固定筛选或币种约束。
             var types =
@@ -677,7 +681,9 @@ public class GovernanceDiscovery {
             if (!MetricRules.validOperands(formula, definition.getMetricRules(), ids, types::get)) {
                 throw BizIllegalException.invalid("请核对公式字段和类型。复合量须指定固定单位，条件占比用 %，分子条件不可再作全局筛选");
             }
-        } else if (RelationWindows.bounds(definition.getRelationWindow()) == null || !reviewed.allowed()) {
+        } else if (definition.getRelationWindow() == null
+                || RelationWindows.bounds(definition.getRelationWindow()) == null
+                || !reviewed.allowed()) {
             // 有额外条件或日期待核实时，保留草稿供治理人员处理。
             throw BizIllegalException.invalid("请核实关联适用条件。日期限制须填写有效适用期，其他筛选条件暂不能确认");
         }

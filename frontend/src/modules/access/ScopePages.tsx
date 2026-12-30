@@ -230,6 +230,8 @@ function GrantDirectoryDrawer({
       accessList<AccessGrant>('/grants', { requestId: request!.requestId, pageSize: '100' }),
     enabled: Boolean(request?.joint),
   });
+  // 联合明细撤权或重读失败时，缓存中的批准记录不能继续展示为可操作的当前范围。
+  const ready = !request?.joint || joint.isSuccess;
   const scope = request?.joint ? joint.data?.items : [item];
   return (
     <DetailDialog
@@ -249,7 +251,7 @@ function GrantDirectoryDrawer({
               查看部门配置
             </Button>
           )}
-          {canRevoke && request && request.state !== 'ENDED' && (
+          {ready && canRevoke && request && request.state !== 'ENDED' && (
             <Button type="primary" danger onClick={() => revoke(request)}>
               撤销授权
             </Button>
@@ -306,7 +308,7 @@ function GrantDirectoryDrawer({
           ]}
         />
       </ReadState>
-      {request && (
+      {ready && request && (
         <>
           <h3 className="access-detail-section">批准记录</h3>
           <Descriptions
@@ -852,10 +854,15 @@ export function AccessScopes({
       {selected && !requestId && (
         <DetailDialog
           title={
-            <div className="access-dialog-title">
-              <span>{current?.source.name ?? selected.source.name}</span>
-              <AccessStatus value={current ? 'EFFECTIVE' : 'ENDED'} />
-            </div>
+            // 只有核权成功才能展示来源与有效状态，不能用缓存冒充当前结论。
+            read.isSuccess ? (
+              <div className="access-dialog-title">
+                <span>{current?.source.name ?? selected.source.name}</span>
+                <AccessStatus value={current ? 'EFFECTIVE' : 'ENDED'} />
+              </div>
+            ) : (
+              '访问详情'
+            )
           }
           width={680}
           close={() => setSelected(undefined)}
@@ -922,7 +929,8 @@ export function DepartmentAccessPanel({
   id: string;
 }) {
   const session = useSession();
-  const [editing, setEditing] = useState(false);
+  // 配置表单与后续核对共用同一次读取的部门修订，防止后台刷新越过并发检查。
+  const [editing, setEditing] = useState<DepartmentAccess>();
   const read = useQuery({
     queryKey: ['access', 'department', id],
     queryFn: () => api<DepartmentAccess>(`${accessPath}/departments/${id}`),
@@ -954,7 +962,7 @@ export function DepartmentAccessPanel({
                 </div>
               </dl>
               {allowed(session, 'departments.access') && (
-                <Button type="primary" onClick={() => setEditing(true)}>
+                <Button type="primary" onClick={() => setEditing(row)}>
                   配置初始访问
                 </Button>
               )}
@@ -982,10 +990,10 @@ export function DepartmentAccessPanel({
                 },
               ]}
             />
-            {editing && (
+            {editing?.id === id && (
               <DepartmentAccessEditor
-                row={row}
-                close={() => setEditing(false)}
+                row={editing}
+                close={() => setEditing(undefined)}
                 allowClear={allowed(session, 'departments.end-access')}
               />
             )}

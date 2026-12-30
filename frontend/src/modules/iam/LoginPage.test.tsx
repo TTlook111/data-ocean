@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, resetCsrf } from '../../shared/api';
 import { renderPage } from '../../shared/test/renderPage';
 import { LoginPage } from './LoginPage';
 
@@ -79,4 +79,29 @@ it.each([
   const dialog = within(await screen.findByRole('dialog'));
   expect(dialog.queryByRole('link')).toBeNull();
   expect(dialog.getByText(/发放账号的部门/)).toBeInTheDocument();
+});
+
+it('登录被拒绝后保留账号，清空密码自动遮盖，重试成功后再轮换会话', async () => {
+  const done = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(api).mockRejectedValueOnce(new Error('登录未完成，请重试')).mockResolvedValueOnce({});
+  renderPage(<LoginPage done={done} />, '/login', []);
+  const name = screen.getByLabelText('登录名');
+  const password = screen.getByPlaceholderText('请输入密码');
+  fireEvent.change(name, { target: { value: 'fixture' } });
+  fireEvent.change(password, { target: { value: 'synthetic' } });
+  const toggle = screen.getByRole('button', { name: '显示密码' });
+  await waitFor(() => expect(toggle).toBeEnabled());
+  fireEvent.click(toggle);
+  expect(screen.getByPlaceholderText('请输入密码')).toHaveAttribute('type', 'text');
+  fireEvent.submit(name.closest('form')!);
+  await screen.findByText('登录未完成，请重试');
+  expect(name).toHaveValue('fixture');
+  expect(resetCsrf).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+  fireEvent.change(password, { target: { value: '' } });
+  fireEvent.change(password, { target: { value: 'new-fixture' } });
+  expect(password).toHaveAttribute('type', 'password');
+  fireEvent.submit(name.closest('form')!);
+  await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(resetCsrf).toHaveBeenCalledOnce();
 });

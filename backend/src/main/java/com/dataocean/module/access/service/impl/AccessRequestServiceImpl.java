@@ -149,6 +149,10 @@ public class AccessRequestServiceImpl implements AccessRequestService {
         var request = requireRequest(id);
         long actor = UserContext.getUser();
         var visible = visible(request, actor, null);
+        if (visible.isEmpty() && permissions.has("access-requests.review")) {
+            // 仅有历史经办关系时，沿用已办详情的快照和可见范围。
+            return handledDetail(id);
+        }
         if (visible.isEmpty()) {
             // 无法查看单据时不披露申请是否存在。
             throw BizIllegalException.missing();
@@ -819,7 +823,10 @@ public class AccessRequestServiceImpl implements AccessRequestService {
         boolean canRoute = permissions.has("access-requests.route") && (queue == null || "ROUTING".equals(queue));
         boolean canPending = canReview && (queue == null || "PENDING".equals(queue));
         boolean canHistory = canReview && (queue == null || "HANDLED".equals(queue));
-        var handled = canHistory ? Set.copyOf(reads.handledItems(row.getId(), actor)) : Set.<Long>of();
+        // 经办历史只授予对应快照的读取资格，不能据此读取重提后的子项。
+        var handled = canHistory && "HANDLED".equals(queue)
+                ? Set.copyOf(reads.handledItems(row.getId(), actor))
+                : Set.<Long>of();
         var granted = queue == null && permissions.has("grants.view")
                 ? Set.copyOf(reads.grantedItems(row.getId()))
                 : Set.<Long>of();
@@ -881,7 +888,18 @@ public class AccessRequestServiceImpl implements AccessRequestService {
                                         .equals(item.getSource().getId()))
                 .filter(item -> query.getState() == null || query.getState().equals(item.getState()))
                 .toList();
-        return render(row, details, !"HANDLED".equals(queue));
+        boolean handled = "HANDLED".equals(queue);
+        var result = render(row, details, !handled);
+        if (handled) {
+            // 列表和详情共用整单标题，只从筛选后实际可见的经办资料取值。
+            var application = details.isEmpty() ? null : details.get(0).getApplication();
+            if (details.isEmpty() || application != null) {
+                result.setPurpose(application == null ? null : application.getPurpose());
+                result.setDataNeeded(application == null ? null : application.getDataNeeded());
+                result.setSupplement(application == null ? null : application.getSupplement());
+            }
+        }
+        return result;
     }
 
     /**

@@ -169,5 +169,10 @@ public class KnowledgeTestVO {
          * 与实测独立保存的人工预期。
          */
         private KnowledgeMetricValuesDTO expectedMetric;
+
+        /**
+         * 说明或负例实际应出现的答复类型，已有未声明的题目只沿用说明题。
+         */
+        private String expectedAction;
     }
 }

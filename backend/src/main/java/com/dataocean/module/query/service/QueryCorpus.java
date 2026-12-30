@@ -88,13 +88,31 @@ public class QueryCorpus {
      * 按发布编号扫描当前绑定，可用版本才计入本轮检索上限。
      */
     public List<Long> bindings(long source) {
+        return bindings(source, null);
+    }
+
+    /**
+     * 候选问数只替换本次文档的原生效位，其余已授权知识与正式问数保持一致。
+     */
+    List<Long> bindings(long source, PinnedEvidence trial) {
         var allowed = new ArrayList<Long>();
+        if (trial != null) {
+            // 临时身份仅限对应的同源审核题。
+            if (trial.source().id() != source || trial.binding().sourceId() != source) {
+                throw QueryFailure.denied();
+            }
+            allowed.add(trial.binding().id());
+        }
         Long before = null;
         int pageSize = MAX_QUERY_BINDINGS + 1;
         while (true) {
             // 只按已读取的最小编号推进，跳过不可用版本后仍可读取更早的有效发布。
             var rows = publishedIndex.current(source, before, pageSize);
             for (var row : rows) {
+                if (trial != null && row.scopeId() == trial.binding().scopeId()) {
+                    // 同一范围禁止同时检索旧版和待发版。
+                    continue;
+                }
                 try {
                     // 暂停、撤下、待核实和禁止的版本不进入外发及召回语料。
                     versions.requireForQuery(source, row.id());
@@ -120,9 +138,18 @@ public class QueryCorpus {
      * 继续使用原任务固定的生效入口，任何一项失效都要求结束旧流程。
      */
     public List<Index<RevisionReference>> indexes(long source, List<Long> frozen) {
+        return indexes(source, frozen, null);
+    }
+
+    /**
+     * 模型只看到同版索引和摘要，看不到标准规则与参考值。
+     */
+    List<Index<RevisionReference>> indexes(long source, List<Long> frozen, PinnedEvidence trial) {
         var allowed = new ArrayList<Index<RevisionReference>>();
         for (var id : frozen) {
-            var binding = versions.requirePinnedForQuery(source, id);
+            var binding = trial != null && trial.binding().id() == id
+                    ? trial.binding()
+                    : versions.requirePinnedForQuery(source, id);
             String fingerprint = publishedIndex.fingerprint(binding);
             var chunks = verifiedChunks(binding);
             if (fingerprint == null) {
@@ -147,12 +174,22 @@ public class QueryCorpus {
      * 按实际库表身份补查本轮冻结的发布。匹配后仍用常规依据复核正文。
      */
     Scope targetedScope(long sourceId, List<Long> frozen, List<Basis> recalled, Set<Name> requested) {
+        return targetedScope(sourceId, frozen, recalled, requested, null);
+    }
+
+    /**
+     * 指定表补检索与第一次检索使用完全相同的隔离绑定。
+     */
+    Scope targetedScope(
+            long sourceId, List<Long> frozen, List<Basis> recalled, Set<Name> requested, PinnedEvidence trial) {
         var source = catalog.source(sourceId, false);
         var directories = new HashMap<Long, GovernanceCatalog.Entry>();
         var available = new ArrayList<TableHit>();
         for (var id : frozen) {
             // 撤权或发布失效时，不能用旧冻结结果继续外发。
-            var binding = versions.requirePinnedForQuery(sourceId, id);
+            var binding = trial != null && trial.binding().id() == id
+                    ? trial.binding()
+                    : versions.requirePinnedForQuery(sourceId, id);
             for (var chunk : verifiedChunks(binding)) {
                 // 根据固定片段实际发布的对象证据建立补查入口。
                 var tables = new ArrayList<Name>();
@@ -183,7 +220,7 @@ public class QueryCorpus {
             // 无法在现有证据预算内核对全部精确候选时，保留资源不足状态。
             throw QueryFailure.resource();
         }
-        var verified = matches.stream().map(hit -> basis(sourceId, hit.hit())).toList();
+        var verified = bases(sourceId, matches.stream().map(TableHit::hit).toList(), trial);
         return QueryTableSelection.matchingScope(verified, requested).orElseThrow(QueryFailure::knowledge);
     }
 
@@ -254,12 +291,21 @@ public class QueryCorpus {
      * 保留候选顺序。同一绑定的发布核对和目录读取只在本次组装内复用。
      */
     List<Basis> bases(long sourceId, List<Hit> hits) {
+        return bases(sourceId, hits, null);
+    }
+
+    /**
+     * 固定候选同样逐段核对所有物理引用，命中不等于获准使用。
+     */
+    List<Basis> bases(long sourceId, List<Hit> hits, PinnedEvidence trial) {
         var verified = new HashMap<Long, VerifiedPublication>();
         var result = new ArrayList<Basis>(hits.size());
         for (var hit : hits) {
             // 复用同一已核验绑定，每次重新召回或复核仍须读取当前权威状态。
             var published = verified.computeIfAbsent(Ids.parse(hit.binding()), binding -> {
-                var pinned = versions.readPinnedEvidenceForQuery(sourceId, binding);
+                var pinned = trial != null && trial.binding().id() == binding
+                        ? trial
+                        : versions.readPinnedEvidenceForQuery(sourceId, binding);
                 return new VerifiedPublication(pinned, publishedIndex.chunks(pinned.binding()), new HashMap<>());
             });
             result.add(basis(published, hit));
@@ -316,7 +362,7 @@ public class QueryCorpus {
                 .distinct()
                 .sorted()
                 .toList();
-        return basis.withPublishedMetricNames(names);
+        return basis.withRetrieval(names, chunk.searchText());
     }
 
     /**
@@ -443,7 +489,10 @@ public class QueryCorpus {
      */
     static List<Basis> scopedBases(List<Basis> metrics, List<Basis> recalled, Plan plan) {
         var scope = scopeFields(plan);
-        if (scope.isEmpty() || scope.contains(null) || plan.fields() == null || plan.fields().isEmpty()) {
+        if (scope.isEmpty()
+                || scope.contains(null)
+                || plan.fields() == null
+                || plan.fields().isEmpty()) {
             // 缺少明确物理范围或度量时不做组合。
             return List.of();
         }
@@ -524,7 +573,8 @@ public class QueryCorpus {
                 facts,
                 labels,
                 dimension.ordinal(),
-                metric.publishedMetricNames());
+                metric.publishedMetricNames(),
+                null);
     }
 
     /**
@@ -541,7 +591,8 @@ public class QueryCorpus {
             Map<String, GovernanceFactVO> facts,
             Map<Field, String> labels,
             Integer dimensionOrdinal,
-            List<String> publishedMetricNames) {
+            List<String> publishedMetricNames,
+            String searchText) {
 
         /**
          * 组合片段的旧形状以及测试构造不携带完整发布名称索引。
@@ -556,7 +607,7 @@ public class QueryCorpus {
                 Map<String, GovernanceFactVO> facts,
                 Map<Field, String> labels,
                 Integer dimensionOrdinal) {
-            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of());
+            this(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal, List.of(), null);
         }
 
         /**
@@ -575,11 +626,28 @@ public class QueryCorpus {
         }
 
         /**
-         * 完整名称索引只由通过固定发布和引用检查的服务端数据构成。
+         * 仅在该片段的确切治理引用全部通过后附带当时的召回文本。
          */
-        Basis withPublishedMetricNames(List<String> names) {
-            return new Basis(source, binding, ordinal, text, tables, fields, facts, labels, dimensionOrdinal,
-                    List.copyOf(names));
+        Basis withRetrieval(List<String> names, String search) {
+            return new Basis(
+                    source,
+                    binding,
+                    ordinal,
+                    text,
+                    tables,
+                    fields,
+                    facts,
+                    labels,
+                    dimensionOrdinal,
+                    List.copyOf(names),
+                    search);
+        }
+
+        /**
+         * 原有代次按原正文重排。检索文本不能进入纯知识交付路径。
+         */
+        String rankingText() {
+            return searchText == null ? text : searchText;
         }
 
         /**

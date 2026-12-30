@@ -176,7 +176,7 @@ it.each([
     fireEvent.change(screen.getByLabelText(label + '名称'), { target: { value: '人工核对候选' } });
     if (kind === 'METRIC') {
       // 核对正文和执行口径绑定的真实输入，避免只断言界面上存在说明文字。
-      for (const name of ['指标名称', '指标含义', '计算公式', '单位与统计边界', '统一单位']) {
+      for (const name of ['指标名称', '指标含义', '计算公式', '适用范围与例外', '统一单位']) {
         // 单行与多行输入都应由可见标签定位。
         expect(screen.getByRole('textbox', { name })).toBe(screen.getByLabelText(name));
       }

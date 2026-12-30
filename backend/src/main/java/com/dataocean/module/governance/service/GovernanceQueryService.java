@@ -6,6 +6,7 @@ import com.dataocean.module.governance.entity.query.GovernanceColumnQuery;
 import com.dataocean.module.governance.entity.query.GovernanceHistoryQuery;
 import com.dataocean.module.governance.entity.query.GovernanceTableQuery;
 import com.dataocean.module.governance.entity.vo.GovernanceColumnRowVO;
+import com.dataocean.module.governance.entity.vo.GovernanceCoverageVO;
 import com.dataocean.module.governance.entity.vo.GovernanceHistoryRowVO;
 import com.dataocean.module.governance.entity.vo.GovernanceItemVO;
 import com.dataocean.module.governance.entity.vo.GovernanceNoteChangeVO;
@@ -36,6 +37,11 @@ public interface GovernanceQueryService {
      * 读取可披露的当前条目。
      */
     GovernanceItemVO item(GovernanceTarget target);
+
+    /**
+     * 按已保存且可见的内容核实当前条目，不采样、不调用外部模型。
+     */
+    GovernanceCoverageVO coverage(GovernanceTarget target);
 
     /**
      * 分页回看合法历史修订和审核记录。

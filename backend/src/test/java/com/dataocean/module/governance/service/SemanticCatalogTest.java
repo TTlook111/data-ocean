@@ -25,7 +25,8 @@ class SemanticCatalogTest {
         var key = new GovernanceTargetVO("1", "COLUMN", "2");
         var status = new GovernanceTargetVO("1", "COLUMN", "3");
         var id = new GovernanceFactVO(key, "10", 1, "4", "s.events.id", mapper.createObjectNode(), List.of());
-        var flag = new GovernanceFactVO(status, "11", 1, "4", "s.events.flag", mapper.createObjectNode(), List.of());
+        var details = mapper.createObjectNode().put("zeroMeaning", "未登记").put("privateNote", "原件");
+        var flag = new GovernanceFactVO(status, "11", 1, "4", "s.events.flag", details, List.of());
         var rule = mapper.createObjectNode()
                 .put(
                         "rule",
@@ -41,6 +42,10 @@ class SemanticCatalogTest {
                         .asString())
                 .isEqualTo("2");
         assertThat(tree.at("/concepts/2/dimensions").isArray()).isTrue();
+        // 按当前字段传递原值，内部原件和相邻列不进入公开的业务约束。
+        assertThat(tree.at("/concepts/1/usageFacts/0/path").asString()).isEqualTo("zeroMeaning");
+        assertThat(tree.at("/concepts/1/usageFacts/0/value").asString()).isEqualTo("未登记");
+        assertThat(tree.toString()).doesNotContain("原件");
         var incomplete = SemanticCatalog.from(List.of(metric, id)).concepts().get(1);
         assertThat(incomplete.expression()).isNull();
         assertThat(incomplete.missing()).containsExactly("COLUMN:1:3");

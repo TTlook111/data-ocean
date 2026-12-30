@@ -74,6 +74,11 @@ public class KnowledgeDocuments {
     private final KnowledgeReferences references;
 
     /**
+     * 确认与预览共用同版章节核验，手工输入不能绕开。
+     */
+    private final KnowledgeChapterProjection projection;
+
+    /**
      * 文档间显式引用与治理依据分别保存。
      */
     private final KnowledgeDocumentLinks links;
@@ -217,6 +222,20 @@ public class KnowledgeDocuments {
     }
 
     /**
+     * 按当前编辑者选中的稳定治理修订预览一节正式正文，不保存任何内容。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public KnowledgeDocumentVO.Section preview(long source, KnowledgeDocumentDraftDTO.Section section) {
+        var origin = catalog.source(source, false);
+        var draft = new KnowledgeDocumentDraftDTO();
+        draft.setSections(List.of(section));
+        var refs = references.capture(origin, draft);
+        var original = new KnowledgeDocumentVO.Section(section.getTitle().strip(), value(section.getBody()));
+        var result = projection.review(origin, List.of(original), refs).get(0);
+        return new KnowledgeDocumentVO.Section(result.title(), result.body());
+    }
+
+    /**
      * 创建草稿使用同源固定引用和稳定命令。
      */
     public MutationVO create(long source, String command, KnowledgeDocumentDraftDTO input) {
@@ -316,14 +335,7 @@ public class KnowledgeDocuments {
                             .anyMatch(section -> section.getBody().isBlank())) {
                 throw BizIllegalException.invalid("请填写用途、代表性问题及各节正文");
             }
-            for (int index = 0; index < body.getSections().size(); index++) {
-                // 每一节实际内容都要能追溯到人工选择的确认记录。
-                final int section = index;
-                if (captured.stream().noneMatch(ref -> ref.sectionIndex() == section && ref.selected())) {
-                    throw BizIllegalException.invalid("每节正文至少选择一项已确认治理依据");
-                }
-            }
-            references.verify(origin, captured);
+            projection.requireConsistent(origin, body.getSections(), captured);
             if (Objects.equals(current.confirmedRevisionId(), current.headRevisionId())) {
                 return mutation(command, id, expected);
             }
@@ -380,8 +392,12 @@ public class KnowledgeDocuments {
                         ? List.of()
                         : body.getQuestions().stream().map(String::strip).toList(),
                 body.getSections().stream()
-                        .map(section -> new KnowledgeDocumentVO.Section(
-                                section.getTitle().strip(), value(section.getBody())))
+                        .map(section -> {
+                            // 空白备注不写入正文修订，非空备注只保留一份原文。
+                            var note = value(section.getEditorNote());
+                            return new KnowledgeDocumentVO.Section(
+                                    section.getTitle().strip(), value(section.getBody()), note.isEmpty() ? null : note);
+                        })
                         .toList());
     }
 

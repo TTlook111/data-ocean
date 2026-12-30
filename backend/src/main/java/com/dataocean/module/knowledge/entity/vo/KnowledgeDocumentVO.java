@@ -1,12 +1,14 @@
 package com.dataocean.module.knowledge.entity.vo;
 
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.Instant;
 import java.util.List;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 
 /**
  * 回读所选文档、确切修订及实际依赖。
@@ -136,6 +138,7 @@ public class KnowledgeDocumentVO {
      * 一段可编辑正文，来源由固定引用单独承载。
      */
     @Data
+    @NoArgsConstructor
     @AllArgsConstructor
     public static class Section {
 
@@ -148,6 +151,26 @@ public class KnowledgeDocumentVO {
          * 已保存正文。
          */
         private String body;
+
+        /**
+         * 保留的人工维护说明，不纳入发布正文。
+         */
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        private String editorNote;
+
+        /**
+         * 旧修订和新生成内容没有人工备注。
+         */
+        public Section(String title, String body) {
+            this(title, body, null);
+        }
+
+        /**
+         * 生成与核对只读取标题、正文，另建副本以保留编辑区的私有备注。
+         */
+        public Section withoutEditorNote() {
+            return new Section(title, body);
+        }
     }
 
     /**

@@ -181,7 +181,7 @@ function ResponsibilitiesPage({
  * 两位责任人必须明确不同，核对时显示新旧角色安排。
  */
 export function ResponsibilityEditor({
-  row,
+  row: opened,
   close,
 }: {
   /** 当前正在配置审批责任的来源。 */
@@ -189,6 +189,8 @@ export function ResponsibilityEditor({
   /** 退出本次责任配置。 */
   close: () => void;
 }) {
+  // 分流工作台会在编辑期间刷新来源目录，已填写的人员与原修订成对提交。
+  const [row] = useState(opened);
   const [form] = Form.useForm<{
     /** 正常接收审批任务的人员编号。 */
     primaryUserId: string;

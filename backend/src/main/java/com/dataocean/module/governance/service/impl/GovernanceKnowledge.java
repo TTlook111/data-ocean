@@ -87,7 +87,7 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
                     reads.confirmed(page, source.id(), kind, object, null), row -> option(source, row, read));
         }
         var choices = new ArrayList<GovernanceFactOptionVO>();
-        long offset = (page.getCurrent() - 1) * page.getSize();
+        long shown = 1;
         long total = 0;
         for (long cursor = 1; ; cursor++) {
             // 关键词可能命中受限的原始定义。先复核候选权限，再计算对外的分页和总数。
@@ -99,18 +99,22 @@ public class GovernanceKnowledge implements GovernanceKnowledgeService {
                 if (current.getFact() == null) {
                     continue;
                 }
-                if (total >= offset && choices.size() < page.getSize()) {
-                    // 只保存本页候选，继续统计其他可见匹配。
+                long matchedPage = total++ / page.getSize() + 1;
+                if (matchedPage <= page.getCurrent()) {
+                    // 只保留截至请求页的最后一页，撤权或筛选导致越界时无需二次读取。
+                    if (matchedPage != shown) {
+                        shown = matchedPage;
+                        choices.clear();
+                    }
                     choices.add(current);
                 }
-                total++;
             }
             if (rows.size() < batch.getSize()) {
                 // 最后一个读取批次已经覆盖全部匹配。
                 break;
             }
         }
-        return new PageVO<>(choices, total, page.getCurrent(), page.getSize());
+        return new PageVO<>(choices, total, shown, page.getSize());
     }
 
     /**

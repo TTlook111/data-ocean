@@ -88,6 +88,17 @@ public class GovernanceContent {
                         if ("unitRequirement".equals(key) && !UNIT_REQUIREMENTS.contains(value)) {
                             throw invalid(key, "请选择单位要求");
                         }
+                        if ("fieldRole".equals(key)
+                                && !Set.of("IDENTIFIER", "CATEGORY", "MEASURE", "TIME", "TEXT")
+                                        .contains(value)) {
+                            // 仅校验受支持的传输枚举，业务角色由审核人确定。
+                            throw invalid(key, "请选择字段角色");
+                        }
+                        if ("timeZoneMode".equals(key)
+                                && !Set.of("LOCAL", "ZONED").contains(value)) {
+                            // 缺省和明确不使用时区是不同的决定。
+                            throw invalid(key, "请选择时区方式");
+                        }
                         // 使用 Unicode 字符计数，字符边界通过接口正面反馈。
                         checkLength(key, value, SHORT_FIELDS.contains(key) ? 160 : 4000);
                         result.put(key, value);
@@ -116,11 +127,24 @@ public class GovernanceContent {
     }
 
     /**
+     * 主动核对与人工结案共用同一确认合同，不在平台另行猜测可空性和适用性。
+     */
+    public DefinitionReview.ContentDecision assess(
+            boolean column, String nativeType, JsonNode content, String comment, Boolean nullable) {
+        var decision = review.content(new DefinitionReview.Content(column, nativeType, content, comment, nullable));
+        for (var path : decision.notApplicable()) {
+            // 不接受未声明的内容路径作为问题结案依据。
+            requirePath(column, path);
+        }
+        return decision;
+    }
+
+    /**
      * 仅阻断必要定义和实际未核清的关键问题。
      */
     public void confirm(boolean column, String nativeType, JsonNode content, String comment) {
         var errors = new ArrayList<FieldErrorVO>();
-        var decision = review.content(new DefinitionReview.Content(column, nativeType, content, comment));
+        var decision = assess(column, nativeType, content, comment, null);
         for (var key : decision.missing()) {
             // 平台只负责缺项定位和本地化，不从业务名或说明推断是否需要填写。
             var message =
@@ -131,7 +155,8 @@ public class GovernanceContent {
                         case unit -> "请填写业务单位或单位来源";
                         case valueDescription -> "请说明实际适用的编码和取值";
                         case timeSemantics -> "请说明业务时间含义";
-                        case businessTimeZone -> "请明确业务时区或说明无时区含义";
+                        case businessTimeZone -> "请填写业务时区或选择无时区";
+                        case timeZoneMode -> "无时区与已填时区冲突，请核对";
                     };
             errors.add(error(key.name(), message));
         }

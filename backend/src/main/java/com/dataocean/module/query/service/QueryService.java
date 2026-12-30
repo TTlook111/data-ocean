@@ -387,7 +387,7 @@ public class QueryService {
      * 在办理人的当前权限下重跑原问，保留原补充和原业务日锚点。追问要求本人重建前轮。
      */
     public QueryAcceptedVO replayFeedback(String id, AccessScopeVO scope, String command, String previousId) {
-        var original = requests.get(uuid(id));
+        var original = visibleRequest(uuid(id));
         if (!visibleFeedbackInput(original, scope)) {
             // 不能披露的正文不能作为重跑输入。
             throw BizIllegalException.state("原问题的条件无法完整、安全地用于复验");
@@ -423,7 +423,7 @@ public class QueryService {
      * 只复用当前可核对的原问与补充，不把其他人的对话历史传给模型。
      */
     public boolean canReplayFeedback(String id, AccessScopeVO scope) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         return visibleFeedbackInput(row, scope) && directReplay(row, scope);
     }
 
@@ -456,7 +456,7 @@ public class QueryService {
      * 允许按本人会话重建追问，原提问人及复验人均须仍可用同一来源与规则。
      */
     public boolean canRebuildFeedback(String id, AccessScopeVO scope) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         if (!visibleFeedbackInput(row, scope)
                 || row.previousId() == null
                 || !row.inheritContext()
@@ -501,14 +501,14 @@ public class QueryService {
             LocalDateTime publishedAt,
             String ruleSignature,
             boolean passed) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         if (!matchesFeedbackReplay(row, origin, actor, source, publishedAt, ruleSignature)) {
             return false;
         }
         if (!passed) {
             return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
         }
-        var original = requests.get(origin);
+        var original = visibleRequest(origin);
         return deliveredReplay(row, original)
                 && Objects.equals(row.bindingId(), binding)
                 && !Objects.equals(original.bindingId(), row.bindingId());
@@ -525,7 +525,7 @@ public class QueryService {
             LocalDateTime effectiveAfter,
             String ruleSignature,
             boolean passed) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         if (!matchesFeedbackReplay(row, origin, actor, source, effectiveAfter, ruleSignature)) {
             return false;
         }
@@ -533,7 +533,7 @@ public class QueryService {
         if (!passed) {
             return FAILED_FEEDBACK_REPLAY_STATES.contains(row.state());
         }
-        if (!deliveredReplay(row, requests.get(origin))) {
+        if (!deliveredReplay(row, visibleRequest(origin))) {
             return false;
         }
         versions.requireForFeedbackReplay(actor, source, row.bindingId());
@@ -891,14 +891,14 @@ public class QueryService {
      */
     public QueryProtocol.FeedbackOrigin lockFeedbackOrigin(String answerId) {
         var row = requests.lock(answerId);
-        return row == null ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
+        return row == null || row.validation() ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
     }
 
     /**
      * 为已核对的站内回告确认原问归属，披露范围仍由反馈送达流程复核。
      */
     public QueryProtocol.FeedbackOrigin feedbackOrigin(String answerId) {
-        var row = requests.get(answerId);
+        var row = visibleRequest(answerId);
         return row == null ? null : new QueryProtocol.FeedbackOrigin(row.userId(), row.sourceId());
     }
 
@@ -949,7 +949,7 @@ public class QueryService {
      * 有反馈发生时刻时才读取原回答，其他调用方继续使用原问及执行依据。
      */
     public FeedbackQuestionVO feedbackQuestion(String id, AccessScopeVO scope, LocalDateTime reportedAt) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         if (row == null
                 || !Ids.text(row.sourceId()).equals(scope.getSource().getId())
                 || !output.signature(scope.getRules()).equals(evidenceRuleSignature(row))) {
@@ -1019,7 +1019,7 @@ public class QueryService {
         if (question.getSql() == null) {
             return Map.of();
         }
-        var row = requests.get(uuid(question.getAnswerId()));
+        var row = visibleRequest(uuid(question.getAnswerId()));
         if (row == null
                 || row.sourceId() != source
                 || !"SUCCEEDED".equals(row.executionState())
@@ -1061,7 +1061,7 @@ public class QueryService {
      * 回告按原提问人当前授权核对，返回定位资格但不读取结果正文。
      */
     public boolean canOpenFeedbackAnswer(String id, long recipient, AccessScopeVO scope) {
-        var row = requests.get(uuid(id));
+        var row = visibleRequest(uuid(id));
         return row != null
                 && row.userId() == recipient
                 && Ids.text(row.sourceId()).equals(scope.getSource().getId())
@@ -1230,17 +1230,25 @@ public class QueryService {
      * 原问题及历史答案只向本人定位。
      */
     private Request owned(String id, long user) {
-        return ownedRow(requests.get(uuid(id)), user);
+        return ownedRow(visibleRequest(uuid(id)), user);
     }
 
     /**
      * 已锁与普通读取都以可信本人核对同一轮次。
      */
     private Request ownedRow(Request row, long user) {
-        if (row == null || row.userId() != user) {
+        if (row == null || row.validation() || row.userId() != user) {
             throw BizIllegalException.missing();
         }
         return row;
+    }
+
+    /**
+     * 即使知道后台验收请求编号也不能从工作台、复验或反馈入口读取。
+     */
+    private Request visibleRequest(String id) {
+        var row = requests.get(id);
+        return row == null || row.validation() ? null : row;
     }
 
     /**

@@ -18,6 +18,7 @@ import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { ActionMenuButton } from '../../shared/ActionMenuButton';
 import { RecordTable } from '../../shared/RecordTable';
 import { MoreFilters } from '../../shared/MoreFilters';
+import { OperationContext } from '../../shared/OperationContext';
 import { ReviewDialog } from '../../shared/ReviewDialog';
 import type { ReviewSubmission } from '../../shared/ReviewDialog';
 import { allowed, useSession } from '../../shared/session';
@@ -550,6 +551,7 @@ function SourceLifecycleDialog({
       open
       centered
       title={title}
+      className="operation-dialog ds-lifecycle-dialog"
       onCancel={close}
       onOk={form.submit}
       okText="核对影响"
@@ -557,29 +559,44 @@ function SourceLifecycleDialog({
       okButtonProps={{ disabled: restore && !test?.canEnable }}
       mask={{ closable: false }}
     >
-      <p>{detail.source.name}</p>
+      {/* 当前来源、连接检查和办理原因分区，连接失败时仍能原位重试。 */}
+      <OperationContext
+        icon={<DatabaseOutlined />}
+        title={detail.source.name}
+        action={
+          restore && (
+            <Button loading={busy} onClick={() => void testConnection()}>
+              测试当前连接
+            </Button>
+          )
+        }
+        warning={
+          action === 'RETIRE_SOURCE'
+            ? '退役将删除此数据源的连接凭据，保留历史目录和配置记录。'
+            : action === 'DISABLE_SOURCE'
+              ? '停用后将阻止新的访问和采集。'
+              : undefined
+        }
+      >
+        <DatasourceStatus value={detail.source.lifecycle} />
+        <span>{datasourceLabel(detail.source.databaseType)}</span>
+      </OperationContext>
       {error && <Alert type="error" showIcon title={error} />}
-      {restore && (
-        <Space orientation="vertical">
-          <Button loading={busy} onClick={() => void testConnection()}>
-            测试当前连接
-          </Button>
-          {test && (
-            <Alert
-              type={test.canEnable ? 'success' : 'error'}
-              showIcon
-              title={test.canEnable ? '当前连接和必要读取检查通过' : '当前连接不满足恢复条件'}
-              description={test.items
-                .filter((item) => item.status === 'FAILED')
-                .map((item) => item.label)
-                .join('、')}
-            />
-          )}
-        </Space>
+      {restore && test && (
+        <Alert
+          type={test.canEnable ? 'success' : 'error'}
+          showIcon
+          title={test.canEnable ? '当前连接和必要读取检查通过' : '当前连接不满足恢复条件'}
+          description={test.items
+            // 分项探测回传 FAIL，采集任务另有独立的结束状态。
+            .filter((item) => item.status === 'FAIL')
+            .map((item) => item.label)
+            .join('、')}
+        />
       )}
       <Form form={form} layout="vertical" onFinish={(values) => void preview(values)}>
         <Form.Item name="reason" label="操作原因" rules={[{ required: true, whitespace: true }]}>
-          <Input.TextArea maxLength={500} rows={3} />
+          <Input.TextArea maxLength={500} autoSize={{ minRows: 3, maxRows: 6 }} />
         </Form.Item>
       </Form>
     </Modal>
@@ -855,8 +872,10 @@ function SourceEditor({
   });
   const immutable = source?.source.lifecycle === 'ENABLED';
   const canTest = allowed(session, 'sources.test');
-  const canEnable = allowed(session, 'sources.enable');
-  const enableReady = canEnable && !immutable && Boolean(check?.canEnable);
+  // 停用的来源必须经恢复流程，单独的启用接口只接受已保存的草稿。
+  const canEnable =
+    allowed(session, 'sources.enable') && (!source || source.source.lifecycle === 'DRAFT');
+  const enableReady = canEnable && Boolean(check?.canEnable);
   const id = source?.source.id;
   const path = '/datasources' + (id ? '/' + id : '');
   const options =
@@ -984,6 +1003,11 @@ function SourceEditor({
    */
   async function prepare(mode: 'draft' | 'save' | 'enable') {
     setError(null);
+    // 已有草稿只提交检查号。先明确提醒保存，避免启用时丢掉用户刚修改的配置。
+    if (id && mode === 'enable' && form.isFieldsTouched()) {
+      setError('请先保存连接修改，再测试并启用');
+      return;
+    }
     if (!(await validateSettings())) return;
     setPreparing(mode);
     try {
@@ -1103,7 +1127,7 @@ function SourceEditor({
                     {check ? '重新测试' : '测试连接'}
                   </Button>
                 )}
-                {canEnable && !immutable && (
+                {canEnable && (
                   <Button
                     type="primary"
                     loading={preparing === 'enable'}

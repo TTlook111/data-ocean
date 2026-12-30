@@ -41,6 +41,7 @@ public interface KnowledgeMetricExecutor {
      *
      * @param values 业务源返回的实际日期、数值和单位
      * @param statement 只读模板，保留参数占位符
+     * @param executionFingerprint 与真实问数相同的编译产物指纹，防止不同条件碰巧同值
      */
-    record Observation(KnowledgeMetricValuesDTO values, String statement) {}
+    record Observation(KnowledgeMetricValuesDTO values, String statement, byte[] executionFingerprint) {}
 }

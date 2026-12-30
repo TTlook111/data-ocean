@@ -1,4 +1,15 @@
-import { Alert, Button, Drawer, Empty, Input, Segmented, Space, Tabs, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Drawer,
+  Empty,
+  Input,
+  Segmented,
+  Space,
+  Tabs,
+  Tag,
+} from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -17,9 +28,9 @@ import {
   useSearchParams,
 } from 'react-router';
 import { workspaceParent } from '../../app/workspaceParent';
-import { inputClear } from '../../shared/controlAccessibility';
+import { inputClear, useAppFeedback } from '../../shared/controlAccessibility';
 import { api, queryString } from '../../shared/api';
-import { displayTime, ReadState } from '../../shared/Records';
+import { displayTime, readErrorMessage, ReadState } from '../../shared/Records';
 import { useReturnFocus } from '../../shared/useReturnFocus';
 import { allowed, useSession } from '../../shared/session';
 import type { Page } from '../../shared/contracts';
@@ -28,6 +39,7 @@ import { GovernanceEditor } from './GovernanceEditor';
 import { playGovernanceCue } from './governanceMotion';
 import { GovernanceDiscoveryPanel, type DiscoveryKind } from './GovernanceDiscoveryPanel';
 import { GovernanceStatus } from './GovernanceStatus';
+import { definitionLabel, definitionValue } from './definitionValue';
 import {
   sameGovernanceTarget,
   type ColumnRow,
@@ -46,6 +58,12 @@ export function GovernanceDetailPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const { message } = useAppFeedback();
+  const firstColumn = useRef<AbortController>(undefined);
+  useEffect(() => {
+    // 返回、换表或离开详情后，原字段定位不再控制当前页签。
+    return () => firstColumn.current?.abort();
+  }, [location.key]);
   const { governanceReviewPath, ...state } = (location.state ?? {}) as {
     /** 从复核入口进入时保存的返回地址。 */
     governanceReviewPath?: string;
@@ -170,7 +188,8 @@ export function GovernanceDetailPage() {
   // 未筛选时允许按链接定位其他页的字段；筛选期间只展示当前结果中的明确选择。
   const hideEditor =
     tab === 'columns' &&
-    (filtered ? !columns.isSuccess || !matchesChoice : columns.isSuccess && !hasFields);
+    (choice === 'table' ||
+      (filtered ? !columns.isSuccess || !matchesChoice : columns.isSuccess && !hasFields));
   const historyAllowed = ['governance.edit', 'governance.confirm', 'governance.supplement'].some(
     (right) => allowed(session, right),
   );
@@ -321,6 +340,7 @@ export function GovernanceDetailPage() {
    * 切换字段区先定位实际待办字段，无待办则读取第一个真实字段。
    */
   async function switchTab(next: string) {
+    firstColumn.current?.abort();
     if (next === 'columns' && choice === 'table') {
       const previous = params.get('field');
       if (previous) {
@@ -331,9 +351,20 @@ export function GovernanceDetailPage() {
         choose(pendingTarget);
         return;
       }
-      const page = await api<Page<ColumnRow>>(base + '/columns?pageSize=1');
-      if (page.items[0]) {
-        choose(page.items[0].target);
+      const lookup = new AbortController();
+      firstColumn.current = lookup;
+      try {
+        const page = await api<Page<ColumnRow>>(base + '/columns?pageSize=1', {
+          signal: lookup.signal,
+        });
+        if (lookup.signal.aborted) return;
+        if (page.items[0]) {
+          choose(page.items[0].target);
+          return;
+        }
+      } catch (error) {
+        // 读取失败保留当前编辑区，允许原入口重试；主动取消不报错。
+        if (!lookup.signal.aborted) void message.error(readErrorMessage(error as Error));
         return;
       }
     }
@@ -751,7 +782,12 @@ function GovernanceHistory({
         )}
       </ReadState>
       {revision && (
-        <HistoryDrawer path={path} revision={revision} close={() => setRevision(undefined)} />
+        <HistoryDrawer
+          path={path}
+          name={name}
+          revision={revision}
+          close={() => setRevision(undefined)}
+        />
       )}
     </section>
   );
@@ -761,10 +797,13 @@ function GovernanceHistory({
  * 历史只读抽屉使用固定修订回读当时真实内容。
  */
 function HistoryDrawer({
+  name,
   path,
   revision,
   close,
 }: {
+  /** 所属表或字段名称，打开抽屉后仍能定位原对象。 */
+  name: string;
   /** 当前条目的历史接口。 */
   path: string;
   /** 正在回看的确切修订。 */
@@ -780,9 +819,9 @@ function HistoryDrawer({
   const detail = result.data?.items.find((record) => record.detail)?.detail;
   return (
     <Drawer
-      title={'治理修订 · 第 ' + revision + ' 版'}
+      title={name + ' · 第 ' + revision + ' 版'}
       open
-      width={600}
+      size={600}
       onClose={close}
       rootClassName="record-drawer"
     >
@@ -793,15 +832,14 @@ function HistoryDrawer({
         retry={() => void result.refetch()}
       >
         {detail && (
-          <div className="gov-source-body">
-            {Object.entries(detail.content).map(([field, value]) => (
-              <p key={field} className="gov-pre-line">
-                {typeof value === 'string'
-                  ? value
-                  : value.map(({ code, meaning }) => code + ' · ' + meaning).join('\n')}
-              </p>
-            ))}
-          </div>
+          <Descriptions
+            column={1}
+            items={Object.entries(detail.content).map(([field, value]) => ({
+              key: field,
+              label: definitionLabel(field),
+              children: <span className="gov-pre-line">{definitionValue(field, value)}</span>,
+            }))}
+          />
         )}
       </ReadState>
     </Drawer>

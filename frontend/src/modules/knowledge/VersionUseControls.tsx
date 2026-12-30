@@ -1,9 +1,10 @@
 import { Alert, App, Button, Dropdown, Form, Input, Modal, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { displayTime } from '../../shared/Records';
 import { allowed, useSession } from '../../shared/session';
+import { discardChangesOptions } from '../../shared/discardChangesDialog';
 import { KnowledgeWithdrawalDialog } from './KnowledgeWithdrawal';
 import { BatchRollbackDialog } from './KnowledgeBatchActions';
 import { useReleaseCommand } from './useReleaseCommand';
@@ -66,7 +67,10 @@ export function useVersionUse(path: string, enabled: boolean) {
     enabled,
     queryFn: pollingRead<VersionUse>(path + '/controls'),
     refetchInterval: (query) =>
-      ['QUEUED', 'RUNNING'].includes(query.state.data?.recovery?.state ?? '') ? 1200 : false,
+      !pollingDenied(query.state.error) &&
+      ['QUEUED', 'RUNNING'].includes(query.state.data?.recovery?.state ?? '')
+        ? 1200
+        : false,
   });
 }
 
@@ -404,10 +408,10 @@ function VersionControlDialog({
     if (command.busy) return;
     if (form.getFieldValue('reason')?.trim() && !command.pending) {
       modal.confirm({
+        ...discardChangesOptions,
         title: '放弃已填写的说明？',
         okText: '放弃填写',
         cancelText: '继续填写',
-        autoFocusButton: 'cancel',
         onOk: () => setOpen(false),
       });
       return;
@@ -468,6 +472,8 @@ function VersionControlDialog({
         form={form}
         layout="vertical"
         className="knowledge-version-control-form"
+        // 核实待定命令时仅回显原提交的原因，不能用空白或新输入替换。
+        initialValues={{ reason: command.pending?.body.reason }}
         scrollToFirstError={{ focus: true }}
         onFinish={({ reason }) =>
           command.submit({

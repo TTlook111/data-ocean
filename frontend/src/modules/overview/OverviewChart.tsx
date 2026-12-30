@@ -85,7 +85,7 @@ export function OverviewChart<M extends string>({
   const marker = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
   const stopDrawing = useRef<(() => void) | undefined>(undefined);
-  const [active, setActive] = useState<number | null>(null);
+  const [active, setActive] = useState<string | null>(null);
   const distribution = ring || dots || rank;
   const readingsGroup = motion?.readings;
   const drillEnabled = Boolean(onDrill);
@@ -97,7 +97,18 @@ export function OverviewChart<M extends string>({
     }),
   );
   const width = distribution ? series.length : points.length;
-  const position = active === null ? null : Math.min(active, width - 1);
+  // 刷新、改期或排行变化后仍按原日期或指标读数，不能把旧序号套到新数据。
+  const index =
+    active === null
+      ? -1
+      : distribution
+        ? series.findIndex((item) => item.measure === active)
+        : points.findIndex((item) => periodLabel(item) === active);
+  const position = index < 0 ? null : index;
+  if (active !== null && position === null) {
+    // 原读数已移出可见范围，后续恢复数据时须重新选择。
+    setActive(null);
+  }
   const options = useMemo<OverviewOptions>(() => {
     // 环形分布使用全期互斥分类，直接对应图例和统计明细。
     if (ring) {
@@ -478,7 +489,7 @@ export function OverviewChart<M extends string>({
     }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    setActive(next);
+    setActive(distribution ? series[next].measure : periodLabel(points[next]));
     if (distribution) {
       // 分类图键盘读数时同时高亮当前类别。
       chart.current?.dispatchAction({ type: 'downplay', seriesIndex: 0 });

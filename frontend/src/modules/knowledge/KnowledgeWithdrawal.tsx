@@ -1,7 +1,8 @@
-import { Alert, App, Button, Form, Input, Modal, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Table, Tag } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../shared/api';
+import { useAppFeedback } from '../../shared/controlAccessibility';
 import { displayTime, ReadState } from '../../shared/Records';
 import { useSession } from '../../shared/session';
 import { useReleaseCommand } from './useReleaseCommand';
@@ -85,7 +86,7 @@ export function KnowledgeWithdrawalDialog({
 }) {
   const session = useSession();
   const cache = useQueryClient();
-  const { modal } = App.useApp();
+  const { modal } = useAppFeedback();
   const [form] = Form.useForm<{
     /** 撤下当前版本及受影响依赖的理由。 */
     reason: string;
@@ -96,7 +97,15 @@ export function KnowledgeWithdrawalDialog({
   const scopeHeading = useRef<HTMLHeadingElement>(null);
   const preview = useQuery({
     queryKey: ['withdrawal-preview', path],
-    queryFn: () => api<Preview>(path + '/withdrawal-preview'),
+    queryFn: async () => {
+      // 只有当前正式绑定能作为撤下目标，不能仅凭核对号提交空范围或其他版本。
+      const result = await api<Preview>(path + '/withdrawal-preview');
+      const roots = result.members?.filter((member) => member.depth === 0);
+      if (!result.reviewToken || roots?.length !== 1 || !path.endsWith('/' + roots[0].bindingId)) {
+        throw new Error('撤下范围不完整，请重新加载');
+      }
+      return result;
+    },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -226,6 +235,8 @@ export function KnowledgeWithdrawalDialog({
         form={form}
         layout="vertical"
         className="knowledge-version-control-form"
+        // 核实待定命令时仅回显原提交的原因，不能用空白或新输入替换。
+        initialValues={{ reason: command.pending?.body.reason }}
         scrollToFirstError={{ focus: true }}
         onFinish={({ reason }) => {
           // 回调也使用用户看到的同一凭据和实际可提交状态。

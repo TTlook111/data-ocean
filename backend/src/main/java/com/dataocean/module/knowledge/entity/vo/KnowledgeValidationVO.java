@@ -169,6 +169,21 @@ public class KnowledgeValidationVO {
          * 本次业务源实际返回的日期、数值与单位。
          */
         private KnowledgeMetricValuesDTO actualMetric;
+
+        /**
+         * 与固定规则对账分开呈现的问数检查结论。
+         */
+        private String queryState;
+
+        /**
+         * 实际答复状态或稳定的失败原因，不包含受限结果。
+         */
+        private String queryOutcome;
+
+        /**
+         * 题单冻结的预期交付类型。
+         */
+        private String expectedAction;
     }
 
     /**

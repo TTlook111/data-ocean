@@ -9,6 +9,7 @@ import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import java.util.List;
 import java.util.Objects;
 
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
@@ -79,6 +80,21 @@ public class KnowledgeQueryIndex {
      * @param body 已核对的正文
      * @param evidence 固定治理引用的结构化记录
      * @param digest 片段内容的验证摘要
+     * @param searchText 新代次独立的向量及重排文本，旧代次为空
      */
-    public record Chunk(int ordinal, String body, String evidence, String digest) {}
+    public record Chunk(int ordinal, String body, String evidence, String digest, String searchText) {
+
+        /**
+         * 持久层完整回读构建时的五个字段，不按新规则重建旧代次。
+         */
+        @AutomapConstructor
+        public Chunk {}
+
+        /**
+         * 已有的正文向量代次没有独立的检索文本。
+         */
+        public Chunk(int ordinal, String body, String evidence, String digest) {
+            this(ordinal, body, evidence, digest, null);
+        }
+    }
 }

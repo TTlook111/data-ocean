@@ -17,6 +17,7 @@ import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.owne
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.ownsOpenWork;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requireIssue;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.requiredText;
+import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.sameChapter;
 import static com.dataocean.module.feedback.service.impl.FeedbackIssueRules.tasksPaused;
 
 import com.dataocean.common.Ids;
@@ -768,19 +769,7 @@ public class FeedbackWorkServiceImpl implements FeedbackWorkService {
                         knowledgeDocuments.detail(row.sourceId(), item.documentId(), item.confirmedRevisionId());
                 var released =
                         knowledgeDocuments.detail(row.sourceId(), item.documentId(), binding.documentRevisionId());
-                int index = item.chapterIndex();
-                if (index >= released.getContent().getSections().size()
-                        || !confirmed
-                                .getContent()
-                                .getSections()
-                                .get(index)
-                                .equals(released.getContent().getSections().get(index))
-                        || !confirmed.getReferences().stream()
-                                .filter(ref -> ref.getSectionIndex() == index)
-                                .collect(Collectors.toSet())
-                                .equals(released.getReferences().stream()
-                                        .filter(ref -> ref.getSectionIndex() == index)
-                                        .collect(Collectors.toSet()))) {
+                if (!sameChapter(confirmed, released, item.chapterIndex())) {
                     throw BizIllegalException.state("已发布章节与反馈确认的修订不一致");
                 }
             }

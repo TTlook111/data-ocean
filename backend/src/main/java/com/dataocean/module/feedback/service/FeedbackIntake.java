@@ -143,6 +143,10 @@ public class FeedbackIntake implements OutboxLocalConsumer {
                     // 每个原回答版本只创建第一个待分派事项。
                     feedback.createIssue(request.sourceId(), ref);
                     issue = feedback.issueId(ref);
+                    if (issue == null) {
+                        // 未读回对应回答的事项时回滚本次入队，不能写入关联或确认消费。
+                        throw inconsistent();
+                    }
                 } else {
                     // 新证据移动更新时间与事项版本，保持原状态。
                     feedback.touchIssue(issue);

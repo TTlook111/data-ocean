@@ -50,6 +50,8 @@ class Fragment(BaseModel):
     ordinal: int = Field(ge=0)
     # 待写入索引的本版章节原文。
     body: str = Field(min_length=1)
+    # 新候选使用本节派生的检索文本。历史代次保持原向量输入。
+    searchText: str | None = Field(default=None, min_length=1, max_length=8192, repr=False)  # noqa: N815
     # 支持本片段的固定治理依据。
     evidence: list[Evidence] = Field(min_length=1)
     # 回读时用于核实内容一致性的摘要。
@@ -149,6 +151,9 @@ async def authority(client: httpx.AsyncClient, endpoint: str, action: str, run: 
             headers={"Authorization": "Bearer " + worker_token()},
         )
         data = reply.json()
+        if not isinstance(data, dict):
+            # 非对象回包无法证明是否已经领取，不得视为业务拒绝或放行。
+            raise ModelFailure("BUILD_INTERRUPTED")
         if data.get("code") == 409403:
             # 已领取的上游调用结果未知，由新代次显式重试。
             raise ModelFailure("BUILD_INTERRUPTED")
@@ -167,7 +172,10 @@ async def _vectors(_state: IndexState, runtime: Runtime[IndexContext]) -> IndexS
     """
     ctx = runtime.context
     job = ctx["source"]
-    texts = [fragment.body for fragment in job.fragments] + [job.question, *job.additionalQuestions]
+    texts = [fragment.searchText or fragment.body for fragment in job.fragments] + [
+        job.question,
+        *job.additionalQuestions,
+    ]
     vectors: list[list[float]] = []
     for offset in range(0, len(texts), BATCH_SIZE):
         # 同一配置的下一批也必须仍然具备外发资格。
@@ -223,6 +231,46 @@ def indexed_rows(identity: dict[str, str], fragments: list[Fragment]) -> dict[in
     }
 
 
+def matches_snapshot(rows: list[dict], expected: dict[int, dict]) -> bool:
+    """
+    构建和发布回读必须逐行匹配同一快照，布尔值不能借用整数主键。
+    """
+    return (
+        isinstance(rows, list)
+        and len(rows) == len(expected)
+        and all(isinstance(row, dict) and type(row.get("id")) is int for row in rows)
+        and {row["id"]: row for row in rows} == expected
+    )
+
+
+def verified_hits(
+    group: list[dict], identity: dict[str, str], expected: dict[int, str]
+) -> list[Verified]:
+    """
+    逐题核对实际命中的片段。题内不能重复，跨题可以命中同一节。
+    """
+    if not isinstance(group, list) or len(group) > min(3, len(expected)):
+        raise ModelFailure("INDEX_READBACK_MISMATCH")
+    found: dict[int, Verified] = {}
+    for hit in group:
+        # 不将缺字段、非整数或重复的命中拼成可用证据。
+        if not isinstance(hit, dict):
+            raise ModelFailure("INDEX_READBACK_MISMATCH")
+        ordinal = hit.get("id")
+        entity = hit.get("entity")
+        if (
+            type(ordinal) is not int
+            or ordinal not in expected
+            or ordinal in found
+            or not isinstance(entity, dict)
+            or entity.get("digest") != expected[ordinal]
+            or any(entity.get(key) != value for key, value in identity.items())
+        ):
+            raise ModelFailure("INDEX_READBACK_MISMATCH")
+        found[ordinal] = Verified(ordinal=ordinal, digest=entity["digest"])
+    return list(found.values())
+
+
 def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
     """
     在不可变候选代次内回读每个片段和实际向量搜索结果。
@@ -269,8 +317,7 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
                 consistency_level="Strong",
                 timeout=10,
             )
-            readback = {row["id"]: row for row in stored}
-            if len(stored) != len(payload) or readback != payload:
+            if not matches_snapshot(stored, payload):
                 # 写入回执不能代替 Strong 读取到的实际完整正文和依据。
                 raise ModelFailure("INDEX_READBACK_MISMATCH")
             matches = client.search(
@@ -282,27 +329,25 @@ def _persist(job: IndexInput, vectors: list[list[float]]) -> IndexReceipt:
                 timeout=10,
             )
             if (
-                len(matches) != 1 + len(job.additionalQuestions)
+                not isinstance(matches, list)
+                or len(matches) != 1 + len(job.additionalQuestions)
                 or not all(matches)
-                or any(
-                    hit["id"] not in readback
-                    or any(hit["entity"].get(key) != value for key, value in identity.items())
-                    or hit["entity"].get("digest") != readback[hit["id"]]["digest"]
-                    for group in matches
-                    for hit in group
-                )
             ):
-                # 代表性查询必须实际命中同代次、同正文和同治理依据。
+                # 构建时每条代表性问题都应返回真实证据。
                 raise ModelFailure("INDEX_READBACK_MISMATCH")
+            digests = {row["id"]: row["digest"] for row in stored}
+            hits = [
+                item.ordinal
+                for group in matches
+                for item in verified_hits(group, identity, digests)
+            ]
             return IndexReceipt(
                 collection=name,
                 fingerprint=job.fingerprint,
                 dimension=len(vectors[0]),
-                observed=[
-                    Verified(ordinal=i, digest=readback[i]["digest"]) for i in sorted(readback)
-                ],
+                observed=[Verified(ordinal=i, digest=digests[i]) for i in sorted(digests)],
                 # 所有逐题校验都通过后才交付去重的章节集合，兼容既有证据读取。
-                hits=list(dict.fromkeys(hit["id"] for group in matches for hit in group)),
+                hits=list(dict.fromkeys(hits)),
             )
     except (MilvusException, OSError, TimeoutError):
         # 依赖故障保留稳定编码，不把连接及原始数据打进日志。

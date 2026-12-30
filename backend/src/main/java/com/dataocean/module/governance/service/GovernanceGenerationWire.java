@@ -1,5 +1,7 @@
 package com.dataocean.module.governance.service;
 
+import com.dataocean.module.governance.entity.vo.GovernanceStructureVO;
+
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +28,8 @@ public final class GovernanceGenerationWire {
      * @param inputLimits Java 选取阶段触发的裁剪原因
      * @param targetColumn 当前字段的结构，表说明任务为空
      * @param discovery 作用于当前对象的候选发现范围
+     * @param physical 普通生成使用的结构约束，不作为已确认的业务定义
+     * @param confirmed 与目标及结构修订严格相同的有效确认内容
      * @param sampleAvailable 当前任务是否可按需读取当前表的少量字段值
      */
     public record Context(
@@ -37,7 +41,15 @@ public final class GovernanceGenerationWire {
             List<String> inputLimits,
             Column targetColumn,
             GovernanceDiscoveryWire.Scope discovery,
+            GovernanceStructureVO physical,
+            Confirmed confirmed,
             boolean sampleAvailable) {}
+
+    /**
+     * @param revisionId 实际确认修订，不能用当前草稿代替
+     * @param content 本次范围内已确认的业务内容
+     */
+    public record Confirmed(String revisionId, JsonNode content) {}
 
     /**
      * 源库列的必要技术事实。
@@ -45,8 +57,9 @@ public final class GovernanceGenerationWire {
      * @param name 真实列名
      * @param type 原生类型
      * @param comment 原注释
+     * @param nullable 源结构是否允许空值
      */
-    public record Column(String name, String type, String comment) {}
+    public record Column(String name, String type, String comment, boolean nullable) {}
 
     /**
      * @param field 当前表中的确切字段名，放在请求正文避免进入 URL 日志

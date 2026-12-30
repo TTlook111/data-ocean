@@ -203,6 +203,8 @@ export type KnowledgeContent = {
     title: string;
     /** 该节可编辑的正文。 */
     body: string;
+    /** 仅在后台修订中保留的手工稿，不进入正式检索。 */
+    editorNote?: string;
   }[];
 };
 

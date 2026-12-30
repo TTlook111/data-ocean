@@ -23,6 +23,7 @@
             COUNT(CASE WHEN q.delivered_at &lt; #{asOf} THEN 1 END) AS delivered
         FROM qry_request q
         WHERE q.created_at &gt;= #{bounds.start} AND q.created_at &lt; #{bounds.end}
+            AND q.conversation_id&lt;&gt;'KNOWLEDGE_VALIDATION'
             AND q.recheck_origin_id IS NULL AND q.source_id IN
             <foreach collection="sources" item="source" open="(" separator="," close=")">
                 #{source}

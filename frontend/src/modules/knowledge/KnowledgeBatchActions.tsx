@@ -1,8 +1,8 @@
-import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { selectSearchIcon } from '../../shared/controlAccessibility';
+import { selectSearchIcon, useAppFeedback } from '../../shared/controlAccessibility';
 import { api } from '../../shared/api';
 import { optionPages } from '../../shared/optionPages';
 import { displayTime, ReadState } from '../../shared/Records';
@@ -308,7 +308,8 @@ export function RollbackHistory({
     queryKey: ['knowledge-rollback-history', path],
     queryFn: () => api<PublicationBatch | null>(path + '/rollback-history'),
   });
-  return result.data ? (
+  // 重新核权失败时优先反馈读取状态，不能沿用历史批次的缓存。
+  return result.isSuccess && result.data ? (
     <section className="knowledge-build-section" aria-label="整批回退记录">
       <h2>整批回退记录</h2>
       <BatchRecord source={source} data={result.data} />
@@ -337,7 +338,7 @@ export function BatchRollbackDialog({
 }) {
   const session = useSession();
   const cache = useQueryClient();
-  const { modal } = App.useApp();
+  const { modal } = useAppFeedback();
   const [form] = Form.useForm<{
     /** 需要整批回退的业务理由。 */
     reason: string;
@@ -350,7 +351,20 @@ export function BatchRollbackDialog({
   const path = batches(source) + '/' + id;
   const preview = useQuery({
     queryKey: ['knowledge-rollback-preview', source, id],
-    queryFn: () => api<BatchPreview>(path + '/rollback-preview'),
+    queryFn: async () => {
+      // 阻断原因仍须逐行展示，缺失原成员或目标版本的成功回执则不能用于回退。
+      const result = await api<BatchPreview>(path + '/rollback-preview');
+      if (
+        !result.rows?.length ||
+        (result.reviewToken &&
+          result.rows.some(
+            (row) => row.issue || !row.targetBindingId || row.targetRevision == null,
+          ))
+      ) {
+        throw new Error('回退范围不完整，请重新加载');
+      }
+      return result;
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -472,6 +486,8 @@ export function BatchRollbackDialog({
             form={form}
             layout="vertical"
             className="knowledge-version-control-form"
+            // 恢复原回执时回显当时提交的原因，核实期间不可修改。
+            initialValues={{ reason: command.pending?.body.reason }}
             scrollToFirstError={{ focus: true }}
             onFinish={({ reason }) => {
               if (token) command.submit({ reason: reason.trim(), reviewToken: token });
@@ -551,8 +567,23 @@ export function BatchPublishDialog({
   });
   const others = eligible.data?.filter((row) => row.documentId !== task.documentId) ?? [];
   const preview = useMutation({
-    mutationFn: (members: Selection[]) =>
-      api<BatchPreview>(path + '/impact-preview', { method: 'POST', body: { members } }),
+    mutationFn: async (members: Selection[]) => {
+      // 服务按任务编号排序。逐项核对集合，拒绝漏项、重复以及带有阻断原因的成功回执。
+      const result = await api<BatchPreview>(path + '/impact-preview', {
+        method: 'POST',
+        body: { members },
+      });
+      const tasks = new Set(result.rows?.map((row) => row.taskId));
+      if (
+        result.rows?.length !== members.length ||
+        tasks.size !== members.length ||
+        members.some((member) => !tasks.has(member.taskId)) ||
+        (result.reviewToken && result.rows.some((row) => row.issue || row.targetRevision == null))
+      ) {
+        throw new Error('核对结果与所选文档不一致，请重新核对');
+      }
+      return result;
+    },
     onSuccess: (checked, members) => setReviewed({ members, preview: checked }),
   });
   const command = useReleaseCommand({
@@ -643,7 +674,14 @@ export function BatchPublishDialog({
             placeholder="选择其他已通过验证的任务"
             loading={eligible.isPending}
             disabled={Boolean(command.pending) || preview.isPending}
-            value={selected.map((row) => row.id)}
+            // 核实待定回执时还原原批成员编号，不从当前候选列表重新推导范围。
+            value={
+              command.pending
+                ? command.pending.body.members
+                    .filter((member) => member.taskId !== task.id)
+                    .map((member) => member.taskId)
+                : selected.map((row) => row.id)
+            }
             options={others.map((row) => ({
               value: row.id,
               label: row.title + ' · ' + row.id,

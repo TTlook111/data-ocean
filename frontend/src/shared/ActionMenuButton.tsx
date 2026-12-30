@@ -44,7 +44,21 @@ export function ActionMenuButton({
   }
   return (
     <Dropdown
-      menu={{ ...menu, onKeyDown: closeOnEscape }}
+      menu={{
+        ...menu,
+        onKeyDown: closeOnEscape,
+        onKeyDownCapture: (event) => {
+          // 菜单在按下回车时已选择该项，不能让浏览器再点击刚获焦的弹窗按钮。
+          if (
+            event.key === 'Enter' &&
+            event.target instanceof HTMLElement &&
+            event.target.getAttribute('role') === 'menuitem'
+          ) {
+            event.preventDefault();
+          }
+          menu.onKeyDownCapture?.(event);
+        },
+      }}
       placement={placement}
       trigger={['click']}
       autoFocus

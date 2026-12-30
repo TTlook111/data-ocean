@@ -17,7 +17,15 @@ public final class KnowledgeBuildWire {
     /**
      * 一个完整章节及其同版治理证据。
      */
-    public record Fragment(int ordinal, String body, List<Evidence> evidence, String digest) {}
+    public record Fragment(int ordinal, String body, List<Evidence> evidence, String digest, String searchText) {
+
+        /**
+         * 页面证据和回读只使用展示原文、引用与绑定摘要，不向浏览器提供额外检索字段。
+         */
+        public Fragment(int ordinal, String body, List<Evidence> evidence, String digest) {
+            this(ordinal, body, evidence, digest, null);
+        }
+    }
 
     /**
      * 固定稳定身份、对象世代和相应确认修订。

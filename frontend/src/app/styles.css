@@ -2167,6 +2167,21 @@ h3 {
 /* 后果说明放在标题下方，使用可读的辅助色。 */
 .app-confirm-dialog .ant-modal-confirm-content {
   color: var(--do-muted);
+  overflow-wrap: anywhere;
+}
+
+/* 低高度桌面窗口只让核对内容滚动，按钮仍留在原操作区。 */
+.app-confirm-dialog .ant-modal-confirm-body-wrapper {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 68px);
+}
+
+/* 长说明不能把确认和取消挤出窗口。 */
+.app-confirm-dialog .ant-modal-confirm-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 /* 操作带与正文共享阅读轴，按钮在窄窗口内完整换行。 */
 .app-confirm-dialog .ant-modal-confirm-btns {

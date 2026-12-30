@@ -21,6 +21,8 @@ import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.common.exception.ErrorCode;
 import com.dataocean.module.access.entity.vo.AccessSourceOptionVO;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
+import com.dataocean.module.knowledge.service.KnowledgeVersionService.PinnedEvidence;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Request;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
@@ -340,6 +342,26 @@ class QueryWorkerTest extends QueryServiceFixture {
                 .deliver(id, 2);
         verify(requests, times(Set.of("noSession", "local").contains(change) ? 1 : 0))
                 .verifyExecution(id, 2, "existing");
+    }
+
+    /**
+     * 只有原验收人可以借用临时候选。即使其他知识可查，也不能用于本题交付。
+     */
+    @Test
+    void verifiesTrialIdentityBeforeDelivering() {
+        var guard = new QueryRunAccess(requests, actors, access, catalog, versions);
+        assertThatThrownBy(() -> guard.trial(row)).isInstanceOf(QueryFailure.class);
+        when(row.validation()).thenReturn(true);
+        var binding = mock(Binding.class);
+        when(binding.id()).thenReturn(BINDING);
+        when(versions.validationEvidence(SOURCE, id)).thenReturn(new PinnedEvidence(source, binding, Map.of()));
+        var signature = new QueryOutput().signature(grant.getRules());
+        guard.verifyRunning(row, BINDING, signature);
+        verify(actors).require(USER, 1, "test-cases.view", "test-cases.review");
+        assertThatThrownBy(() -> guard.verifyRunning(row, BINDING + 1, signature))
+                .isInstanceOf(QueryFailure.class)
+                .hasMessage("TECHNICAL_FAILURE");
+        verify(versions, never()).requirePinnedForQuery(anyLong(), anyLong());
     }
 
     /**

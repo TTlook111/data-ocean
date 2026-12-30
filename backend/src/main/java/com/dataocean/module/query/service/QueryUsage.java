@@ -89,7 +89,9 @@ record QueryUsage(
                         selected,
                         basis.labels(),
                         basis.dimensionOrdinal(),
-                        basis.publishedMetricNames());
+                        basis.publishedMetricNames(),
+                        // 重用路径已缩小实际依据，不把整节的辅助术语带入复核。
+                        null);
     }
 
     /**
@@ -106,6 +108,14 @@ record QueryUsage(
         return objects.size() == current.objects.size()
                 && current.objects.stream().allMatch(ref -> objects.stream()
                         .anyMatch(prior -> sameObject(prior, ref.objectId(), ref.generation())));
+    }
+
+    /**
+     * 仅以执行时登记的治理目标回答验证题，不从题干或其他候选补足。
+     */
+    boolean hasFact(String kind, String target) {
+        return facts != null
+                && facts.stream().anyMatch(ref -> kind.equals(ref.kind()) && target.equals(ref.targetId()));
     }
 
     /**

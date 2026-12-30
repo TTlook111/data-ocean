@@ -21,6 +21,7 @@ import com.dataocean.module.knowledge.mapper.KnowledgeTestMapper.ReviewedTest;
 import com.dataocean.module.model.service.ModelRegistry;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -141,6 +142,13 @@ public class KnowledgeReleasePreflight {
      * 检查文档本身能否作为发布范围，题单与模型另在构建前核对。
      */
     public List<String> documentIssues(Source origin, Document doc) {
+        return documentIssues(origin, doc, new ArrayList<>());
+    }
+
+    /**
+     * 覆盖检查复用刚核验的同一份引用，避免二次读取与变更串版。
+     */
+    private List<String> documentIssues(Source origin, Document doc, List<KnowledgeReferences.Reference> verified) {
         var issues = new ArrayList<String>();
         boolean sourceReady =
                 "ENABLED".equals(origin.lifecycle()) && !origin.scopePending() && origin.snapshotId() != null;
@@ -154,7 +162,9 @@ public class KnowledgeReleasePreflight {
         } else if (sourceReady) {
             try {
                 // 依据来自当前目录和文档的固定治理引用。
-                references.verify(origin, documents.references(doc.confirmedRevisionId()));
+                var captured = documents.references(doc.confirmedRevisionId());
+                references.verify(origin, captured);
+                verified.addAll(captured);
             } catch (BizIllegalException rejected) {
                 // 治理细节由具备相应权限的页面提供。
                 issues.add("当前治理依据需要重新核对");
@@ -168,11 +178,12 @@ public class KnowledgeReleasePreflight {
      */
     public Inspection check(Source origin, Document doc) {
         // 文档依据与题单问题分别展示，保存任务只看前者。
-        var issues = documentIssues(origin, doc);
+        var verified = new ArrayList<KnowledgeReferences.Reference>();
+        var issues = documentIssues(origin, doc, verified);
         boolean documentReady = issues.isEmpty();
         var testRevisions = doc.confirmedRevisionId() == null
                 ? List.<Long>of()
-                : relatedTests(tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId()), issues);
+                : relatedTests(tests.reviewed(origin.id(), doc.id(), doc.confirmedRevisionId()), verified, issues);
         Long embedding = null;
         try {
             // 只核对当前配置选择，模型调用和取用由后续构建任务执行。
@@ -240,7 +251,7 @@ public class KnowledgeReleasePreflight {
      */
     private List<Long> requireCoverage(List<ReviewedTest> reviewed) {
         var issues = new ArrayList<String>();
-        var ids = relatedTests(reviewed, issues);
+        var ids = relatedTests(reviewed, List.of(), issues);
         if (!issues.isEmpty()) {
             // 缺少任一类关键题都不得放行。
             throw new BizIllegalException(ErrorCode.KNOWLEDGE_NOT_READY, String.join("；", issues));
@@ -251,18 +262,58 @@ public class KnowledgeReleasePreflight {
     /**
      * 核对关键能力与使用边界，并按修订编号生成稳定的题单。
      */
-    private List<Long> relatedTests(List<ReviewedTest> reviewed, List<String> issues) {
-        var content = reviewed.stream()
-                .map(test -> json.read(test.content(), KnowledgeTestVO.Content.class))
-                .toList();
-        if (content.stream()
-                .noneMatch(test -> ("NUMERIC".equals(test.getMode()) || "METRIC".equals(test.getMode()))
-                        && "CAPABILITY".equals(test.getCoverage()))) {
+    private List<Long> relatedTests(
+            List<ReviewedTest> reviewed, List<KnowledgeReferences.Reference> verified, List<String> issues) {
+        var uncovered = new LinkedHashSet<String>();
+        for (var ref : verified) {
+            // 同一指标在多个章节出现时只提示一次，顺序与正文一致。
+            if ("METRIC".equals(ref.kind())) {
+                uncovered.add(Long.toString(ref.targetId()));
+            }
+        }
+        boolean capability = false;
+        boolean boundary = false;
+        boolean noSql = false;
+        // 已命中的目标从待核集合移出，负例要求仍以原始指标集合为准。
+        boolean needsBoundaryCheck = !uncovered.isEmpty();
+        for (var row : reviewed) {
+            // 每个审核修订只解析一次。指标按治理编号比对，不能从题干推断。
+            var test = json.read(row.content(), KnowledgeTestVO.Content.class);
+            if ("BOUNDARY".equals(test.getCoverage()) && "EXPLANATION".equals(test.getMode())) {
+                // 有指标时还需要一条明确预期追问或拒答的边界题。
+                boundary = true;
+                noSql |= test.getExpectedAction() != null && !"KNOWLEDGE_DELIVERED".equals(test.getExpectedAction());
+                continue;
+            }
+            if (!"CAPABILITY".equals(test.getCoverage())) {
+                continue;
+            }
+            if ("METRIC".equals(test.getMode())) {
+                // 审核题存在不代表已覆盖本节指标。
+                capability = true;
+                if (test.getMetricRule() != null) {
+                    uncovered.remove(test.getMetricRule().getMetricId());
+                }
+            } else if ("NUMERIC".equals(test.getMode())) {
+                // 旧计数题缺少规则时不能证明具体指标。
+                capability = true;
+                if (test.getCountRule() != null) {
+                    uncovered.remove(test.getCountRule().getMetricId());
+                }
+            }
+        }
+        if (!capability) {
             issues.add("缺少已审核的关键能力数值题");
         }
-        if (content.stream()
-                .noneMatch(test -> "EXPLANATION".equals(test.getMode()) && "BOUNDARY".equals(test.getCoverage()))) {
+        if (!boundary) {
             issues.add("缺少已审核的使用边界说明题");
+        }
+        for (var id : uncovered) {
+            // 保留每一个未被审核题覆盖的确切编号。
+            issues.add("指标 " + id + " 缺少已审核的对应能力题");
+        }
+        if (needsBoundaryCheck && !noSql) {
+            issues.add("缺少预期澄清、拒答或知识不足且不得执行 SQL 的边界题");
         }
         return reviewed.stream().map(ReviewedTest::revisionId).sorted().toList();
     }

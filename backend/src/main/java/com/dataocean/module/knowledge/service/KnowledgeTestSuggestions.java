@@ -47,6 +47,8 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import tools.jackson.core.JacksonException;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -279,11 +281,13 @@ public class KnowledgeTestSuggestions {
                         return models.invocation(row.getModelRevisionId(), 55);
                     },
                     RIGHTS);
-            var response = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/knowledge/test-suggestions")
                     .body(new Request(Ids.text(id), invocation, snapshot.input()))
                     .retrieve()
-                    .body(Response.class);
+                    .body(byte[].class);
+            // 引用序号必须来自原始整数，不能在反序列化时截断后指向别的治理依据。
+            var response = bytes == null ? null : JsonCodec.readStrict(bytes, Response.class);
             if (!valid(response, snapshot.input().document().getSections().size())) {
                 // 模型不能捏造文档章节或正式题单不认识的取值。
                 tasks.fail(id, "INVALID_TEST_SUGGESTIONS");
@@ -304,7 +308,7 @@ public class KnowledgeTestSuggestions {
         } catch (ResourceAccessException unknown) {
             // 已外发但响应未知，保留原任务待查调用。
             tasks.fail(id, "MODEL_RESULT_UNKNOWN");
-        } catch (RestClientException failure) {
+        } catch (RestClientException | JacksonException failure) {
             // 对前端只保存受控分类。
             tasks.fail(id, "MODEL_FAILED");
         } catch (BizIllegalException changed) {

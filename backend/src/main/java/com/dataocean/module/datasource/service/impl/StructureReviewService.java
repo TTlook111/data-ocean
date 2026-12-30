@@ -30,10 +30,6 @@ import com.dataocean.module.iam.service.MutationService;
 import com.dataocean.module.iam.service.PermissionService;
 import com.dataocean.module.iam.service.ReviewService;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -117,20 +113,7 @@ public class StructureReviewService {
         sources.source(source, false);
 
         // 日期按请求业务时区换算为半开 UTC 区间。
-        ZoneId zone = ZoneId.of(query.getTimeZone());
-        LocalDateTime from = query.getFromDate() == null
-                ? null
-                : LocalDate.parse(query.getFromDate())
-                        .atStartOfDay(zone)
-                        .withZoneSameInstant(ZoneOffset.UTC)
-                        .toLocalDateTime();
-        LocalDateTime until = query.getToDate() == null
-                ? null
-                : LocalDate.parse(query.getToDate())
-                        .plusDays(1)
-                        .atStartOfDay(zone)
-                        .withZoneSameInstant(ZoneOffset.UTC)
-                        .toLocalDateTime();
+        var range = DatasourceDateRange.parse(query.getFromDate(), query.getToDate(), query.getTimeZone());
         String word = Objects.toString(query.getKeyword(), "");
         String type = Objects.toString(query.getChangeType(), "");
         String stage = Objects.toString(query.getStage(), "");
@@ -140,7 +123,8 @@ public class StructureReviewService {
         var page = query.<ChangeProjection>toFixedOrderMpPage();
         page.setCountId("changeCount");
         return PageVO.from(
-                pages.changePage(page, source, word, type, stage, from, until, object, query.getTaskId()),
+                pages.changePage(
+                        page, source, word, type, stage, range.from(), range.until(), object, query.getTaskId()),
                 this::viewOf);
     }
 

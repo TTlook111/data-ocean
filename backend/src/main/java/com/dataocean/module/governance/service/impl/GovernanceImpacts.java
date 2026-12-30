@@ -611,9 +611,18 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
         String from = before.nativeType().toLowerCase(Locale.ROOT);
         String to = after.nativeType().toLowerCase(Locale.ROOT);
         String family = family(from);
-        if (!family.isEmpty() && !family(to).isEmpty() && !family.equals(family(to))) {
+        String target = family(to);
+        if (!family.isEmpty() && !target.isEmpty() && !family.equals(target)) {
             // 明确改变原业务值表达类别。
             return true;
+        }
+        if ("INTEGER".equals(family) && "INTEGER".equals(target)) {
+            // 改为无符号会丢失全部负数。其余情况只需比较非负数可用的位数。
+            boolean wasUnsigned = from.contains(" unsigned") || from.endsWith(" zerofill");
+            boolean nowUnsigned = to.contains(" unsigned") || to.endsWith(" zerofill");
+            int beforeBits = integerWidth(from) - (wasUnsigned ? 0 : 1);
+            int afterBits = integerWidth(to) - (nowUnsigned ? 0 : 1);
+            return !wasUnsigned && nowUnsigned || afterBits < beforeBits;
         }
         var left = WIDTH.matcher(from);
         var right = WIDTH.matcher(to);
@@ -628,10 +637,24 @@ public class GovernanceImpacts implements GovernanceKnowledgeProgress {
     }
 
     /**
+     * 用目录声明的原生整数类型取得存储位宽。括号内的显示宽度不影响整数值域。
+     */
+    private int integerWidth(String type) {
+        return switch (type.split("[ (]", 2)[0]) {
+            case "tinyint" -> Byte.SIZE;
+            case "smallint" -> Short.SIZE;
+            case "mediumint" -> 24;
+            case "int", "integer" -> Integer.SIZE;
+            case "bigint" -> Long.SIZE;
+            default -> 0;
+        };
+    }
+
+    /**
      * 按已验证 MySQL 与 PostgreSQL 的已知原生类型识别确定的变化类别。
      */
     private String family(String type) {
-        if (type.matches("^(tinyint|smallint|mediumint|bigint|int|integer)([^a-z]|$).*")) {
+        if (integerWidth(type) != 0) {
             return "INTEGER";
         }
         if (type.matches("^(numeric|decimal|float|double|real)([^a-z]|$).*")) {

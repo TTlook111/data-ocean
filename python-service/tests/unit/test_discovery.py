@@ -146,6 +146,30 @@ def test_metric_review_uses_actual_fixed_condition_parameter_identity(
     assert result.decisions == [expected]
 
 
+def test_metric_review_rejects_a_fixed_filter_also_required_from_the_question():
+    """
+    同一字段既固定又要求用户补充时，即使两份定义完全相同也不能证明重复。
+    """
+    metric = ExistingMetric(
+        name="入账金额",
+        meaning="",
+        usage="",
+        rule="SUM(ledger.amount)",
+        fields=["11", "13"],
+        metricRules={
+            "dateMode": "NONE",
+            "unitMode": "NONE",
+            "fixedFilters": [{"fieldId": "13", "value": "01"}],
+            "requiredFilterFieldIds": ["13"],
+        },
+    )
+    item = review_definition(metric)
+    receipt = review_metrics(
+        MetricReviewInput(proposals=[item], confirmed=[item], previous=[], complete=True)
+    )
+    assert receipt.decisions == ["UNVERIFIED"]
+
+
 def test_metric_review_normalizes_numeric_formula_constants_and_absent_modes():
     """
     明确无日期和单位约束的空值具有相同语义，数值常量保留精确的实际参数身份。

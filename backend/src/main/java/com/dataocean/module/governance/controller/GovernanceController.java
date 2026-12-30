@@ -13,6 +13,7 @@ import com.dataocean.module.governance.entity.query.GovernanceColumnQuery;
 import com.dataocean.module.governance.entity.query.GovernanceHistoryQuery;
 import com.dataocean.module.governance.entity.query.GovernanceTableQuery;
 import com.dataocean.module.governance.entity.vo.GovernanceColumnRowVO;
+import com.dataocean.module.governance.entity.vo.GovernanceCoverageVO;
 import com.dataocean.module.governance.entity.vo.GovernanceHistoryRowVO;
 import com.dataocean.module.governance.entity.vo.GovernanceItemVO;
 import com.dataocean.module.governance.entity.vo.GovernanceMutationVO;
@@ -101,6 +102,19 @@ public class GovernanceController {
             @PathVariable String kind,
             @PathVariable String targetId) {
         return Result.success(queries.item(target(sourceId, objectId, kind, targetId)));
+    }
+
+    /**
+     * 仅核对当前可见修订，不将未保存内容或确认操作混入读取。
+     */
+    @GetMapping(ITEM + "/coverage")
+    @RequirePermission("governance.view")
+    public Result<GovernanceCoverageVO> coverage(
+            @PathVariable String sourceId,
+            @PathVariable String objectId,
+            @PathVariable String kind,
+            @PathVariable String targetId) {
+        return Result.success(queries.coverage(target(sourceId, objectId, kind, targetId)));
     }
 
     /**

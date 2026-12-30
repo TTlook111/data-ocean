@@ -38,6 +38,7 @@ import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Progress;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Receipt;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Status;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Verified;
+import com.dataocean.module.knowledge.service.KnowledgeChapterProjection;
 import com.dataocean.module.knowledge.service.KnowledgeIndexProperties;
 import com.dataocean.module.knowledge.service.KnowledgeQueryIndex.Chunk;
 import com.dataocean.module.knowledge.service.KnowledgeReleasePreflight;
@@ -148,6 +149,11 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     private final KnowledgeIndexProperties index;
 
     /**
+     * 历史确认稿新建候选时同样需要核对章节正文与固定治理依据。
+     */
+    private final KnowledgeChapterProjection projection;
+
+    /**
      * 用户提交使用统一许可、命令及审计链。
      */
     private final PermissionService permissions;
@@ -233,7 +239,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                         // 竞争失败时回滚本次候选、构建与片段。
                         throw BizIllegalException.conflict();
                     }
-                    saveChunks(build, row.documentId(), row.documentRevisionId());
+                    saveChunks(origin, build, row.documentId(), row.documentRevisionId());
                     audit.record(AuditWriteDTO.builder()
                             .actionCode(ACTION)
                             .targetType("knowledge_index_build")
@@ -470,7 +476,8 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
                         chunk.ordinal(),
                         chunk.body(),
                         List.of(json.read(chunk.evidence(), Evidence[].class)),
-                        chunk.digest()))
+                        chunk.digest(),
+                        chunk.searchText()))
                 .toList();
         // 所有已核对的代表问都须探测同一批章节，不能只用首问代替整篇覆盖。
         var questions =
@@ -519,6 +526,7 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
         if (remaining(dispatched) > 0
                 && (status == null
                         || status.runVersion() != 1
+                        || status.state() == null
                         || !Set.of("FAILED", "SUCCEEDED").contains(status.state()))) {
             // 未接收、排队或丢失回包都保留同一请求定位及预算。
             builds.postpone(dispatched.id(), dispatched.dispatchToken());
@@ -646,9 +654,10 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
     /**
      * 章节不是任意长度切分，业务用途和使用边界随每一段现有正文固定。
      */
-    private void saveChunks(String build, long document, long revision) {
+    private void saveChunks(Source source, String build, long document, long revision) {
         var body = content(document, revision);
         var references = documents.references(revision);
+        var chapters = projection.requireConsistent(source, body.getSections(), references);
         for (int number = 0; number < body.getSections().size(); number++) {
             // 编号与原确认章节相同，必要依赖沿现有引用记录完整纳入。
             final int ordinal = number;
@@ -667,15 +676,13 @@ public class KnowledgeBuilds implements KnowledgeBuildService {
             if (evidence.isEmpty()) {
                 throw new BizIllegalException(ErrorCode.DEPENDENCY_STALE, "确认章节缺少治理依据");
             }
-            String text = String.join(
-                    "\n",
-                    body.getTitle(),
-                    "用途：" + body.getPurpose(),
-                    "适用边界：" + body.getExclusions(),
-                    section.getTitle(),
-                    section.getBody());
-            String digest = DigestUtil.sha256Hex(fingerprints.canonical(List.of(text, evidence), false));
-            builds.addChunk(build, new Chunk(number, text, json.write(evidence), digest));
+            // 可选的文档边界没有内容时不生成空标签，已存在的限制仍随整节披露。
+            String text = (body.getExclusions().isBlank() ? "" : "适用边界：" + body.getExclusions() + "\n")
+                    + section.getTitle() + "\n" + section.getBody();
+            // 检索表达由同版 Python 核对产生，与阅读正文、完整引用共同绑定到这一代索引。
+            String search = chapters.get(number).searchText();
+            String digest = DigestUtil.sha256Hex(fingerprints.canonical(List.of(text, evidence, search), false));
+            builds.addChunk(build, new Chunk(number, text, json.write(evidence), digest, search));
         }
     }
 

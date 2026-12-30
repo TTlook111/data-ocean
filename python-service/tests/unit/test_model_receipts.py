@@ -206,3 +206,139 @@ def test_missing_response_settles_the_registered_call(monkeypatch, library, canc
     assert writes[1][2]["elapsedMs"] >= 0
     assert writes[1][2]["inputTokens"] is writes[1][2]["outputTokens"] is None
     assert "private" not in str(writes)
+
+
+@pytest.mark.parametrize(
+    ("response", "accepted"),
+    [
+        ({"code": 200, "data": True}, True),
+        ({"code": 500001, "data": True}, False),
+        ({"code": 200, "data": 1}, False),
+        ({"code": "200", "data": True}, False),
+        ({"code": 200.0, "data": True}, False),
+        ({"data": True}, False),
+        ([], False),
+    ],
+)
+def test_receipt_requires_successful_business_envelope(monkeypatch, response, accepted):
+    """送达内部服务不代表业务登记成功，异常回执不得放行模型外发。"""
+    monkeypatch.setenv("AI_JAVA_URL", "http://127.0.0.1:18085")
+    monkeypatch.setattr(model_receipts, "worker_token", lambda: "fixture")
+    dispatched = []
+
+    def provider(request):
+        """只有成功登记后才能到达模拟的模型服务。"""
+        dispatched.append(request.url.path)
+        return httpx.Response(200, json={"model": "fixture"})
+
+    async def invoke():
+        """保持实际请求钩子和 Java 回执解析，隔离两侧传输。"""
+        config = SimpleNamespace(revision_id="21", protocol="OPENAI_CHAT_COMPLETIONS")
+        async with httpx.MockTransport(
+            lambda request: httpx.Response(200, json=response)
+        ) as receipts:
+            with (
+                model_receipts.receipt_transport_scope(receipts),
+                model_call_scope("QUERY", "sql-generate", "request"),
+            ):
+                async with (
+                    model_call_hooks(config) as hooks,
+                    httpx.AsyncClient(
+                        transport=httpx.MockTransport(provider), event_hooks=hooks
+                    ) as client,
+                ):
+                    await client.post("https://provider.invalid/model")
+
+    if accepted:
+        asyncio.run(invoke())
+        assert dispatched == ["/model"]
+    else:
+        with pytest.raises(ModelRecordingError):
+            asyncio.run(invoke())
+        assert not dispatched
+
+
+@pytest.mark.parametrize("failure", ["timeout", "unavailable", "rejected", "persistent"])
+def test_receipt_recovery_never_changes_identity(monkeypatch, failure):
+    """确认丢失时有限重传同一登记，不重试明确拒绝的调用。"""
+    monkeypatch.setenv("AI_JAVA_URL", "http://127.0.0.1:18085")
+    monkeypatch.setattr(model_receipts, "worker_token", lambda: "fixture")
+    attempts = []
+
+    def receipt(request):
+        """模拟首次响应丢失，校验原请求的路径和内容未被重新生成。"""
+        attempts.append((request.url.path, request.content))
+        if failure == "rejected":
+            return httpx.Response(403)
+        if failure == "persistent" or (failure == "timeout" and len(attempts) == 1):
+            raise httpx.ReadTimeout("fixture")
+        if len(attempts) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"code": 200, "data": True})
+
+    async def register():
+        """重试和首次登记使用同一 HTTP 目标。"""
+        async with httpx.MockTransport(receipt) as transport:
+            with model_receipts.receipt_transport_scope(transport):
+                return await model_receipts._write("same-call", "start", {"revisionId": "8"})
+
+    assert asyncio.run(register()) is (failure in ("timeout", "unavailable"))
+    assert len(attempts) == (1 if failure == "rejected" else 2)
+    assert len(set(attempts)) == 1
+    assert attempts[0][0] == "/internal/v1/model-calls/same-call/start"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "failure", "expected"),
+    [
+        (200, {"meta": {"tokens": {"input_tokens": 20, "output_tokens": 0}}}, None, (20, 0)),
+        (200, {"meta": {"billed_units": {"search_units": 1}}}, None, (None, None)),
+        (
+            200,
+            {"meta": {"billed_units": {"input_tokens": -1, "output_tokens": True}}},
+            None,
+            (None, None),
+        ),
+        (200, {"unexpected": 1}, "MODEL_FORMAT", (None, None)),
+        (200, {"error": {"detail": "private"}}, "MODEL_FORMAT", (None, None)),
+        (402, {"error": "private"}, "MODEL_QUOTA", (None, None)),
+        (429, {"error": {"code": "insufficient_balance"}}, "MODEL_QUOTA", (None, None)),
+        (429, b"unavailable", "MODEL_RATE_LIMIT", (None, None)),
+        (200, b"invalid-response", "MODEL_FORMAT", (None, None)),
+    ],
+)
+def test_rerank_receipt_does_not_invent_usage(monkeypatch, status, body, failure, expected):
+    """真实零值与未知用量分开，限额、限流及响应异常不能记作成功。"""
+    written = []
+
+    async def record(call, action, payload):
+        """只保留本次测试中实际准备发送的诊断字段。"""
+        written.append((call, action, payload))
+        return True
+
+    def remote(request):
+        """模拟提供方原始响应，包含不可向台账转交的诊断文本。"""
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body)
+        return httpx.Response(status, json=body)
+
+    async def invoke():
+        """从 HTTP 响应钩子进入生产解析与结算边界。"""
+        config = SimpleNamespace(revision_id="15", protocol="COHERE_RERANK")
+        with model_call_scope("QUERY", "rag-rerank", "sample"):
+            async with (
+                model_call_hooks(config, lambda payload: "meta" in payload) as hooks,
+                httpx.AsyncClient(
+                    transport=httpx.MockTransport(remote), event_hooks=hooks
+                ) as client,
+            ):
+                await client.post("https://provider.invalid/rerank")
+
+    monkeypatch.setattr(model_receipts, "_write", record)
+    asyncio.run(invoke())
+    assert [row[1] for row in written] == ["start", "finish"]
+    assert written[0][0] == written[1][0]
+    result = written[1][2]
+    assert result["failureCode"] == failure
+    assert (result["inputTokens"], result["outputTokens"]) == expected
+    assert "private" not in repr(result)

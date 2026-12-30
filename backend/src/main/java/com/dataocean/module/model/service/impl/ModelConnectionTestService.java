@@ -2,6 +2,7 @@ package com.dataocean.module.model.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.model.entity.vo.ModelConnectionTestVO;
 import com.dataocean.module.model.mapper.ModelMapper;
 import com.dataocean.module.model.service.ModelInvocation;
@@ -14,6 +15,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 
@@ -75,11 +78,13 @@ public class ModelConnectionTestService {
     private String testFailure(RestClient client, ModelInvocation invocation) {
         try {
             // 请求始终走已签名、固定基址的 Python 入口。
-            var result = client.post()
+            var bytes = client.post()
                     .uri("/internal/v1/models/connection-test")
                     .body(invocation)
                     .retrieve()
-                    .body(Probe.class);
+                    .body(byte[].class);
+            // 直接核对原始回包，拒绝重复键、隐式布尔转换和未声明的字段。
+            var result = bytes == null ? null : JsonCodec.readStrict(bytes, Probe.class);
             if (result != null && Boolean.TRUE.equals(result.passed()) && result.failureCode() == null) {
                 // 响应与成功约束一致才记录通过。
                 return null;
@@ -92,7 +97,7 @@ public class ModelConnectionTestService {
                 return result.failureCode();
             }
             return "MODEL_TEST_UNAVAILABLE";
-        } catch (RestClientException failure) {
+        } catch (RestClientException | JacksonException failure) {
             // 通信异常可能携带内部报文，仅保存稳定分类。
             return "MODEL_TEST_UNAVAILABLE";
         }

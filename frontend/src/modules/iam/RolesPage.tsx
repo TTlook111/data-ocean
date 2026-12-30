@@ -603,6 +603,8 @@ export function RoleEditor() {
   const [busy, setBusy] = useState(false);
 
   const initialized = useRef(false);
+  // 只有表单实际加载过的角色修订可用于预览和确认。后台回读不改变草稿依据。
+  const editVersion = useRef<number | undefined>(undefined);
 
   const initial = useRef('');
 
@@ -655,6 +657,7 @@ export function RoleEditor() {
         source?.permissionCodes.filter((code) => !state?.copy || !protectedCodes.includes(code)) ??
         [],
     });
+    editVersion.current = detail.data?.version;
     initial.current = JSON.stringify(form.getFieldsValue());
     initialized.current = true;
   }, [catalog.data, detail.data, form, id, state?.copy]);
@@ -702,7 +705,7 @@ export function RoleEditor() {
           body: id
             ? {
                 action: protectedMode ? 'PROTECTED_PERMISSIONS' : 'UPDATE',
-                expectedVersion: detail.data!.version,
+                expectedVersion: editVersion.current,
                 proposal,
               }
             : { proposal },
@@ -716,7 +719,7 @@ export function RoleEditor() {
           : '/iam/roles',
         method: id ? 'PUT' : 'POST',
         operation: protectedMode ? 'roles.protected' : id ? 'roles.edit' : 'roles.create',
-        body: id ? { ...proposal, expectedVersion: detail.data!.version } : proposal,
+        body: id ? { ...proposal, expectedVersion: editVersion.current } : proposal,
         done: () => {
           dirtyRef.current = false;
           setDirty(false);
@@ -1166,7 +1169,8 @@ function RoleAction({
     enabled: action === 'grant-limit',
   });
 
-  const initialized = useRef(false);
+  // 授予上限和角色详情可能分属不同修订，沿用初始化勾选项时的版本。
+  const grantVersion = useRef<number | undefined>(undefined);
 
   // 上限尚未完整读取时不能把空白表单解释为清空已有配置。
   const grantReady =
@@ -1182,10 +1186,10 @@ function RoleAction({
 
   useEffect(() => {
     // 只在首次取得上限时填充，刷新不覆盖未保存选择。
-    if (grant.data && !initialized.current) {
+    if (grant.data && grantVersion.current === undefined) {
       form.setFieldsValue({ grantablePermissionCodes: grant.data.grantablePermissionCodes });
       form.setFields([{ name: 'grantablePermissionCodes', touched: false }]);
-      initialized.current = true;
+      grantVersion.current = grant.data.version;
     }
   }, [form, grant.data]);
 
@@ -1245,7 +1249,7 @@ function RoleAction({
           : {}),
       };
 
-      const version = grant.data?.version ?? role.version;
+      const version = grantVersion.current ?? role.version;
 
       const preview = await api<Preview>(`/iam/roles/${role.id}/impact-preview`, {
         method: 'POST',

@@ -4,8 +4,14 @@ import java.util.List;
 
 import org.springframework.stereotype.Component;
 
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.cfg.CoercionAction;
+import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.type.LogicalType;
 
 import lombok.RequiredArgsConstructor;
 
@@ -15,6 +21,37 @@ import lombok.RequiredArgsConstructor;
 @Component
 @RequiredArgsConstructor
 public class JsonCodec {
+
+    /**
+     * 模型输出和正文不能提供任意额外字段、重复键或宽松类型。
+     */
+    private static final JsonMapper STRICT = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .withCoercionConfig(
+                    LogicalType.Textual, config -> config.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                            .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                            .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail))
+            .build();
+
+    /**
+     * 仅用于每个字段都必须明确给出的内部核对回执，普通持久化对象仍按原配置读取。
+     */
+    public static <T> T readRequired(byte[] value, Class<T> type) {
+        return STRICT.readerFor(type)
+                .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+                .with(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
+                .readValue(value);
+    }
+
+    /**
+     * 队列的结果与错误字段按状态可空，仍须拒绝重复键、未声明字段和隐式类型转换。
+     */
+    public static <T> T readStrict(byte[] value, Class<T> type) {
+        return STRICT.readValue(value, type);
+    }
 
     /**
      * 统一的明确类型 JSON 编解码适配。

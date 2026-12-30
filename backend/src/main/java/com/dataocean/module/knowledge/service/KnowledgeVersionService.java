@@ -42,6 +42,11 @@ public interface KnowledgeVersionService {
     PinnedEvidence readPinnedEvidenceForQuery(long sourceId, long id);
 
     /**
+     * 只允许用已登记在审核题目上的原始轮次读取隔离候选，浏览器不能指定候选编号。
+     */
+    PinnedEvidence validationEvidence(long sourceId, String request);
+
+    /**
      * 本次权威核对中读取的主文档事实，仅在当前同步读取边界内使用。
      *
      * @param source 主文档所属来源的当前目录上下文

@@ -262,7 +262,7 @@ public class QueryExplanations {
         return tx.execute(status -> {
             guard.lockShared();
             var row = queries.lock(request);
-            if (row == null || row.userId() != UserContext.getUser()) {
+            if (row == null || row.validation() || row.userId() != UserContext.getUser()) {
                 throw BizIllegalException.missing();
             }
             var data = requireResult(row);

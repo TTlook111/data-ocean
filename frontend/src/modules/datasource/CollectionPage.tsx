@@ -358,7 +358,21 @@ export function CollectionPage() {
     try {
       // 重试也从原任务读取当前版本，不沿用上一次的预览。
       const path = '/collection-tasks/' + cancelling.taskId;
-      const { version: expectedVersion } = await api<CollectionTask>(path);
+      // 订阅刷新失败后，手动重读也要恢复当前详情，返回修改时以同一个任务状态判断。
+      const { data: latest } = await detail.refetch({ throwOnError: true });
+      if (
+        !latest ||
+        latest.taskId !== cancelling.taskId ||
+        latest.sourceId !== cancelling.sourceId ||
+        latest.stopProgress ||
+        !['QUEUED', 'RUNNING'].includes(latest.state)
+      ) {
+        // 任务已结束、已受理取消或上下文已变化，不再发送旧的影响预览。
+        setCancelling(null);
+        void message.warning('任务状态已变化，请重新查看');
+        return;
+      }
+      const expectedVersion = latest.version;
       const preview = await api<Preview>(path + '/impact-preview', {
         method: 'POST',
         body: { action: 'CANCEL_COLLECTION', expectedVersion, proposal: { reason } },

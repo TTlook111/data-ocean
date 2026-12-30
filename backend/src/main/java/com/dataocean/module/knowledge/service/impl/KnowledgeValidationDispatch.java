@@ -1,5 +1,6 @@
 package com.dataocean.module.knowledge.service.impl;
 
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.knowledge.service.KnowledgeValidationWire.Status;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -8,6 +9,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +36,14 @@ public class KnowledgeValidationDispatch {
     private final KnowledgeValidations validations;
 
     /**
+     * 自然语言阶段仅观察已登记问数，恢复后不得从固定计划直接构造交付。
+     */
+    @Scheduled(fixedDelay = 1500)
+    public void observeQueries() {
+        validations.observeQueries();
+    }
+
+    /**
      * 网络结果未知时只重投原运行编号。
      */
     @Scheduled(fixedDelay = 1000)
@@ -43,11 +54,13 @@ public class KnowledgeValidationDispatch {
         }
         Status status = null;
         try {
-            status = worker.put()
+            var bytes = worker.put()
                     .uri("/internal/v1/tasks/knowledge/validations/{id}/1", run.id())
                     .retrieve()
-                    .body(Status.class);
-        } catch (RestClientException unknown) {
+                    .body(byte[].class);
+            // 两种队列的代次和终态都必须按原始类型核对，未知回包继续观察原任务。
+            status = bytes == null ? null : JsonCodec.readStrict(bytes, Status.class);
+        } catch (RestClientException | JacksonException unknown) {
             // 日志只保留任务关联号。
             log.debug("验证召回待核实，runId={}", run.id());
         }

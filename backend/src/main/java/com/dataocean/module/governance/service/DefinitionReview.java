@@ -1,6 +1,8 @@
 package com.dataocean.module.governance.service;
 
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricDefinition;
@@ -15,28 +17,12 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.MapperFeature;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 治理、知识与问数共用同一受认证的正文检查。平台只接收结构化引用及许可。
  */
 @Service
 public class DefinitionReview {
-    /**
-     * 模型输出和正文不能提供任意额外字段、重复键或宽松类型。
-     */
-    private static final JsonMapper JSON = JsonMapper.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .enable(
-                    DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
-                            DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
-            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
-            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-            .build();
 
     /**
      * 只使用平台配置的内部服务身份。
@@ -53,7 +39,20 @@ public class DefinitionReview {
     /**
      * 只传递待核验的定义，不携带业务连接、样本、查询历史或模型密钥。
      */
-    public record Input(String meaning, String rule, String usage, RelationWindows.Window window) {}
+    public record Input(
+            String kind,
+            String meaning,
+            String rule,
+            String usage,
+            RelationWindows.Window window,
+            MetricRulesDTO metricRules,
+            List<JoinKey> joinKeys) {}
+
+    /**
+     * @param name 该固定列的人工业务名称
+     * @param primary 本列是否单独构成完整主键
+     */
+    public record JoinKey(String name, boolean primary) {}
 
     /**
      * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
@@ -64,11 +63,16 @@ public class DefinitionReview {
      * 正文解释统一使用 Python 的结构化结果。
      */
     public Decision inspect(Definition value) {
+        // 键对和指标规则来自互斥的候选协议，不能把关联正文当公式树送审。
+        boolean relation = value.getPairs() != null && !value.getPairs().isEmpty();
         return inspect(new Input(
+                relation ? "RELATION" : "METRIC",
                 value.getMeaning(),
                 value.getRule(),
                 value.getUsage(),
-                RelationWindows.bounds(value.getRelationWindow())));
+                relation ? RelationWindows.bounds(value.getRelationWindow()) : null,
+                value.getMetricRules(),
+                List.of()));
     }
 
     /**
@@ -92,18 +96,24 @@ public class DefinitionReview {
         unit,
         valueDescription,
         timeSemantics,
+        timeZoneMode,
         businessTimeZone
     }
 
     /**
      * 字段确认只包含用户本次提交的定义及当前目录类型。
      */
-    public record Content(boolean column, String nativeType, tools.jackson.databind.JsonNode content, String comment) {}
+    public record Content(
+            boolean column,
+            String nativeType,
+            tools.jackson.databind.JsonNode content,
+            String comment,
+            Boolean nullable) {}
 
     /**
      * 返回值不包含业务正文。
      */
-    public record ContentDecision(List<Missing> missing) {}
+    public record ContentDecision(List<Missing> missing, List<String> notApplicable) {}
 
     /**
      * 按类型和确认事实返回尚缺的字段。
@@ -180,7 +190,7 @@ public class DefinitionReview {
                         .retrieve()
                         .body(byte[].class);
                 if (bytes != null) {
-                    var result = JSON.readValue(bytes, type);
+                    var result = JsonCodec.readRequired(bytes, type);
                     if (result != null) {
                         return result;
                     }

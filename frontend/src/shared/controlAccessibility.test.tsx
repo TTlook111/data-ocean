@@ -135,9 +135,13 @@ it.each(['键盘', '鼠标'])('%s清空选择只触发一次变更', (method) =>
  * 同一保存操作的通知更新时仍保留去重标识和可读的正文。
  */
 function NoticeActions() {
-  const { message } = useAppFeedback();
+  const { message, modal } = useAppFeedback();
   return (
     <>
+      {/* 未显式指定样式的业务弹窗也应居中并保留操作带。 */}
+      <button onClick={() => modal.confirm({ title: '核对修改', cancelText: '继续编辑' })}>
+        核对修改
+      </button>
       <button onClick={() => message.success('已保存')}>显示结果</button>
       <button onClick={() => message.error({ key: 'save-model', content: '请检查输入' })}>
         显示错误
@@ -157,6 +161,18 @@ it('操作提示保留中文内容并合并同一次保存的错误', async () =
   fireEvent.click(screen.getByText('显示错误'));
   expect(await screen.findByText('请检查输入')).toBeVisible();
   expect(screen.queryAllByRole('img')).toHaveLength(0);
+});
+
+/**
+ * 基础样式不能依赖每个页面单独记得指定确认类名。
+ */
+it('普通确认自动居中并使用共用内距', async () => {
+  renderPage(<NoticeActions />, '/models', []);
+  fireEvent.click(screen.getByText('核对修改'));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.closest('.app-confirm-dialog')).not.toBeNull();
+  expect(dialog.closest('.ant-modal-centered')).not.toBeNull();
+  fireEvent.click(within(dialog).getByText('继续编辑'));
 });
 
 /**

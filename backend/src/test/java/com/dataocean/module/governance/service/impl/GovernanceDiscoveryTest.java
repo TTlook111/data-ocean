@@ -463,6 +463,14 @@ class GovernanceDiscoveryTest {
                 discovery, "confirmDefinition", source, "METRIC", definition, basis, true);
         assertEquals(4, dependencies.size());
 
+        // 同一个字段不能既是固定常量又要求从本轮提问独立取值。
+        rules.setRequiredFilterFieldIds(List.of("12"));
+        assertThrows(
+                BizIllegalException.class,
+                () -> ReflectionTestUtils.invokeMethod(
+                        discovery, "confirmDefinition", source, "METRIC", definition, basis, true));
+        rules.setRequiredFilterFieldIds(null);
+
         // 文本编号允许作去重分母，但不能直接相乘或充当求和权重。
         definition.setRule("SUM(orders.amount)/COUNT(DISTINCT orders.order_id)");
         rules.setUnit("元/笔");

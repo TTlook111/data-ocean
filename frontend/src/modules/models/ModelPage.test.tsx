@@ -267,3 +267,176 @@ it.each(['可继续', '已分配', '已停用', '回读失败'])('分配冲突�
       : [{ modelId: '2', version: 3 }],
   );
 });
+
+/** 不同修订独立读取，未知响应与可确认的通过不能相互替代。 */
+it('模型列表读取中断可重试，最近连接测试仅更新所选修订', async () => {
+  const row = {
+    id: '23',
+    version: 2,
+    revisionId: '119',
+    revision: 4,
+    name: '核对模型',
+    enabled: true,
+    timeoutSeconds: 45,
+    protocol: 'OPENAI_CHAT_COMPLETIONS',
+    modelName: 'test',
+    endpoint: 'https://example.org/v1',
+  };
+  const list = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(503001, '暂不可用'))
+    .mockResolvedValue({ items: [row], total: 23, pageNum: 1, pageSize: 10 });
+  const check = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(503001, '读取中断'))
+    .mockResolvedValueOnce({ passed: false, failureCode: 'MODEL_RESULT_UNKNOWN' })
+    .mockResolvedValue({ passed: true });
+  vi.mocked(api).mockImplementation(async (path, options) =>
+    path.startsWith('/models?') ? list(decodeURIComponent(path)) : check(path, options?.method),
+  );
+  renderModels('/models');
+  const click = async (name: string | RegExp) =>
+    fireEvent.click(await screen.findByRole('button', { name }));
+  await click('重新加载');
+  await screen.findByText(row.name);
+  fireEvent.click(screen.getByText('2'));
+  await waitFor(() => expect(list.mock.calls.at(-1)![0]).toContain('pageNum=2'));
+  const input = screen.getByLabelText('配置名称');
+  fireEvent.change(input, { target: { value: ' 核对 ' } });
+  await click(/查\s*询/);
+  await waitFor(() => expect(list.mock.calls.at(-1)![0]).toContain('keyword=核对'));
+  expect(list.mock.calls.at(-1)![0]).toContain('pageNum=1');
+  await click(/重\s*置/);
+  expect(input).toHaveValue('');
+  await click('查看详情');
+  await screen.findByText('读取失败');
+  await click('测试连接');
+  await screen.findByText(/未收到可确认的响应/);
+  await click('测试连接');
+  await screen.findByText('通过');
+  expect(check.mock.calls).toEqual(
+    [undefined, 'POST', 'POST'].map((method) => ['/models/23/connection-tests/119', method]),
+  );
+  fireEvent.click(screen.getAllByRole('button', { name: /关\s*闭/ }).at(-1)!);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it.each([true, false])('模型启停需要确认，冲突未完成时保留原详情 %s', async (enabled) => {
+  const row = {
+    id: '23',
+    version: 3,
+    revisionId: '120',
+    revision: 5,
+    name: '审核模型',
+    enabled,
+    timeoutSeconds: 20,
+    protocol: 'JSON_RERANK',
+    modelName: 'sample',
+    endpoint: 'https://example.org/model',
+  };
+  const action = enabled ? /停\s*用/ : /恢\s*复/;
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(409001, '请重新核对配置'))
+    .mockResolvedValue(true);
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path.endsWith('/state')) return save(options?.body);
+    if (path.includes('connection-tests')) return null;
+    return { items: [row], pageNum: 1, pageSize: 10, total: 1 };
+  });
+  renderModels('/models');
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const detail = within(await screen.findByRole('dialog'));
+  if (!enabled) expect(detail.getByText('测试连接').closest('button')).toBeDisabled();
+  const confirm = async (cancel = false) => {
+    fireEvent.click(detail.getByRole('button', { name: action }));
+    const dialogs = await screen.findAllByRole('dialog');
+    const modal = within(dialogs.at(-1)!);
+    fireEvent.click(await modal.findByRole('button', { name: cancel ? /取\s*消/ : action }));
+    await waitFor(() => expect(screen.queryAllByRole('dialog').length).toBeLessThan(2));
+  };
+  await confirm(true);
+  expect(save).not.toHaveBeenCalled();
+  await confirm();
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(detail.getByText('测试连接')).toBeInTheDocument();
+  await confirm();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(save.mock.calls).toEqual([
+    [{ enabled: !enabled, version: 3 }],
+    [{ enabled: !enabled, version: 3 }],
+  ]);
+});
+
+it('节点选项中断后同时重载，搜索与重置不发起分配', async () => {
+  const options = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(503001, '选项中断'))
+    .mockResolvedValue([]);
+  const nodes = vi.fn().mockResolvedValue(
+    ['intent', 'rag-rerank'].map((code) => ({
+      code,
+      connected: true,
+      modelId: null,
+      version: 1,
+      capability: code === 'intent' ? 'GENERATION' : 'RERANK',
+    })),
+  );
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/models/nodes' ? nodes() : options(),
+  );
+  renderModels();
+  fireEvent.click(await screen.findByRole('button', { name: '重新加载' }));
+  await screen.findByText('问题理解');
+  const input = screen.getByLabelText('节点名称或用途');
+  fireEvent.change(input, { target: { value: 'RERANK' } });
+  fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
+  await waitFor(() => expect(screen.queryByText('问题理解')).toBeNull());
+  expect(screen.getByText('候选知识重排')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /重\s*置/ }));
+  expect(input).toHaveValue('');
+  await screen.findByText('问题理解');
+  expect(nodes).toHaveBeenCalledTimes(2);
+  expect(options).toHaveBeenCalledTimes(2);
+});
+
+it('新建时切换重排协议，错误服务地址不可提交，修正后能从保存失败恢复', async () => {
+  const save = vi.fn().mockRejectedValueOnce(new ApiError(409001, '重名')).mockResolvedValue({});
+  vi.mocked(api).mockImplementation(async (_, options) =>
+    options?.method === 'POST'
+      ? save(options.body)
+      : { items: [], pageNum: 1, pageSize: 10, total: 0 },
+  );
+  renderModels('/models');
+  fireEvent.click(await screen.findByText('新增模型'));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.mouseDown(dialog.getByLabelText('模型类型'));
+  fireEvent.click(await screen.findByText('Rerank'));
+  fireEvent.mouseDown(dialog.getByLabelText('接口格式'));
+  fireEvent.click(
+    await screen.findByText('通用 JSON Rerank', { selector: '.ant-select-item-option-content' }),
+  );
+  await dialog.findByLabelText('完整接口 URL');
+  const fill = (name: string, value: string) =>
+    fireEvent.change(dialog.getByLabelText(name), { target: { value } });
+  fill('配置名称', '候选重排');
+  fill('模型名称', 'fixture');
+  fill('访问凭据', 'synthetic-only');
+  fill('完整接口 URL', 'http://example.org/rerank');
+  const submit = dialog.getByRole('button', { name: '保存模型' });
+  fireEvent.click(submit);
+  await dialog.findByText('请输入 HTTPS 服务地址');
+  expect(save).not.toHaveBeenCalled();
+  fill('完整接口 URL', 'https://example.org/rerank');
+  fireEvent.click(submit);
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  await waitFor(() => expect(submit).toBeEnabled());
+  fill('配置名称', '另一配置');
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(save.mock.calls[1][0]).toMatchObject({
+    protocol: 'JSON_RERANK',
+    name: '另一配置',
+    endpoint: 'https://example.org/rerank',
+  });
+});

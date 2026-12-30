@@ -11,6 +11,11 @@ import org.apache.ibatis.annotations.Param;
 public interface QueryRequestMapper {
 
     /**
+     * 普通会话只能采用 UUID。内部验收不创建用户会话，按专用值隔离读取。
+     */
+    String VALIDATION_CONVERSATION = "KNOWLEDGE_VALIDATION";
+
+    /**
      * 权威请求记录，正文和安全检查只在对应任务内部消费。
      *
      * @param sourceSession 派发前已核对的源实例和原会话身份，旧轮次可能没有登记
@@ -54,7 +59,15 @@ public interface QueryRequestMapper {
             String failureGapKey,
             String failureEventId,
             String recheckOriginId,
-            String sourceSession) {}
+            String sourceSession) {
+
+        /**
+         * 仅用于区分服务器创建的验收请求，使用候选时另查不可伪造的逐题关联。
+         */
+        public boolean validation() {
+            return VALIDATION_CONVERSATION.equals(conversationId);
+        }
+    }
 
     /**
      * 写回执行许可时固定的已校验输入。

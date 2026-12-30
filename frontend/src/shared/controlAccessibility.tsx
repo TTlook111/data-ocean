@@ -61,7 +61,23 @@ export function useAppFeedback() {
       error: notice('error'),
     };
   }, [message]);
-  return { message: notices, modal };
+  // 命令式确认也必须有独立的内容边距和操作区。保持实例稳定，避免输入时重复弹出。
+  const dialogs = useMemo(
+    () => ({
+      ...modal,
+      /** 复用统一确认样式，同时保留具体业务指定的焦点、宽度和自定义类。 */
+      confirm: (options: Parameters<typeof modal.confirm>[0]) =>
+        modal.confirm({
+          centered: true,
+          ...options,
+          className: options.className?.split(/\s+/).includes('app-confirm-dialog')
+            ? options.className
+            : ['app-confirm-dialog', options.className].filter(Boolean).join(' '),
+        }),
+    }),
+    [modal],
+  );
+  return { message: notices, modal: dialogs };
 }
 
 /**

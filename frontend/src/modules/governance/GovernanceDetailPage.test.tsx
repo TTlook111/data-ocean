@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError, mutation } from '../../shared/api';
 import { GovernanceDetailPage } from './GovernanceDetailPage';
 
@@ -64,7 +64,10 @@ function openColumns(
       const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
       const start = (pageNum - 1) * pageSize;
       return {
-        items: items.slice(start, start + pageSize),
+        items: items.slice(start, start + pageSize).map((row) => ({
+          ...row,
+          state: isConfirmed(row.target.targetId) ? 'CONFIRMED' : 'DRAFT',
+        })),
         total: items.length,
         pageNum,
         pageSize,
@@ -74,9 +77,50 @@ function openColumns(
       // 每次核对产生独立凭据，用以识别过期后误用旧预览的回归。
       return { reviewToken: 'review-' + ++preview, notes: [] };
     }
+    if (path.endsWith('/coverage')) {
+      // 主动核对只读当前已保存值，普通空白无需形成待办。
+      return { revisionId: null, missing: ['meaning'], notApplicable: ['businessTimeZone'] };
+    }
+    if (url.pathname.endsWith('/candidates')) {
+      // 有权限的已确认项、已拒绝项和受限项分别进入原有栏目。
+      const relation = url.searchParams.get('kind') === 'RELATION';
+      const items = relation
+        ? [
+            { id: '11', state: 'REVIEW', definition: null },
+            { id: '12', state: 'REJECTED', definition: { name: '错误连接' } },
+          ]
+        : [{ id: '13', state: 'CONFIRMED', definition: { name: '本期库存' } }];
+      return { items, total: items.length, pageNum: 1, pageSize: 12 };
+    }
+    if (url.pathname.endsWith('/history')) {
+      // 只有精确修订查询才会返回冻结内容。
+      const detail =
+        url.searchParams.get('revision') === '2'
+          ? {
+              content: {
+                fieldRole: 'CATEGORY',
+                timeZoneMode: 'LOCAL',
+                unitRequirement: 'OPTIONAL',
+                valueMappings: [{ code: '01', meaning: '可用', queryAliases: '正常' }],
+              },
+            }
+          : null;
+      return {
+        items: [
+          { kind: 'REVISION', id: '20', revision: 2, occurredAt: '2026-12-01T00:00:00Z', detail },
+        ],
+        pageNum: 1,
+        pageSize: 10,
+        total: 1,
+      };
+    }
     if (path.includes('/items/')) {
       // 编辑器使用当前字段的实际数据，不能通过切换查询重建草稿。
-      const row = rows.find((item) => path.endsWith('/' + item.target.targetId))!;
+      // 已移除的目标仍有独立回看入口，但不在当前字段分页里。
+      const removedId = String(rows.length + 1);
+      const row = path.endsWith('/COLUMN/' + removedId)
+        ? { name: 'original_id', target: { kind: 'COLUMN', targetId: removedId } }
+        : rows.find((item) => path.endsWith('/' + item.target.targetId))!;
       return {
         target: row.target,
         displayName: row.name,
@@ -120,6 +164,7 @@ function openColumns(
       </App>
     </ConfigProvider>,
   );
+  return { router, client };
 }
 
 /**
@@ -207,6 +252,19 @@ it('字段编辑区的单行、多行和下拉控件均能从对应的中文标�
     expect(target).toHaveRole(label === '单位要求' ? 'combobox' : 'textbox');
   }
 
+  // 逐项结果与当前条目的确认状态独立。
+  fireEvent.click(screen.getByText('逐项核对'));
+  expect(await screen.findByText('不适用')).toBeVisible();
+  fireEvent.click(screen.getByText('逐项核对'));
+  // 切换到标识时，空的计量项收起，已有业务说明不能被隐藏或清除。
+  fireEvent.change(screen.getByRole('textbox', { name: '使用注意事项' }), {
+    target: { value: '编号含前导零' },
+  });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '字段角色' }));
+  fireEvent.click(await screen.findByText('标识'));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: '单位要求' })).toBeNull());
+  expect(screen.getByRole('textbox', { name: '使用注意事项' })).toHaveValue('编号含前导零');
+  fireEvent.click(screen.getByRole('button', { name: '显示其他项' }));
   // 编码行没有常驻标签，按当前行序号标明三个输入的用途。
   fireEvent.click(screen.getByRole('button', { name: '添加编码' }));
   for (const name of ['编码 1', '编码含义 1', '取值别名 1，用分号分隔']) {
@@ -352,4 +410,204 @@ it('状态筛选排除原字段后等待手选再开放操作', async () => {
   fireEvent.click(screen.getByText('store_id'));
   await screen.findByRole('heading', { name: 'store_id' });
   expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+});
+
+/**
+ * 整表状态包含已移除字段、待核清和已核清记录，受限候选仅可看到状态。
+ */
+it('整表状态分组展示并从历史回读保留编码和已确认别名', async () => {
+  openColumns();
+  await screen.findByRole('heading', { name: 'sku_id' });
+  fireEvent.click(screen.getByRole('tab', { name: '状态与依据' }));
+  const pending = within(await screen.findByLabelText('待处理'));
+  expect(pending.getByText('original_id')).toBeVisible();
+  expect(pending.getByText('待确认移除')).toBeVisible();
+  const restricted = pending.getByText('受限候选').closest('tr')!;
+  expect(restricted.querySelector('button')).toBeNull();
+  expect(within(screen.getByLabelText('已确认')).getByText('本期库存')).toBeVisible();
+  expect(within(screen.getByLabelText('已拒绝')).getByText('错误连接')).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: '第 2 版' }));
+  const drawer = within(await screen.findByRole('dialog', { name: 'sku_id · 第 2 版' }));
+  expect(await drawer.findByText('编码与含义')).toBeInTheDocument();
+  expect(drawer.getByText('字段角色')).toBeInTheDocument();
+  expect(await drawer.findByText('01 · 可用 · 正常')).toBeInTheDocument();
+  expect(drawer.getByText('类别或状态')).toBeInTheDocument();
+  expect(drawer.getByText('无时区')).toBeInTheDocument();
+  expect(drawer.getByText('选填')).toBeInTheDocument();
+  expect(mutation).not.toHaveBeenCalled();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+const target = { kind: 'COLUMN', objectId: '1', targetId: '1' };
+const partial = {
+  requestId: 'batch',
+  state: 'RUNNING',
+  targets: [
+    { requestId: 'a', state: 'SUCCEEDED', target, suggestion: { target } },
+    { requestId: 'b', state: 'RUNNING', discoveryKind: 'RELATION' },
+  ],
+};
+
+/** 保留现有页面的选项、权限和核对，只驱动真实的进度流监听器。 */
+async function launchBatch() {
+  const { router } = openColumns();
+  let update!: () => void;
+  let drop!: () => void;
+  const disconnected = vi.fn();
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      constructor() {
+        drop = () => this.onerror?.();
+      }
+      onerror?: () => void;
+      addEventListener(event: string, listener: () => void) {
+        if (event === 'generation.updated') update = listener;
+      }
+      close = disconnected;
+    },
+  );
+  const progress = vi.fn().mockResolvedValue(partial);
+  const read = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation((url, options) =>
+    url.endsWith('/generations/batch') ? progress(options) : read(url, options),
+  );
+  vi.mocked(mutation).mockReset().mockResolvedValue({ requestId: 'batch' });
+  fireEvent.click(await screen.findByRole('button', { name: '批量生成 AI 建议' }));
+  const modal = within(await screen.findByRole('dialog'));
+  const press = async (name: string) => fireEvent.click(await modal.findByRole('button', { name }));
+  await press('选取待处理字段');
+  const field = await modal.findByRole('checkbox', { name: 'sku_id' });
+  await waitFor(() => expect(field).toBeChecked());
+  await press('清空字段');
+  expect(field).not.toBeChecked();
+  fireEvent.click(field);
+  fireEvent.click(modal.getByRole('checkbox', { name: '发现关联候选' }));
+  await press('核对范围');
+  await waitFor(() => expect(modal.getByRole('button', { name: '生成建议' })).toBeEnabled());
+  await press('生成建议');
+  await modal.findByRole('button', { name: '查看建议' });
+  return {
+    router,
+    modal,
+    press,
+    progress,
+    disconnected,
+    notify: () => update(),
+    drop: () => drop(),
+  };
+}
+it('批量任务部分成功后撤权，关闭订阅并撤下旧建议', async () => {
+  const { progress, notify, modal, disconnected } = await launchBatch();
+  progress.mockRejectedValue(new ApiError(403003, '当前任务无权查看'));
+  act(notify);
+  await modal.findByText('当前任务无权查看');
+  expect(modal.queryByRole('button', { name: '查看建议' })).toBeNull();
+  expect(modal.queryByText('sku_id')).toBeNull();
+  expect(disconnected).toHaveBeenCalled();
+  const reads = progress.mock.calls.length;
+  act(notify);
+  expect(progress).toHaveBeenCalledTimes(reads);
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
+it('进度流断开后回读原任务，部分失败只开放成功的关联候选', async () => {
+  const { progress, notify, modal, drop, router, press } = await launchBatch();
+  act(notify);
+  await waitFor(() => expect(progress).toHaveBeenCalledTimes(2));
+  progress.mockResolvedValue({
+    ...partial,
+    state: 'PARTIAL_FAILED',
+    targets: [
+      { requestId: 'a', state: 'FAILED', target, failureCode: 'NO_RESPONSE' },
+      { requestId: 'b', state: 'SUCCEEDED', discoveryKind: 'RELATION' },
+    ],
+  });
+  act(drop);
+  await modal.findByText(/1 项生成未完成/);
+  expect(modal.queryByRole('button', { name: '查看建议' })).toBeNull();
+  expect(progress.mock.calls.at(-1)![0]).toMatchObject({ headers: { 'X-DataOcean-Poll': '1' } });
+  await press('查看候选');
+  await waitFor(() => expect(router.state.location.search).toContain('section=relations'));
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
+it('读取失败后从原批次重试，结束后新建批次不重发旧命令', async () => {
+  const { progress, notify, modal, press } = await launchBatch();
+  progress
+    .mockRejectedValueOnce(new ApiError(503001, '暂不可用'))
+    .mockResolvedValue({ ...partial, state: 'SUCCEEDED', targets: partial.targets.slice(0, 1) });
+  act(notify);
+  await press('重新读取');
+  await press('新建批次');
+  await modal.findByRole('checkbox', { name: 'sku_id' });
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
+/** 切回字段后恢复原定位；在状态页点击已确认候选保留页码和目标。 */
+it('表字段来回切换与历史候选定位互不串用', async () => {
+  const { router } = openColumns('3');
+  await screen.findByRole('heading', { name: 'region_id' });
+  fireEvent.click(screen.getByRole('tab', { name: '表说明' }));
+  await waitFor(() => expect(router.state.location.search).toContain('section=table'));
+  fireEvent.click(screen.getByRole('tab', { name: '字段' }));
+  await screen.findByRole('heading', { name: 'region_id' });
+  fireEvent.click(screen.getByRole('tab', { name: '状态与依据' }));
+  const current = within(await screen.findByLabelText('已确认'));
+  const row = (await current.findByText('本期库存')).closest('tr')!;
+  fireEvent.click(within(row).getByRole('button', { name: '查看' }));
+  await waitFor(() => expect(router.state.location.search).toContain('candidate=13'));
+  expect(router.state.location.search).toContain('section=metrics');
+  expect(router.state.location.search).toContain('candidatePage=1');
+});
+
+/** 异步定位不能覆盖用户随后选择的页签。 */
+it('字段定位回执迟到时保留用户已经打开的关联页签', async () => {
+  const { router } = openColumns('', ['code'], []);
+  const read = vi.mocked(api).getMockImplementation()!;
+  let finish!: (result: unknown) => void;
+  const lookup = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  vi.mocked(api).mockImplementation((path, options) =>
+    path.endsWith('/columns?pageSize=1') ? lookup() : read(path, options),
+  );
+  await screen.findByRole('tab', { name: '表说明' });
+  fireEvent.click(screen.getByRole('tab', { name: '字段' }));
+  await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('tab', { name: '关联' }));
+  await waitFor(() => expect(router.state.location.search).toContain('section=relations'));
+  await act(async () => {
+    finish({ items: [{ target }] });
+  });
+  expect(router.state.location.search).toContain('section=relations');
+});
+
+it('字段首项请求失败后可从表说明重试，只剩移除项时须明确选择', async () => {
+  const { router } = openColumns('', ['code'], []);
+  const read = vi.mocked(api).getMockImplementation()!;
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(503001, '读取字段失败'))
+    .mockResolvedValue({ items: [] });
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path.endsWith('/columns?pageSize=1')) return lookup();
+    if (path.includes('/columns?'))
+      return Promise.resolve({ items: [], pageNum: 1, pageSize: 20, total: 0 });
+    return read(path, options);
+  });
+  const fields = await screen.findByRole('tab', { name: '字段' });
+  fireEvent.click(fields);
+  await screen.findByText('服务暂时不可用，请稍后重试');
+  expect(router.state.location.search).not.toContain('section=columns');
+  fireEvent.click(fields);
+  await screen.findByText('请选择字段');
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+  fireEvent.click(screen.getByText('original_id'));
+  await waitFor(() => expect(router.state.location.search).toContain('entry=2'));
 });

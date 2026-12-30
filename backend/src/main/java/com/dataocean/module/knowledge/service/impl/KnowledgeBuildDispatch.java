@@ -1,5 +1,6 @@
 package com.dataocean.module.knowledge.service.impl;
 
+import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.knowledge.service.KnowledgeBuildWire.Status;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -8,6 +9,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,11 +47,13 @@ public class KnowledgeBuildDispatch {
         Status status;
         try {
             // Redis 以原构建编号幂等接收，Java 重启后继续从已提交记录派发。
-            status = worker.put()
+            var bytes = worker.put()
                     .uri("/internal/v1/tasks/knowledge/{id}/1", attempt.id())
                     .retrieve()
-                    .body(Status.class);
-        } catch (RestClientException unavailable) {
+                    .body(byte[].class);
+            // 两种队列的代次和终态都必须按原始类型核对，未知回包继续观察原任务。
+            status = bytes == null ? null : JsonCodec.readStrict(bytes, Status.class);
+        } catch (RestClientException | JacksonException unavailable) {
             // 网络故障不伪造任务结果，稍后核实同一尝试直到预算用尽。
             log.debug("知识构建待核实，buildId={}", attempt.id());
             status = null;

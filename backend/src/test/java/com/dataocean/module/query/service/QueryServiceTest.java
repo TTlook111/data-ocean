@@ -1621,6 +1621,8 @@ class QueryServiceTest extends QueryServiceFixture {
             when(basis.binding()).thenReturn(binding);
             when(basis.ordinal()).thenReturn(i);
             when(basis.text()).thenReturn(text);
+            // 旧代次未另存检索文本，重排仍采用相同正文。
+            when(basis.rankingText()).thenReturn(text);
             when(basis.snippet()).thenReturn(snippet);
             when(basis.tables()).thenReturn(deliveryTable(i == 9 ? "north" : "west", 11 + i));
             when(corpus.basis(SOURCE, hit)).thenReturn(basis);
@@ -3822,6 +3824,9 @@ class QueryServiceTest extends QueryServiceFixture {
         var alternate = mock(QueryCorpus.Basis.class);
         when(initial.text()).thenReturn("第一段");
         when(alternate.text()).thenReturn("第二段");
+        // 排序输入与原文展示已是两个独立入口。
+        when(initial.rankingText()).thenReturn("第一段");
+        when(alternate.rankingText()).thenReturn("第二段");
         when(alternate.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", "第二段", Map.of(), List.of()));
         when(corpus.basis(SOURCE, second)).thenReturn(alternate);
         var hits = List.of(first, second);

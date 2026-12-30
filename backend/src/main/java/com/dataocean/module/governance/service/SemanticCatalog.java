@@ -37,6 +37,7 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
      * @param mappings 仅含已发布的字段编码与含义
      * @param dimensions 明确允许的维度，空数组表示不允许分组
      * @param cardinality 已确认的数量关系及键说明
+     * @param usageFacts 同一确认修订的业务解释，不作为 SQL 指令或授权
      * @param expression 完整解析的计算树，缺项时不生成
      */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
@@ -55,7 +56,35 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
             JsonNode mappings,
             @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode dimensions,
             String cardinality,
+            List<UsageFact> usageFacts,
             Expression expression) {}
+
+    /**
+     * 核对表字段的使用口径时保留原内容路径和完整值，不拼接或重写业务决定。
+     *
+     * @param path 当前确认修订的内容项
+     * @param value 获准发送的原值
+     */
+    public record UsageFact(String path, String value) {}
+
+    /**
+     * 仅允许随授权章节交给规划与复核的已确认项目，不包含采样、敏感原件或审核人。
+     */
+    private static final List<String> USAGE_PATHS = List.of(
+            "fieldRole",
+            "rowIdentity",
+            "dataScope",
+            "unitRequirement",
+            "unit",
+            "nullMeaning",
+            "emptyMeaning",
+            "zeroMeaning",
+            "timeSemantics",
+            "timeZoneMode",
+            "businessTimeZone",
+            "usageRule",
+            "usageNotes",
+            "qualityNotes");
 
     /**
      * 只使用受控业务算子，列以当前目录的稳定编号表示。
@@ -145,6 +174,10 @@ public record SemanticCatalog(int version, List<Concept> concepts) {
                 content.get("valueMappings"),
                 content.path("metricRules").get("dimensionFieldIds"),
                 "RELATION".equals(target.getKind()) ? content.path("rule").asString("") : "",
+                USAGE_PATHS.stream()
+                        .filter(path -> content.path(path).isString())
+                        .map(path -> new UsageFact(path, content.get(path).asString()))
+                        .toList(),
                 expression);
     }
 

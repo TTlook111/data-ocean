@@ -209,7 +209,10 @@ class QueryWorker {
             var rules = runAccess.checked(row).getRules();
             String signature = output.signature(rules);
             String question = row.supplement() == null ? row.question() : row.question() + "\n补充：" + row.supplement();
-            models.checkRequest(row.id(), question, output.requestPolicies(rules));
+            if (!row.validation()) {
+                // 普通问数在读取任何额外知识前执行原问检查。
+                models.checkRequest(row.id(), question, output.requestPolicies(rules));
+            }
             evidenceSignature = signature;
             var prepared = preparePlan(row, signature, question, rules);
             if (prepared == null) {
@@ -315,6 +318,10 @@ class QueryWorker {
         boolean onlyFieldRules =
                 rules.stream().allMatch(rule -> OutputRuleSupport.protectedColumn(rule.getContent()) != null);
         var frozen = prepare(row, signature, onlyFieldRules);
+        if (row.validation()) {
+            // 验收要先固定候选和模型身份，再做同一个纯计算预检。拒答不进入模型或 JDBC。
+            models.checkRequest(row.id(), question, output.requestPolicies(rules));
+        }
         var round = frozen.clarifications().size();
         var run = new QueryModels.Run(
                 row.id(),
@@ -1016,12 +1023,12 @@ class QueryWorker {
         }
         var matching = (named.isEmpty() ? sameBinding : named)
                 .stream()
-                .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
-                .filter(value -> plan.grouping() == null
-                        || value.labels().containsKey(plan.grouping().field()))
-                .toList();
-        boolean completeScope = matching.stream()
-                .anyMatch(value -> requiredScope.stream().allMatch(value.labels()::containsKey));
+                        .filter(value -> plan.fields().stream().allMatch(value.labels()::containsKey))
+                        .filter(value -> plan.grouping() == null
+                                || value.labels().containsKey(plan.grouping().field()))
+                        .toList();
+        boolean completeScope =
+                matching.stream().anyMatch(value -> requiredScope.stream().allMatch(value.labels()::containsKey));
         if (!completeScope && !named.isEmpty()) {
             // 只有独立片段均无法覆盖范围时才补同版依据；保留原编译失败的精确诊断和候选顺序。
             var composed = QueryCorpus.scopedBases(named, sameBinding, plan);
@@ -1203,7 +1210,9 @@ class QueryWorker {
         return runAccess.asActor(row, () -> {
             // 首次派发只在原主体授权下固定依赖与证据。
             runAccess.requireRules(row, signature);
-            var bindings = corpus.bindings(row.sourceId());
+            var bindings = row.validation()
+                    ? corpus.bindings(row.sourceId(), runAccess.trial(row))
+                    : corpus.bindings(row.sourceId());
             if (bindings.isEmpty()) {
                 // 没有生效知识时确立来源级缺口，不调用模型猜测原因。
                 throw QueryFailure.noPublishedKnowledge();
@@ -1377,7 +1386,10 @@ class QueryWorker {
             if (text != null) {
                 output.checkDisclosure(rules, text);
             }
-            explanations.initial(requests.get(row.id()), text);
+            if (!row.validation()) {
+                // 验收只核对真实交付，不创建用户可见的解释或额外外发任务。
+                explanations.initial(requests.get(row.id()), text);
+            }
         });
     }
 

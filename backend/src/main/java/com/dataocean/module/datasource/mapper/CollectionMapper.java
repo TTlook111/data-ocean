@@ -246,7 +246,10 @@ public class CollectionMapper {
      * 废止到期的工作代次，后续只核实此前已登记的连接。
      */
     public void takeOver(CollectionTaskPO task) {
-        taskRecords.takeOver(task.getId(), task.getRunVersion());
+        if (taskRecords.takeOver(task.getId(), task.getRunVersion()) != 1) {
+            // 未取得新代次时禁止按任务编号改写连接状态或结束其他工作者的任务。
+            throw new IllegalStateException("采集接管未更新原执行代次");
+        }
         uncertain(
                 task,
                 task.getFailureCode() == null ? "WORKER_INTERRUPTED" : task.getFailureCode(),

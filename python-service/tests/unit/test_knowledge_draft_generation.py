@@ -104,6 +104,94 @@ def test_draft_binds_receipt_to_actual_task_and_revision(monkeypatch, feedback, 
     generate.assert_awaited_once()
 
 
+def test_human_notes_cannot_introduce_claims_into_confirmed_sections():
+    """
+    修订有效不能代替正文核实，只有当前主动事实能决定正式内容。
+    """
+    app = FastAPI()
+    app.include_router(draft_generation.router)
+    app.dependency_overrides[draft_generation.verify_java] = lambda: None
+    brief = measurement_brief("METRIC", {"name": "仪表", "meaning": "保留停机记录"})
+    original = {"title": "仪表", "body": "排除停机记录", "editorNote": "内部说明"}
+    job = {"original": original, "facts": [item.model_dump() for item in brief.facts]}
+    route = "/internal/v1/knowledge/chapter-review"
+    with TestClient(app) as client:
+        # 空任务、数量越界以及额外字段均须返回同一受控错误。
+        for invalid in ([], [job] * 13, [{**job, "unknown": "内部说明"}]):
+            response = client.post(route, json=invalid)
+            assert response.status_code == 422
+            assert response.json() == {"detail": "CHAPTER_REVIEW_INPUT_INVALID"}
+        # 正反定义、正文私加同义词和未选择的依赖不能通过。
+        actual = client.post(route, json=[job]).json()[0]
+        assert actual == {
+            "title": "仪表",
+            "body": "保留停机记录",
+            "consistent": False,
+            "searchText": "仪表\n保留停机记录",
+        }
+        original["body"] = "保留停机记录"
+        assert client.post(route, json=[job]).json()[0]["consistent"]
+        original["body"] += "，也称故障停机"
+        assert not client.post(route, json=[job]).json()[0]["consistent"]
+        job["facts"][-1]["selected"] = False
+        assert client.post(route, json=[job]).status_code == 422
+
+
+def test_confirmed_terms_are_scoped_to_each_revision_and_ordinal():
+    """
+    主动字段和指标依赖使用同版编码、别名及单位声明，不借相邻章节或人工备注。
+    """
+    brief = measurement_brief("METRIC", {"name": "测点记录", "meaning": "按测点统计"})
+    column = brief.facts[0].fact
+    column.content = {
+        "businessName": "仪器等级",
+        "meaning": "核准等级",
+        "queryAliases": "设备分级",
+        "valueMappings": [
+            {"code": "01", "meaning": "优", "queryAliases": "一级"},
+            {"code": "02", "meaning": "合格"},
+        ],
+        "unitRequirement": "OPTIONAL",
+        "usageRule": "不含临时数据",
+    }
+    original = draft_generation.OriginalSection(title="测点记录", body="按测点统计")
+    review = draft_generation.ChapterReview(original=original, facts=brief.facts)
+    before = draft_generation.chapter_review(review)
+    assert "设备分级" not in before.body
+    # 没有别名的编码保留原始身份和含义，不借用相邻成员的别名。
+    assert "02　合格" in before.searchText and "02 的取值别名" not in before.searchText
+    for token in ["设备分级", "01 的取值别名　一级", "单位要求　选填", "不含临时数据"]:
+        # 实际检索输入保留明确限制，正文只展开主动依据。
+        assert token in before.searchText
+        assert token in draft_generation.confirmed_text(column, {})[1]
+    column.revisionId = "42"
+    column.content = {"meaning": "确认读数", "unitRequirement": "REQUIRED", "unit": "毫升"}
+    after = draft_generation.chapter_review(review)
+    assert "单位要求　必填" in after.searchText and "单位　毫升" in after.searchText
+    assert "一级" not in after.searchText and "毫升" not in before.searchText
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {"unitRequirement": "未确认"},
+        {"unitRequirement": "OPTIONAL", "queryAliases": "依赖术语" * 2049},
+    ],
+)
+def test_review_refuses_unsupported_or_oversized_dependency_text(declaration):
+    """
+    不能丢弃未知声明或截断检索依赖后确认正文，接口也不得回显原始资料。
+    """
+    brief = measurement_brief("METRIC", {"name": "测点记录", "meaning": "按测点统计"})
+    brief.facts[0].fact.content = {"meaning": "监测记录", **declaration}
+    original = draft_generation.OriginalSection(title="测点记录", body="按测点统计")
+    review = draft_generation.ChapterReview(original=original, facts=brief.facts)
+    with pytest.raises(draft_generation.HTTPException) as failure:
+        draft_generation.chapter_review(review)
+    assert failure.value.status_code == 422
+    assert failure.value.detail == "CHAPTER_FACTS_INCOMPLETE"
+
+
 def test_only_selected_roots_can_be_restored():
     """
     中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。
@@ -242,6 +330,28 @@ def test_exact_metric_scope_includes_confirmed_limits_and_preserves_string_codes
     # 即使另一份获批事实刚好包含同编号字段，也不能跨越这条指标自身的依赖。
     brief.facts[-1].fact.dependencies.pop()
     with pytest.raises(draft_generation.ModelFailure):
+        draft_generation.ground_changes(proposed_section(), brief)
+
+
+def test_conflicting_metric_usage_cannot_be_rendered():
+    """
+    遗留确认说明和结构化单位有冲突时不能拼成一节正式依据。
+    """
+    brief = measurement_brief(
+        "METRIC",
+        {
+            "meaning": "称量合计",
+            "usage": "以千克为单位，包含全部阶段",
+            "metricRules": {
+                "unitMode": "FIXED",
+                "unit": "克",
+                "dateMode": "NONE",
+                "fixedFilters": [{"fieldId": "4", "value": "01"}],
+            },
+        },
+    )
+    with pytest.raises(draft_generation.ModelFailure, match="MODEL_FORMAT"):
+        # 必须在写入文档前停止，不能截去冲突的一侧。
         draft_generation.ground_changes(proposed_section(), brief)
 
 

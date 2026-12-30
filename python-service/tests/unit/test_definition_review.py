@@ -75,3 +75,85 @@ def test_table_grain_and_business_time_are_independent():
     assert check_content(sample).missing == ["timeSemantics", "businessTimeZone"]
     sample.content.update(timeSemantics="本地无时区")
     assert check_content(sample).missing == []
+
+
+@pytest.mark.parametrize(
+    ("role", "native", "extra", "missing"),
+    [
+        ("IDENTIFIER", "varchar", {"meaning": "设备编码"}, []),
+        ("CATEGORY", "varchar", {}, ["valueDescription"]),
+        ("MEASURE", "decimal", {}, ["unit"]),
+        ("MEASURE", "int", {"unitRequirement": "OPTIONAL"}, []),
+        ("TIME", "date", {}, ["timeSemantics"]),
+        ("TIME", "timestamp", {"timeSemantics": "并非无时区字段"}, ["businessTimeZone"]),
+        ("TIME", "timestamp", {"timeSemantics": "登记时刻", "timeZoneMode": "LOCAL"}, []),
+        (
+            "TIME",
+            "date",
+            {"timeSemantics": "业务日", "timeZoneMode": "LOCAL", "businessTimeZone": "UTC"},
+            ["timeZoneMode"],
+        ),
+    ],
+)
+def test_role_drives_content_requirements(role, native, extra, missing):
+    """
+    人工角色、时区方式与现有类型检查共同决定真实缺项。
+    """
+    content = {"fieldRole": role, "meaning": "监测值", **extra}
+    assert (
+        check_content(ContentInput(column=True, nativeType=native, content=content)).missing
+        == missing
+    )
+
+
+@pytest.mark.parametrize("purpose", ["用于设备归属和维修跟踪", "不仅用于设备归属，也用于维修跟踪"])
+def test_relation_separates_usage_from_join_purpose(purpose):
+    """
+    关联用途同义改写不改变键组，任何额外的未支持条件都要回治理。
+    """
+    job = DefinitionInput(kind="RELATION", meaning=purpose, rule="多对一", window={})
+    assert inspect_definition(job).allowed
+    for extra in ("仅匹配已验收的工单", "匹配范围为已验收的工单", "行程分段后再连接", "x=1"):
+        # 不借助行业词判断额外条件是否能跳过。
+        assert not inspect_definition(job.model_copy(update={"usage": extra})).allowed
+    assert not inspect_definition(job.model_copy(update={"window": None})).allowed
+    assert not inspect_definition(job.model_copy(update={"rule": "{}"})).allowed
+
+
+def test_legacy_key_description_requires_both_referenced_columns_and_actual_primary_key():
+    """
+    历史用途里的键说明必须有实际依据，不能吞掉对象或状态限制。
+    """
+    note = "按站点编号与设备主键连接。"
+    job = DefinitionInput(
+        kind="RELATION",
+        rule="多对一",
+        usage=note,
+        window={},
+        joinKeys=[{"name": "设备编号", "primary": True}, {"name": "站点编号", "primary": False}],
+    )
+    assert inspect_definition(job).allowed
+    job.usage = note + "匹配范围为已核验的设备。"
+    assert not inspect_definition(job).allowed
+    job.usage = note
+    job.joinKeys[0].primary = False
+    assert not inspect_definition(job).allowed
+
+
+def test_metric_and_rendering_share_scope_checks():
+    """
+    不允许文字指定另一单位，或让固定值静默代替本次请求的独立条件。
+    """
+    rules = {
+        "dateMode": "NONE",
+        "unitMode": "FIXED",
+        "unit": "克",
+        "fixedFilters": [{"fieldId": "7", "value": "01"}],
+    }
+    job = DefinitionInput(kind="METRIC", rule="SUM(t.mass)", metricRules=rules, usage="以克为单位")
+    assert inspect_definition(job).allowed
+    job.usage = "以千克为单位，包含全部阶段"
+    assert not inspect_definition(job).allowed
+    job.usage = "有效计量"
+    job.metricRules.requiredFilterFieldIds = ["7"]
+    assert not inspect_definition(job).allowed

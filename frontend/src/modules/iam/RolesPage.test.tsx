@@ -1,9 +1,9 @@
 import { App, ConfigProvider } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, ApiError } from '../../shared/api';
 import { SessionContext } from '../../shared/session';
 import { renderPage } from '../../shared/test/renderPage';
 import { RolesPage } from './RolesPage';
@@ -140,4 +140,44 @@ it('角色详情保留未授予的操作及页面，搜索后仍可区分受保�
   fireEvent.change(screen.getByLabelText('搜索页面或操作'), { target: { value: '查看人员' } });
   expect(screen.getByText('查看人员').closest('li')).toHaveTextContent(/未授予.*受保护/);
   expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+/**
+ * 列表和详情可能处在不同修订，详情不可读时禁止借旧行恢复编辑操作。
+ */
+it.each([403003, 503001])('读取角色详情失败时隔离可写操作，状态码 %i', async (code) => {
+  const role = {
+    id: '8',
+    name: '档案管理员',
+    permissionCodes: [],
+    memberCount: 0,
+    lifecycle: 'ENABLED',
+    version: 1,
+  };
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(code, '无法加载'))
+    .mockResolvedValue({ ...role, lifecycle: 'ARCHIVED', version: 3, description: '归档留存' });
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/iam/roles/8') return read();
+    if (path === '/iam/permissions') return [];
+    const items = path.startsWith('/iam/roles?') ? [role] : [];
+    return { items, pageNum: 1, pageSize: 10, total: items.length };
+  });
+  renderPage(<RolesPage />, '/iam/roles', ['roles.view', 'roles.edit', 'roles.disable']);
+  fireEvent.click(await screen.findByText(role.name));
+  const detail = within(await screen.findByRole('dialog'));
+  expect(detail.queryByRole('button', { name: '编辑角色' })).toBeNull();
+  if (code === 403003) {
+    // 当前没有详情权限时不显示可重试的操作。
+    await detail.findByText('当前无权查看这些内容');
+    expect(detail.queryByRole('button', { name: '重新加载' })).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+    return;
+  }
+  fireEvent.click(await detail.findByRole('button', { name: '重新加载' }));
+  await waitFor(() => expect(detail.getByText('归档留存')).toBeVisible());
+  expect(detail.queryByRole('button', { name: '编辑角色' })).toBeNull();
+  expect(detail.queryByRole('button', { name: '停用' })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
 });

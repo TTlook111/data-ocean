@@ -3,9 +3,12 @@ package com.dataocean.module.feedback.service.impl;
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.module.feedback.mapper.FeedbackMapper.Issue;
 import com.dataocean.module.feedback.mapper.FeedbackTaskMapper.Task;
+import com.dataocean.module.knowledge.entity.vo.KnowledgeDocumentVO;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
@@ -15,6 +18,29 @@ import lombok.NoArgsConstructor;
  */
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class FeedbackIssueRules {
+    /**
+     * 确认和发布核对使用同一章节的标题、正文与治理引用，编辑备注既不能充当修复，也不影响已确认的内容。
+     */
+    static boolean sameChapter(KnowledgeDocumentVO before, KnowledgeDocumentVO after, int index) {
+        var previous = before.getContent().getSections();
+        var current = after.getContent().getSections();
+        return index >= 0
+                && index < previous.size()
+                && index < current.size()
+                && previous.get(index)
+                        .withoutEditorNote()
+                        .equals(current.get(index).withoutEditorNote())
+                && chapterReferences(before, index).equals(chapterReferences(after, index));
+    }
+
+    /**
+     * 仅对比当前章节，引用的展示次序不改变所用依据。
+     */
+    private static Set<KnowledgeDocumentVO.Reference> chapterReferences(KnowledgeDocumentVO document, int index) {
+        return document.getReferences().stream()
+                .filter(ref -> ref.getSectionIndex() == index)
+                .collect(Collectors.toSet());
+    }
 
     /**
      * 分派权限和原分派命令的回查标识。

@@ -323,18 +323,31 @@ export function DepartmentAction({
    * 完整读取直属成员的全部分页，避免把当前页误作整批集合。
    */
   async function allDirectMembers() {
-    const people: Person[] = [];
+    const people = new Map<string, number>();
     let pageNum = 1;
-    let total = 0;
+    let total: number | undefined;
     do {
       const page = await api<Page<Person>>(
         `/iam/departments/${department.id}/members?${queryString({ includeDescendants: false, pageNum, pageSize: 100 })}`,
       );
-      people.push(...page.items);
-      total = page.total;
+      // 跨页增删或重排会产生空页或重复人员，不能拿部分成员进入整批核对。
+      total ??= page.total;
+      if (
+        !Number.isSafeInteger(total) ||
+        page.pageNum !== pageNum ||
+        page.total !== total ||
+        people.size + page.items.length > total ||
+        (!page.items.length && people.size < total)
+      ) {
+        throw new Error('成员列表已变化，请重新核对');
+      }
+      for (const person of page.items) {
+        if (people.has(person.id)) throw new Error('成员列表已变化，请重新核对');
+        people.set(person.id, person.version);
+      }
       pageNum++;
-    } while (people.length < total);
-    return people.map((person) => ({ userId: person.id, version: person.version }));
+    } while (people.size < total);
+    return Array.from(people, ([userId, version]) => ({ userId, version }));
   }
 
   /**

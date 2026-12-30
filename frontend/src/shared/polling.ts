@@ -1,5 +1,10 @@
 import type { QueryFunctionContext } from '@tanstack/react-query';
-import { api } from './api';
+import { api, ApiError } from './api';
+
+/** 明确失权或目标不可访问后停止自动读取，临时网络中断仍允许恢复。 */
+export function pollingDenied(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(Math.floor(error.code / 1000));
+}
 
 /** 仅放弃空闲续期，所有响应仍受原会话、权限和版本约束。 */
 export const pollHeaders = { 'X-DataOcean-Poll': '1' };

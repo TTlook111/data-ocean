@@ -202,6 +202,49 @@ class QueryCorpusTest {
     }
 
     /**
+     * 候选只能替换同一范围的生效位。冻结、向量检索和定向补查使用相同候选。
+     */
+    @Test
+    void substitutesOneScopeWithoutReadingItsPublishedPredecessor() {
+        var trial = versions.readPinnedEvidenceForQuery(SOURCE, BINDING);
+        var binding = trial.binding();
+        when(binding.sourceId()).thenReturn(SOURCE);
+        when(binding.scopeId()).thenReturn(11L);
+        when(binding.candidateId()).thenReturn(60L);
+        when(binding.collectionName()).thenReturn("trial-index");
+        var old = mock(Binding.class);
+        when(old.id()).thenReturn(7L);
+        when(old.scopeId()).thenReturn(11L);
+        var other = mock(Binding.class);
+        when(other.id()).thenReturn(8L);
+        when(other.scopeId()).thenReturn(22L);
+        when(publications.current(any(), eq(SOURCE), isNull(), eq(""), eq(""), isNull()))
+                .thenReturn(new Page<Binding>(1, 9, false).setRecords(List.of(old, other)));
+        assertThat(corpus.bindings(SOURCE, trial)).containsExactly(BINDING, 8L);
+        verify(versions, never()).requireForQuery(SOURCE, 7L);
+        verify(versions).requireForQuery(SOURCE, 8L);
+
+        var candidate = new KnowledgeReleaseCandidatePO();
+        candidate.setFingerprint("trial");
+        when(candidates.selectById(60L)).thenReturn(candidate);
+        var frozen = List.of(BINDING);
+        assertThat(corpus.indexes(SOURCE, frozen, trial).get(0).collection()).isEqualTo("trial-index");
+        var scoped = corpus.targetedScope(
+                SOURCE, frozen, List.of(), Set.of(new QueryTableSelection.Name("biz_a", "deliveries")), trial);
+        assertThat(scoped.requiredObjects()).containsExactly("11");
+        assertThat(corpus.bases(SOURCE, List.of(new Hit("6", 1, "a")), trial)
+                        .get(0)
+                        .binding())
+                .isSameAs(binding);
+        verify(versions, never()).requirePinnedForQuery(SOURCE, BINDING);
+
+        // 来源身份和候选所属来源分别核对。
+        assertThatThrownBy(() -> corpus.bindings(SOURCE + 1, trial)).isInstanceOf(QueryFailure.class);
+        when(binding.sourceId()).thenReturn(SOURCE + 1);
+        assertThatThrownBy(() -> corpus.bindings(SOURCE, trial)).isInstanceOf(QueryFailure.class);
+    }
+
+    /**
      * 首批暂停的发布不占上限，后续页的有效发布仍进入原轮次。
      */
     @Test

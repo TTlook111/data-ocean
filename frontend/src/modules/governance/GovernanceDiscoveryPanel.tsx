@@ -723,16 +723,13 @@ function CandidateEditor({
               <Form.Item label={label + '名称'} name="name">
                 <Input autoFocus={creating} maxLength={80} />
               </Form.Item>
-              <Form.Item label={label === '关联' ? '关联条件' : '指标含义'} name="meaning">
+              <Form.Item label={label === '关联' ? '关联用途' : '指标含义'} name="meaning">
                 <Input.TextArea rows={2} maxLength={4000} />
               </Form.Item>
-              <Form.Item label={label === '关联' ? '数量关系与完整键' : '计算公式'} name="rule">
+              <Form.Item label={label === '关联' ? '数量关系' : '计算公式'} name="rule">
                 <Input.TextArea rows={2} maxLength={4000} />
               </Form.Item>
-              <Form.Item
-                label={label === '关联' ? '适用条件与限制' : '单位与统计边界'}
-                name="usage"
-              >
+              <Form.Item label={label === '关联' ? '其他适用限制' : '适用范围与例外'} name="usage">
                 <Input.TextArea rows={2} maxLength={4000} />
               </Form.Item>
               {/* 关联说明之外，独立确认进入查询编译器的日期规则。 */}
@@ -753,7 +750,7 @@ function CandidateEditor({
             {/* 技术依赖与业务文字分别核对，确认前可明确调整。 */}
             <section className="gov-dependency-summary" aria-label="技术依赖">
               <div>
-                <strong>技术依赖</strong>
+                <strong>{kind === 'RELATION' ? '连接条件' : '技术依赖'}</strong>
                 {edit && (
                   <Button
                     type="link"
@@ -766,7 +763,7 @@ function CandidateEditor({
               </div>
               {dependencies.pairs.map(({ left, right }, index) => (
                 <p key={index}>
-                  {left?.label} → {right?.label}
+                  {left?.label} = {right?.label}
                 </p>
               ))}
               {dependencies.fields.length > 0 && (

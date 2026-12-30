@@ -77,7 +77,17 @@ final class KnowledgeDraftGenerationWire {
      * @param version 发起时的文档聚合版本
      * @param sections 原人工维护的有序章节
      */
-    record Original(String id, String revisionId, int version, List<KnowledgeDocumentVO.Section> sections) {}
+    record Original(String id, String revisionId, int version, List<KnowledgeDocumentVO.Section> sections) {
+
+        /**
+         * 受理和重读在途任务时都剥离备注，采纳时再由原文档的确切修订保留。
+         */
+        Original {
+            sections = sections.stream()
+                    .map(KnowledgeDocumentVO.Section::withoutEditorNote)
+                    .toList();
+        }
+    }
 
     /**
      * 实际模型调用只接收必要的治理资料及更新对照章节。

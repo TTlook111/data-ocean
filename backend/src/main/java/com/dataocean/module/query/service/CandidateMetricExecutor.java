@@ -2,6 +2,7 @@ package com.dataocean.module.query.service;
 
 import com.dataocean.common.Ids;
 import com.dataocean.common.exception.BizIllegalException;
+import com.dataocean.infrastructure.Fingerprints;
 import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.access.entity.vo.OutputRuleVO;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
@@ -63,6 +64,11 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
     private final JsonCodec json;
 
     /**
+     * 只保留固定计算实际执行的参数指纹，不外发审核答案。
+     */
+    private final Fingerprints fingerprints;
+
+    /**
      * 采用正式问数的输出规则和实际投影核验。
      */
     private final QueryOutput output = new QueryOutput();
@@ -113,7 +119,11 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
             // 混合单位、无法披露或快照不完整都不能产生通过结论。
             throw new SQLException("METRIC_RESULT_UNAVAILABLE");
         }
-        return new Observation(observed(rule, result.get()), compiled.sql());
+        return new Observation(
+                observed(rule, result.get()),
+                compiled.sql(),
+                fingerprints.command(
+                        "query.execute", Ids.text(source.id()), List.of(compiled.sql(), compiled.parameters())));
     }
 
     /**

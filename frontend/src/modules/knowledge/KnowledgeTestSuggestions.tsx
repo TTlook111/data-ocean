@@ -3,7 +3,7 @@ import { Alert, Button, Form, Modal, Select, Space, Tag } from 'antd';
 import { useRef, useState } from 'react';
 import { selectSearchIcon } from '../../shared/controlAccessibility';
 import { mutation, queryString } from '../../shared/api';
-import { pollingRead } from '../../shared/polling';
+import { pollingDenied, pollingRead } from '../../shared/polling';
 import { LoadingStatus } from '../../shared/LoadingIndicator';
 import { ReadState, readErrorMessage } from '../../shared/Records';
 
@@ -92,6 +92,7 @@ export function KnowledgeTestSuggestions({
           queryString({ documentId: document?.id, documentRevisionId: document?.revisionId }),
       )(context)) ?? null,
     refetchInterval: ({ state }) => {
+      if (pollingDenied(state.error)) return false;
       // 只轮询原后台任务，关闭对话框后仍可按文档确认回看。
       return state.data?.state === 'QUEUED' || state.data?.state === 'RUNNING' ? 1500 : false;
     },
@@ -159,7 +160,7 @@ export function KnowledgeTestSuggestions({
       ]);
     },
   });
-  const report = task.data;
+  const report = task.isSuccess ? task.data : undefined;
   const running = report?.state === 'QUEUED' || report?.state === 'RUNNING';
   const writing = generate.isPending || adopt.isPending;
 

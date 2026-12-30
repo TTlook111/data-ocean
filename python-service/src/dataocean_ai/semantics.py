@@ -111,6 +111,33 @@ class Mapping(BaseModel):
     queryAliases: str = ""  # noqa: N815
 
 
+class UsageFact(BaseModel):
+    """
+    同版表字段解释只作为业务核验依据，不能提供 SQL 操作或权限。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    # 明确允许的治理原值，禁止传入不相关的资料或样本。
+    path: Literal[
+        "fieldRole",
+        "rowIdentity",
+        "dataScope",
+        "unitRequirement",
+        "unit",
+        "nullMeaning",
+        "emptyMeaning",
+        "zeroMeaning",
+        "timeSemantics",
+        "timeZoneMode",
+        "businessTimeZone",
+        "usageRule",
+        "usageNotes",
+        "qualityNotes",
+    ]
+    # 由所属条目的确认修订定位原值，不跨条目补用。
+    value: str = Field(min_length=1, max_length=4000)
+
+
 class Concept(BaseModel):
     """
     单个固定治理修订的同源投影。
@@ -145,6 +172,8 @@ class Concept(BaseModel):
     mappings: list[Mapping] = Field(default_factory=list, max_length=200)
     # 可用维度，空列表表示只允许整体聚合。
     dimensions: list[str] | None = Field(default=None, max_length=30)
+    # 业务解释与可执行计算树分开传输。
+    usageFacts: list[UsageFact] = Field(default_factory=list, max_length=14)  # noqa: N815
     # 仅对依赖齐全的正式指标提供公式树。
     expression: Expression | None = None
 
@@ -179,6 +208,12 @@ class SemanticCatalog(BaseModel):
             # 即使是无法执行的条目，也要准确描述缺失的依据。
             if set(entry.dependencies) - index.keys() != set(entry.missing):
                 raise ValueError("缺少依赖说明")
+            if entry.usageFacts and (
+                entry.kind not in {"TABLE", "COLUMN"}
+                or len({item.path for item in entry.usageFacts}) != len(entry.usageFacts)
+            ):
+                # 不允许非表字段定义冒用，或同一路径出现两个来源。
+                raise ValueError("使用依据与所属定义不一致")
             if entry.expression is None:
                 continue
             if entry.kind != "METRIC" or entry.missing:
