@@ -113,7 +113,10 @@ export default defineConfig({
       },
     },
     // 加载公共匹配器与测试环境准备逻辑。
-    setupFiles: ['./src/shared/test/setup.ts'],
+    setupFiles: ['./tests/helpers/setup.ts'],
+    // 测试入口独立于正式源码，覆盖率只以实际业务源码为分母。
+    include: ['tests/**/*.test.{ts,tsx}'],
+    coverage: { include: ['src/**/*.{ts,tsx}'] },
     // 每个测试前清空 mock 调用记录。
     clearMocks: true,
   },
