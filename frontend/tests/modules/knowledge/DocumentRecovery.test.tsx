@@ -92,6 +92,40 @@ function open(detail = row, path = '/knowledge/6?source=7') {
 }
 const fill = (name: string, value: string) =>
   fireEvent.change(screen.getByLabelText(name), { target: { value } });
+
+/**
+ * 目录的序号不得改写业务标题，切换应同步选中态、实际正文与编辑顺序。
+ */
+it('阅读和编辑按同一顺序列出章节，保留完整长标题和当前项', async () => {
+  const title = '设备编号、站点归属、检验批次、计划完成日期与实际完成日期';
+  open({
+    ...row,
+    content: {
+      ...row.content,
+      sections: [row.content.sections[0], { ...row.content.sections[1], title }],
+    },
+  });
+  const directory = within(await screen.findByRole('navigation', { name: '文档章节' }));
+  const first = directory.getByRole('button', { name: '统计范围' });
+  const second = directory.getByRole('button', { name: title });
+  expect(first).toHaveAttribute('aria-current', 'true');
+  expect(first).toHaveTextContent('01');
+  expect(second).toHaveTextContent('02');
+  fireEvent.click(second);
+  expect(first).not.toHaveAttribute('aria-current');
+  expect(second).toHaveAttribute('aria-current', 'true');
+  expect(directory.getByText('2 / 2')).toBeVisible();
+  expect(screen.getByRole('heading', { name: title })).toBeVisible();
+  await press('编辑草稿');
+  const editor = within(await screen.findByRole('navigation', { name: '文档编辑分区' }));
+  const editChapter = editor.getByRole('button', { name: title });
+  expect(editChapter).toHaveTextContent('02');
+  fireEvent.click(editChapter);
+  expect(editChapter).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('textbox', { name: '章节名称' })).toHaveValue(title);
+  expect(mutation).not.toHaveBeenCalled();
+});
+
 it('分章查看依据后展开全篇，并按指标而不是字段定位回治理工作台', async () => {
   const { router } = open();
   await press('计算方式');

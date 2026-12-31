@@ -49,6 +49,29 @@ type Draft = {
 };
 
 /**
+ * 阅读与编辑使用同一章节顺序。序号独占一列，换行从标题起点继续。
+ */
+function ChapterLabel({
+  index,
+  title,
+}: {
+  /** 文档中的实际位置，增删章节后随列表更新。 */
+  index: number;
+  /** 保留原始标题，不拆分业务名称或重新生成目录。 */
+  title: string;
+}) {
+  return (
+    <>
+      {/* 辅助技术通过有序列表识别顺序，按钮名称沿用完整标题。 */}
+      <span className="knowledge-chapter-number" aria-hidden>
+        {String(index + 1).padStart(2, '0')}
+      </span>
+      <span className="knowledge-chapter-title">{title}</span>
+    </>
+  );
+}
+
+/**
  * 加载当前可读文档或准备独立的新草稿。
  */
 export function KnowledgeDocumentPage() {
@@ -647,24 +670,28 @@ function DocumentEditor({
                           添加章节
                         </Button>
                       </div>
-                      {fields.map(({ key, name }) => {
-                        // 新增或清空标题时，用章节位置定位当前录入项。
-                        const title =
-                          (draftSections?.[name]?.title ?? initial.sections[name]?.title)?.trim() ||
-                          '第 ' + (name + 1) + ' 节';
-                        return (
-                          <Button
-                            key={key}
-                            className="knowledge-chapter-link"
-                            type="text"
-                            title={title}
-                            aria-current={draftPane === name ? 'page' : undefined}
-                            onClick={() => setDraftPane(name)}
-                          >
-                            <span className="knowledge-chapter-title">{title}</span>
-                          </Button>
-                        );
-                      })}
+                      <ol className="knowledge-chapter-list">
+                        {fields.map(({ key, name }) => {
+                          // 新增或清空标题时，用章节位置定位当前录入项。
+                          const title =
+                            (
+                              draftSections?.[name]?.title ?? initial.sections[name]?.title
+                            )?.trim() || '第 ' + (name + 1) + ' 节';
+                          return (
+                            <li key={key}>
+                              <Button
+                                className="knowledge-chapter-link"
+                                type="text"
+                                title={title}
+                                aria-current={draftPane === name ? 'page' : undefined}
+                                onClick={() => setDraftPane(name)}
+                              >
+                                <ChapterLabel index={name} title={title} />
+                              </Button>
+                            </li>
+                          );
+                        })}
+                      </ol>
                     </div>
                   </nav>
                   {fields.map(({ key, name }) => (
@@ -888,19 +915,30 @@ function DocumentEditor({
           >
             {tab === 'body' && section && (
               <div className="knowledge-reader">
-                {/* 多章节才需要目录定位，当前章节标题在正文内提供。 */}
+                {/* 多章节才显示目录，序号与正文和校验消息的章节位置一致。 */}
                 {current.content.sections.length > 1 && (
                   <nav aria-label="文档章节">
-                    {current.content.sections.map((item, index) => (
-                      <Button
-                        key={index}
-                        type="text"
-                        aria-current={chapterIndex === index ? 'true' : undefined}
-                        onClick={() => setChapter(index)}
-                      >
-                        {item.title}
-                      </Button>
-                    ))}
+                    <div className="knowledge-chapter-heading">
+                      <strong>章节目录</strong>
+                      <span>
+                        {chapterIndex + 1} / {current.content.sections.length}
+                      </span>
+                    </div>
+                    <ol className="knowledge-chapter-list">
+                      {current.content.sections.map((item, index) => (
+                        <li key={index}>
+                          <Button
+                            type="text"
+                            className="knowledge-chapter-link"
+                            title={item.title}
+                            aria-current={chapterIndex === index ? 'true' : undefined}
+                            onClick={() => setChapter(index)}
+                          >
+                            <ChapterLabel index={index} title={item.title} />
+                          </Button>
+                        </li>
+                      ))}
+                    </ol>
                   </nav>
                 )}
                 <div className="knowledge-reading-pane">
