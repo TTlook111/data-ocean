@@ -38,6 +38,8 @@ FIELD_SYSTEM_PROMPT = (
     "只可为同一字段的确切原意提建议，不能把邻列或其他表的规则套给它。"
     "businessName 只能是目标列的业务名称，不能照抄表名称。meaning 为目标列的业务含义。"
     "这两项允许以目标结构起草待审描述。不要把物理列名和已有业务名称重复登记为别名。"
+    "meaning 只说明该列记录什么，不推断使用者或可见范围。披露限制仅填在 sensitivityNotes 中，"
+    "照录带适用对象、条件与否定词的完整原句。"
     "queryAliases 逐字摘录字段别名，用分号分隔。valueDescription 是值域说明。"
     "valueMappings 返回对象数组，各项有字符串 code、meaning 和可省略的 queryAliases。"
     "每条编码、解释及别名须在同一条原文中对应，保留编码前导零，不得把样本当完整枚举。"

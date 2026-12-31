@@ -66,6 +66,8 @@ SYSTEM_PROMPT = (
     "字段含义 purpose=业务用途，rowGrain=每行代表什么，businessName=业务名称，"
     "rowIdentity=记录标识，dataScope=数据范围，timeSemantics=业务时间，"
     "updatePolicy=更新时间，usageNotes=使用限制，qualityNotes=质量问题。"
+    "更新时间与保留需要明确的更新或留存策略，质量问题需要明确的数据缺陷。"
+    "有原文不代表每个栏目都有依据，不得挪用相邻字段定义、正常值说明和计算条件。"
     "仅使用当前表的资料。保留记录识别的完整去重条件，不能把相邻表或单个字段的规则当成整表规则。"
     "citations 只使用本字段明确采用的 sourceExcerpts 编号，未引用则返回空数组。"
     "除名称、用途和每行粒度外，各项只逐字提取所引资料中的完整结论，保留否定和适用条件。"
@@ -427,6 +429,14 @@ def candidate_fields(candidate: Candidate) -> set[str]:
     for pair in candidate.pairs:
         fields.update((pair.left, pair.right))
     return fields
+
+
+def references_visible(answer: DiscoveryAnswer, scope: dict) -> bool:
+    """
+    只信任本次裁剪后实际可见的字段编号，覆盖候选自身及其隐含的规则依赖。
+    """
+    visible = {field["id"] for table in scope["tables"] for field in table["fields"]}
+    return all(candidate_fields(item) <= visible for item in answer.candidates)
 
 
 def field_sections(raw: str, field: str, columns: set[str]) -> list[tuple[int, str]]:
@@ -934,6 +944,58 @@ def complete_usage_sentence(quote: str, excerpts: list[str]) -> str | None:
     return sentence if len(sentence) <= 4000 else None
 
 
+async def propose_discovery(
+    config: ChatConfiguration,
+    prompt: str,
+    recheck: Callable[[], Awaitable[None]],
+    sample: Callable[[int, str, str | None], Awaitable[dict]] | None,
+) -> tuple[DiscoveryAnswer, CallReceipt]:
+    """
+    已完成的指标回包若结构或字段引用无效，在原任务内复核后仅补一次。不重复取样。
+    """
+    scope = json.loads(prompt)["scope"]
+    metric = scope["kind"] == "METRIC"
+    system = DISCOVERY_PROMPT
+    if metric:
+        # 公式中的限定列名与结构化依赖的稳定编号不能互换。
+        system += (
+            "字段引用一律填写 scope.tables[].fields[].id 的原始字符串，不能填写列名、"
+            "表编号或序号。只有 rule 中的公式使用表名.列名。未用的可选编号填 null。"
+        )
+    try:
+        # 保留当前任务有权读取的样本范围和原模型协议。
+        if sample is None:
+            answer, receipt = await generate(config, system, prompt, DiscoveryAnswer)
+        else:
+            answer, receipt = await generate_with_evidence(
+                config, prompt, DiscoveryAnswer, recheck, sample, system, native_final=True
+            )
+    except StructuredOutputError as error:
+        # 拒绝、结果未知和没有消费回执的失败不能触发补发。
+        if not metric or error.receipt is None:
+            raise
+        receipt = error.receipt
+    else:
+        # 空候选是合法结果。关联仍保持已有结构核对路径。
+        if not metric or references_visible(answer, scope):
+            return answer, receipt
+
+    # 不透传失败正文，不补造引用，不用外部目录扩张可见字段范围。
+    await recheck()
+    corrected, extra = await generate(
+        config,
+        system + "上轮结构或引用无效。只用原始输入重新提交完整指标，逐个核对日期、筛选、分组、"
+        "计量和公式的字段编号，不要返回不在本次目录内的编号。"
+        + compact_json(DiscoveryAnswer.model_json_schema()),
+        prompt,
+        DiscoveryAnswer,
+    )
+    if not references_visible(corrected, scope):
+        # 再次越界时整批拒绝，不能剔除部分规则后保留剩余候选。
+        raise ModelFailure("MODEL_FORMAT")
+    return corrected, combine_receipts(receipt, extra)
+
+
 async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) -> ModelGraphState:
     """
     外发前领取当次固定模型，回传已校验候选与实际诊断。
@@ -1000,22 +1062,7 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
                         discovered, call = DiscoveryAnswer(candidates=[]), error.receipt
                     return {"discovered": discovered, "call": call}
             # 仅在没有技术键的资料发现或需要获取指标依据时才可能调用取样工具。
-            if sample is None:
-                # 仅需结构和资料时仍沿用原单轮模型调用。
-                discovered, call = await generate(
-                    config, DISCOVERY_PROMPT, state["prompt"], DiscoveryAnswer
-                )
-            else:
-                # 样本仅来自发起表，可辅助理解字段及取值。
-                discovered, call = await generate_with_evidence(
-                    config,
-                    state["prompt"],
-                    DiscoveryAnswer,
-                    recheck,
-                    sample,
-                    DISCOVERY_PROMPT,
-                    native_final=True,
-                )
+            discovered, call = await propose_discovery(config, state["prompt"], recheck, sample)
             return {"discovered": discovered, "call": call}
         if context.targetColumn is not None:
             # 资料随字段结构首次提交。可选的真实抽样只能针对目标字段。
@@ -1211,6 +1258,31 @@ def unit_requirements(excerpts: list[str]) -> set[str]:
     return found
 
 
+# 两个易与普通字段说明混淆的表级栏目，要求建议原句自身有对应的主题依据。
+_TABLE_SUBJECTS = {
+    "updatePolicy": re.compile(
+        r"更新|刷新|同步|写入|入库周期|装载|留存|保留|归档|清理|清除|过期|保存期限|"
+        r"\b(?:update[ds]?|refresh\w*|sync\w*|retention|retained|archiv\w*)\b",
+        re.I,
+    ),
+    "qualityNotes": re.compile(
+        r"质量问题|缺陷|异常|缺失|缺口|遗漏|漏报|漏记|重复|延迟|滞后|不完整|不一致|"
+        r"不准确|偏差|错误|误差|失真|脏数据|丢失|"
+        r"\b(?:duplicates?|missing|incomplete|inconsistent|errors?|delays?|gaps?)\b",
+        re.I,
+    ),
+}
+
+# 披露对象与权限只允许进入带完整引文的限制项，不能由结构推测后写进自由描述。
+_DISCLOSURE = re.compile(
+    r"公开|对外|可见|可查阅|供.{0,16}(?:查阅|查询|使用|查看|访问)|"
+    r"(?:允许|有权|可直接|可以|用户|客户|公众|前端|界面).{0,16}"
+    r"(?:查看|展示|访问|导出|下载|披露|输出)|"
+    r"\b(?:publicly|visible to|disclos\w*|accessible to)\b",
+    re.I,
+)
+
+
 def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> bool:
     """
     结构允许起草名称和含义。其它限制必须与已获准原文一致，不能从没有标识推断可公开。
@@ -1219,7 +1291,7 @@ def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> b
         return False
     if key == "meaning":
         # 结构只支持起草普通含义。特殊值说明统一由专项核验，避免自由文字绕过缺证。
-        return not re.search(
+        return not _DISCLOSURE.search(value) and not re.search(
             rf"空值|缺失值|为空|空串|空字符串|零值|NULL|(?<!\d){_VALUE_START}", value, re.I
         )
     if key in {"businessName", "queryAliases", "unitRequirement"}:
@@ -1252,9 +1324,8 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         # 只解析发给模型的来源标号，真实结构关系由 Java 再次核对。
         candidates = []
         scope = payload["scope"]
-        visible = {field["id"] for table in scope["tables"] for field in table["fields"]}
         proposals = state["discovered"].candidates
-        if any(not candidate_fields(item).issubset(visible) for item in proposals):
+        if not references_visible(state["discovered"], scope):
             # 原回包中的越界引用不能被后续筛选或目录补齐掩盖。
             raise ModelFailure("MODEL_FORMAT")
         if scope["kind"] == "RELATION":
@@ -1353,6 +1424,11 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                     # 同一组引文只解析一次，两种声明均有依据时交给人工核查。
                     issues[key] = "CONFLICT" if len(requirements) > 1 else "MISSING_EVIDENCE"
                 elif target and not grounded_field(key, value.strip(), texts, target):
+                    issues[key] = "MISSING_EVIDENCE"
+                elif (
+                    not target and key in _TABLE_SUBJECTS and not _TABLE_SUBJECTS[key].search(value)
+                ):
+                    # 不能借同一段中其他句子的主题让无关原句通过，引文本身仍由后续逻辑核实。
                     issues[key] = "MISSING_EVIDENCE"
                 elif (
                     not target

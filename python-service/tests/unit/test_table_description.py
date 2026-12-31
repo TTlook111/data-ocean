@@ -592,3 +592,64 @@ def test_attachment_segments_are_limited_per_original(monkeypatch):
     assert "INPUT_BUDGET" in state["limits"] and state["used"] == ["1"]
     assert len(state["locators"]) == 32
     assert "第33段" not in state["prompt"]
+
+
+@pytest.mark.parametrize(
+    ("field", "irrelevant", "supported"),
+    [
+        ("updatePolicy", "仅汇总有效记录", "每天凌晨刷新，保留三个月"),
+        ("qualityNotes", "读数单位为毫米", "部分记录存在重复上报"),
+        ("updatePolicy", "按采样日期求和", "每小时同步一次"),
+        ("qualityNotes", "零值表示实测为零", "存在已知的采集缺口"),
+    ],
+)
+def test_table_notes_need_evidence_for_the_requested_subject(field, irrelevant, supported):
+    """
+    即使是同一表的逐字原文，度量和筛选也不能充当更新策略或已知质量问题。
+    """
+    context = SourceContext(
+        objectName="activity",
+        sourceComment="",
+        columns=[],
+        contentPaths=[field],
+        notes=[{"id": "1", "body": f"activity。{irrelevant}。{supported}。", "attachments": []}],
+    )
+    state = prepare({"context": context})
+    state["call"] = CallReceipt(
+        revision_id="1",
+        model_name="fixture",
+        provider_call_id=None,
+        elapsed_ms=1,
+        input_tokens=None,
+        output_tokens=None,
+    )
+    # 同一个引用中的相邻句必须分别判断，不能借用另一句的主题。
+    for value in (irrelevant, supported):
+        state["answer"] = ModelAnswer(
+            fields=[{"field": field, "value": value, "citations": ["E1"]}]
+        )
+        result = validate_answer(state)["result"]
+        if value == irrelevant:
+            # 无依据的建议不得留下已采纳引用。
+            assert result.content == {}
+            assert result.issues[field] == "MISSING_EVIDENCE"
+            assert not result.evidence
+        else:
+            # 实际策略或质量说明保留原文和来源。
+            assert result.content == {field: supported}
+            assert [ref.contentPath for ref in result.evidence] == [field]
+
+
+@pytest.mark.parametrize(
+    "claim", ["用于客户在前端界面查看的唯一标识", "面向公众展示的参考代码", "该编号可以直接导出"]
+)
+def test_field_meaning_cannot_authorize_disclosure(claim):
+    """
+    即使模型没有引用资料，含义也不得新增披露范围或截掉限制。结构性描述仍可起草。
+    """
+    from dataocean_ai.governance.table_description import grounded_field
+
+    column = {"name": "ref_code", "type": "varchar", "comment": "内部核对编号"}
+    assert not grounded_field("meaning", claim, [], column)
+    assert not grounded_field("meaning", claim, [f"禁止声称{claim}。"], column)
+    assert grounded_field("meaning", "业务记录的唯一编号", [], column)
