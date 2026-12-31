@@ -312,3 +312,10 @@ def test_calendar_values_require_exact_proof():
     assert calendar_literal("the day before yesterday", "the day before yesterday")
     assert calendar_literal("2026年9月份数据", "2026年9月份")
     assert calendar_literal("那11月21日呢？", "11月21日")
+    # 比较对象是分组而非日期时，同一有效公历日的「日」「号」写法不应再成为业务筛选。
+    assert calendar_literal("比较2026年9月3号各站点抵达量", "2026年09月03日")
+    assert calendar_literal("比较2026年9月3日的产量", "2026年9月3号")
+    assert not calendar_literal("比较2026年9月3日的产量", "2026年9月4号")
+    assert not calendar_literal("不含2026年9月3号的产量", "2026年9月3日")
+    assert not calendar_literal("设备X2026年9月3号", "2026年9月3日")
+    assert not calendar_literal("2026年2月29号的读数", "2026年2月29日")

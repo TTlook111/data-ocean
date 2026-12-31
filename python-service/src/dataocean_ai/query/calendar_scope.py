@@ -509,9 +509,11 @@ def calendar_literal(text: str, value: str) -> bool:
             )
         ):
             return True
+    submitted = _EXACT.fullmatch(value.strip())
     for match in _EXACT.finditer(text):
         try:
-            if normal(value) in (normal(match[0]), full_day(match).isoformat()):
+            # 完整年月日先校验自然日，再比较同义后缀和补零。无效日期不能凭字面相同通过。
+            if submitted and full_day(match) == full_day(submitted):
                 return True
         except ValueError:
             return False

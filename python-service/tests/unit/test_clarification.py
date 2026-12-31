@@ -82,6 +82,19 @@ def test_confirmed_object_names_replace_count_placeholder():
     assert result.goal.memberCount == 2
     assert [term.value for term in result.conditions] == ["东站", "北站"]
     assert not accumulate(job, response("东站")).resolvesClarification
+    # 全量说明后紧接完整名单时，模型可能先输出一项无值的移除。不得删除真实排除项。
+    statement = "按全部站点汇总，包括东站、北站"
+    clear = RequestedTerm(phrase=statement, field="站点", action="REMOVE", through="按全部站点")
+    members = [
+        term.model_copy(update={"field": "站点", "phrase": statement}) for term in reply.conditions
+    ]
+    expanded = job.model_copy(update={"question": statement})
+    result = accumulate(expanded, reply.model_copy(update={"conditions": [clear, *members]}))
+    assert result.goal.memberCount == 2
+    assert [term.value for term in result.conditions] == ["东站", "北站"]
+    removed = clear.model_copy(update={"value": "北站"})
+    blocked = accumulate(expanded, reply.model_copy(update={"conditions": [removed, *members]}))
+    assert any(term.action == "REMOVE" for term in blocked.conditions)
 
 
 def test_later_answer_does_not_restore_missing_dimension():
