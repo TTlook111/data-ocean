@@ -22,9 +22,18 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
-from dataocean_ai.query.engine import combine, temporary
+from dataocean_ai.query.engine import combine, select, temporary
 from dataocean_ai.query.members import Unresolved, constrained, dimension, member
-from dataocean_ai.query.reading import Coverage, Member, Reading, checked, verify_empty
+from dataocean_ai.query.reading import (
+    Coverage,
+    Edit,
+    Member,
+    Reading,
+    checked,
+    followup,
+    reconcile_calendar,
+    verify_scope,
+)
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.state import merge, window
 from dataocean_ai.query.terms import Evidence
@@ -311,9 +320,9 @@ def test_independent_member_and_explanation(monkeypatch):
     )
     responder = AsyncMock(side_effect=[(proof, None), (Coverage(kind="KNOWLEDGE"), None)])
     monkeypatch.setattr("dataocean_ai.query.reading.generate", responder)
-    verified = asyncio.run(verify_empty(job, "{}", candidate))
+    verified = asyncio.run(verify_scope(job, "{}", candidate))
     assert checked(verified, job.question, []).conditions[0].value == "甲站"
-    definition = asyncio.run(verify_empty(job, "{}", candidate))
+    definition = asyncio.run(verify_scope(job, "{}", candidate))
     assert checked(definition, "用量的单位是什么", []).goal.answer.mode == "KNOWLEDGE"
     assert candidate.members == []
 
@@ -350,3 +359,80 @@ def test_dimension_abbreviation_is_unique():
     with pytest.raises(Unresolved):
         # 同一简称涉及两种角色，应请求消歧。
         dimension([evidence], [src, dst], "网点")
+
+
+def test_edit_uses_real_reference_and_separates_period(monkeypatch):
+    """
+    只改变时间展示时，不填入上轮成员、天数或凭空指定的新日期。
+    """
+    question = "保留范围，逐天展示"
+    reply = Edit(action="DAILY", phrase="逐天")
+    monkeypatch.setattr(
+        "dataocean_ai.query.reading.generate", AsyncMock(return_value=(reply, None))
+    )
+    job = ContextJob.model_construct(question=question, model=None)
+    prior = [
+        {
+            "requestId": "51",
+            "plan": {"operation": "SUM", "time": {"mode": "RANGE"}, "metric": "电耗"},
+        }
+    ]
+    intent = asyncio.run(followup(job, "{}", prior, CalendarScope(anchor=date(2027, 1, 1))))
+    assert intent.goal.link.requestId == "51"
+    assert intent.changes.period == "SAME"
+    assert intent.changes.grain == "DAY"
+    assert not intent.conditions
+    windowed = CalendarScope(
+        anchor=date(2027, 1, 1),
+        start=date(2026, 12, 24),
+        end=date(2026, 12, 24),
+        kind="DAY",
+        timeIntent={"windows": ["去年12月24日"], "output": "SINGLE"},
+    )
+    original = Reading(
+        kind="NEW", metric="能耗", changes={"period": "GIVEN", "grain": "TOTAL", "output": "VALUE"}
+    )
+    update = reconcile_calendar(original, windowed, [], "去年12月24日的能耗")
+    assert update.changes.start == update.changes.end == "2026-12-24"
+
+
+def test_bound_column_alias_does_not_drop_a_fixed_scope():
+    """
+    只允许无额外限定、唯一的直接求和按度量名匹配。
+    """
+    field = Column(table="dispatch", column="hours")
+    evidence = Evidence(
+        snippet={
+            "binding": "9",
+            "semantic": {
+                "concepts": [
+                    {"kind": "METRIC", "label": "出车工时", "id": "6"},
+                    {
+                        "kind": "COLUMN",
+                        "label": "dispatch.hours",
+                        "businessName": "耗时",
+                        "id": "5",
+                    },
+                ]
+            },
+            "metrics": [
+                {
+                    "name": "出车工时",
+                    "metricRules": {
+                        "unitMode": "FIXED",
+                        "unit": "时",
+                        "operation": "SUM",
+                        "fields": [field.model_dump()],
+                        "fixedFilters": [],
+                    },
+                }
+            ],
+        },
+        fields={"5": field},
+        dates=[],
+    )
+    assert select([evidence], "耗时").fact["label"] == "出车工时"
+    evidence.snippet["metrics"][0]["metricRules"]["fixedFilters"] = [
+        {"field": field.model_dump(), "value": "0"}
+    ]
+    assert not select([evidence], "耗时")

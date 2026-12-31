@@ -63,12 +63,13 @@ def select(evidence: list[Evidence], label: str, binding: str | None = None) -> 
     精确名称和已确认别名只允许命中一个稳定身份。
     """
     choices = {}
+    by_measure = {}
     for item in evidence:
         snippet = item.snippet
         if binding and snippet.get("binding") != binding:
             continue
         for fact in (snippet.get("semantic") or {}).get("concepts", []):
-            if fact["kind"] != "METRIC" or label not in (names(fact) | {fact["label"]}):
+            if fact["kind"] != "METRIC":
                 continue
             source = snippet["binding"]
             for metric in snippet.get("metrics") or []:
@@ -82,9 +83,32 @@ def select(evidence: list[Evidence], label: str, binding: str | None = None) -> 
                     metric["metricRules"],
                     [e for e in evidence if e.snippet["binding"] == source],
                 )
+                if label not in (names(fact) | {fact["label"]}):
+                    # 只有无固定范围的单列正式求和确实等于原始度量时，才允许按列业务名定位。
+                    rule = choice.rules
+                    matches = [
+                        item.fields[col["id"]]
+                        for col in (snippet.get("semantic") or {}).get("concepts", [])
+                        if col["kind"] == "COLUMN"
+                        and col["id"] in item.fields
+                        and label in names(col)
+                    ]
+                    if (
+                        rule.get("operation") == "SUM"
+                        and not rule.get("fixedFilters")
+                        and not rule.get("requiredFilters")
+                        and rule.get("unitMode") == "FIXED"
+                        and len(matches) == 1
+                        and rule.get("fields") == [matches[0].model_dump()]
+                    ):
+                        by_measure[key] = choice
+                    continue
                 if key in choices and choices[key].rules != choice.rules:
                     raise Unresolved("同一指标存在不一致的定义，请核实使用的版本。")
                 choices[key] = choice
+    if not choices and not binding:
+        # 同版历史只能沿用原指标身份，不能用字段别名进行替换。
+        choices = by_measure
     if len(choices) > 1:
         raise Unresolved("有多个可用的指标口径，请指定具体定义。")
     return next(iter(choices.values()), None)
