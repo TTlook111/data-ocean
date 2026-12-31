@@ -618,7 +618,8 @@ export function ValidationQuestionDialog({
             )}
         </section>
       </div>
-      {changed && administrable && (
+      {/* 裁定提交后任务版本可能先于逐题回执刷新，等待本次命令结束再提示外部变化。 */}
+      {changed && administrable && !command.busy && (
         <Alert type="warning" showIcon title="任务已变化，请返回查看当前运行后再裁定。" />
       )}
       {command.note && (
@@ -628,7 +629,7 @@ export function ValidationQuestionDialog({
         <Form
           form={form}
           layout="vertical"
-          disabled={!!command.pending}
+          disabled={command.busy || !!command.pending || changed}
           className="knowledge-validation-decision"
           // 原命令未核实前只读展示当时选择的结论和依据。
           initialValues={command.pending?.body}
