@@ -472,6 +472,35 @@ function DocumentEditor({
   }, []);
 
   /**
+   * 等待本次确认回执。失败原因由详情页展示，关闭遮罩后才能继续核对原稿。
+   */
+  function confirmRevision() {
+    let rejected = false;
+    void modal.confirm({
+      title: '确认当前修订？',
+      content: '请核对各节正文和治理依据。',
+      okText: '确认当前修订',
+      cancelText: '继续核对',
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: async () => {
+        try {
+          // 提交期间保留弹窗的等待状态，避免反复确认同一修订。
+          await save.mutateAsync({ action: 'confirm' });
+        } catch {
+          // onError 已保留原稿和具体错误，继续向弹窗抛出会把操作入口挡在遮罩后。
+          rejected = true;
+        }
+      },
+      afterClose: () => {
+        // 只在原详情仍挂载时引导编辑；没有编辑权或取消时沿用弹窗的默认焦点恢复。
+        if (rejected && heading.current?.isConnected) {
+          document.getElementById('knowledge-edit-document')?.focus();
+        }
+      },
+    });
+  }
+
+  /**
    * 返回原列表时让查询与入口按钮一并恢复。
    */
   function back() {
@@ -1079,7 +1108,9 @@ function DocumentEditor({
             {current.document.state === 'REVIEW' && (
               <Alert type="warning" title="治理依据需要重新核对" />
             )}
-            {error && <Alert type="error" title={readErrorMessage(error)} />}
+            {error && (
+              <Alert id="knowledge-confirm-error" type="error" title={readErrorMessage(error)} />
+            )}
             {!historic && (
               <footer className="knowledge-actions">
                 {missing.length > 0 && (
@@ -1091,6 +1122,7 @@ function DocumentEditor({
                   {allowed(session, 'knowledge.edit') && (
                     <Button
                       id="knowledge-edit-document"
+                      aria-describedby={error ? 'knowledge-confirm-error' : undefined}
                       type={approve && missing.length ? 'primary' : 'default'}
                       disabled={save.isPending}
                       onClick={() => {
@@ -1108,17 +1140,14 @@ function DocumentEditor({
                       type={missing.length ? 'default' : 'primary'}
                       loading={save.isPending}
                       disabled={Boolean(missing.length)}
-                      aria-describedby={missing.length ? 'knowledge-confirm-reason' : undefined}
-                      onClick={() =>
-                        void modal.confirm({
-                          title: '确认当前修订？',
-                          content: '请核对各节正文和治理依据。',
-                          okText: '确认当前修订',
-                          cancelText: '继续核对',
-                          focusable: { autoFocusButton: 'cancel' },
-                          onOk: () => save.mutateAsync({ action: 'confirm' }),
-                        })
+                      aria-describedby={
+                        missing.length
+                          ? 'knowledge-confirm-reason'
+                          : error
+                            ? 'knowledge-confirm-error'
+                            : undefined
                       }
+                      onClick={confirmRevision}
                     >
                       确认文档
                     </Button>
