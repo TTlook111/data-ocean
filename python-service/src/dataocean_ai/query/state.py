@@ -15,6 +15,11 @@ def window(
     """
     起止日期和展示方式独立决定。缺少承接前提时绝不回退到请求日。
     """
+    if (calendar.daily and change.grain == "TOTAL") or (
+        calendar.total and change.grain == "DAY" and not calendar.daily
+    ):
+        # 独立识别的展示请求不能被默默改成合计或趋势。
+        raise Unresolved("请确认要按日展示还是查看期间合计。")
     if calendar.multiple_windows or calendar.kind in ("INVALID", "COMPARE"):
         raise Unresolved("请明确本次统计的单一时间范围。")
     defaulted = False

@@ -4,6 +4,7 @@
 
 import asyncio
 from datetime import date
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +14,7 @@ from dataocean_ai.query.contracts import (
     Changes,
     Column,
     Condition,
+    ContextJob,
     Intent,
     ModelJob,
     QueryGoal,
@@ -21,8 +23,8 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
 from dataocean_ai.query.engine import combine, temporary
-from dataocean_ai.query.members import Unresolved, constrained, member
-from dataocean_ai.query.reading import Reading, checked
+from dataocean_ai.query.members import Unresolved, constrained, dimension, member
+from dataocean_ai.query.reading import Coverage, Member, Reading, checked, verify_empty
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.state import merge, window
 from dataocean_ai.query.terms import Evidence
@@ -294,3 +296,57 @@ def test_graph_aggregates_two_sources_before_dividing():
     with pytest.raises(Unresolved):
         # 跨发布不隐式拼接。
         combine(proofs, goal, change, [], scope)
+
+
+def test_independent_member_and_explanation(monkeypatch):
+    """
+    独立范围检查能纠正漏掉的对象，还能阻止把口径解释变成查数。
+    """
+    candidate = Reading(
+        kind="NEW", metric="用量", changes={"period": "UNSET", "grain": "TOTAL", "output": "VALUE"}
+    )
+    job = ContextJob.model_construct(question="甲站用量", model=None)
+    proof = Coverage(
+        kind="FILTERED", members=[Member(phrase="甲站", value="甲站", action="INCLUDE")]
+    )
+    responder = AsyncMock(side_effect=[(proof, None), (Coverage(kind="KNOWLEDGE"), None)])
+    monkeypatch.setattr("dataocean_ai.query.reading.generate", responder)
+    verified = asyncio.run(verify_empty(job, "{}", candidate))
+    assert checked(verified, job.question, []).conditions[0].value == "甲站"
+    definition = asyncio.run(verify_empty(job, "{}", candidate))
+    assert checked(definition, "用量的单位是什么", []).goal.answer.mode == "KNOWLEDGE"
+    assert candidate.members == []
+
+
+def test_dimension_abbreviation_is_unique():
+    """
+    只有指标允许且业务简称唯一时可采用，不能按遍历顺序挑选。
+    """
+    src = Column(table="ops", column="src")
+    dst = Column(table="ops", column="dst")
+    evidence = Evidence(
+        snippet={
+            "semantic": {
+                "concepts": [
+                    {
+                        "kind": "COLUMN",
+                        "id": "1",
+                        "businessName": "始发网点名称",
+                        "label": "ops.src",
+                    },
+                    {
+                        "kind": "COLUMN",
+                        "id": "2",
+                        "businessName": "到达网点名称",
+                        "label": "ops.dst",
+                    },
+                ]
+            }
+        },
+        fields={"1": src, "2": dst},
+        dates=[],
+    )
+    assert dimension([evidence], [src], "网点") == src
+    with pytest.raises(Unresolved):
+        # 同一简称涉及两种角色，应请求消歧。
+        dimension([evidence], [src, dst], "网点")

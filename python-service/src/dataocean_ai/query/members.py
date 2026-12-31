@@ -18,6 +18,14 @@ def dimension(evidence: list[Evidence], permitted: list[Column], name: str | Non
     分组和用户筛选共用唯一的获准列身份。
     """
     matches = [c for c in permitted if not name or c in identities(evidence, name)]
+    if not matches and name and len(name) >= 2:
+        # 仅在当前指标允许的维度中定位完整业务名的连续简称，不改写成员原值。
+        candidates = [
+            col
+            for col, fact in fields(evidence)
+            if col in permitted and name in (fact.get("businessName") or "")
+        ]
+        matches = [col for col in permitted if col in candidates]
     if len(matches) != 1:
         # 不取第一列，也不删除用户给出的名称后缀。
         raise Unresolved("请明确本次使用的分析维度。")
