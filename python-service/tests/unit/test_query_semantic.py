@@ -28,11 +28,13 @@ from dataocean_ai.query.reading import (
     Coverage,
     Edit,
     Member,
+    PeriodReference,
     Reading,
     checked,
     followup,
     reconcile_calendar,
     recover_basic,
+    recover_daily,
     verify_scope,
 )
 from dataocean_ai.query.resolution import Input, resolve
@@ -546,3 +548,48 @@ def test_generic_intent_can_reenter_basic_binding():
     assert recover_basic(
         uncertain.model_copy(update={"conditions": [duplicate]}), clock, False
     ).ambiguous
+
+
+def test_daily_after_general_understanding_retains_filters(monkeypatch):
+    """
+    通用目标回到独立状态协议，不能把已确认的历史区间整段覆盖回去。
+    """
+    job = ContextJob.model_construct(
+        question="原来的范围按天展开",
+        model=None,
+        memory={
+            "recent": [
+                {
+                    "requestId": "27",
+                    "question": "汇总指定设备",
+                    "plan": {
+                        "time": {"mode": "RANGE"},
+                        "operation": "SUM",
+                        "metric": "耗时",
+                        "unit": "小时",
+                    },
+                }
+            ]
+        },
+    )
+    base = Intent(
+        retrievalQuery="按天展开",
+        goal=QueryGoal(axis="天", measure="小时", answer={"mode": "DATA", "calculations": []}),
+        conditions=[],
+    )
+    clock = CalendarScope(anchor=date(2027, 1, 1), kind="MODEL", daily=True)
+    confirm = AsyncMock(
+        side_effect=[
+            (PeriodReference(action="KEEP_AND_SPLIT"), None),
+            (PeriodReference(action="UNKNOWN"), None),
+        ]
+    )
+    monkeypatch.setattr("dataocean_ai.query.reading.generate", confirm)
+    confirmed = asyncio.run(recover_daily(job, base, clock))
+    assert confirmed.changes.period == "SAME" and confirmed.changes.grain == "DAY"
+    assert confirmed.goal.link.requestId == "27"
+    undecided = asyncio.run(recover_daily(job, base, clock))
+    assert undecided.ambiguous and undecided.prompt
+    # 已经确认引用时不能再调用模型决定一次。
+    assert asyncio.run(recover_daily(job, confirmed, clock)).changes == confirmed.changes
+    assert confirm.await_count == 2
