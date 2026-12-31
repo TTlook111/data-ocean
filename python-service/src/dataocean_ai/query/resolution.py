@@ -35,7 +35,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TimeSelection,
 )
-from dataocean_ai.query.engine import expand, select, temporary
+from dataocean_ai.query.engine import combine, expand, select, temporary
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
 from dataocean_ai.query.history import (
     REPLACEMENT,
@@ -1356,6 +1356,12 @@ def primary(job: Input) -> Resolution | None:
     if not label:
         return None
     try:
+        if change.output in ("DIVIDE", "SUBTRACT"):
+            # 只使用已确认的分支计划，绝不让模型提供物理子查询。
+            combined = combine(
+                job.evidence, goal, change, intent.conditions or [], job.frame.calendar
+            )
+            return Resolution(action="READY", plan=combined)
         scope = previous.binding if previous else None
         definition = select(job.evidence, label, scope)
         if change.output == "FIELD_SUM" or (

@@ -197,6 +197,26 @@ class ExpressionSelection(BaseModel):
     groupIndex: StrictInt | None = Field(default=None, ge=0)  # noqa: N815
 
 
+class Operand(BaseModel):
+    """
+    已发布的独立标量输入，禁止自由连接或嵌套子查询。
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    # 同一发布下的正式名称。
+    metric: str = Field(min_length=1, max_length=120)
+    # 只能使用已支持的单列聚合。
+    operation: Literal["SUM", "COUNT_DISTINCT"]
+    # 已确认的度量列。
+    field: Column
+    # 业务日期与时间窗口。
+    time: TimeSelection
+    # 固定单位。
+    unit: str = Field(min_length=1, max_length=32)
+    # 各自的正式限制。
+    filters: list[Condition] = Field(max_length=8)
+
+
 class Plan(BaseModel):
     """
     结构化提议不包含原始 SQL 或任何业务库实际结果。
@@ -238,6 +258,8 @@ class Plan(BaseModel):
             "COUNT_DISTINCT",
             "SUM",
             "FIELD_SUM",
+            "TOTAL_RATIO",
+            "TOTAL_DIFFERENCE",
             "SUM_DIFFERENCE",
             "SUM_PRODUCT",
             "SUM_PER_DISTINCT",
@@ -260,6 +282,8 @@ class Plan(BaseModel):
     time: TimeSelection | None = None
     # 业务维度分组与日期范围分别表达，旧计划可省略分组。
     grouping: Grouping | None = None
+    # 操作数只能由确定性引擎依据已确认的输入构造。
+    operands: SkipJsonSchema[list[Operand] | None] = Field(default=None, min_length=2, max_length=2)
     # 只允许 Python 根据确认目标生成展示倍率，不能通过模型指令变更。
     factor: SkipJsonSchema[Literal[10, 100] | None] = None
 
@@ -269,6 +293,9 @@ class Plan(BaseModel):
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
         data = handler(self)
+        if self.operands is None:
+            # 不改变普通和旧计划的结构。
+            data.pop("operands", None)
         if self.factor is None:
             data.pop("factor", None)
         if self.section is None:
@@ -615,7 +642,9 @@ class Changes(BaseModel):
     # 只保留明确的计量单位请求。
     unit: str | None = Field(default=None, max_length=32)
     # 区别原值披露与统计计算。
-    output: Literal["VALUE", "RAW", "FIELD_SUM"]
+    output: Literal["VALUE", "RAW", "FIELD_SUM", "DIVIDE", "SUBTRACT"]
+    # 第二个指标的原词，顺序决定分母或减数。
+    operand: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class Intent(BaseModel):

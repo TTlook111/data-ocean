@@ -56,7 +56,9 @@ record QueryCandidate(
     private boolean sameFilters(QueryCandidate second, ValueComparison comparison) {
         var leftFilters = QuerySql.boundFilters(basis, plan);
         var rightFilters = QuerySql.boundFilters(second.basis(), second.plan());
-        if ("COUNT_SHARE".equals(plan.operation()) || "EXPRESSION".equals(plan.operation())) {
+        if (plan.operands() != null
+                || "COUNT_SHARE".equals(plan.operation())
+                || "EXPRESSION".equals(plan.operation())) {
             // 聚合内部也可绑定参数，必须同时核对实际模板及全部参数。
             return compiled.sql().equals(second.compiled().sql())
                     && compiled.parameters().equals(second.compiled().parameters())

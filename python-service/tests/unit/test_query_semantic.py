@@ -15,11 +15,12 @@ from dataocean_ai.query.contracts import (
     Condition,
     Intent,
     ModelJob,
+    QueryGoal,
     RequestedTerm,
     TimeSelection,
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
-from dataocean_ai.query.engine import temporary
+from dataocean_ai.query.engine import combine, temporary
 from dataocean_ai.query.members import Unresolved, constrained, member
 from dataocean_ai.query.reading import Reading, checked
 from dataocean_ai.query.resolution import Input, resolve
@@ -246,3 +247,50 @@ def test_date_is_not_display_grain():
     with pytest.raises(ValueError):
         # 指定对象不等于按对象分组。
         checked(req, "昨天甲车间能耗", [])
+
+
+def test_graph_aggregates_two_sources_before_dividing():
+    """
+    不同事实表只按已核实的共同期间组合，不用任意明细连接。
+    """
+    proofs = []
+    for index, (table, metric, unit) in enumerate(
+        [("repair", "维修费用", "元"), ("runtime", "运行时长", "时")], 1
+    ):
+        field = Column(table=table, column="measure")
+        day = Column(table=table, column="day")
+        rules = {
+            "operation": "SUM",
+            "unit": unit,
+            "unitMode": "FIXED",
+            "dateField": day.model_dump(),
+            "fields": [field.model_dump()],
+            "fixedFilters": [],
+        }
+        sheet = {
+            "binding": "43",
+            "metrics": [{"name": metric, "metricRules": rules}],
+            "semantic": {"concepts": [{"kind": "METRIC", "label": metric, "id": str(index)}]},
+        }
+        proofs.append(Evidence(snippet=sheet, fields={}, dates=[day]))
+    goal = QueryGoal(measure="维修费用")
+    change = Changes(
+        period="GIVEN",
+        start="2026-01-01",
+        end="2026-01-31",
+        grain="TOTAL",
+        output="DIVIDE",
+        operand="运行时长",
+    )
+    scope = CalendarScope(anchor=date(2026, 2, 1))
+    plan = combine(proofs, goal, change, [], scope)
+    assert plan.unit == "元/时"
+    assert [leaf.field.table for leaf in plan.operands] == ["repair", "runtime"]
+    assert plan.operation == "TOTAL_RATIO"
+    with pytest.raises(Unresolved):
+        # 不同量纲禁止做差。
+        combine(proofs, goal, change.model_copy(update={"output": "SUBTRACT"}), [], scope)
+    proofs[1].snippet["binding"] = "44"
+    with pytest.raises(Unresolved):
+        # 跨发布不隐式拼接。
+        combine(proofs, goal, change, [], scope)

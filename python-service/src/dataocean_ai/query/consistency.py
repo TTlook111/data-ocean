@@ -14,6 +14,23 @@ def conflict(job: ModelJob) -> str | None:
     change, plan, goal = job.changes, job.plan, job.goal
     if not change or not plan or not goal or plan.decision != "READY" or change.output == "RAW":
         return None
+    if plan.operands or change.output in ("DIVIDE", "SUBTRACT"):
+        # 每个分支独立核对原始顺序、确认身份和编译日期。
+        expected = {"DIVIDE": "TOTAL_RATIO", "SUBTRACT": "TOTAL_DIFFERENCE"}.get(change.output)
+        if not plan.operands or plan.operation != expected or len(plan.operands) != 2:
+            return "OPERATION"
+        for term, leaf in zip((goal.measure, change.operand), plan.operands, strict=True):
+            if leaf.metric != term:
+                return "OPERAND"
+            if (leaf.time.start, leaf.time.end) != (change.start, change.end):
+                return "PERIOD"
+        if (
+            job.selection
+            and job.selection.selected
+            and not {change.start, change.end}.issubset(job.selection.selected.boundDates)
+        ):
+            return "BOUND_DATE"
+        return None
     if plan.operation not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM"):
         return None
     prior = None

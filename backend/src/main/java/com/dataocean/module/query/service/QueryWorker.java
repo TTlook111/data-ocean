@@ -481,7 +481,9 @@ class QueryWorker {
             resolved = models.resolve(run, "bind", frame, payload, bases, evidence, intent, proposed);
         }
         // 临时操作只能来自新协议的确定性展开，不能来自模型提案。
-        if (resolved.plan() != null && "FIELD_SUM".equals(resolved.plan().operation())
+        if (resolved.plan() != null
+                && ("FIELD_SUM".equals(resolved.plan().operation())
+                        || resolved.plan().operands() != null)
                 && (generated || intent == null || intent.changes() == null)) {
             throw QueryFailure.planTargetMismatch();
         }
@@ -523,7 +525,9 @@ class QueryWorker {
             usedRepair = repair;
             runAccess.requireRules(row, signature);
             resolved = models.resolve(run, "rebind", frame, payload, bases, evidence, intent, revised);
-            if (resolved.plan() != null && "FIELD_SUM".equals(resolved.plan().operation())) {
+            if (resolved.plan() != null
+                    && ("FIELD_SUM".equals(resolved.plan().operation())
+                            || resolved.plan().operands() != null)) {
                 // 参数修正不能扩大可用运算。
                 throw QueryFailure.planTargetMismatch();
             }

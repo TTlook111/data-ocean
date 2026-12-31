@@ -369,6 +369,10 @@ final class QuerySql {
      * 编译有限读操作，并按已确认指标及所有实际依赖检查口径。
      */
     Compiled compile(Basis basis, Plan proposal, boolean mysql, String database) {
+        if (proposal.operands() != null) {
+            // 两个标量必须在同一执行快照内分别聚合。
+            return aggregateBranches(basis, proposal, mysql, database);
+        }
         var plan = applyMetricFilters(basis, proposal);
         if (plan.operation() == null
                 || plan.fields() == null
@@ -442,22 +446,31 @@ final class QuerySql {
         if (temporary) {
             // 限定单一获准对象和固定单位，不接受公式字符串、隐式连接或倍率。
             var field = plan.fields().get(0);
-            var column = QueryCorpus.confirmedColumn(basis,field);
-            var fact = column == null ? null : basis.fact("COLUMN",column.columnId());
-            if (fact == null || plan.unit()==null || !MetricRules.validUnit(plan.unit())
+            var column = QueryCorpus.confirmedColumn(basis, field);
+            var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
+            if (fact == null
+                    || plan.unit() == null
+                    || !MetricRules.validUnit(plan.unit())
                     || !plan.unit().equals(fact.getContent().path("unit").asString(""))
                     || !"SUM".equals(fact.getContent().path("usageRule").asString(""))
-                    || !column.nativeType().toLowerCase(Locale.ROOT).matches(
-                            "(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|double|float|real).*")
-                    || time==null || comparison!=null || !field.table().equals(time.field().table())
-                    || filters.stream().anyMatch(item -> !field.table().equals(item.field().table()))
-                    || plan.grouping()!=null && !field.table().equals(plan.grouping().field().table())) {
+                    || !column.nativeType()
+                            .toLowerCase(Locale.ROOT)
+                            .matches(
+                                    "(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|double|float|real).*")
+                    || time == null
+                    || comparison != null
+                    || !field.table().equals(time.field().table())
+                    || filters.stream()
+                            .anyMatch(item -> !field.table().equals(item.field().table()))
+                    || plan.grouping() != null
+                            && !field.table().equals(plan.grouping().field().table())) {
                 throw QueryFailure.knowledge();
             }
             usage.fact(fact);
-            unit=plan.unit();
-            meaning="临时计算，按本次指定范围汇总已授权字段。";
-            columns.add(new QueryColumnVO("value","临时计算 · "+detailColumn(basis,field).getLabel()+"合计"));
+            unit = plan.unit();
+            meaning = "临时计算，按本次指定范围汇总已授权字段。";
+            columns.add(new QueryColumnVO(
+                    "value", "临时计算 · " + detailColumn(basis, field).getLabel() + "合计"));
         } else if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
             var metric = metric(basis, plan);
@@ -1011,5 +1024,95 @@ final class QuerySql {
             throw QueryFailure.invalidParameter();
         }
         throw QueryFailure.knowledge();
+    }
+
+    /**
+     * 两个同版标量分支各自走完整编译。只合并标量，绝不直接连接明细。
+     */
+    private Compiled aggregateBranches(Basis basis, Plan plan, boolean mysql, String database) {
+        if (!Set.of("TOTAL_RATIO", "TOTAL_DIFFERENCE").contains(plan.operation())
+                || plan.operands().size() != 2
+                || plan.fields().size() != 2
+                || plan.grouping() != null
+                || plan.time() != null
+                || plan.factor() != null
+                || !plan.filters().isEmpty()
+                || plan.unit() == null
+                || !MetricRules.validUnit(plan.unit())) {
+            throw QueryFailure.knowledge();
+        }
+        var sql = new ArrayList<String>();
+        var parameters = new ArrayList<Object>();
+        var projection = new LinkedHashSet<Field>();
+        var tables = new LinkedHashSet<String>();
+        var usage = new QueryUsage.Capture(basis);
+        var first = plan.operands().get(0).time();
+        for (var leaf : plan.operands()) {
+            // 分支限单表、相同期间、单值聚合，禁止多行、明细、未知单位和不完整固定条件。
+            if (first == null
+                    || leaf.time() == null
+                    || leaf.unit() == null
+                    || leaf.metric() == null
+                    || leaf.metric().isBlank()
+                    || leaf.filters() == null
+                    || leaf.field() == null
+                    || !leaf.field().equals(plan.fields().get(sql.size()))
+                    || !Set.of("SUM", "COUNT_DISTINCT").contains(leaf.operation())
+                    || !Set.of("DAY", "RANGE").contains(leaf.time().mode())
+                    || !Objects.equals(first.start(), leaf.time().start())
+                    || !Objects.equals(first.end(), leaf.time().end())
+                    || !leaf.field().table().equals(leaf.time().field().table())
+                    || leaf.filters().stream()
+                            .anyMatch(
+                                    c -> !c.field().table().equals(leaf.field().table()))) {
+                throw QueryFailure.knowledge();
+            }
+            var branch = new Plan(
+                    "READY",
+                    null,
+                    plan.binding(),
+                    leaf.operation(),
+                    leaf.metric(),
+                    leaf.unit(),
+                    List.of(leaf.field()),
+                    leaf.filters(),
+                    leaf.time());
+            if (!provenFixedFilters(basis, branch).equals(leaf.filters())
+                    || !applyMetricFilters(basis, branch).equals(branch)) {
+                throw QueryFailure.knowledge();
+            }
+            var result = compile(basis, branch, mysql, database);
+            if (result.columns().size() != 1
+                    || result.verifiesUnit()
+                    || !result.joinKeys().isEmpty()
+                    || !leaf.unit().equals(result.unit())) {
+                throw QueryFailure.knowledge();
+            }
+            // 汇总分支与最终查询共享授权、列血缘和只读派发记录。
+            sql.add("(" + result.sql() + ")");
+            parameters.addAll(result.parameters());
+            projection.addAll(result.projection());
+            tables.add(leaf.field().table());
+            usage.fact(metric(basis, branch));
+            usage.field(leaf.field(), "COMPUTE");
+            usage.field(leaf.time().field(), "FILTER");
+            for (var filter : leaf.filters()) {
+                usage.field(filter.field(), "FILTER");
+            }
+        }
+        String expression = "TOTAL_RATIO".equals(plan.operation())
+                ? "1.0 * " + sql.get(0) + " / NULLIF(" + sql.get(1) + ", 0)"
+                : sql.get(0) + " - " + sql.get(1);
+        return new Compiled(
+                "SELECT " + expression,
+                parameters,
+                List.of(new QueryColumnVO("value", "临时计算")),
+                List.copyOf(projection),
+                plan.unit(),
+                "两个正式指标分别汇总后计算。",
+                false,
+                null,
+                usage.finish(tables),
+                Set.of());
     }
 }

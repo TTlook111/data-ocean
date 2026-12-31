@@ -1289,6 +1289,8 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         if job.changes:
             system += "对照 changes 与上轮，核实期间、展示、成员和固定条件。缺证拒绝。"
         # 对应实际执行谓词选择审核结构，避免覆盖后续追加的全量、历史及重试要求。
+        if job.plan.operands:
+            system += "两项 operands 必须逐项满足同版定义及各自范围，按顺序独立汇总后再相除或相减。"
         if job.plan.operation == "FIELD_SUM":
             # 明确的字段求和按治理事实核验，不把它当作企业指标。
             system += "FIELD_SUM 是本次临时字段求和，检查用户明确要求、已确认字段、单位与范围。"
@@ -1727,6 +1729,8 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                         if (
                             job.plan
                             and job.plan.decision == "READY"
+                            and not job.plan.operands
+                            and job.plan.operation != "FIELD_SUM"
                             and (
                                 explicit_measure(job)
                                 or job.goal

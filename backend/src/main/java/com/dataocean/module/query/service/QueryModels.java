@@ -363,7 +363,12 @@ class QueryModels {
      * @param policies 当前访问策略的受控标识
      * @param columns 仅用于内部核权的列称呼，不进入模型输入
      */
-    private record RequestReview(String question, List<String> policies, List<QueryCorpus.OutputColumn> columns, String requested, QueryProtocol.Changes changes) {}
+    private record RequestReview(
+            String question,
+            List<String> policies,
+            List<QueryCorpus.OutputColumn> columns,
+            String requested,
+            QueryProtocol.Changes changes) {}
 
     /**
      * 受限请求必须在模型外发前获得明确许可，不能因服务失败而跳过。
@@ -382,13 +387,25 @@ class QueryModels {
     /**
      * 第五版携带已确认的候选目标，Python 负责区分内部运算与原值输出。
      */
-    void checkRequest(String id, String question, List<String> policies, List<QueryCorpus.OutputColumn> columns, Intent intent) {
+    void checkRequest(
+            String id, String question, List<String> policies, List<QueryCorpus.OutputColumn> columns, Intent intent) {
         if (policies.isEmpty() && columns.isEmpty()) {
             // 没有适用策略时不发起空核验。
             return;
         }
         requireWorker();
-        var check = pure(id, "request-review", new RequestReview(question, policies, columns, intent == null || intent.goal() == null ? null : intent.goal().measure(), intent == null ? null : intent.changes()), Check.class);
+        var check = pure(
+                id,
+                "request-review",
+                new RequestReview(
+                        question,
+                        policies,
+                        columns,
+                        intent == null || intent.goal() == null
+                                ? null
+                                : intent.goal().measure(),
+                        intent == null ? null : intent.changes()),
+                Check.class);
         if (!"ALLOW".equals(check.decision())) {
             // 任何非明确许可都不能继续。
             throw QueryFailure.denied();

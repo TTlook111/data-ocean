@@ -46,7 +46,9 @@ public final class QueryProtocol {
      * 第四版只追加获准发布的名称索引，仍沿用第三版跨阶段调度协议。
      */
     static boolean dispatched(Integer version) {
-        return Integer.valueOf(3).equals(version) || Integer.valueOf(4).equals(version) || Integer.valueOf(5).equals(version);
+        return Integer.valueOf(3).equals(version)
+                || Integer.valueOf(4).equals(version)
+                || Integer.valueOf(5).equals(version);
     }
 
     /**
@@ -407,10 +409,25 @@ public final class QueryProtocol {
         /**
          * 旧请求没有独立变更记录。
          */
-        public Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous,
-                String ambiguity, String scopeReference, Boolean resolvesClarification, QueryGoal goal, String prompt) {
-            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, resolvesClarification,
-                    goal, prompt, null);
+        public Intent(
+                String retrievalQuery,
+                List<RequestedTerm> conditions,
+                Boolean ambiguous,
+                String ambiguity,
+                String scopeReference,
+                Boolean resolvesClarification,
+                QueryGoal goal,
+                String prompt) {
+            this(
+                    retrievalQuery,
+                    conditions,
+                    ambiguous,
+                    ambiguity,
+                    scopeReference,
+                    resolvesClarification,
+                    goal,
+                    prompt,
+                    null);
         }
 
         /**
@@ -687,6 +704,19 @@ public final class QueryProtocol {
     }
 
     /**
+     * 单个已授权正式聚合，字段与日期均要通过原有编译保护。
+     *
+     * @param metric 指标名
+     * @param operation 正式计算方式
+     * @param field 度量列
+     * @param time 业务日范围
+     * @param unit 单位
+     * @param filters 固定条件
+     */
+    public record Operand(
+            String metric, String operation, Field field, TimeSelection time, String unit, List<Condition> filters) {}
+
+    /**
      * 规划节点只给出运算、业务条件和依据归属。
      */
     public record Plan(
@@ -701,7 +731,40 @@ public final class QueryProtocol {
             TimeSelection time,
             @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer section,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<Operand> operands) {
+
+        /**
+         * 基础查询和旧计划没有计算分支。
+         */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping,
+                Integer section,
+                Integer factor) {
+            this(
+                    decision,
+                    clarification,
+                    binding,
+                    operation,
+                    metric,
+                    unit,
+                    fields,
+                    filters,
+                    time,
+                    grouping,
+                    section,
+                    factor,
+                    null);
+        }
         /**
          * 章节选择和普通计划不含额外展示倍率。
          */
@@ -872,5 +935,13 @@ public final class QueryProtocol {
      * @param unit 请求单位
      * @param output 输出用途
      */
-    public record Changes(String period, String grain, String span, String start, String end, String unit, String output) {}
+    public record Changes(
+            String period,
+            String grain,
+            String span,
+            String start,
+            String end,
+            String unit,
+            String output,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String operand) {}
 }

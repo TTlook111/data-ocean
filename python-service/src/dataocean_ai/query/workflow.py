@@ -282,6 +282,9 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         if phase in ("plan", "repair-parameter", "semantic", "semantic-retry")
         else set()
     )
+    if isinstance(job, ModelJob) and job.plan and job.plan.operands:
+        # 组合分析按各操作数分别核对正式定义。
+        published_names = set()
     if published_names:
         # 统一覆盖普通规划、表达式及参数修正；名称索引不能供执行，仍需本次正式片段。
         matched = any(
@@ -323,7 +326,8 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         # 不论模型选择路径，实际提案不得跳过明确的已发布度量身份。
         return {"result": Plan(decision="NO_KNOWLEDGE")}
     if isinstance(result, Plan) and (
-        result.operation == "FIELD_SUM"
+        result.operation in ("FIELD_SUM", "TOTAL_RATIO", "TOTAL_DIFFERENCE")
+        or result.operands is not None
         or result.factor is not None
         or any(c.member for c in result.filters)
         or result.decision.startswith(("MISSING_", "UNSUPPORTED_"))

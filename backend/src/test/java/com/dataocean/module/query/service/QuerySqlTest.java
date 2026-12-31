@@ -2173,7 +2173,11 @@ class QuerySqlTest {
      */
     @Test
     void independentFieldSumRequiresPublishedPermission() {
-        var basis = orderBasis();
+        var authorized = JsonMapper.builder().build().createObjectNode().put("businessName", "金额");
+        var basis = orderBasis(new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "13"), "13", 1, "10", "金额", authorized, List.of()));
+        // 正式发布按类型加编号索引，通用测试构造器只使用裸编号。
+        basis.facts().put("COLUMN:13", basis.facts().remove("13"));
         var value = basis.fields().get("13");
         var day = basis.fields().get("16");
         var period = new TimeSelection(day, "DAY", "2026-01-01", "2026-01-01", false);
@@ -2182,11 +2186,65 @@ class QuerySqlTest {
         assertThatThrownBy(() -> sql.compile(basis, plan, true, "sales")).isInstanceOf(QueryFailure.class);
 
         // 明确给出可加性和单位后，临时汇总才能独立编译。
-        var content = (ObjectNode) basis.fact("COLUMN", "13").getContent();
+        var content = (ObjectNode) basis.fact("COLUMN", 13L).getContent();
         content.put("usageRule", "SUM").put("unit", "元").put("fieldRole", "MEASURE");
         var output = sql.compile(basis, plan, true, "sales");
         assertThat(output.sql()).contains("SUM(");
         assertThat(output.scope()).contains("临时计算");
         assertThat(output.unit()).isEqualTo("元");
+    }
+
+    /**
+     * 两个汇总独立绑定日期，不产生明细乘积，零分母由模板保护。
+     */
+    @Test
+    void combinesOnlyVerifiedTotals() {
+        var other = new GovernanceFactVO(
+                new GovernanceTargetVO("1", "METRIC", "81"),
+                "81",
+                1,
+                "10",
+                "原价",
+                JsonMapper.builder()
+                        .build()
+                        .readTree(
+                                """
+                {"rule":"SUM(orders.gross_amount)","meaning":"原价合计",
+                "metricRules":{"dateMode":"BUSINESS_DAY","dateFieldId":"16",
+                "fixedFilters":[],"unitMode":"FIXED","unit":"元"}}
+                """),
+                List.of(new GovernanceTargetVO("1", "COLUMN", "17"), new GovernanceTargetVO("1", "COLUMN", "16")));
+        var basis = orderBasis(other);
+        var metric = basis.facts().get("80");
+        ((ObjectNode) metric.getContent().path("metricRules"))
+                .put("dateMode", "BUSINESS_DAY")
+                .put("dateFieldId", "16")
+                .put("unitMode", "FIXED")
+                .put("unit", "元");
+        metric.setDependencies(
+                List.of(new GovernanceTargetVO("1", "COLUMN", "13"), new GovernanceTargetVO("1", "COLUMN", "16")));
+        var day = new TimeSelection(basis.fields().get("16"), "DAY", "2026-01-01", "2026-01-01", false);
+        var a = new QueryProtocol.Operand("订单金额", "SUM", basis.fields().get("13"), day, "元", List.of());
+        var b = new QueryProtocol.Operand("原价", "SUM", basis.fields().get("17"), day, "元", List.of());
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "TOTAL_RATIO",
+                null,
+                "倍",
+                List.of(a.field(), b.field()),
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                List.of(a, b));
+        var result = new QuerySql().compile(basis, plan, true, "sales");
+        assertThat(result.sql()).contains("NULLIF").doesNotContain(" JOIN ");
+        assertThat(result.parameters()).hasSize(2);
+        assertThat(result.usage().facts())
+                .extracting(QueryUsage.FactRef::targetId)
+                .contains("80", "81");
     }
 }

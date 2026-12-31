@@ -10,6 +10,7 @@ from dataocean_ai.query.contracts import (
     Column,
     Condition,
     Grouping,
+    Operand,
     Plan,
     QueryGoal,
     RequestedTerm,
@@ -243,3 +244,78 @@ def expand(
         grouping=grouping,
     )
     return plan, actual
+
+
+def combine(
+    evidence: list[Evidence],
+    goal: QueryGoal,
+    change: Changes,
+    terms: list[RequestedTerm],
+    calendar: CalendarScope,
+) -> Plan:
+    """
+    有界计算图只允许同版的两个标量分支。每个分支独立展开，禁止连接原始明细。
+    """
+    if (
+        goal.link
+        or goal.dimension
+        or terms
+        or change.grain != "TOTAL"
+        or not change.operand
+        or not goal.measure
+        or goal.measure == change.operand
+        or change.period != "GIVEN"
+        or (goal.ranking and goal.ranking.order not in (None, "NONE"))
+    ):
+        raise Unresolved("请指定同一期间内两个独立汇总量的计算，不附加分组或名单。")
+    leaves = []
+    binding = None
+    for name in (goal.measure, change.operand):
+        # 身份必须在本轮候选中唯一，不能在全库里搜索可凑出的值。
+        selected = select(evidence, name)
+        if not selected or (binding and selected.binding != binding):
+            raise Unresolved("需要可以在同一发布版本内核实的两个指标。")
+        binding = selected.binding
+        branch, _ = expand(
+            selected, goal, change.model_copy(update={"unit": None}), [], calendar, None
+        )
+        if branch.operation not in ("SUM", "COUNT_DISTINCT") or branch.grouping or not branch.time:
+            raise Unresolved("目前只能组合独立的单值聚合。")
+        leaves.append(
+            Operand(
+                metric=branch.metric,
+                operation=branch.operation,
+                field=branch.fields[0],
+                time=branch.time,
+                unit=branch.unit,
+                filters=branch.filters,
+            )
+        )
+    left, right = leaves
+    if left.metric == right.metric or (left.time.start, left.time.end) != (
+        right.time.start,
+        right.time.end,
+    ):
+        raise Unresolved("两项输入没有独立身份或统计期间不一致。")
+    if change.output == "SUBTRACT":
+        if left.unit != right.unit:
+            raise Unresolved("单位不同，无法直接相减。")
+        op, unit = "TOTAL_DIFFERENCE", left.unit
+    elif change.output == "DIVIDE":
+        # 比率不自动转百分数，零分母保留空值。
+        op = "TOTAL_RATIO"
+        unit = "倍" if left.unit == right.unit else left.unit + "/" + right.unit
+    else:
+        raise Unresolved("请明确两项指标之间的运算。")
+    if change.unit and change.unit != unit:
+        raise Unresolved("指定单位与计算结果不一致。")
+    return Plan(
+        decision="READY",
+        binding=binding,
+        operation=op,
+        metric=None,
+        unit=unit,
+        fields=[left.field, right.field],
+        filters=[],
+        operands=leaves,
+    )
