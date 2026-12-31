@@ -443,11 +443,13 @@ class QueryWorker {
         }
         boolean generated = initial.action() == QueryModels.Next.PLAN;
         if (flow.active()) {
+            // 仅按结构化回执来源调度，业务选择由 Python 完成。
+            boolean expanded = intent != null && intent.changes() != null && initial.action() == QueryModels.Next.READY;
             var next = flow.next(
                     Stage.EVIDENCE,
-                    Set.of(Action.PLAN, Action.REUSE, Action.WAIT),
+                    expanded ? Set.of(Action.EXPAND) : Set.of(Action.PLAN, Action.REUSE, Action.WAIT),
                     initial.action() == QueryModels.Next.WAIT ? "AMBIGUOUS" : null,
-                    initial.action() == QueryModels.Next.READY ? "INHERIT" : null);
+                    expanded ? "EXPANDED" : initial.action() == QueryModels.Next.READY ? "INHERIT" : null);
             if (generated != (next == Action.PLAN) && initial.action() != QueryModels.Next.GAP) {
                 throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
             }

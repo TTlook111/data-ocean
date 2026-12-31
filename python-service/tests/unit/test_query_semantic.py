@@ -2,6 +2,7 @@
 按独立业务状态验证新协议及旧协议的恢复边界。
 """
 
+import asyncio
 from datetime import date
 
 import pytest
@@ -17,6 +18,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.members import Unresolved, constrained, member
 from dataocean_ai.query.reading import Reading, checked
+from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.state import merge, window
 from dataocean_ai.query.terms import Evidence
 
@@ -78,3 +80,70 @@ def test_independent_grain_and_edit():
     assert all(x.member for x in merge([a], [("APPEND", b)]))
     assert merge([a], [("REMOVE", a)]) == []
     assert prior.mode == "RANGE"
+
+
+def test_structured_data_path():
+    """
+    核对新工作流从业务身份到真实日期和固定条件的贯通，未提供模型提案。
+    """
+    col = Column(table="meter", column="volume")
+    day = Column(table="meter", column="date")
+    state = Condition(field=Column(table="meter", column="state"), value="A")
+    concept = {"kind": "METRIC", "id": "11", "label": "输送量", "dimensions": []}
+    rules = {
+        "dateField": day.model_dump(),
+        "unitMode": "FIXED",
+        "unit": "升",
+        "operation": "SUM",
+        "fixedFilters": [state.model_dump()],
+        "fields": [col.model_dump()],
+    }
+    evidence = Evidence(
+        snippet={
+            "binding": "3",
+            "semantic": {"concepts": [concept]},
+            "metrics": [{"name": "输送量", "metricRules": rules}],
+        },
+        fields={},
+        dates=[day],
+    )
+    reading = Reading(
+        kind="NEW",
+        metric="输送量",
+        changes={
+            "period": "GIVEN",
+            "output": "VALUE",
+            "grain": "DAY",
+            "unit": "升",
+            "span": "上月",
+            "start": "2026-03-01",
+            "end": "2026-03-31",
+        },
+    )
+    question = "上月每天输送量多少升"
+    job = Input(
+        frame={
+            "calendar": {
+                "anchor": date(2026, 4, 1),
+                "kind": "MONTH",
+                "start": date(2026, 3, 1),
+                "end": date(2026, 3, 31),
+            },
+            "history": {"search": question},
+            "targets": [],
+            "earlier": [],
+            "action": "UNDERSTAND",
+        },
+        context={
+            "question": question,
+            "memory": {"timeAnchor": "2026-04-01T12:00:00Z", "recent": [], "earlier": []},
+        },
+        evidence=[evidence],
+        intent=checked(reading, question, []),
+    )
+    result = asyncio.run(resolve(job))
+    assert result.action == "READY"
+    assert result.plan.time.mode == "TREND"
+    assert result.plan.fields == [col]
+    assert result.plan.filters == [state]
+    assert not result.conditions

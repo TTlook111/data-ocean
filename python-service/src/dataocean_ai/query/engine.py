@@ -1,0 +1,180 @@
+"""
+基础问数的确定性展开。只接收结构化需求和同版目录，不解析问句或模型 SQL。
+"""
+
+from dataclasses import dataclass
+
+from dataocean_ai.query.calendar_scope import CalendarScope
+from dataocean_ai.query.contracts import (
+    Changes,
+    Column,
+    Condition,
+    Grouping,
+    Plan,
+    QueryGoal,
+    RequestedTerm,
+)
+from dataocean_ai.query.members import Unresolved, constrained, dimension, member
+from dataocean_ai.query.roles import names
+from dataocean_ai.query.state import merge, window
+from dataocean_ai.query.terms import Evidence
+
+
+@dataclass(frozen=True)
+class Definition:
+    """
+    身份和公式均来自选定发布修订，不能跨绑定猜测同名定义。
+    """
+
+    # 发布绑定。
+    binding: str
+    # 指标的目录事实。
+    fact: dict
+    # 同片段的可执行规则。
+    rules: dict
+    # 本轮该版本的可见依据。
+    evidence: list[Evidence]
+
+    @property
+    def fixed(self) -> list[Condition]:
+        """
+        正式条件每次按定义展开，禁止用户操作覆盖。
+        """
+        return [Condition.model_validate(f) for f in self.rules["fixedFilters"]]
+
+    @property
+    def dimensions(self) -> list[Column]:
+        """
+        只允许正式指标中明确授权的同版维度。
+        """
+        ids = self.fact.get("dimensions")
+        if ids is None:
+            return []
+        return [
+            next(e.fields[i] for e in self.evidence if i in e.fields)
+            for i in dict.fromkeys(ids)
+            if any(i in e.fields for e in self.evidence)
+        ]
+
+
+def select(evidence: list[Evidence], label: str, binding: str | None = None) -> Definition | None:
+    """
+    精确名称和已确认别名只允许命中一个稳定身份。
+    """
+    choices = {}
+    for item in evidence:
+        snippet = item.snippet
+        if binding and snippet.get("binding") != binding:
+            continue
+        for fact in (snippet.get("semantic") or {}).get("concepts", []):
+            if fact["kind"] != "METRIC" or label not in (names(fact) | {fact["label"]}):
+                continue
+            source = snippet["binding"]
+            for metric in snippet.get("metrics") or []:
+                # 片段中缺少可执行定义时不能用相似文本代替。
+                if metric["name"] != fact["label"] or not metric.get("metricRules"):
+                    continue
+                key = (source, fact["id"], fact.get("revision"))
+                choice = Definition(
+                    source,
+                    fact,
+                    metric["metricRules"],
+                    [e for e in evidence if e.snippet["binding"] == source],
+                )
+                if key in choices and choices[key].rules != choice.rules:
+                    raise Unresolved("同一指标存在不一致的定义，请核实使用的版本。")
+                choices[key] = choice
+    if len(choices) > 1:
+        raise Unresolved("有多个可用的指标口径，请指定具体定义。")
+    return next(iter(choices.values()), None)
+
+
+def expand(
+    definition: Definition,
+    goal: QueryGoal,
+    change: Changes,
+    terms: list[RequestedTerm],
+    calendar: CalendarScope,
+    previous: Plan | None,
+) -> tuple[Plan, list[Condition]]:
+    """
+    沿用可核实的用户条件，按当前定义重建正式度量、时间和名单。
+    """
+    rules = definition.rules
+    if (
+        rules.get("operation") not in ("SUM", "COUNT_DISTINCT")
+        or len(rules.get("fields") or []) != 1
+    ):
+        raise Unresolved("该指标需要复合计算，请明确要使用的基础指标。")
+    if not rules.get("dateField") or rules.get("unitMode") != "FIXED" or not rules.get("unit"):
+        raise Unresolved("该指标缺少可直接使用的业务日或固定单位。")
+    if change.unit and change.unit != rules["unit"]:
+        raise Unresolved("要求的单位与正式定义不同，请明确换算依据。")
+    when = window(
+        change,
+        Column.model_validate(rules["dateField"]),
+        calendar,
+        previous.time if previous else None,
+    )
+    dims = definition.dimensions
+    fixed = definition.fixed
+    old = []
+    grouping = None
+    if previous:
+        # 先剥离旧公式约束，不能将旧指标固定条件带入新定义。
+        prior = select(definition.evidence, previous.metric or "", previous.binding)
+        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT"):
+            raise Unresolved("上一轮的指标依据已不可用，请重新指定。")
+        old = [
+            x
+            for x in previous.filters
+            if x not in prior.fixed and (not previous.time or x.field != previous.time.field)
+        ]
+        grouping = previous.grouping
+        if any(x.field not in dims for x in old) or (grouping and grouping.field not in dims):
+            raise Unresolved("上轮的维度与本次指标不兼容，请明确保留范围。")
+    actions = []
+    for term in terms:
+        # 固定约束仅能核实或报告冲突，不能参与增删。
+        condition = member(definition.evidence, dims, fixed, term)
+        if constrained(condition, fixed):
+            if term.action == "REMOVE":
+                raise Unresolved("正式指标的固定条件不能直接撤销。")
+            continue
+        actions.append((term.action, condition))
+    actual = merge(old, actions)
+    for required in rules.get("requiredFilters") or []:
+        # 需要单值范围的指标不能擅自汇总多个对象。
+        matched = [x for x in actual if x.field.model_dump() == required]
+        if len(matched) != 1 or matched[0].exclude:
+            raise Unresolved("该指标需要明确的单一筛选值。")
+    rank = goal.ranking
+    if goal.dimension or (rank and rank.order in ("ASC", "DESC")):
+        field = (
+            dimension(definition.evidence, dims, goal.dimension)
+            if goal.dimension
+            else (grouping.field if grouping else None)
+        )
+        if not field:
+            raise Unresolved("请明确要按哪个维度排名。")
+        grouping = Grouping(
+            field=field,
+            order=rank.order if rank and rank.order != "NONE" else None,
+            limit=rank.limit if rank else None,
+        )
+    if grouping and when.mode.startswith("TREND"):
+        raise Unresolved("当前不能同时按时间和业务维度分组。")
+    if rank and rank.limit and (not grouping or not grouping.order):
+        raise Unresolved("请明确排名依据。")
+    plan = Plan(
+        decision="READY",
+        binding=definition.binding,
+        metric=definition.fact["label"],
+        operation=rules["operation"],
+        unit=rules["unit"],
+        fields=rules["fields"],
+        filters=actual + fixed,
+        time=when,
+        grouping=grouping,
+    )
+    return plan, actual

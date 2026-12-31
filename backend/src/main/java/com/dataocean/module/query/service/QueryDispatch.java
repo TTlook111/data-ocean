@@ -26,6 +26,7 @@ record QueryDispatch(QueryModels models, Run run) {
         USE_HITS,
         PLAN,
         REUSE,
+        EXPAND,
         REPAIR,
         STOP,
         UNSUPPORTED_TIME_WINDOWS,

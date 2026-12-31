@@ -35,6 +35,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TimeSelection,
 )
+from dataocean_ai.query.engine import expand, select
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
 from dataocean_ai.query.history import (
     REPLACEMENT,
@@ -44,6 +45,7 @@ from dataocean_ai.query.history import (
     select_reference,
     shifted_month,
 )
+from dataocean_ai.query.members import Unresolved
 from dataocean_ai.query.roles import (
     covers_all,
     grouped_scope,
@@ -1325,6 +1327,58 @@ def explicit_grouping(job: Input, plan: Plan, columns: list[Column]) -> Grouping
     return Grouping(field=columns[0]) if tail.startswith(tuple(tails)) else None
 
 
+def primary(job: Input) -> Resolution | None:
+    """
+    只将可核实的基础问题交给确定性引擎，未支持的公式仍用受控规划。
+    """
+    intent = job.intent
+    if not intent or not intent.changes or not intent.goal or intent.ambiguous:
+        return None
+    goal = intent.goal
+    change = intent.changes
+    if change.output == "RAW" or job.context.supplement or goal.answer.calculations:
+        return None
+    link = goal.link
+    previous = None
+    if link:
+        # 只查获准历史，不使用模型复述的成员和期间。
+        previous = next(
+            (
+                entry.plan
+                for entry in job.context.memory.recent
+                if entry.requestId == link.requestId
+            ),
+            None,
+        )
+        if previous is None:
+            return Resolution(action="GAP")
+    label = goal.measure or (previous.metric if previous else None)
+    if not label:
+        return None
+    try:
+        definition = select(job.evidence, label, previous.binding if previous else None)
+        if not definition or definition.rules.get("operation") not in ("SUM", "COUNT_DISTINCT"):
+            # 未识别到正式口径时仍需按授权候选进行概念定位。
+            return None
+        if definition.rules.get("unitMode") != "FIXED" or not definition.rules.get("dateField"):
+            return None
+        plan, conditions = expand(
+            definition, goal, change, intent.conditions or [], job.frame.calendar, previous
+        )
+        return Resolution(
+            action="READY",
+            plan=plan,
+            conditions=conditions,
+            previousId=link.requestId if link else None,
+            retain=bool(previous and previous.metric == plan.metric),
+        )
+    except Unresolved as error:
+        return wait(str(error))
+    except (ValueError, OverflowError):
+        # 不能表达的范围不进入技术修复或旧句式分支。
+        return Resolution(action="GAP")
+
+
 async def resolve(job: Input) -> Resolution:
     """
     首次决定可否复用。生成和修正之后使用相同授权输入收束为一份最终计划。
@@ -1350,6 +1404,10 @@ async def resolve(job: Input) -> Resolution:
     if calendar.multiple_windows:
         # 即使模型已返回合法单区间或历史可以复用，也不能把它当作整题计划。
         return Resolution(action="UNSUPPORTED_TIME_WINDOWS")
+    direct = primary(job)
+    if direct is not None:
+        # 已确定的状态不能再次按原话改写。
+        return direct
     history = job.frame.history
     prior = (
         job.context.memory.recent[-1] if history.previousId and job.context.memory.recent else None

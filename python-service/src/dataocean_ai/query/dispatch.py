@@ -21,6 +21,7 @@ type Fact = Literal[
     "MULTIPLE",
     "AMBIGUOUS",
     "INHERIT",
+    "EXPANDED",
     "REPAIR_AVAILABLE",
     "PARAMETER_MISMATCH",
     "OUTPUT_REQUIRED",
@@ -35,6 +36,7 @@ type Action = Literal[
     "USE_HITS",
     "PLAN",
     "REUSE",
+    "EXPAND",
     "REPAIR",
     "STOP",
     "REVIEW",
@@ -113,6 +115,9 @@ def bind(state: State) -> State:
     在已验证继承、实际缺项和新规划之间选择。
     """
     facts = state["observation"].facts
+    if "EXPANDED" in facts:
+        # 正式定义展开不占用历史复用或模型提案的身份。
+        return {"action": "EXPAND"}
     if "INHERIT" in facts:
         return {"action": "REUSE"}
     return {"action": "WAIT" if "AMBIGUOUS" in facts else "PLAN"}

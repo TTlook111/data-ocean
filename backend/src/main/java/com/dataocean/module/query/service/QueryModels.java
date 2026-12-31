@@ -180,7 +180,7 @@ class QueryModels {
      * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
      */
     int workflowVersion() {
-        return 4;
+        return 5;
     }
 
     /**
