@@ -78,18 +78,27 @@ def scope_reply(job: ContextJob, previous: Intent, delta: Intent) -> Intent | No
     count, dimension = quantity
     members = delta.conditions
     head = members[0]
+    # 只有量词紧邻本轮维度，且落在完整名单之前，才可能是模型重复提取的范围标记。
+    label = re.search(r"(?:全部|所有)" + re.escape(dimension), job.question)
     if (
         len(members) == count + 1
-        and head.action == "REMOVE"
-        and not head.value
-        and not head.mode
-        and head.field == dimension
+        and label
+        and head.field in (None, dimension)
         and head.through
         and job.question.startswith(head.through)
-        and head.through.endswith(("全部" + dimension, "所有" + dimension))
+        and len(head.through) in (label.start() + 2, label.end())
+        and (
+            (head.action == "REMOVE" and not head.value and not head.mode)
+            or (
+                head.action in ("APPEND", "REPLACE")
+                and head.mode == "INCLUDE"
+                and head.value in (label[0][:2], label[0])
+            )
+        )
+        and all(item.value and item.value in job.question[label.end() :] for item in members[1:])
         and not re.search(r"不含|排除|不要|去掉|不包括", job.question)
     ):
-        # 原条件只是数量占位，没有可删除的成员。保留用户明列的名单，仍逐项核验。
+        # 原条件只是数量占位，明确列出的成员继续按相同的字段和取值规则核验。
         members = members[1:]
     if not all(
         item.value
