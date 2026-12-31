@@ -15,6 +15,7 @@ from dataocean_ai.query.calendar_scope import (
     CalendarInput,
     calendar_literal,
     calendar_scope,
+    has_date,
     month_offset,
     partial_days,
     repeats_comparison_period,
@@ -1092,6 +1093,68 @@ def bind_period(
     )
 
 
+def same_day_member(
+    job: Input, previous: Plan, plan: Plan, fixed: list[Condition], dates: list[Column]
+) -> RequestedTerm | None:
+    """
+    用户同时回指日期、改换对象时，前后两份计划必须指向同一发布和同一列。
+    """
+    old = previous.time
+    if (
+        not old
+        or old.mode != "DAY"
+        or not old.start
+        or old.start != old.end
+        or old.field not in dates
+        or plan.time
+        and plan.time.field != old.field
+        or previous.binding != plan.binding
+        or previous.metric != plan.metric
+        or previous.operation != plan.operation
+        or previous.fields != plan.fields
+        or previous.grouping
+        or plan.grouping
+        or job.context.supplement
+    ):
+        # 不能跨口径或把多日汇总当作一天继续查询。
+        return None
+    text = job.context.question
+    change = re.fullmatch(
+        r"\s*(?:请|再)?(?:换成|改成|换为|改为)(同一天|同一日|同日|当天)的?"
+        r"([\w-]{1,80})[，,]([^，,；;。！？!?]+)[。！？!?\s]*",
+        text,
+    )
+    if not change or has_date(change[3]):
+        return None
+    reference, value = change[1], change[2]
+    if any(
+        term.value not in (reference, value, reference + "的" + value)
+        or term.mode != "INCLUDE"
+        or term.action not in (None, "REPLACE")
+        or term.field
+        or term.replyDimension
+        or term.phrase not in text
+        for term in job.intent.conditions or []
+    ):
+        # 其余条件和显式编辑不能被局部换值覆盖。
+        return None
+    prior = [c for c in previous.filters if c not in fixed and c.field not in dates]
+    current = [c for c in plan.filters if c not in fixed and c.field not in dates]
+    if (
+        len(prior) != 1
+        or len(current) != 1
+        or prior[0].field != current[0].field
+        or any(c.member or c.exclude for c in prior + current)
+        or text.count(value) != 1
+    ):
+        return None
+    # 编码映射仍走同版值域核对，拒绝未经核实的计划参数。
+    term = RequestedTerm(phrase=text, value=value, mode="INCLUDE", source="QUESTION")
+    if locate(term, job.evidence, plan) == current[0]:
+        return term
+    return None
+
+
 def linked_history(job: Input, previous: Plan) -> HistoryDecision | None:
     """
     时间位移只能作用于单日。完整日期由日历优先裁定，缺少年份的月份取历史窗口唯一年份。
@@ -1373,6 +1436,26 @@ async def resolve(job: Input) -> Resolution:
                 if m.get("name") and len(m["name"]) <= 32
             )
         )
+        if (
+            intent.ambiguity == "SCOPE"
+            and goal
+            and goal.measure
+            and goal.measure in job.context.question
+            and goal.qualifier
+            and goal.qualifier in job.context.question
+            and len(intent.conditions or []) == 1
+            and intent.conditions[0].phrase == goal.qualifier
+            and not intent.conditions[0].value
+            and not intent.conditions[0].field
+            and not job.context.supplement
+            and not intent.scopeReference
+            and not link
+            and not any(
+                scope_name_matches(goal.measure, {name}) or goal.measure == name for name in metrics
+            )
+        ):
+            # 唯一未绑定的片段本身是度量限定，且当前依据没有可对应的度量，追问筛选值不能补齐知识。
+            return gap
         prompts = {
             "METRIC": "你想看哪个指标？"
             + ("可查看" + "、".join(metrics[:3]) + "。" if metrics else ""),
@@ -1478,6 +1561,19 @@ async def resolve(job: Input) -> Resolution:
             if field not in dates:
                 dates.append(field)
     fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
+    if (
+        previous
+        and intent
+        and not link
+        and not reuse
+        and not calendar.start
+        and not intent.scopeReference
+        and (member := same_day_member(job, previous, plan, fixed, dates))
+    ):
+        # 日期来自上一轮真实执行，当前对象来自新的逐字条件，两者均须通过后续核验。
+        history = history.model_copy(update={"kind": "KEEP_DATE", "continuation": True})
+        intent = intent.model_copy(update={"conditions": [member]})
+        job = job.model_copy(update={"intent": intent})
     requirement = goal.answer.requirement if goal and goal.answer else None
     if calendar.kind == "MODEL" and goal:
         if (
@@ -1690,12 +1786,44 @@ async def resolve(job: Input) -> Resolution:
             ):
                 logger.info("问数范围绑定拒绝，原因=SCOPE_CONFLICT")
                 return gap
+    if (
+        intent
+        and not intent.resolvesClarification
+        and len(intent.conditions or []) == 1
+        and not job.context.supplement
+        and not plan.grouping
+        and not reuse
+        and not link
+    ):
+        # 如果没有任何已确认的同名编码，规划器复述「数量＋量词＋字段」也不能证明名单。
+        term = intent.conditions[0]
+        quantity = re.fullmatch(
+            r"([一二两三四五六七八九十百\d]+)(?:个|条|家|所|种|项|组|台|位|座|份|支)([\u3400-\u9fff]{2,})",
+            term.value or "",
+        )
+        if (
+            quantity
+            and stated_numbers(quantity[1]).get(quantity[1], 0) > 1
+            and term.mode == "INCLUDE"
+            and not term.action
+            and not term.field
+            and not term.replyDimension
+            and term.value in term.phrase
+            and term.phrase in job.context.question
+            and term.value not in words
+            and any(
+                quantity[2] in {name, name.removesuffix("名称")}
+                for _, fact in fields(evidence)
+                for name in names(fact)
+            )
+        ):
+            return wait("请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。")
     conditions = apply_terms(job, plan, evidence, fixed, base, operands, words)
     if conditions is None:
         # 不记录用户的筛选原词、业务值或具体规划内容。
         logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
         if intent and not intent.resolvesClarification and len(intent.conditions or []) == 1:
-            # 有数量却无名单时请用户指明成员，不采纳模型编出的名称，也不擅自改查全部。
+            # 总体和已发布范围的关系尚不明确时，向用户核实。
             term = intent.conditions[0]
             if (
                 term.value
@@ -1705,8 +1833,6 @@ async def resolve(job: Input) -> Resolution:
                 and not term.field
                 and term.value not in words
             ):
-                if re.fullmatch(r"[一二两三四五六七八九十百\d]+[\u3400-\u9fff]{2,}", term.value):
-                    return wait("请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。")
                 if goal and goal.whole and term.value in goal.whole and term.value.startswith("全"):
                     # 没有足够依据判断用户所指总体时，明确说明要核实的范围。
                     return wait("请确认是统计当前数据源的全部记录，还是限定在某个具体范围？")
