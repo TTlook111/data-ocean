@@ -271,3 +271,84 @@ def test_comment_completion_preserves_conditions_and_respects_scope():
     context.targetColumn.comment = "空值表示未登记。"
     context.targetColumn.nullable = False
     assert result(context).issues == {"nullMeaning": "CONFLICT"}
+
+
+@pytest.mark.parametrize("prior", [None, "没有读数", "空值表示没有读数。"])
+def test_equivalent_special_value_declarations_keep_confirmed_revision(prior):
+    """
+    句末标点或同一声明的完整原句不构成冲突，再次生成不得覆盖已有确认。
+    """
+    context = SourceContext(
+        objectName="samples",
+        sourceComment=None,
+        columns=[],
+        notes=[],
+        targetColumn={"name": "reading", "type": "decimal", "comment": "空值表示没有读数。"},
+        contentPaths=["nullMeaning"],
+        confirmed={"revisionId": "7", "content": {"nullMeaning": prior}} if prior else None,
+    )
+    receipt = result(context, ("nullMeaning", "空值表示没有读数。"))
+    if prior:
+        # 相同含义只回报当前确认状态。
+        assert not receipt.content and receipt.issues == {"nullMeaning": "CONFIRMED"}
+    else:
+        # 首次建议可保留完整原句。
+        assert receipt.content == {"nullMeaning": "空值表示没有读数。"} and not receipt.issues
+
+
+def test_special_value_keeps_conflicting_citations_for_review():
+    """
+    同一列两份资料给出不同空串释义，即使模型只选了一方也不能直接采纳。
+    """
+    context = SourceContext(
+        objectName="visits",
+        sourceComment=None,
+        columns=[],
+        notes=[
+            {"id": "1", "body": "visits.note\n空串表示未登记。", "attachments": []},
+            {"id": "2", "body": "visits.note\n空串表示已撤销。", "attachments": []},
+        ],
+        targetColumn={"name": "note", "type": "varchar", "comment": None},
+        contentPaths=["emptyMeaning"],
+    )
+    receipt = result(context, ("emptyMeaning", "未登记"))
+    assert not receipt.content and receipt.issues == {"emptyMeaning": "CONFLICT"}
+    assert {ref.noteId for ref in receipt.evidence} == {"1", "2"}
+    # 明确列名可以引出有效释义，但无引用时不能用企业资料自动填报。
+    context.notes = context.notes[:1]
+    context.notes[0].body = "note：空串表示未登记。"
+    assert result(context, ("emptyMeaning", "未登记")).content == {"emptyMeaning": "未登记"}
+    assert result(context).issues == {"emptyMeaning": "MISSING_EVIDENCE"}
+
+
+@pytest.mark.parametrize(
+    "heading,accepted",
+    [
+        ("reading", True),
+        ("samples.reading", True),
+        ("other.reading", False),
+        ("samplesXreading", False),
+        ("仅在旧系统", False),
+    ],
+)
+def test_value_declaration_requires_an_exact_field_heading(heading, accepted):
+    """
+    只接受本列及本表限定的技术标题，保留审核时指回完整原文的定位。
+    """
+    text = f"{heading}：空值表示未登记。"
+    context = SourceContext(
+        objectName="samples",
+        sourceComment=None,
+        columns=[],
+        notes=[{"id": "1", "body": text, "attachments": []}],
+        targetColumn={"name": "reading", "type": "int", "comment": None},
+        contentPaths=["nullMeaning"],
+    )
+    receipt = result(context, ("nullMeaning", "未登记"))
+    if accepted:
+        # 标题归属检查只影响释义判断，原文偏移不可挪动。
+        assert receipt.content == {"nullMeaning": "未登记"}
+        assert [(ref.start, ref.end) for ref in receipt.evidence] == [(0, len(text))]
+    else:
+        # 其他来源与附条件标题不能作为本列的普通声明。
+        assert receipt.issues == {"nullMeaning": "MISSING_EVIDENCE"}

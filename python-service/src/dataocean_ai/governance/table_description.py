@@ -1142,34 +1142,27 @@ _VALUE_START = rf"(?:{'|'.join(_VALUE_SUBJECTS.values())}){_VALUE_LINK}"
 _PARALLEL_VALUES = re.compile(rf"[,，]\s*(?={_VALUE_START})", re.I)
 
 
-def value_declarations(
-    key: str, text: str, *, standalone: bool = False
-) -> Iterator[tuple[str, str]]:
+def value_declarations(key: str, text: str) -> Iterator[tuple[str, str]]:
     """
-    逐条保留声明和完整释义。自动补项只接受从句首开始的独立声明。
+    保留独立声明及完整释义。引文只允许去掉确切列名，不能截去冒号前的条件或反例标记。
     """
-    prefix = "^" if standalone else "(?:^|[：:])"
-    declaration = re.compile(
-        rf"{prefix}\s*((?:{_VALUE_SUBJECTS[key]}){_VALUE_LINK}(.+))$",
-        re.IGNORECASE,
-    )
+    declaration = re.compile(rf"(?:{_VALUE_SUBJECTS[key]}){_VALUE_LINK}(.+)", re.I)
     for clause in re.split(r"[。；;\n]", text):
         # 条件句、否定句不能从中间切开后变成无条件结论。
         clause = clause.strip()
         parts = _PARALLEL_VALUES.split(clause) if re.match(_VALUE_START, clause, re.I) else [clause]
         for part in parts:
             # 保留逗号后的适用条件和例外，不从中截取一部分。
-            match = declaration.search(part)
-            if match and match[2].strip():
-                yield match[1].strip(), match[2].strip()
+            match = declaration.fullmatch(part.strip())
+            if match and match[1].strip():
+                yield match[0], match[1].strip()
 
 
-def supported_value_meaning(key: str, quote: str, sources: list[str]) -> bool:
+def value_quote(value: str) -> str:
     """
-    只接受有明确主语的原句或完整释义，防止将空值、空串和数值零的处理要求混用。
+    核对时只忽略声明末尾的分句符，实际建议与历史修订仍保留原文。
     """
-    submitted = quote.strip().rstrip("。；;").strip()
-    return any(submitted in pair for text in sources for pair in value_declarations(key, text))
+    return value.strip().rstrip("。；;").strip()
 
 
 def supported_unit(value: str, sources: list[str]) -> bool:
@@ -1239,7 +1232,8 @@ def grounded_field(key: str, value: str, excerpts: list[str], target: dict) -> b
         return supported_unit(value, sources)
     if key in _VALUE_SUBJECTS:
         # 特殊值需要同时核对所述对象和含义，不能只看答案是否出现过。
-        return supported_value_meaning(key, value, sources)
+        submitted = value_quote(value)
+        return any(submitted in pair for text in sources for pair in value_declarations(key, text))
     return any(value in text for text in sources)
 
 
@@ -1304,6 +1298,8 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         }
     allowed = set(state["allowed"])
     content: dict[str, str | list[Mapping]] = {}
+    # 仅比较该专项实际引用的资料，不借用其他字段的来源。
+    value_sources: dict[str, list[str]] = {}
     evidence: list[Evidence] = []
     answer = state["answer"]
     issues = {key: reason for key, reason in answer.issues.items() if key in allowed}
@@ -1329,6 +1325,15 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
             # 别名、编码和单位要求只能从实际读取的资料提取。
             texts = [excerpts[marker] for marker in markers]
             value = item.value
+            if target and key in _VALUE_SUBJECTS:
+                # 只在核对副本里去掉确切的列名或表名加列名，原件的引用位置和范围保持不变。
+                heading = re.compile(
+                    rf"^[ \t]*(?:{re.escape(payload['object'])}\.)?{re.escape(target['name'])}"
+                    rf"[ \t]*[:：][ \t]*(?={_VALUE_START})",
+                    re.I | re.M,
+                )
+                texts = [heading.sub("", text) for text in texts]
+                value_sources[key] = texts
             if key == "valueMappings":
                 if isinstance(value, list) and supported_mapping(value, texts):
                     content[key] = value
@@ -1420,15 +1425,20 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
         # 冲突优先；同版确认无变化时原样沿用，不制造人工采纳或重复来源。
         if issues.get(field) == "CONFLICT":
             continue
-        if target and field in _VALUE_SUBJECTS and target.get("comment"):
-            # 只补本列唯一明示的释义，不从邻列、样本或企业级说明猜测缺失原因。
-            declarations = list(value_declarations(field, target["comment"], standalone=True))
+        if target and field in _VALUE_SUBJECTS:
+            # 漏报只用本列独立注释补齐。已引用资料参与冲突核对，不作为自动填充来源。
+            comments = list(value_declarations(field, target.get("comment") or ""))
+            declarations = comments + [
+                pair
+                for text in value_sources.get(field, [])
+                for pair in value_declarations(field, text)
+            ]
             meanings = {meaning for _, meaning in declarations}
             accepted = {form for pair in declarations for form in pair}
             if len(meanings) > 1 or (
                 meanings
                 and any(
-                    value not in accepted
+                    not isinstance(value, str) or value_quote(value) not in accepted
                     for value in (content.get(field), retained.get(field))
                     if value
                 )
@@ -1437,7 +1447,12 @@ def validate_answer(state: ModelGraphState) -> ModelGraphState:
                 issues[field] = "CONFLICT"
                 content.pop(field, None)
                 continue
-            if meanings and field not in retained and field not in content:
+            if meanings and field in retained:
+                # 原句与同一声明的完整释义等价，不按字面差异覆盖人工确认或误报冲突。
+                content.pop(field, None)
+                issues[field] = "CONFIRMED"
+                continue
+            if comments and field not in content:
                 # 结构注释与模型生成走同一适用性检查，超长说明不能截断。
                 meaning = meanings.pop()
                 if utf16_units(meaning) <= 4000:
