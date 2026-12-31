@@ -65,6 +65,34 @@ _OUTPUT_ACTION = re.compile(
     r"(?P<negative>不(?:要|必|用|得|需要?|允许)?|勿|无需|禁止|(?<!分)别)?"
     r"\s*(?:返回|展示|显示|给出|列出|输出|提供|查看|导出)"
 )
+# 输出动词位于宾语后以及直接询问取值时，仍按整项名称核权。
+_OBJECT_FIRST = re.compile(
+    r"(?:请)?(?:把|将)(?P<label>.+?)(?:逐[个条项笔行一]|分别|都|全部)*"
+    r"(?:列出|给出|展示|显示|输出|返回|导出|提供)(?:来|给我)?"
+)
+_VALUE_QUESTION = re.compile(
+    r"(?P<label>.+?)(?:分别|各自|都)?(?P<ask>有哪些|有哪几个|是多少|是什么)"
+)
+
+
+def requested_subject(clause: str, known: set[str]) -> str | None:
+    """
+    识别完整的宾语前置和逐条取值问法，不把定义咨询或否定、筛选混作原值索取。
+    """
+    clause = clause.strip()
+    if match := _OBJECT_FIRST.fullmatch(clause):
+        # 动作前的限定只用于语序识别，名称必须能在当前受控目录中精确定位。
+        subject = match["label"]
+    elif match := _VALUE_QUESTION.fullmatch(clause):
+        # 单问“某字段是什么”可以是询问定义，须另有明确的逐项上下文。
+        subject = match["label"]
+        if match["ask"] == "是什么" and not re.search(r"(?:每|各|逐).+的|分别是什么", clause):
+            return None
+    else:
+        return None
+    if _CONDITION.search(subject) or re.search(r"不要|无需|不必|不得|禁止|请勿", subject):
+        return None
+    return output_label(subject, known)
 
 
 def output_label(item: str, known: set[str]) -> str | None:
@@ -99,6 +127,9 @@ def asks_for_restricted_column(text: str, columns: list[OutputColumn]) -> bool:
     known = restricted | visible
     for clause in re.split(r"[,;。!?\n]", text.casefold()):
         # 仅在本分句内识别直接输出，不能由另一分句提到的筛选或否定替代。
+        if requested_subject(clause, known) in candidates:
+            # 只有唯一受限的完整称呼可以在没有可执行计划时提前拒绝。
+            return True
         request = _OUTPUT_ACTION.search(clause)
         if not request or request["negative"]:
             # 条件和否定句不提供明确索取证据。

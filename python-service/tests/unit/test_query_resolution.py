@@ -947,6 +947,81 @@ def test_grouped_count_clause_requires_both_confirmed_columns(clause, accepted):
         assert decide(text, plan=draft, intent=ask, proof=proof).action != "READY"
 
 
+def test_plain_text_replacement_uses_exactly_one_previous_dimension():
+    """
+    假设语气不能变成字段名称。只能替换同一发布的唯一文本条件，不能猜编码或切换列。
+    """
+    proof = evidence()
+    site = proof.snippet["semantic"]["concepts"][1]
+    site.update(mappings=[], usageFacts=[{"path": "fieldRole", "value": "TEXT"}])
+    q = "如果换为北院呢？"
+    previous = decide("昨天南院的运费", intent=intent(term("南院", field="站点")), proof=proof).plan
+    edit = intent(term("北院", phrase=q, action="REPLACE"), filterOnly=True)
+    result = decide(q, plan=None, previous=previous, intent=edit, proof=proof)
+    assert result.action == "READY" and result.previousId == "old"
+    assert result.plan.time == previous.time
+    assert result.plan.filters == [Condition(field=SITE, value="北院")]
+    # 已审核的枚举不能借用同一条短问绑定成原始文本。
+    assert decide(q, plan=None, previous=previous, intent=edit).action != "READY"
+
+
+def test_restate_previous_range_as_daily_values():
+    """
+    逐日展开必须保持上轮筛选和确切日数，不能偷换成默认窗口。
+    """
+    old = decide("2026年11月4日至7日东站运费合计", intent=intent(term("东站"))).plan
+    goal = intent(
+        link={"requestId": "old", "repeat": True, "period": "QUESTION", "grouping": False}
+    )
+    result = decide("这四天按天拆开看", plan=None, previous=old, intent=goal)
+    assert result.action == "READY" and result.retain
+    assert result.plan.time.mode == "TREND"
+    assert result.plan.time.start == old.time.start and result.plan.time.end == old.time.end
+    assert result.plan.filters == old.filters
+    assert decide("这五天逐日列出", plan=None, previous=old, intent=goal).action != "READY"
+
+
+def test_grouped_aggregate_has_no_wildcard_predicate():
+    """
+    已明确分组且没有用户条件时，模型占位星号不是数据值。明确排除不能照此处理。
+    """
+    q = "上月按站点分别统计运费"
+    draft = Plan.model_validate(
+        {
+            **BASE.model_dump(),
+            "grouping": {"field": SITE},
+            "filters": [{"field": SITE, "value": "*"}],
+        }
+    )
+    goal = intent(dimension="站点", measure="运费")
+    result = decide(q, plan=draft, intent=goal)
+    assert result.action == "READY" and result.plan.grouping and not result.plan.filters
+    excluded = draft.model_copy(
+        update={"filters": [Condition(field=SITE, value="*", exclude=True)]}
+    )
+    assert decide(q, plan=excluded, intent=goal).action != "READY"
+
+
+def test_compare_groups_within_one_explicit_day():
+    """
+    同一天的跨维度排行不引入第二个日期窗口。
+    """
+    question = "比较一下2026年10月13号各站点运费，只列最高的两个站点"
+    goal = intent(dimension="站点", measure="运费", ranking={"order": "DESC", "limit": 2})
+    draft = Plan.model_validate(
+        {
+            **BASE.model_dump(),
+            "grouping": {"field": SITE, "order": "DESC", "limit": 2},
+            "time": {"mode": "DAY", "field": DAY},
+        }
+    )
+    result = decide(question, plan=draft, intent=goal)
+    assert result.action == "READY" and result.plan.time.start == "2026-10-13"
+    assert result.plan.time.end == "2026-10-13"
+    assert result.plan.grouping == draft.grouping
+    assert decide(question.replace("比较一下", "截至"), plan=draft, intent=goal).action != "READY"
+
+
 def test_filter_edit_preserves_the_bound_period():
     """
     更改筛选时保留已执行的区间和独立条件。

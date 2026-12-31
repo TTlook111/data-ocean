@@ -31,6 +31,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
 from dataocean_ai.query.history import (
+    REPLACEMENT,
     HistoricalField,
     HistoryDecision,
     ReferenceInput,
@@ -59,6 +60,7 @@ from dataocean_ai.query.terms import (
     missing_projection,
     paired_values,
 )
+from dataocean_ai.query.understanding import stated_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -653,6 +655,25 @@ def whole_group_echo(plan: Plan, evidence: list[Evidence], job: Input, field: Co
     ):
         return False
     proposed = [c for c in plan.filters if c.field == field]
+    if (
+        len(proposed) == 1
+        and proposed[0].value == "*"
+        and not proposed[0].exclude
+        and not proposed[0].member
+        and "*" not in job.context.question
+        and not job.intent.conditions
+        and not job.intent.scopeReference
+        and not goal.link
+        and not goal.population
+        and not any(
+            "*" in names(mapping)
+            for column, fact in fields(evidence)
+            if column == field
+            for mapping in fact.get("mappings") or []
+        )
+    ):
+        # 只有分组列和原话完全一致且无成员限制时，才能去掉规划器附加的通配占位。
+        return True
     # 单个指定值或带有排除项时不能擅自扩成全量。
     if len(proposed) < 2 or any(c.exclude for c in proposed):
         return False
@@ -853,6 +874,33 @@ def apply_terms(
             if goal and value == goal.subset and plan.operation == "COUNT_SHARE":
                 continue
         bound = locate(term, evidence, plan)
+        if (
+            not bound
+            and goal
+            and goal.filterOnly
+            and len(terms) == 1
+            and term.action == "REPLACE"
+            and term.mode == "INCLUDE"
+            and not term.field
+            and not term.replyDimension
+            and not context.supplement
+            and len(base) == 1
+            and not base[0].exclude
+            and not base[0].member
+            and value
+            and value not in words
+            and (edit := REPLACEMENT.fullmatch(source))
+            and not edit["field"]
+            and edit["value"] == value
+        ):
+            # 明确只换值时，沿用唯一已执行的开放文本字段。固定条件、字典和多列条件均不能猜测。
+            facts = [fact for col, fact in fields(evidence) if col == base[0].field]
+            if facts and all(
+                not fact.get("mappings")
+                and {"path": "fieldRole", "value": "TEXT"} in (fact.get("usageFacts") or [])
+                for fact in facts
+            ):
+                bound = Condition(field=base[0].field, value=value)
         if not bound:
             # 公式的固定范围不能替代未绑定的用户条件。确切复述已经由同列编码匹配。
             return None
@@ -1214,7 +1262,42 @@ async def resolve(job: Input) -> Resolution:
             return gap
         previous = turn.plan
         try:
-            changed = linked_history(job, previous)
+            # 仅请求把“这几天”拆为逐日数据时，从同一轮的实际窗口核对自然日数。
+            old = previous.time
+            interval = re.fullmatch(
+                r"\s*这([一二两三四五六七八九十百\d]+)天[，,\s]*(?:请|再)?"
+                r"(?:按天|按日|逐日|每天|每日)(?:拆开|分开|分别|展开)?"
+                r"(?:来)?(?:看|显示|列出|统计|展示)?[吧呢。？！?!\s]*",
+                job.context.question,
+            )
+            if interval and link.repeat and not job.context.supplement:
+                if (
+                    not old
+                    or old.mode != "RANGE"
+                    or not old.start
+                    or not old.end
+                    or previous.grouping
+                    or intent.conditions
+                    or link.period not in ("SAME", "QUESTION")
+                    or link.month
+                ):
+                    # 没有唯一可回指的实际汇总窗口，不能自行确定拆分的日期。
+                    return gap
+                start, end = date.fromisoformat(old.start), date.fromisoformat(old.end)
+                if (end - start).days + 1 != stated_numbers(interval[1]).get(interval[1]):
+                    return gap
+                calendar = calendar.model_copy(
+                    update={"kind": "RANGE", "start": start, "end": end, "daily": True}
+                )
+                changed = history.model_copy(
+                    update={
+                        "kind": "CHANGE_DATE",
+                        "previousId": link.requestId,
+                        "continuation": True,
+                    }
+                )
+            else:
+                changed = linked_history(job, previous)
         except (ValueError, OverflowError):
             # 历史窗口损坏或月份位移越界时，不得回退到默认日期。
             return gap
@@ -1375,6 +1458,27 @@ async def resolve(job: Input) -> Resolution:
     fixed = [Condition.model_validate(item) for item in rules.get("fixedFilters") or []]
     requirement = goal.answer.requirement if goal and goal.answer else None
     if calendar.kind == "MODEL" and goal:
+        if (
+            goal.ranking
+            and goal.ranking.order in ("ASC", "DESC")
+            and plan.grouping
+            and plan.grouping.order == goal.ranking.order
+            and plan.grouping.field not in dates
+            and goal.dimension
+            and goal.dimension in job.context.question
+            and not job.context.supplement
+            and not reuse
+            and calendar.timeIntent
+            and len(calendar.timeIntent.windows) == 1
+            and re.match(r"^\s*(?:请)?(?:比较|对比)", job.context.question)
+        ):
+            # 前置比较动词描述各组排行。去掉该动词后仍必须由日历独立给出唯一单日。
+            text = re.sub(r"^\s*(?:请)?(?:比较|对比)(?:一下)?", "", job.context.question)
+            comparable = await calendar_scope(
+                CalendarInput(anchor=job.context.memory.timeAnchor, question=text)
+            )
+            if comparable.kind == "DAY" and comparable.timeIntent == calendar.timeIntent:
+                calendar = comparable
         # 日期边界词可能位于分子或计次约束内。仅用已经逐字核实的业务短语消歧。
         candidates = [goal.qualifier]
         if requirement and requirement.kind in ("SHARE", "COUNT_ROWS", "SUM_ONCE"):
