@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from dataocean_ai.adapters import model_receipts
 from dataocean_ai.knowledge import draft_generation
@@ -245,6 +246,19 @@ def test_historical_grouping_language_does_not_create_aliases():
     assert not after.consistent and before.searchText != after.searchText
 
 
+@pytest.mark.parametrize("value", [True, 1.0, "1"])
+@pytest.mark.parametrize("field", ["sectionIndex", "basis"])
+def test_draft_cannot_coerce_chapter_or_governance_identity(field, value):
+    """
+    供应商回包必须使用整数编号，布尔值、小数或字符串不能静默指向另一节或另一项依据。
+    """
+    change = {"sectionIndex": 0, "title": "采样", "body": "记录采样地点", "basis": [1]}
+    change[field] = [value] if field == "basis" else value
+    with pytest.raises(ValidationError):
+        # 还原紧凑编号前就拒绝不合规的 JSON 值。
+        draft_generation.DraftResult.model_validate_json(json.dumps({"changes": [change]}))
+
+
 def test_only_selected_roots_can_be_restored():
     """
     中间的自动依赖没有独立编号，不能通过越界引用冒充主动依据。
@@ -335,6 +349,12 @@ def test_generated_section_respects_java_text_limits_without_cutting_facts():
     assert len(section.title.encode("utf-16-le")) <= 200
     assert "�" not in section.title
     assert section.body == "按次核实"
+
+    # 单项长名称在展示标题缩写后仍须能被完整的治理原名召回。
+    original = draft_generation.OriginalSection(title=section.title, body=section.body)
+    review = draft_generation.ChapterReview(original=original, facts=brief.facts)
+    checked = draft_generation.chapter_review(review)
+    assert checked.consistent and "𠮷" * 60 in checked.searchText
 
     # 限制内的原文逐字保留，超过一个单元也不能裁掉末尾的业务约束。
     content = brief.facts[-1].fact.content
