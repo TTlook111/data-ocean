@@ -1386,6 +1386,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     for snippet in data.get("evidence", []):
         # 全发布名称仅在 Python 本地作拒绝边界，不增加供应商可见的召回正文。
         snippet.pop("publishedMetricNames", None)
+    if planning and job.changes and job.goal and job.goal.measure:
+        # 已有正式目标但没能精确命中时，要求模型从同版定义核实语义等价。
+        system += (
+            "goal.measure 是用户指定的业务量。候选必须具有相同业务含义，不能只因主题相同就替代。"
+            "缺少对应度量、对应物理输入或口径时返回 NO_KNOWLEDGE，禁止换成其他可查指标。"
+        )
     blocked_counts = set()
     if planning and any(t.mode == "EXCLUDE" for t in job.requestedTerms or []):
         # 对同版确认编码的排除，不能由某个仅保留另一成员的固定条件代替。

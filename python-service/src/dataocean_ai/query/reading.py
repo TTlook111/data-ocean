@@ -54,6 +54,10 @@ class Reading(BaseModel):
     metric: str | None = Field(default=None, max_length=120)
     # 业务分组原词。
     dimension: str | None = Field(default=None, max_length=80)
+    # 逐日展示和业务分组必须有各自的独立证据。
+    daily: str | None = Field(default=None, min_length=1, max_length=80)
+    # 只引用分组要求，不包括具体筛选成员。
+    grouping: str | None = Field(default=None, min_length=1, max_length=80)
     # 日期、时间展示和单位彼此独立。
     changes: Changes | None = None
     # 每个条件分别给出证据。
@@ -89,6 +93,18 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
         # 模型不得把同义改写当作用户原词。
         if term is not None and (not term.strip() or term not in question):
             raise ValueError("要求缺少原文依据")
+    if change.grain == "DAY" and (
+        not reading.daily or reading.daily not in question or reading.daily in (change.span or "")
+    ):
+        # 日期原文不能自行证明需要按日分组。
+        raise ValueError("需要独立的逐日展示依据")
+    if reading.dimension and (
+        not reading.grouping
+        or reading.grouping not in question
+        or reading.grouping == reading.dimension
+        or any(reading.grouping in m.phrase for m in reading.members)
+    ):
+        raise ValueError("筛选名称不能证明分组")
     terms = []
     for m in reading.members:
         # 不把已识别的完整日期再作为成员，重叠角色交回语言层确认。
@@ -161,7 +177,11 @@ async def read_demand(job: ContextJob) -> Intent | None:
         "dimension为分组维度原文或null。区分替换、追加、删除和重申。"
         "changes必填，period为GIVEN时span是日期原文，start和end为ISO日期，单日两者相同。"
         "沿用为SAME，挪动一个自然日用PREVIOUS或NEXT，首问未指定用UNSET。"
-        "grain按天为DAY，合计TOTAL，承接原展示KEEP。数量限制必须来自排名要求。"
+        "首问默认grain=TOTAL，即使出现日期。只有要求每日分别展示时才填DAY且daily抄写展示原词。"
+        "追问没有改变展示方式时用KEEP。数量限制必须来自排名要求。"
+        "按一个值限定范围仅填members，顶层dimension和grouping均填null。"
+        "仅在明确要求按维度拆分时，顶层dimension填维度，grouping复制包含分组动作的片段。"
+        "日期限定、主语和成员不是分组。原值输出仅限明确要求列出明细。"
         "unit只取明确计量单位，按日和合计均非单位。要求字段原值用RAW。仅在用户明确指定对字段本身临时求和时用FIELD_SUM，"
         "metric为度量字段原词，用户提到正式指标或没有明确算法时用VALUE。"
     ) + json.dumps(Reading.model_json_schema(), ensure_ascii=False)
@@ -170,8 +190,15 @@ async def read_demand(job: ContextJob) -> Intent | None:
         try:
             answer, _ = await generate(job.model, system, payload, Reading)
             return checked(answer, job.question, history)
-        except (ValueError, StructuredOutputError):
+        except (ValueError, StructuredOutputError) as failure:
             if attempt:
                 raise ModelFailure("MODEL_INVALID_RESPONSE") from None
             system += "重新核实原文证据、成员和日期角色。无法完整表达时选择OTHER。"
+            if type(failure) is ValueError:
+                # 只提示本地约束，不能带出模型原始返回。
+                system += (
+                    str(failure)
+                    if str(failure) in {"需要独立的逐日展示依据", "筛选名称不能证明分组"}
+                    else ""
+                )
     raise ModelFailure("MODEL_INVALID_RESPONSE")

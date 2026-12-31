@@ -34,6 +34,7 @@ def test_read_demand():
     r = Reading(
         kind="NEW",
         metric="载重",
+        daily="逐日",
         changes={"period": "UNSET", "output": "VALUE", "grain": "DAY", "unit": "吨"},
     )
     intent = checked(r, "逐日载重多少吨", [])
@@ -114,6 +115,7 @@ def test_structured_data_path():
     reading = Reading(
         kind="NEW",
         metric="输送量",
+        daily="每天",
         changes={
             "period": "GIVEN",
             "output": "VALUE",
@@ -218,3 +220,29 @@ def test_field_sum_needs_approved_additivity():
     assert selection.rules["operation"] == "FIELD_SUM"
     assert selection.rules["unit"] == "件"
     assert selection.fixed == []
+
+
+def test_date_is_not_display_grain():
+    """
+    给定日期或筛选值不自动声明结果需要分组。
+    """
+    req = Reading(
+        kind="NEW",
+        metric="能耗",
+        changes={
+            "period": "GIVEN",
+            "span": "昨天",
+            "start": "2026-01-01",
+            "end": "2026-01-01",
+            "grain": "DAY",
+            "output": "VALUE",
+        },
+    )
+    with pytest.raises(ValueError):
+        # 没有独立展示依据。
+        checked(req, "昨天能耗", [])
+    req.changes.grain = "TOTAL"
+    req.dimension = "车间"
+    with pytest.raises(ValueError):
+        # 指定对象不等于按对象分组。
+        checked(req, "昨天甲车间能耗", [])
