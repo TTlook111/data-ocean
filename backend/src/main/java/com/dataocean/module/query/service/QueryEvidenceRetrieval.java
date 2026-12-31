@@ -142,6 +142,7 @@ class QueryEvidenceRetrieval {
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
         if (QueryProtocol.dispatched(run.workflowVersion())
                 && row.supplement() == null
+                && (intent == null || intent.changes() == null)
                 && memory.recent().isEmpty()) {
             // 有界编码域用于核对原话中的范围和排除，不能更改发布候选或原问题。
             runAccess.requireRules(row, signature);
@@ -209,7 +210,8 @@ class QueryEvidenceRetrieval {
                             original.scopeReference(),
                             null,
                             original.goal(),
-                            original.prompt());
+                            original.prompt(),
+                            original.changes());
         }
         runAccess.requireRules(row, signature);
         var answers = frozen.clarifications();

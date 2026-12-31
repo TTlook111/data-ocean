@@ -595,12 +595,36 @@ class SubjectChoice(BaseModel):
     index: StrictInt | None = Field(ge=0)
 
 
+class Changes(BaseModel):
+    """
+    仅表达本轮时间、展示和取值用途，沿用已有条件、目标和历史身份。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 本次日期依据。没有日期必须保留未指定状态。
+    period: Literal["GIVEN", "SAME", "NEXT", "PREVIOUS", "UNSET"]
+    # 时间轴不与起止日期绑定。
+    grain: Literal["DAY", "TOTAL", "KEEP"]
+    # 原问里表达期间或相邻日期的依据。
+    span: str | None = Field(default=None, max_length=120)
+    # 明确的日期边界交由程序复核。
+    start: str | None = Field(default=None, max_length=10)
+    # 结束日与起始日均包含在期间内。
+    end: str | None = Field(default=None, max_length=10)
+    # 只保留明确的计量单位请求。
+    unit: str | None = Field(default=None, max_length=32)
+    # 区别原值披露与统计计算。
+    output: Literal["VALUE", "RAW"]
+
+
 class Intent(BaseModel):
     """
     检索表述和独立于任何发布定义的明确用户筛选。
     """
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # 本轮结构化修改仅在新工作流中由受控理解阶段填写。
+    changes: SkipJsonSchema[Changes | None] = None
     # 去掉无关口语后的业务检索表述。
     retrievalQuery: str = Field(min_length=1, max_length=600)  # noqa: N815
     # 与检索改写分离，供规划核对用户想要的输出。
@@ -624,6 +648,9 @@ class Intent(BaseModel):
         普通回执及历史回读保留原字段形状。
         """
         data = handler(self)
+        if self.changes is None:
+            # 旧指纹不能包含新属性。
+            data.pop("changes", None)
         if self.prompt is None:
             data.pop("prompt", None)
         if self.goal is None:
@@ -677,7 +704,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2, 3, 4] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3, 4, 5] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -692,14 +719,14 @@ class ContextJob(BaseModel):
         """
         第二版起冻结答复目标，后续协议不降低已有意图核验。
         """
-        return self.workflowVersion in (2, 3, 4)
+        return self.workflowVersion in (2, 3, 4, 5)
 
     @property
     def scoped_workflow(self) -> bool:
         """
         第四版只增加发布身份依据，继续沿用第三版意图和范围核验。
         """
-        return self.workflowVersion in (3, 4)
+        return self.workflowVersion in (3, 4, 5)
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:

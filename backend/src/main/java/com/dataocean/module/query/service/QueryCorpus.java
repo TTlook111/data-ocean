@@ -757,7 +757,7 @@ public class QueryCorpus {
                     result.setSection(basis.ordinal());
                 }
             }
-            if (Integer.valueOf(4).equals(version)) {
+            if (Integer.valueOf(4).equals(version) || Integer.valueOf(5).equals(version)) {
                 // 旧节点输入不得增加字段，以便使用原检查点指纹恢复。
                 result.setPublishedMetricNames(basis.publishedMetricNames());
             }

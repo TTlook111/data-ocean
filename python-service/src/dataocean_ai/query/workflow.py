@@ -34,6 +34,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.explanation import explain_result
 from dataocean_ai.query.planning import decide, published_metric_request, select_expression
+from dataocean_ai.query.reading import read_demand
 from dataocean_ai.query.retrieval import rank_documents, recall
 from dataocean_ai.query.understanding import (
     confirm_ranking,
@@ -89,6 +90,11 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
             )
         }
     try:
+        if job.workflowVersion == 5 and state["phase"] == "intent":
+            # 已核实的基础要求直接冻结，不经过旧的句式重建。
+            demand = await read_demand(job)
+            if demand:
+                return {"result": demand}
         result = await understand_question(prepare_answer(job), state["phase"] == "amend")
         if result.prompt is not None or any(
             item.replyDimension for item in result.conditions or []
@@ -161,7 +167,7 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     """
     job = runtime.context["job"]
     result = state["result"]
-    if not isinstance(job, ContextJob) or not job.structured_answer:
+    if not isinstance(job, ContextJob) or not job.structured_answer or result.changes:
         return {"result": result}
     goal = result.goal or QueryGoal()
     answer = job.prior.goal.answer if job.prior and job.prior.goal else goal.answer

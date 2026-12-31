@@ -36,7 +36,7 @@ public final class QueryProtocol {
      * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
      */
     static boolean structured(Integer version) {
-        if (version != null && version != 2 && version != 3 && version != 4) {
+        if (version != null && version != 2 && version != 3 && version != 4 && version != 5) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         return version != null;
@@ -46,7 +46,7 @@ public final class QueryProtocol {
      * 第四版只追加获准发布的名称索引，仍沿用第三版跨阶段调度协议。
      */
     static boolean dispatched(Integer version) {
-        return Integer.valueOf(3).equals(version) || Integer.valueOf(4).equals(version);
+        return Integer.valueOf(3).equals(version) || Integer.valueOf(4).equals(version) || Integer.valueOf(5).equals(version);
     }
 
     /**
@@ -401,7 +401,18 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) String scopeReference,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resolvesClarification,
             @JsonInclude(JsonInclude.Include.NON_NULL) QueryGoal goal,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String prompt) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String prompt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Changes changes) {
+
+        /**
+         * 旧请求没有独立变更记录。
+         */
+        public Intent(String retrievalQuery, List<RequestedTerm> conditions, Boolean ambiguous,
+                String ambiguity, String scopeReference, Boolean resolvesClarification, QueryGoal goal, String prompt) {
+            this(retrievalQuery, conditions, ambiguous, ambiguity, scopeReference, resolvesClarification,
+                    goal, prompt, null);
+        }
+
         /**
          * 没有待补项的意图及既有回执不带提示。
          */
@@ -849,4 +860,17 @@ public final class QueryProtocol {
      * @param applied 是否采用了有效重排结果
      */
     public record RerankDecision(List<Hit> hits, boolean applied) {}
+
+    /**
+     * Python 核实的本轮时间依据、粒度、单位和输出用途，平台仅转交。
+     *
+     * @param period 日期来源
+     * @param grain 时间展示
+     * @param span 原文依据
+     * @param start 起始日
+     * @param end 结束日
+     * @param unit 请求单位
+     * @param output 输出用途
+     */
+    public record Changes(String period, String grain, String span, String start, String end, String unit, String output) {}
 }
