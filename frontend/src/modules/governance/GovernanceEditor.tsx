@@ -171,7 +171,9 @@ export function GovernanceEditor({
   const [gapField, setGapField] = useState<keyof Definition>();
   const [gapQuestion, setGapQuestion] = useState('');
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  // 正式写入与条目回读完成后，表进度刷新仍需防止重复提交，但无需阻止离开。
+  const [phase, setPhase] = useState<'idle' | 'writing' | 'refreshing'>('idle');
+  const busy = phase !== 'idle';
   const invalidField = useRef<Parameters<typeof form.focusField>[0]>(undefined);
 
   useEffect(() => {
@@ -195,7 +197,8 @@ export function GovernanceEditor({
     id: string;
   }>(undefined);
   const dirty = touched || noteChanged || Boolean(selected) || Object.values(answers).some(Boolean);
-  const blocker = useBlocker(dirty || busy);
+  const protectInput = dirty || phase === 'writing';
+  const blocker = useBlocker(protectInput);
   const groups = base.target.kind === 'COLUMN' ? columnGroups : tableGroups;
   const fields = groups.flatMap((group) => group.fields);
   const reference = useRef<HTMLElement>(null);
@@ -282,7 +285,7 @@ export function GovernanceEditor({
 
   useBeforeUnload((event) => {
     // 原生刷新时继续保护真实的未保存内容。
-    if (dirty || busy) {
+    if (protectInput) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -291,6 +294,11 @@ export function GovernanceEditor({
   useEffect(() => {
     // 切换条目、页签及离开工作台共用未保存核对。
     if (blocker.state !== 'blocked') return;
+    if (!protectInput) {
+      // 路由阻塞与回读可能同帧完成，按此时的真实表单状态放行已保存内容。
+      blocker.proceed();
+      return;
+    }
     if (busy) {
       // 正在等待正式写入确定结果时继续停留。
       blocker.reset();
@@ -307,7 +315,7 @@ export function GovernanceEditor({
       },
     });
     return () => dialog.destroy();
-  }, [blocker, busy, message, modal, onResume]);
+  }, [blocker, busy, message, modal, onResume, protectInput]);
 
   useEffect(() => {
     // 只在确认后已重读实际状态时反馈，普通保存、校验失败和历史读取不抢焦点。
@@ -357,7 +365,7 @@ export function GovernanceEditor({
         .filter(([, resolution]) => resolution.trim())
         .map(([gapId, resolution]) => ({ gapId, resolution })),
     };
-    setBusy(true);
+    setPhase('writing');
     setError(undefined);
     try {
       // 公共写入封装可在回包未知时按原命令回读。
@@ -404,7 +412,7 @@ export function GovernanceEditor({
       // 按字段错误聚焦，在并发冲突时保留编辑正文。
       handleError(failure);
     } finally {
-      setBusy(false);
+      setPhase('idle');
     }
   }
 
@@ -485,6 +493,7 @@ export function GovernanceEditor({
         // 已提交的建议选择和核对答复不再保留。
         setSelected(undefined);
         setAnswers({});
+        setPhase('refreshing');
       }
       await cache.invalidateQueries({ queryKey: ['governance', source] });
       return fresh;

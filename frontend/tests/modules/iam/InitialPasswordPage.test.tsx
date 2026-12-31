@@ -37,18 +37,19 @@ it('新密码变化后重新核对确认值，仅提交一致且格式有效的�
   fireEvent.change(password, { target: { value: 'lettersOnly' } });
   fireEvent.change(confirmation, { target: { value: 'lettersOnly' } });
   fireEvent.click(submit);
-  expect(await screen.findByText('密码需为 8–32 位，包含字母和数字')).toBeVisible();
+  // 首次失败的校验和聚焦可能重建输入框，等待当前表单显示提示。
+  await waitFor(() => expect(screen.getByText('密码需为 8–32 位，包含字母和数字')).toBeVisible());
   expect(api).not.toHaveBeenCalled();
 
   // 修正首项后，旧的确认内容不能通过。
   const sample = 'fixture7';
-  fireEvent.change(password, { target: { value: sample } });
-  expect(await screen.findByText('两次新密码不一致')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('新密码'), { target: { value: sample } });
+  await waitFor(() => expect(screen.getByText('两次新密码不一致')).toBeVisible());
   expect(api).not.toHaveBeenCalled();
 
   // 两项匹配后按当前人员版本提交，成功后交由登录流程接管。
-  fireEvent.change(confirmation, { target: { value: sample } });
-  fireEvent.click(submit);
+  fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: sample } });
+  fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
   await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
   expect(api).toHaveBeenCalledTimes(1);
   expect(api).toHaveBeenCalledWith('/auth/password/initial', {

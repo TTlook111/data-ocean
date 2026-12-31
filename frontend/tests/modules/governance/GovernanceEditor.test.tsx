@@ -58,7 +58,7 @@ const original: Item = {
 const object = { sourceName: '商品库', qualifiedName: 'products' };
 
 /** 保留实际路由的离开保护和组件库对话框。 */
-function renderEditor(item: Item, next?: () => void) {
+function renderEditor(item: Item, next?: () => void, cache = new QueryClient()) {
   const router = createMemoryRouter([
     {
       path: '/',
@@ -81,7 +81,7 @@ function renderEditor(item: Item, next?: () => void) {
       theme={{ token: { motion: false } }}
     >
       <App>
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={cache}>
           <RouterProvider router={router} />
         </QueryClientProvider>
       </App>
@@ -124,6 +124,53 @@ it.each([false, true])('重读并发版本时保护已有改动（同字段冲�
     precondition: { expectedVersion: 2 },
     draft: { content: { purpose: '我的用途', rowGrain: '他人粒度' } },
   });
+});
+
+/**
+ * 已确认的条目回读与列表刷新独立完成，列表未就绪时也应允许切换。
+ */
+it('确认前保护真实修改，回读完成后不再用列表刷新拦截离开', async () => {
+  const cache = new QueryClient();
+  let finish!: () => void;
+  const progress = new Promise<void>((resolve) => {
+    // 故意推迟进度列表，保留确认状态已显示而其他请求仍在途的窗口。
+    finish = resolve;
+  });
+  vi.spyOn(cache, 'invalidateQueries').mockReturnValue(progress);
+  vi.mocked(mutation).mockResolvedValue({});
+  vi.mocked(api).mockResolvedValue({
+    ...original,
+    version: 2,
+    state: 'CONFIRMED',
+    currentRevision: { ...original.currentRevision, content: { purpose: '统计在途量' } },
+  });
+  const router = renderEditor(
+    { ...original, actions: { ...original.actions, canConfirm: true } },
+    undefined,
+    cache,
+  );
+  fireEvent.change(screen.getByLabelText('业务用途'), { target: { value: '统计在途量' } });
+  await act(async () => {
+    // 确认前的真实修改仍然应当阻止切换。
+    await router.navigate('/?tab=columns');
+  });
+  expect(await screen.findByRole('dialog')).toHaveTextContent('有未保存的修改');
+  fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: '确认治理' }));
+  await screen.findByText('已确认');
+  await act(async () => {
+    // 已经从服务端读回，第二次点击不应被吞掉，也不能再报未保存。
+    await router.navigate('/?tab=columns');
+  });
+  expect(router.state.location.search).toBe('?tab=columns');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => {
+    // 结束缓存更新，验证迟到的响应不会再次改变目标页。
+    finish();
+    await progress;
+  });
+  expect(router.state.location.search).toBe('?tab=columns');
 });
 
 /**
