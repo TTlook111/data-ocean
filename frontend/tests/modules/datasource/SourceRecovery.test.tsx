@@ -112,6 +112,12 @@ it('恢复时展示失败检查项，重试通过后保留原因并重新核对'
 /** 搜索、翻页后进入维护操作，保留当前版本和暂停原因。 */
 it('暂停定时要先填写说明，核对使用当前连接修订', async () => {
   const { review } = setup(['sources.pause']);
+  // 正式接口返回来源详情，不能用只有命令核实时才出现的 targetId 代替。
+  const detail = {
+    source: { ...source, version: source.version + 1 },
+    schedule: { state: 'PAUSED', paused: true },
+  };
+  vi.mocked(mutation).mockResolvedValueOnce(detail);
   await screen.findByText(source.name);
   change('数据源名称', '监测');
   await click('查询');
@@ -139,6 +145,9 @@ it('暂停定时要先填写说明，核对使用当前连接修订', async () =
   });
   await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
   expect(vi.mocked(mutation).mock.calls[0][0]).toBe('/datasources/25/schedule/state');
+  // 成功后核对窗关闭，不能提示失败并让用户再次提交。
+  await waitFor(() => expect(screen.queryByRole('button', { name: '确认暂停' })).toBeNull());
+  expect(screen.queryByText('操作已提交，暂时无法定位记录')).toBeNull();
 });
 
 /** 凭据更换的预览不携带明文，提交后只通过原命令读取回执。 */

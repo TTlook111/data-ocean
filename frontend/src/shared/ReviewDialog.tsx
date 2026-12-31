@@ -115,8 +115,11 @@ export function ReviewDialog({
         command,
       );
       await cache.invalidateQueries();
-      // 采集接口返回任务编号。原命令核实时仍沿用通用目标编号。
-      const targetId = result.targetId ?? result.taskId;
+      // 原命令核实优先取通用目标。定时采集直接返回来源详情，手动采集仍按任务定位。
+      const targetId =
+        result.targetId ??
+        result.taskId ??
+        (submission.operation === 'sources.pause' ? result.source?.id : undefined);
       if (!targetId) {
         // 避免把空编号用于下一步定位。
         throw new Error('操作已提交，暂时无法定位记录');
