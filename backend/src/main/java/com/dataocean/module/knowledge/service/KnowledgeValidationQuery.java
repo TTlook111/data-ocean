@@ -10,7 +10,9 @@ import com.dataocean.module.datasource.service.GovernanceSourceRows;
 import com.dataocean.module.datasource.service.GovernanceSourceRows.Count;
 import com.dataocean.module.datasource.source.SourceMetadata.ObjectRef;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
+import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.DefinitionReview;
+import com.dataocean.module.governance.service.DefinitionReview.JoinEndpoint;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
 import com.dataocean.module.governance.service.GovernanceTarget;
 import com.dataocean.module.governance.service.MetricFormula;
@@ -88,9 +90,7 @@ public class KnowledgeValidationQuery {
         var metric = definition(source, reference(source, evidence, "METRIC", rule.getMetricId()));
         var relation = definition(source, reference(source, evidence, "RELATION", rule.getRelationId()));
         var window = RelationWindows.bounds(relation.getRelationWindow());
-        if (window == null
-                || !window.unrestricted()
-                || !review.inspect(relation).allowed()) {
+        if (window == null || !window.unrestricted()) {
             // 计数题只绑定分类值，没有可用于证明关联适用的业务日期。
             throw BizIllegalException.invalid("自动计数题只支持适用范围已核实且不限日期的关联");
         }
@@ -117,6 +117,13 @@ public class KnowledgeValidationQuery {
         String keyName = column(primary, key);
         String filterName = column(primary, filter);
         String foreignName = column(detail, foreign);
+        // 使用本轮实际命中的两端修订。与治理和问数共用目录证据，不能用题干或字段标签补齐。
+        var keys = DefinitionReview.joinKeys(
+                endpoint(source, primary, key, keyName), endpoint(source, detail, foreign, foreignName));
+        if (!review.inspect(relation, keys).allowed()) {
+            // 键声明之外的额外条件仍由 Python 独立判定。
+            throw BizIllegalException.invalid("自动计数题只支持适用范围已核实且不限日期的关联");
+        }
         var rules = metric.getMetricRules();
         if (!MetricRules.complete(
                         rules,
@@ -162,13 +169,35 @@ public class KnowledgeValidationQuery {
      * 从类型化治理接口读取固定定义并检查修订身份。
      */
     private Definition definition(Source source, Reference ref) {
+        return json.read(fact(source, ref).getContent().toString(), Definition.class);
+    }
+
+    /**
+     * 只取题单命中且未更换结构的业务名称，旧确认不得从当前列同名借用。
+     */
+    private JoinEndpoint endpoint(Source source, Entry entry, Reference ref, String column) {
+        var value = fact(source, ref);
+        if (Ids.parse(value.getStructureRevisionId()) != ref.structureRevisionId()) {
+            // 目录和确认必须能同时指向命中的列修订。
+            throw unsupported();
+        }
+        return new JoinEndpoint(
+                entry.observation().structure(),
+                column,
+                value.getContent().path("businessName").asString(""));
+    }
+
+    /**
+     * 关联、指标和端点均按本次证据的确切修订取用。
+     */
+    private GovernanceFactVO fact(Source source, Reference ref) {
         var fact = governance.require(
                 source, new GovernanceTarget(source.id(), ref.objectId(), ref.kind(), ref.targetId()));
         if (Ids.parse(fact.getRevisionId()) != ref.factRevisionId() || fact.getGeneration() != ref.generation()) {
             // 执行依据变化后只能回到新候选。
             throw unsupported();
         }
-        return json.read(fact.getContent().toString(), Definition.class);
+        return fact;
     }
 
     /**

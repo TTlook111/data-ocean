@@ -18,6 +18,7 @@ import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.service.DefinitionReview;
+import com.dataocean.module.governance.service.DefinitionReview.JoinEndpoint;
 import com.dataocean.module.governance.service.SemanticCatalog.Expression;
 import com.dataocean.module.knowledge.service.KnowledgeVersionService.Binding;
 import com.dataocean.module.query.entity.vo.QueryColumnVO;
@@ -1569,16 +1570,19 @@ class QuerySqlTest {
         var key = new Key("fk_station", "site", 1, "public.station", "id", false);
         var second = new Key("fk_station", "area", 2, "public.station", "area", false);
         var single = new Structure(source, List.of(), List.of(), List.of(key), List.of());
-        assertThat(QueryJoinPath.referencesPeer(single, "site", target, "id")).isTrue();
-        assertThat(QueryJoinPath.referencesPeer(single, "site", target, "area")).isFalse();
-        assertThat(QueryJoinPath.referencesPeer(single, "area", target, "id")).isFalse();
+        assertThat(new JoinEndpoint(single, "site", "").referencesPeer(new JoinEndpoint(target, "id", "")))
+                .isTrue();
+        assertThat(new JoinEndpoint(single, "site", "").referencesPeer(new JoinEndpoint(target, "area", "")))
+                .isFalse();
+        assertThat(new JoinEndpoint(single, "area", "").referencesPeer(new JoinEndpoint(target, "id", "")))
+                .isFalse();
         for (var keys : List.of(
                 List.of(key, second),
                 List.of(new Key(null, "site", 2, "public.station", "id", false)),
                 List.of(new Key(null, "site", 1, "other.station", "id", false)))) {
             // 键组必须完整，且目标引用使用源端提供的限定路径。
             var invalid = new Structure(source, List.of(), List.of(), keys, List.of());
-            assertThat(QueryJoinPath.referencesPeer(invalid, "site", target, "id"))
+            assertThat(new JoinEndpoint(invalid, "site", "").referencesPeer(new JoinEndpoint(target, "id", "")))
                     .isFalse();
         }
     }

@@ -35,6 +35,7 @@ import com.dataocean.module.governance.entity.dto.GovernanceTargetDTO;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.dto.RelationWindowDTO;
 import com.dataocean.module.governance.entity.po.GovernanceItemPO;
+import com.dataocean.module.governance.entity.po.GovernanceRevisionPO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.entity.vo.GovernanceTargetVO;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
@@ -73,7 +74,7 @@ class GovernanceMetricLifecycleTest {
      */
     @BeforeEach
     void acknowledgeReview() {
-        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(true, List.of()));
+        when(review.inspect(any(Definition.class), any())).thenReturn(new DefinitionReview.Decision(true, List.of()));
     }
 
     /**
@@ -90,6 +91,11 @@ class GovernanceMetricLifecycleTest {
      * 目录引用按稳定表、列编号读取。
      */
     private final GovernanceEntries entries = mock(GovernanceEntries.class);
+
+    /**
+     * 只提供每个端点的同版人工确认，不让候选正文替代业务名称。
+     */
+    private final GovernanceQueries queries = mock(GovernanceQueries.class);
 
     /**
      * 模拟同一目录的可见表范围。
@@ -118,6 +124,7 @@ class GovernanceMetricLifecycleTest {
             mapper,
             catalog,
             entries,
+            queries,
             mock(GovernanceNotes.class),
             permissions,
             new JsonCodec(JsonMapper.builder().build()),
@@ -358,6 +365,68 @@ class GovernanceMetricLifecycleTest {
     }
 
     /**
+     * 人工候选没有模型发现的外键标记，也必须向 Python 提交同版主外键事实。
+     */
+    @Test
+    void confirmsOnlyWithTheSelectedSinglePair() {
+        table(
+                1,
+                "readings",
+                List.of(
+                        new Column(11, 111, "value", "decimal", false, "", 1),
+                        new Column(12, 112, "station_id", "bigint", false, "", 2)),
+                List.of(),
+                List.of(new Key("fk_station", "station_id", 1, "ops.station", "id", false)));
+        table(
+                2,
+                "station",
+                List.of(new Column(21, 121, "id", "bigint", false, "", 1)),
+                List.of(new Key("pk", "id", 1, null, null, true)),
+                List.of());
+        var local = entries.get(source, GovernanceTarget.column(2, 1, 12));
+        var peer = entries.get(source, GovernanceTarget.column(2, 2, 21));
+        var first = new GovernanceRevisionPO();
+        first.setId(212L);
+        first.setColumnRevisionId(112L);
+        first.setContent("{\"businessName\":\"所属站点\"}");
+        var second = new GovernanceRevisionPO();
+        second.setId(221L);
+        second.setColumnRevisionId(121L);
+        second.setContent("{\"businessName\":\"站点编号\"}");
+        when(queries.confirmedForKnowledge(local, false)).thenReturn(first);
+        when(queries.confirmedForKnowledge(peer, false)).thenReturn(second);
+
+        // 独立的额外字段排在前面，端点须按稳定编号取用。旧结构不能证明键说明。
+        var draft = new GovernanceCandidateDraftDTO();
+        var pair = new GovernanceFieldPairDTO();
+        pair.setLeft(column("2", "21"));
+        pair.setRight(column("1", "12"));
+        var window = new RelationWindowDTO();
+        window.setMode("NONE");
+        draft.setAction("CONFIRM");
+        draft.setName("观测归属");
+        draft.setMeaning("观测关联所属站点");
+        draft.setRule("一对多");
+        draft.setUsage("按外键与主键连接，按业务粒度聚合。");
+        draft.setPairs(List.of(pair));
+        draft.setFields(List.of(column("1", "11")));
+        draft.setRelationWindow(window);
+        var expected = List.of(
+                new DefinitionReview.JoinKey("站点编号", true, false), new DefinitionReview.JoinKey("所属站点", false, true));
+        when(review.inspect(any(Definition.class), eq(List.of())))
+                .thenReturn(new DefinitionReview.Decision(false, List.of()));
+        first.setColumnRevisionId(111L);
+        assertThatThrownBy(() ->
+                        discovery.create(2, 1, "RELATION", UUID.randomUUID().toString(), draft))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("关联适用条件");
+        first.setColumnRevisionId(112L);
+        create("RELATION", draft);
+        verify(review).inspect(any(Definition.class), eq(expected));
+        assertThat(saved.state()).isEqualTo("CONFIRMED");
+    }
+
+    /**
      * 审核关联时从两个方向重新核对完整键，避免把同一张表内的两列误当跨表关系。
      */
     @Test
@@ -430,7 +499,7 @@ class GovernanceMetricLifecycleTest {
         var measure = column("1", "11");
         review.setFields(List.of(measure));
         // Python 提供已解析的完整引用，Java 必须逐一核对实际加入的依赖。
-        when(this.review.inspect(any(Definition.class)))
+        when(this.review.inspect(any(Definition.class), any()))
                 .thenReturn(new DefinitionReview.Decision(true, List.of("readings.energy", "jobs.id")));
         assertThatThrownBy(() -> discovery.review(2, 1, id, review))
                 .isInstanceOf(BizIllegalException.class)

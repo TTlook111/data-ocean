@@ -12,7 +12,6 @@ import com.dataocean.infrastructure.JsonCodec;
 import com.dataocean.module.datasource.service.GovernanceCatalog;
 import com.dataocean.module.datasource.service.GovernanceCatalog.Source;
 import com.dataocean.module.datasource.service.GovernanceSourceRows;
-import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.entity.vo.GovernanceFactVO;
 import com.dataocean.module.governance.service.DefinitionReview;
 import com.dataocean.module.governance.service.GovernanceKnowledgeService;
@@ -21,7 +20,6 @@ import com.dataocean.module.knowledge.service.KnowledgeReferences.Reference;
 
 import java.util.List;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -37,15 +35,7 @@ class KnowledgeValidationQueryTest {
     private final DefinitionReview review = mock(DefinitionReview.class);
 
     /**
-     * 真实修订及依赖检查在核验通过后继续执行。
-     */
-    @BeforeEach
-    void acknowledgeReview() {
-        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(false, List.of()));
-    }
-
-    /**
-     * 日期区间和额外业务筛选都不能被单个分类值替代。
+     * 有日期窗口或窗口不完整的关联都不能直接用于无日期计数。
      */
     @ParameterizedTest
     @ValueSource(
@@ -54,7 +44,7 @@ class KnowledgeValidationQueryTest {
         {"defaultMetric":false,"pairs":[{"left":"5","right":"6"}],"relationWindow":{"mode":"DATE_RANGE","validFrom":"2026-11-25"}}
         """,
                 """
-        {"defaultMetric":false,"pairs":[{"left":"5","right":"6"}],"usage":"仅适用于已支付订单","relationWindow":{"mode":"NONE"}}
+        {"defaultMetric":false,"pairs":[{"left":"5","right":"6"}],"relationWindow":{"mode":"DATE_RANGE"}}
         """
             })
     void rejectsLimitedRelationsBeforeReviewOrExecution(String content) {
@@ -86,6 +76,6 @@ class KnowledgeValidationQueryTest {
         assertThatThrownBy(() -> service.execute(source, evidence, rule))
                 .isInstanceOf(BizIllegalException.class)
                 .hasMessageContaining("不限日期的关联");
-        verifyNoInteractions(catalog, rows);
+        verifyNoInteractions(catalog, review, rows);
     }
 }
