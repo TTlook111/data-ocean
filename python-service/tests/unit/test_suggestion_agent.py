@@ -287,6 +287,67 @@ def test_all_governance_nodes_can_request_a_sample(
     assert "read_field_values" not in fixture.tools_by_call[-1]
 
 
+@pytest.mark.parametrize(
+    "scenario", ["valid", "foreign", "repeated", "expired", "format", "unknown"]
+)
+def test_metric_discovery_rechecks_invalid_references_once(monkeypatch, scenario):
+    """
+    仅凭已完成回执对错用物理列名的建议发起一次纠正。不能重放未知结果或扩大读取。
+    """
+    from unittest.mock import AsyncMock
+
+    table = {"id": "9", "fields": [{"id": "42", "name": "duration"}]}
+    prompt = json.dumps({"scope": {"kind": "METRIC", "tables": [table]}})
+    config = SimpleNamespace(revision_id="17")
+    receipt = CallReceipt(
+        revision_id="17",
+        model_name="test",
+        provider_call_id=None,
+        elapsed_ms=15,
+        input_tokens=8,
+        output_tokens=3,
+    )
+    candidate = {
+        "name": "操作用时",
+        "meaning": "汇总各次用时",
+        "rule": "SUM(log.duration)",
+        "usage": "",
+        "fields": ["42"],
+        "pairs": [],
+        "citations": [],
+    }
+    valid = table_description.DiscoveryAnswer(candidates=[candidate])
+    invalid = table_description.DiscoveryAnswer(
+        candidates=[{**candidate, "metricRules": {"dimensionFieldIds": ["log.channel"]}}]
+    )
+    # 未知状态没有可确认的上次回执，不能进入补发。
+    first = (valid if scenario == "valid" else invalid, receipt)
+    if scenario in {"format", "unknown"}:
+        first = StructuredOutputError(
+            "MODEL_FORMAT", receipt=receipt if scenario == "format" else None
+        )
+    provider = AsyncMock(
+        side_effect=[first, (invalid if scenario == "repeated" else valid, receipt)]
+    )
+    monkeypatch.setattr(table_description, "generate", provider)
+    check = AsyncMock(side_effect=ModelFailure("STALE_INPUT") if scenario == "expired" else None)
+    action = table_description.propose_discovery(config, prompt, check, None)
+    if scenario in {"repeated", "expired", "unknown"}:
+        # 二次越界不能靠过滤错误引用继续交付，失去资格时保持原异常。
+        with pytest.raises(
+            ModelFailure, match="STALE_INPUT" if scenario == "expired" else "MODEL_FORMAT"
+        ):
+            asyncio.run(action)
+    else:
+        # 有效回执按实际调用合计，成功首轮直接沿用。
+        result, combined = asyncio.run(action)
+        assert result == valid
+        assert combined.input_tokens == (8 if scenario == "valid" else 16)
+    assert provider.await_count == (2 if scenario in {"foreign", "format", "repeated"} else 1)
+    assert check.await_count == int(scenario not in {"valid", "unknown"})
+    assert all(call.args[2] == prompt for call in provider.await_args_list)
+
+
 @pytest.mark.parametrize("state", ["repair", "revoked", "unknown", "twice"])
 def test_column_format_retry_keeps_budget_and_requires_confirmed_receipt(monkeypatch, state):
     """
