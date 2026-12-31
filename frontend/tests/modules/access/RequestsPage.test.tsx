@@ -106,7 +106,8 @@ it.each([
   );
   const input = await screen.findByLabelText('申请编号');
   expect(input).toHaveValue('abc');
-  expect(await screen.findByText('申请编号应为正整数')).toBeVisible();
+  // 展开隐藏筛选项和错误提示会分两次渲染，须等到用户确实能看到完整反馈。
+  await waitFor(() => expect(screen.getByText('申请编号应为正整数')).toBeVisible());
   expect(screen.queryByText('正在加载单据')).toBeNull();
   expect(read.mock.calls.some(([path]) => path.startsWith(prefix))).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: '重置' }));
