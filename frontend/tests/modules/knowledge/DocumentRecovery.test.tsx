@@ -126,6 +126,56 @@ it('阅读和编辑按同一顺序列出章节，保留完整长标题和当前�
   expect(mutation).not.toHaveBeenCalled();
 });
 
+/**
+ * 第一页不含目标时仍可按名称找到它，下一次搜索不能丢掉刚选中的确切修订。
+ */
+it('搜索未加载的治理依据并保留跨关键词选择', async () => {
+  open();
+  const original = vi.mocked(api).getMockImplementation()!;
+  const remote = { objectId: '7', kind: 'RELATION', targetId: '812' };
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (url.startsWith('/knowledge/sources/7/facts?')) {
+      // 远端关键词只返回当前来源的可用目标，默认列表不提供该关联。
+      const term = new URLSearchParams(url.split('?')[1]).get('keyword');
+      if (term === '设备归属') {
+        return page([{ fact: { target: remote, label: '设备归属', revisionId: '35' } }]);
+      }
+      return {
+        ...page([{ fact: { target: field, label: '计划编号', revisionId: '21' } }]),
+        total: 43,
+      };
+    }
+    return original(url, options);
+  });
+  await press('编辑草稿');
+  await press('统计范围');
+  const selector = screen.getByRole('combobox', { name: '已确认治理依据' });
+  fireEvent.mouseDown(selector);
+  fireEvent.change(selector, { target: { value: '设备归属' } });
+  fireEvent.click(
+    await screen.findByText('设备归属 · 关联', { selector: '.ant-select-item-option-content' }),
+  );
+  fireEvent.change(selector, { target: { value: '计划编号' } });
+  await screen.findByText('计划编号 · 字段', { selector: '.ant-select-item-option-content' });
+  fireEvent.keyDown(selector, { key: 'Escape', code: 'Escape' });
+  await press('计算方式');
+  await press('统计范围');
+  expect(screen.getByText('设备归属 · 关联')).toBeVisible();
+  await press('保存草稿');
+  await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+  expect(vi.mocked(mutation).mock.calls[0][2]).toMatchObject({
+    sections: [
+      {
+        facts: [
+          { ...field, revisionId: '21' },
+          { ...remote, revisionId: '35' },
+        ],
+      },
+      { facts: [{ ...metric, revisionId: '22' }] },
+    ],
+  });
+});
+
 it('分章查看依据后展开全篇，并按指标而不是字段定位回治理工作台', async () => {
   const { router } = open();
   await press('计算方式');

@@ -227,6 +227,9 @@ function DocumentEditor({
     command: string;
   }>(undefined);
   const [error, setError] = useState<Error>();
+  // 搜索结果按来源和关键词分页；编辑期间另存实际选择，避免换页后丢失修订。
+  const [factKeyword, setFactKeyword] = useState('');
+  const [pickedFacts, setPickedFacts] = useState(new Map<string, KnowledgeFact>());
   const [dependencyKeyword, setDependencyKeyword] = useState('');
   const historic = Boolean(current && current.document.headRevisionId !== current.revisionId);
   // 只从已读回的历史正文记录返回位置，题单接口仍按文档查询。
@@ -254,30 +257,37 @@ function DocumentEditor({
     referenceCounts.set(kind, (referenceCounts.get(kind) ?? 0) + 1);
   }
   const options = useInfiniteQuery({
-    queryKey: ['knowledge-facts', source],
+    queryKey: ['knowledge-facts', source, factKeyword],
     enabled: editing && allowed(session, 'knowledge.edit'),
     initialPageParam: 1,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api<Page<FactOption>>(
         '/knowledge/sources/' +
           source +
           '/facts?' +
-          queryString({ pageNum: pageParam, pageSize: 30 }),
+          queryString({ keyword: factKeyword, pageNum: pageParam, pageSize: 30 }),
+        { signal },
       ),
     getNextPageParam: (last) =>
       last.pageNum * last.pageSize < last.total ? last.pageNum + 1 : undefined,
   });
-  const choices = new Map<string, KnowledgeFact>();
-  // 历史选择可显示原修订，当前选择器只追加实际有效的修订。
+  // 已保存引用和本轮新增项仅用于回显与提交，不能冒充本次可选搜索结果。
+  const choices = new Map(pickedFacts);
   chosen.forEach((ref) => {
     const fact = { target: ref.target, revisionId: ref.factRevisionId, label: ref.label };
     choices.set(factKey(fact), fact);
   });
-  options.data?.pages.forEach((page) =>
-    page.items.forEach(({ fact }) => {
-      if (fact) choices.set(factKey(fact), fact);
-    }),
-  );
+  const matches = new Map<string, KnowledgeFact>();
+  for (const page of options.data?.pages ?? []) {
+    // 后端核实当前来源可见性及完整分页，失效目标不提供新增入口。
+    for (const { fact } of page.items) {
+      if (fact) {
+        // 只保留选择器所需的身份和显示名，不复制治理正文。
+        const { target, revisionId, label } = fact;
+        matches.set(factKey(fact), { target, revisionId, label });
+      }
+    }
+  }
   const documentOptions = useInfiniteQuery({
     queryKey: ['knowledge-document-dependencies', source, dependencyKeyword],
     enabled: editing && allowed(session, 'knowledge.edit'),
@@ -734,18 +744,36 @@ function DocumentEditor({
                       <Form.Item name={[name, 'referenceKeys']} label="已确认治理依据">
                         <Select
                           mode="multiple"
-                          showSearch={{ searchIcon: selectSearchIcon }}
-                          optionFilterProp="label"
+                          showSearch={{
+                            searchIcon: selectSearchIcon,
+                            filterOption: false,
+                            onSearch: setFactKeyword,
+                          }}
                           maxCount={24}
                           placeholder="从当前来源选择已确认的治理定义"
-                          loading={options.isPending || options.isFetchingNextPage}
-                          options={[...choices].map(([value, fact]) => ({
+                          loading={options.isFetching}
+                          notFoundContent={options.isFetching ? '正在查找' : '暂无匹配依据'}
+                          options={[...matches].map(([value, fact]) => ({
                             value,
-                            label:
-                              fact.target.kind === 'TABLE'
-                                ? fact.label
-                                : fact.label + ' · ' + factKindNames[fact.target.kind],
+                            label: factLabel(fact),
                           }))}
+                          labelRender={({ value, label }) => {
+                            // 当前结果未含选中项时仍显示原修订名。
+                            const fact = choices.get(String(value));
+                            return fact ? factLabel(fact) : label;
+                          }}
+                          onSelect={(key: string) => {
+                            // 用户选中时固定该修订，禁止清空搜索后自动替换为另一版本。
+                            const selected = matches.get(key);
+                            if (selected) {
+                              setPickedFacts((previous) => new Map(previous).set(key, selected));
+                            }
+                            setFactKeyword('');
+                          }}
+                          onOpenChange={(open) => {
+                            // 同一表单中的其他章节不继承上次查找条件。
+                            if (!open) setFactKeyword('');
+                          }}
                           onPopupScroll={(event) => {
                             // 保留已选内容，滚动到底继续读取同源依据。
                             const node = event.currentTarget;
@@ -1224,6 +1252,15 @@ function DocumentEditor({
  */
 function factKey(fact: KnowledgeFact) {
   return [fact.target.kind, fact.target.targetId, fact.revisionId].join(':');
+}
+
+/**
+ * 下拉结果和已选依据共用名称，表说明自带类型提示。
+ */
+function factLabel(fact: KnowledgeFact) {
+  return fact.target.kind === 'TABLE'
+    ? fact.label
+    : fact.label + ' · ' + factKindNames[fact.target.kind];
 }
 
 /**
