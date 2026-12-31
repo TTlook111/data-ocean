@@ -208,6 +208,100 @@ def exact_terms(
     return result
 
 
+def day_subject(
+    question: str,
+    window: str,
+    terms: list[RequestedTerm],
+    plan: Plan,
+    evidence: list[Evidence],
+    words: WordIndex,
+) -> Condition | None:
+    """
+    复核单日、单一文本维度的对象短语，区分已确认的记录粒度、业务日动作和用户点名的成员。
+    """
+    if (
+        plan.operation != "SUM"
+        or not plan.metric
+        or plan.grouping
+        or not question.startswith(window)
+        or question.count(window) != 1
+        or any(
+            t.mode != "INCLUDE"
+            or t.field
+            or t.action
+            or t.replyDimension
+            or t.source == "SUPPLEMENT"
+            or not t.value
+            or t.value in words
+            or t.value not in t.phrase
+            or t.phrase not in question
+            for t in terms
+        )
+    ):
+        # 明确指定的字段、字典值和排除项不参与文本拆分。
+        return None
+    definitions = [
+        fact
+        for item in evidence
+        for fact in (item.snippet.get("semantic") or {}).get("concepts", [])
+        if fact["kind"] == "METRIC" and fact["label"] == plan.metric
+    ]
+    if len(definitions) != 1 or len(definitions[0].get("dimensions") or []) != 1:
+        # 必须是指标明确允许的唯一维度，不能按物理列顺序猜测对象。
+        return None
+    metric = definitions[0]
+    dimensions = [
+        col
+        for col, fact in fields(evidence)
+        if fact["id"] in metric["dimensions"]
+        and not fact.get("mappings")
+        and {"path": "fieldRole", "value": "TEXT"} in (fact.get("usageFacts") or [])
+    ]
+    dates = [col for item in evidence for col in item.dates]
+    if len(dimensions) != 1 or len(dates) != 1:
+        return None
+    fragment = re.split(r"[，,。！？?!；;]", question[len(window) :], maxsplit=1)[0].strip()
+    fragment = fragment.split("的" + plan.metric, 1)[0]
+    values = {t.value for t in terms}
+    member = None
+    if fragment.count("的") == 1:
+        # 前置动作只有逐字出现在确认粒度中，且完整原词未被拆成多个条件时才可作为已知限定。
+        action, _, noun = fragment.partition("的")
+        if (
+            len(action) >= 2
+            and action + "的" in (metric.get("grain") or "")
+            and values == {window + fragment}
+        ):
+            member = noun
+    elif fragment.endswith("后"):
+        # 只有唯一业务日期列本身声明了该动作，才能与名称分开；其他先后要求不能简化。
+        for col, fact in fields(evidence):
+            if col != dates[0]:
+                continue
+            stem = re.sub(r"(?:业务日期|业务日|日期)$", "", fact.get("businessName") or "")
+            suffix = stem + "后"
+            if len(stem) >= 2 and fragment.endswith(suffix) and suffix in values:
+                noun = fragment.removesuffix(suffix)
+                if values <= {noun, suffix}:
+                    member = noun
+    if (
+        not member
+        or member in words
+        or question.count(member) != 1
+        or not re.fullmatch(r"[\w-]{2,80}", member)
+        or re.search(
+            r"全[部体]|所有|排除|除外|不含|以及|或者|[和与或的]|^(?:非|不|未|每|各)", member
+        )
+        or any(
+            c.field != dates[0] and (c.field != dimensions[0] or c.value != member or c.exclude)
+            for c in plan.filters
+        )
+    ):
+        # 任何额外筛选或不同成员都保持待核对，避免把复合条件截短为任意一项。
+        return None
+    return Condition(field=dimensions[0], value=member)
+
+
 def measure_modifier(
     question: str, measure: str, metric: str, words: WordIndex
 ) -> set[Predicate] | None:
