@@ -435,4 +435,52 @@ class QueryJdbcTest {
         assertThat(saved.get().getUnit()).isEqualTo("kWh");
         assertThat(saved.get().getRows()).containsExactly(Collections.singletonList(null), List.of("4"), List.of("5"));
     }
+
+    /**
+     * 独立成员存在性核实只传入两个绑定值。无权限或结果不明时不能伪造存在性。
+     */
+    @Test
+    void memberEvidenceIsReadOnlyBoundAndReauthorized() throws SQLException {
+        var object = new ObjectRef("energy", "energy", "meter", "TABLE", null, null, null);
+        var structure = new Structure(object, List.of(), List.of(), List.of(), List.of());
+        var observation = new Observation(1, 1, 1L, 1L, null, null, null, structure, null);
+        var column = new Column(2, 3, "site", "varchar", false, "", 1);
+        var table = new Table(new Entry(1, 1, false, observation, List.of(column)), Map.of("site", "站点"));
+        var site = new Field("meter", "site");
+        var basis = new Basis(
+                source,
+                null,
+                0,
+                "",
+                Map.of("meter", table),
+                Map.of("2", site),
+                Map.of("COLUMN:2", mock(GovernanceFactVO.class)),
+                Map.of(site, "站点"));
+        var access = mock(Runnable.class);
+        var request = new QueryModels.MemberQuery(new QueryProtocol.Condition(site, "青峰站点"), "青峰");
+        var sql = new QuerySql().memberStatement(basis, site, true, "energy");
+        assertThat(sql).doesNotContain("青峰").contains("EXISTS");
+        when(sourceJdbc.open(any(), any(), eq("do-query-membership"))).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(statement);
+        when(rows.next()).thenReturn(true, false);
+        when(rows.getBoolean(1)).thenReturn(false);
+        when(rows.getBoolean(2)).thenReturn(true);
+        assertThat(query.presence(basis, request, access)).isEqualTo(new QueryModels.Presence(false, true));
+        verify(access, times(3)).run();
+        verify(statement).setString(1, "青峰站点");
+        verify(statement).setString(2, "青峰");
+        verify(statement).setMaxRows(1);
+        verify(statement).setQueryTimeout(3);
+        verify(rows, never()).getString(1);
+
+        // 无结果时不能把两个值都当作不存在。
+        assertThatThrownBy(() -> query.presence(basis, request, access)).isInstanceOf(QueryFailure.class);
+        when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(false);
+        assertThatThrownBy(() -> query.presence(basis, request, access)).hasMessage("PERMISSION_DENIED");
+        verify(statement, times(2)).executeQuery();
+        // 驱动异常不输出业务值。
+        when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
+        when(statement.executeQuery()).thenThrow(new SQLException("offline"));
+        assertThatThrownBy(() -> query.presence(basis, request, access)).hasMessage("TECHNICAL_FAILURE");
+    }
 }

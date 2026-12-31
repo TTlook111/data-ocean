@@ -2265,4 +2265,164 @@ class QuerySqlTest {
         assertThatThrownBy(() -> sql.memberStatement(basis, basis.fields().get("13"), true, "sales"))
                 .isInstanceOf(QueryFailure.class);
     }
+
+    /**
+     * 严格核实组合计划外形和每个子计划的权限依据，不能在外层偷偷附加筛选。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "operation",
+                "size",
+                "fields",
+                "group",
+                "time",
+                "factor",
+                "filters",
+                "unit",
+                "invalidUnit",
+                "date",
+                "secondDate",
+                "leafUnit",
+                "leafMetric",
+                "blank",
+                "leafFilters",
+                "field",
+                "mismatch",
+                "aggregate",
+                "trend",
+                "start",
+                "end",
+                "table",
+                "otherFilter",
+                "unconfirmed",
+                "difference"
+            })
+    void rejectsInvalidScalarInputs(String mode) {
+        var basis = orderBasis();
+        // 先提供完整的业务日和度量依赖，只改变本条用例需要检验的约束。
+        basis.facts()
+                .get("80")
+                .setDependencies(List.of(
+                        new GovernanceTargetVO("1", "COLUMN", "13"), new GovernanceTargetVO("1", "COLUMN", "16")));
+        var amount = basis.fields().get("13");
+        var date = basis.fields().get("16");
+        var rules = (ObjectNode) basis.facts().get("80").getContent().path("metricRules");
+        rules.put("dateMode", "BUSINESS_DAY")
+                .put("dateFieldId", "16")
+                .put("unitMode", "FIXED")
+                .put("unit", "元");
+        var day = new TimeSelection(date, "DAY", "2026-01-02", "2026-01-02", false);
+        var altered = new TimeSelection(
+                "table".equals(mode) ? basis.fields().get("21") : date,
+                "trend".equals(mode) ? "TREND" : "DAY",
+                "start".equals(mode) ? "2026-01-01" : day.start(),
+                "end".equals(mode) ? "2026-01-03" : day.end(),
+                false);
+        var first = new QueryProtocol.Operand("订单金额", "SUM", amount, "date".equals(mode) ? null : day, "元", List.of());
+        var filter = new Condition(
+                "otherFilter".equals(mode)
+                        ? basis.fields().get("21")
+                        : basis.fields().get("18"),
+                "A");
+        var second = new QueryProtocol.Operand(
+                "leafMetric".equals(mode) ? null : "blank".equals(mode) ? "" : "订单金额",
+                "aggregate".equals(mode) ? "VALUES" : "SUM",
+                "field".equals(mode) ? null : "mismatch".equals(mode) ? date : amount,
+                "secondDate".equals(mode) ? null : altered,
+                "leafUnit".equals(mode) ? null : "元",
+                "leafFilters".equals(mode)
+                        ? null
+                        : Set.of("unconfirmed", "otherFilter").contains(mode) ? List.of(filter) : List.of());
+        var proposal = new Plan(
+                "READY",
+                null,
+                "1",
+                "operation".equals(mode) ? "VALUES" : "TOTAL_DIFFERENCE",
+                null,
+                "unit".equals(mode) ? null : "invalidUnit".equals(mode) ? "" : "元",
+                "fields".equals(mode) ? List.of(amount) : List.of(amount, amount),
+                "filters".equals(mode) ? List.of(filter) : List.of(),
+                "time".equals(mode) ? day : null,
+                "group".equals(mode) ? new Grouping(amount, null, null) : null,
+                null,
+                "factor".equals(mode) ? 100 : null,
+                "size".equals(mode) ? List.of(first) : List.of(first, second));
+        if ("difference".equals(mode)) {
+            // 相同的两个标量分支在物理层也必须保持两段独立的日期参数。
+            var compiled = new QuerySql().compile(basis, proposal, false, "sales");
+            assertThat(compiled.sql()).contains(" - ");
+            assertThat(compiled.parameters()).hasSize(2);
+            return;
+        }
+        assertThatThrownBy(() -> new QuerySql().compile(basis, proposal, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 临时汇总的列、日期和分组不能跨越获准的单一物理对象。
+     */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "missing",
+                "other",
+                "blank",
+                "permission",
+                "text",
+                "time",
+                "month",
+                "filter",
+                "group",
+                "numeric",
+                "ok"
+            })
+    void validatesTemporaryProjection(String mode) {
+        var basis = orderBasis();
+        String id = "text".equals(mode) ? "15" : "13";
+        var body = JsonMapper.builder()
+                .build()
+                .createObjectNode()
+                .put("businessName", "业务量")
+                .put("usageRule", "permission".equals(mode) ? "" : "SUM")
+                .put("unit", "元");
+        basis.facts()
+                .put(
+                        "COLUMN:" + id,
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("1", "COLUMN", id), id, 1, "10", "业务量", body, List.of()));
+        var amount = basis.fields().get(id);
+        var day = new TimeSelection(
+                basis.fields().get("16"),
+                "month".equals(mode) ? "MONTH_COMPARE" : "DAY",
+                "2026-01-01",
+                "month".equals(mode) ? "2026-02-01" : "2026-01-01",
+                false);
+        var cross = basis.fields().get("21");
+        var local = basis.fields().get("15");
+        var filter = new Condition("filter".equals(mode) ? cross : local, "1");
+        var proposal = new Plan(
+                "READY",
+                null,
+                "1",
+                "FIELD_SUM",
+                "业务量",
+                "missing".equals(mode) ? null : "other".equals(mode) ? "千克" : "blank".equals(mode) ? "" : "元",
+                List.of(amount),
+                List.of(filter),
+                "time".equals(mode) ? null : day,
+                new Grouping("group".equals(mode) ? cross : local, null, null));
+        var sql = new QuerySql();
+        if ("ok".equals(mode)) {
+            // 允许同表已核实的列和条件。
+            assertThat(sql.compile(basis, proposal, true, "sales").sql()).contains("GROUP BY");
+        } else if ("numeric".equals(mode)) {
+            // 数值度量不能充当名称核实的文本列。
+            assertThatThrownBy(() -> sql.memberStatement(basis, amount, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        } else {
+            assertThatThrownBy(() -> sql.compile(basis, proposal, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+    }
 }

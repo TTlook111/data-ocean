@@ -541,23 +541,7 @@ class QueryWorker {
             var lookup = resolved.lookup();
             var term = lookup.condition();
             var approved = checked.basis();
-            if (!onlyFieldRules
-                    || generated
-                    || intent == null
-                    || intent.changes() == null
-                    || term == null
-                    || term.value() == null
-                    || term.excluded()
-                    || Boolean.TRUE.equals(term.member())
-                    || lookup.candidate() == null
-                    || lookup.candidate().isBlank()
-                    || !term.value().startsWith(lookup.candidate())
-                    || lookup.candidate().equals(term.value())
-                    || !List.of(term).equals(resolved.conditions())
-                    || !checked.plan().filters().contains(term)
-                    || intent.conditions().stream().noneMatch(t -> term.value().equals(t.value()))) {
-                throw QueryFailure.planTargetMismatch();
-            }
+            lookup.requireRequest(onlyFieldRules, generated, intent, resolved);
             output.checkProjection(rules, approved, checked.compiled().projection());
             output.checkProjection(rules, approved, List.of(term.field()));
             output.checkDisclosure(
@@ -572,31 +556,7 @@ class QueryWorker {
             log.info("成员取证完成，request={}，binding={}", row.id(), bindingId);
             var confirmed =
                     models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
-            if (confirmed.lookup() != null || confirmed.action() == QueryModels.Next.PLAN) {
-                // 同轮禁止循环探测。
-                throw QueryFailure.planTargetMismatch();
-            }
-            if (confirmed.plan() != null) {
-                var values = confirmed.conditions();
-                if (values.size() != 1
-                        || !term.field().equals(values.get(0).field())
-                        || !Set.of(term.value(), lookup.candidate())
-                                .contains(values.get(0).value())
-                        || !Objects.equals(
-                                confirmed.plan().binding(), resolved.plan().binding())
-                        || !Objects.equals(
-                                confirmed.plan().metric(), resolved.plan().metric())
-                        || !Objects.equals(
-                                confirmed.plan().operation(), resolved.plan().operation())
-                        || !Objects.equals(
-                                confirmed.plan().time(), resolved.plan().time())
-                        || !Objects.equals(
-                                confirmed.plan().fields(), resolved.plan().fields())
-                        || !Objects.equals(
-                                confirmed.plan().grouping(), resolved.plan().grouping())) {
-                    throw QueryFailure.planTargetMismatch();
-                }
-            }
+            lookup.requireReply(resolved, confirmed, presence);
             checked = compile(scope, confirmed, prior, row, signature, intent, rules);
             if (checked == null) {
                 return null;

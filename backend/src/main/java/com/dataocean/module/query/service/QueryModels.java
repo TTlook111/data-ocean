@@ -256,7 +256,83 @@ class QueryModels {
     /**
      * 仅限已编译的单列筛选和同一原词的候选片段。
      */
-    record MemberQuery(QueryProtocol.Condition condition, String candidate) {}
+    record MemberQuery(QueryProtocol.Condition condition, String candidate) {
+        /**
+         * 核实同列、单一输入、授权规则形态与候选出处，不能由模型提案扩大取证范围。
+         */
+        void requireRequest(boolean fieldsOnly, boolean generated, Intent intent, Resolution source) {
+            if (!fieldsOnly
+                    || generated
+                    || intent == null
+                    || intent.changes() == null
+                    || condition == null
+                    || condition.value() == null
+                    || condition.excluded()
+                    || Boolean.TRUE.equals(condition.member())
+                    || candidate == null
+                    || candidate.isBlank()
+                    || !condition.value().startsWith(candidate)
+                    || candidate.equals(condition.value())
+                    || !List.of(condition).equals(source.conditions())
+                    || !source.plan().filters().contains(condition)
+                    || intent.conditions() == null
+                    || intent.conditions().stream()
+                            .noneMatch(t -> condition.value().equals(t.value()))) {
+                throw QueryFailure.planTargetMismatch();
+            }
+        }
+
+        /**
+         * 取证回包只允许一个等值参数变化，不得修改历史引用、单位、排序或分支。
+         */
+        void requireReply(Resolution source, Resolution response, Presence proof) {
+            if (response.lookup() != null || response.action() == Next.PLAN) {
+                // 不能用回包申请第二次探测。
+                throw QueryFailure.planTargetMismatch();
+            }
+            var updated = response.plan();
+            if (updated == null) {
+                // 没有取数计划时，后续仍按等待或缺口决定处理。
+                return;
+            }
+            var values = response.conditions();
+            if (values.size() != 1
+                    || proof.original() == proof.candidate()
+                    || !Objects.equals(source.previousId(), response.previousId())
+                    || source.retain() != response.retain()) {
+                throw QueryFailure.planTargetMismatch();
+            }
+            var value = values.get(0);
+            if (!condition.field().equals(value.field())
+                    || value.excluded()
+                    || Boolean.TRUE.equals(value.member())
+                    || !(proof.original() ? condition.value() : candidate).equals(value.value())) {
+                throw QueryFailure.planTargetMismatch();
+            }
+            // 仅构造对账值，实际执行仍原样使用 Python 回包。
+            var plan = source.plan();
+            var filters = plan.filters().stream()
+                    .map(item -> item.equals(condition) ? value : item)
+                    .toList();
+            var expected = new Plan(
+                    plan.decision(),
+                    plan.clarification(),
+                    plan.binding(),
+                    plan.operation(),
+                    plan.metric(),
+                    plan.unit(),
+                    plan.fields(),
+                    filters,
+                    plan.time(),
+                    plan.grouping(),
+                    plan.section(),
+                    plan.factor(),
+                    plan.operands());
+            if (!expected.equals(updated)) {
+                throw QueryFailure.planTargetMismatch();
+            }
+        }
+    }
 
     /**
      * 源端只返回存在性，不复制名录。
