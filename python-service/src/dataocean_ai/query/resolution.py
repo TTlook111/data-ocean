@@ -51,6 +51,7 @@ from dataocean_ai.query.terms import (
     Predicate,
     WordIndex,
     confirmed_modifier,
+    day_subject,
     exact_terms,
     excluded_member,
     fields,
@@ -657,22 +658,23 @@ def whole_group_echo(plan: Plan, evidence: list[Evidence], job: Input, field: Co
     proposed = [c for c in plan.filters if c.field == field]
     if (
         len(proposed) == 1
-        and proposed[0].value == "*"
+        and proposed[0].value in ("*", goal.dimension)
         and not proposed[0].exclude
         and not proposed[0].member
         and "*" not in job.context.question
+        and job.context.question.count(goal.dimension) == 1
         and not job.intent.conditions
         and not job.intent.scopeReference
         and not goal.link
         and not goal.population
         and not any(
-            "*" in names(mapping)
+            proposed[0].value in names(mapping)
             for column, fact in fields(evidence)
             if column == field
             for mapping in fact.get("mappings") or []
         )
     ):
-        # 只有分组列和原话完全一致且无成员限制时，才能去掉规划器附加的通配占位。
+        # 仅在明确按列分组且没有成员限制时，去掉模型回填的维度名或通配占位。
         return True
     # 单个指定值或带有排除项时不能擅自扩成全量。
     if len(proposed) < 2 or any(c.exclude for c in proposed):
@@ -745,6 +747,26 @@ def apply_terms(
     context = job.context
     pending = []
     terms = (job.intent.conditions or []) if job.intent else []
+    if (
+        plan.operation == "SUM"
+        and terms
+        and not fixed
+        and not base
+        and goal
+        and goal.measure == plan.metric
+        and not (goal.link or goal.filterOnly or goal.memberCount or goal.subset or goal.population)
+        and not context.supplement
+        and not job.intent.scopeReference
+        and job.frame.calendar.kind == "DAY"
+        and (time_intent := job.frame.calendar.timeIntent)
+        and len(time_intent.windows) == 1
+    ):
+        # 只处理完整日期旁的独立对象。时间和原词未核实时仍按常规条件逐项拒绝或澄清。
+        subject = day_subject(
+            context.question, time_intent.windows[0], terms, plan, evidence, words
+        )
+        if subject:
+            return [subject]
     if goal and goal.axis and not context.supplement and not job.intent.scopeReference:
         # 冻结的旧意图也可能只提取了另一分句的状态，回放时必须核实点名对象。
         member = series_member(context.question, goal, terms)
@@ -1672,6 +1694,22 @@ async def resolve(job: Input) -> Resolution:
     if conditions is None:
         # 不记录用户的筛选原词、业务值或具体规划内容。
         logger.info("问数绑定拒绝，原因=TERM_UNBOUND")
+        if intent and not intent.resolvesClarification and len(intent.conditions or []) == 1:
+            # 有数量却无名单时请用户指明成员，不采纳模型编出的名称，也不擅自改查全部。
+            term = intent.conditions[0]
+            if (
+                term.value
+                and term.value in job.context.question
+                and term.mode == "INCLUDE"
+                and not term.action
+                and not term.field
+                and term.value not in words
+            ):
+                if re.fullmatch(r"[一二两三四五六七八九十百\d]+[\u3400-\u9fff]{2,}", term.value):
+                    return wait("请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。")
+                if goal and goal.whole and term.value in goal.whole and term.value.startswith("全"):
+                    # 没有足够依据判断用户所指总体时，明确说明要核实的范围。
+                    return wait("请确认是统计当前数据源的全部记录，还是限定在某个具体范围？")
         return (
             gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
         )

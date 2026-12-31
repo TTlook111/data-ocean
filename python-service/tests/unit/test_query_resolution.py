@@ -981,7 +981,21 @@ def test_restate_previous_range_as_daily_values():
     assert decide("这五天逐日列出", plan=None, previous=old, intent=goal).action != "READY"
 
 
-def test_grouped_aggregate_has_no_wildcard_predicate():
+@pytest.mark.parametrize(
+    ("value", "prompt"),
+    [("四个站点", "对象名称"), ("全省站点", "全部记录")],
+)
+def test_undefined_scope_needs_specific_clarification(value, prompt):
+    """
+    仅说明数量或区域总体而无法确认范围时，保持无计划并提示具体缺口。
+    """
+    question = value + "的运费是多少"
+    decision = decide(question, intent=intent(term(value), measure="运费", whole=value))
+    assert decision.action == "WAIT" and decision.plan is None and prompt in decision.prompt
+
+
+@pytest.mark.parametrize("echo", ["*", "站点"])
+def test_grouped_aggregate_has_no_wildcard_predicate(echo):
     """
     已明确分组且没有用户条件时，模型占位星号不是数据值。明确排除不能照此处理。
     """
@@ -990,7 +1004,7 @@ def test_grouped_aggregate_has_no_wildcard_predicate():
         {
             **BASE.model_dump(),
             "grouping": {"field": SITE},
-            "filters": [{"field": SITE, "value": "*"}],
+            "filters": [{"field": SITE, "value": echo}],
         }
     )
     goal = intent(dimension="站点", measure="运费")
@@ -1000,6 +1014,47 @@ def test_grouped_aggregate_has_no_wildcard_predicate():
         update={"filters": [Condition(field=SITE, value="*", exclude=True)]}
     )
     assert decide(q, plan=excluded, intent=goal).action != "READY"
+
+
+@pytest.mark.parametrize(
+    ("subject", "terms"),
+    [
+        ("签收的北院", ["2026年10月11日签收的北院"]),
+        ("北院入账后", ["北院", "入账后"]),
+        ("北院入账后", ["入账后"]),
+    ],
+)
+def test_text_member_bound_with_confirmed_time_and_grain(subject, terms):
+    """
+    只有明确的业务日、统计粒度和单一普通文本维度能共同定位日期旁的实际成员。
+    """
+    proof = evidence()
+    concepts = proof.snippet["semantic"]["concepts"]
+    concepts[1].update(mappings=[], usageFacts=[{"path": "fieldRole", "value": "TEXT"}])
+    concepts.extend(
+        [
+            {"id": "1", "kind": "COLUMN", "label": "line.day", "businessName": "入账日期"},
+            {
+                "id": "9",
+                "kind": "METRIC",
+                "label": "运费",
+                "grain": "一份已签收的单据",
+                "dimensions": ["4"],
+            },
+        ]
+    )
+    text = "2026年10月11日" + subject + "的运费合计是多少元"
+    goal = intent(*(term(t, phrase=text) for t in terms), measure="运费")
+    result = decide(text, intent=goal, proof=proof)
+    assert result.action == "READY" and result.plan.time.start == "2026-10-11"
+    assert result.plan.filters == [Condition(field=SITE, value="北院")]
+    # 同名固定条件和多个维度不得通过截短值或默认取第一列消歧。
+    concepts[-1]["dimensions"].append("2")
+    assert decide(text, intent=goal, proof=proof).action != "READY"
+    concepts[-1]["dimensions"] = ["4"]
+    concepts[-1]["grain"] = "一份单据"
+    concepts[-2]["businessName"] = "发生日期"
+    assert decide(text, intent=goal, proof=proof).action != "READY"
 
 
 def test_compare_groups_within_one_explicit_day():
