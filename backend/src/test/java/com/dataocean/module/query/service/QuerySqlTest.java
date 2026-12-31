@@ -2167,4 +2167,26 @@ class QuerySqlTest {
                     .isEmpty();
         }
     }
+
+    /**
+     * 临时求和必须指向同一修订的已授权列，不得借用同名指标。
+     */
+    @Test
+    void independentFieldSumRequiresPublishedPermission() {
+        var basis = orderBasis();
+        var value = basis.fields().get("13");
+        var day = basis.fields().get("16");
+        var period = new TimeSelection(day, "DAY", "2026-01-01", "2026-01-01", false);
+        var plan = new Plan("READY", null, "1", "FIELD_SUM", "金额", "元", List.of(value), List.of(), period);
+        var sql = new QuerySql();
+        assertThatThrownBy(() -> sql.compile(basis, plan, true, "sales")).isInstanceOf(QueryFailure.class);
+
+        // 明确给出可加性和单位后，临时汇总才能独立编译。
+        var content = (ObjectNode) basis.fact("COLUMN", "13").getContent();
+        content.put("usageRule", "SUM").put("unit", "元").put("fieldRole", "MEASURE");
+        var output = sql.compile(basis, plan, true, "sales");
+        assertThat(output.sql()).contains("SUM(");
+        assertThat(output.scope()).contains("临时计算");
+        assertThat(output.unit()).isEqualTo("元");
+    }
 }

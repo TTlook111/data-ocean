@@ -162,7 +162,8 @@ async def read_demand(job: ContextJob) -> Intent | None:
         "changes必填，period为GIVEN时span是日期原文，start和end为ISO日期，单日两者相同。"
         "沿用为SAME，挪动一个自然日用PREVIOUS或NEXT，首问未指定用UNSET。"
         "grain按天为DAY，合计TOTAL，承接原展示KEEP。数量限制必须来自排名要求。"
-        "unit只取明确计量单位，按日和合计均非单位。要求字段原值用RAW，统计用VALUE。"
+        "unit只取明确计量单位，按日和合计均非单位。要求字段原值用RAW。仅在用户明确指定对字段本身临时求和时用FIELD_SUM，"
+        "metric为度量字段原词，用户提到正式指标或没有明确算法时用VALUE。"
     ) + json.dumps(Reading.model_json_schema(), ensure_ascii=False)
     for attempt in range(2):
         # 只纠正已定位的结构问题，不重发执行状态未知的调用。

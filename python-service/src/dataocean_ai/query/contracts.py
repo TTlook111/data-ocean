@@ -237,6 +237,7 @@ class Plan(BaseModel):
         Literal[
             "COUNT_DISTINCT",
             "SUM",
+            "FIELD_SUM",
             "SUM_DIFFERENCE",
             "SUM_PRODUCT",
             "SUM_PER_DISTINCT",
@@ -614,7 +615,7 @@ class Changes(BaseModel):
     # 只保留明确的计量单位请求。
     unit: str | None = Field(default=None, max_length=32)
     # 区别原值披露与统计计算。
-    output: Literal["VALUE", "RAW"]
+    output: Literal["VALUE", "RAW", "FIELD_SUM"]
 
 
 class Intent(BaseModel):

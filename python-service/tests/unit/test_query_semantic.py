@@ -19,6 +19,7 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
+from dataocean_ai.query.engine import temporary
 from dataocean_ai.query.members import Unresolved, constrained, member
 from dataocean_ai.query.reading import Reading, checked
 from dataocean_ai.query.resolution import Input, resolve
@@ -174,3 +175,46 @@ def test_raw_projection_is_separate():
         columns=[{"name": "测点号", "column": "station", "aliases": "", "restricted": True}],
     )
     assert review_request(job).decision == "DENY"
+
+
+def test_field_sum_needs_approved_additivity():
+    """
+    同一字段只有在明确允许累加、单位和业务时间已确认时可以临时求和。
+    """
+    qty = Column(table="arrival", column="qty")
+    day = Column(table="arrival", column="day")
+    facts = [
+        {"kind": "TABLE", "objectId": "1", "id": "1", "grain": "每次签收"},
+        {
+            "kind": "COLUMN",
+            "objectId": "1",
+            "id": "2",
+            "businessName": "件数",
+            "usageFacts": [
+                {"path": "fieldRole", "value": "MEASURE"},
+                {"path": "unit", "value": "件"},
+            ],
+        },
+        {
+            "kind": "COLUMN",
+            "objectId": "1",
+            "id": "3",
+            "usageFacts": [
+                {"path": "fieldRole", "value": "TIME"},
+                {"path": "timeSemantics", "value": "签收日期"},
+            ],
+        },
+    ]
+    evidence = Evidence(
+        snippet={"binding": "2", "semantic": {"concepts": facts}},
+        fields={"2": qty, "3": day},
+        dates=[day],
+    )
+    with pytest.raises(Unresolved):
+        # 数值列不自动具有求和资格。
+        temporary([evidence], "件数")
+    facts[1]["usageFacts"].append({"path": "usageRule", "value": "SUM"})
+    selection = temporary([evidence], "件数")
+    assert selection.rules["operation"] == "FIELD_SUM"
+    assert selection.rules["unit"] == "件"
+    assert selection.fixed == []

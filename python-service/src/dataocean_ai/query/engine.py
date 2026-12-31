@@ -89,6 +89,67 @@ def select(evidence: list[Evidence], label: str, binding: str | None = None) -> 
     return next(iter(choices.values()), None)
 
 
+def temporary(evidence: list[Evidence], label: str, binding: str | None = None) -> Definition:
+    """
+    仅允许已发布字段的显式求和资格和单一业务时间，不改写任何正式指标。
+    """
+    options = {}
+    for item in evidence:
+        source = item.snippet["binding"]
+        if binding and binding != source:
+            continue
+        concepts = (item.snippet.get("semantic") or {}).get("concepts", [])
+        for fact in concepts:
+            col = item.fields.get(fact["id"])
+            if fact["kind"] != "COLUMN" or not col or label not in names(fact):
+                continue
+            # 只有明确确认的结构化授权标记才表示可加，不能根据数字类型推断。
+            uses = {v["path"]: v["value"] for v in fact.get("usageFacts", [])}
+            if (
+                uses.get("fieldRole") != "MEASURE"
+                or uses.get("usageRule") != "SUM"
+                or not uses.get("unit")
+            ):
+                continue
+            linked = [c for c in concepts if c.get("objectId") == fact.get("objectId")]
+            if not any(c["kind"] == "TABLE" and c.get("grain") for c in linked):
+                continue
+            dates = []
+            dims = []
+            for c in linked:
+                # 时间和维度也必须由同一授权片段确认。
+                if c["kind"] != "COLUMN" or c["id"] not in item.fields:
+                    continue
+                props = {v["path"]: v["value"] for v in c.get("usageFacts", [])}
+                field = item.fields[c["id"]]
+                if field.table != col.table:
+                    continue
+                if (
+                    props.get("fieldRole") == "TIME"
+                    and props.get("timeSemantics")
+                    and field in item.dates
+                ):
+                    dates.append(field)
+                if props.get("fieldRole") in ("TEXT", "CATEGORY"):
+                    dims.append(c["id"])
+            if len(dates) != 1:
+                continue
+            rule = {
+                "unitMode": "FIXED",
+                "unit": uses["unit"],
+                "operation": "FIELD_SUM",
+                "fields": [col.model_dump()],
+                "dateField": dates[0].model_dump(),
+                "fixedFilters": [],
+            }
+            options[(source, fact["id"], fact.get("revision"))] = Definition(
+                source, {**fact, "label": label, "dimensions": dims}, rule, [item]
+            )
+    if len(options) != 1:
+        raise Unresolved("无法唯一核实字段求和资格、单位、统计粒度与业务日。")
+    return next(iter(options.values()))
+
+
 def expand(
     definition: Definition,
     goal: QueryGoal,
@@ -102,7 +163,7 @@ def expand(
     """
     rules = definition.rules
     if (
-        rules.get("operation") not in ("SUM", "COUNT_DISTINCT")
+        rules.get("operation") not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM")
         or len(rules.get("fields") or []) != 1
     ):
         raise Unresolved("该指标需要复合计算，请明确要使用的基础指标。")
@@ -122,8 +183,12 @@ def expand(
     grouping = None
     if previous:
         # 先剥离旧公式约束，不能将旧指标固定条件带入新定义。
-        prior = select(definition.evidence, previous.metric or "", previous.binding)
-        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT"):
+        prior = (
+            temporary(definition.evidence, previous.metric or "", previous.binding)
+            if previous.operation == "FIELD_SUM"
+            else select(definition.evidence, previous.metric or "", previous.binding)
+        )
+        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM"):
             raise Unresolved("上一轮的指标依据已不可用，请重新指定。")
         old = [
             x

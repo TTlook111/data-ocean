@@ -323,7 +323,8 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         # 不论模型选择路径，实际提案不得跳过明确的已发布度量身份。
         return {"result": Plan(decision="NO_KNOWLEDGE")}
     if isinstance(result, Plan) and (
-        result.factor is not None
+        result.operation == "FIELD_SUM"
+        or result.factor is not None
         or any(c.member for c in result.filters)
         or result.decision.startswith(("MISSING_", "UNSUPPORTED_"))
     ):

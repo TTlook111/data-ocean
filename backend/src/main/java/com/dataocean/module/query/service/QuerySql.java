@@ -385,7 +385,9 @@ final class QuerySql {
                         || !MetricRules.validUnit(plan.unit()))) {
             throw QueryFailure.invalidParameter();
         }
-        var arity = ARITY.get(plan.operation());
+        // 临时操作不借用正式指标标识，使用独立的单列编译路径。
+        boolean temporary = "FIELD_SUM".equals(plan.operation());
+        Integer arity = temporary ? Integer.valueOf(1) : ARITY.get(plan.operation());
         if (arity == null && !"VALUES".equals(plan.operation())
                 || arity != null && arity != 0 && arity != plan.fields().size()) {
             throw QueryFailure.knowledge();
@@ -437,7 +439,26 @@ final class QuerySql {
         Field unitField = null;
         SemanticCatalog.Expression tree = null;
         var expressionParameters = new ArrayList<Object>();
-        if (arity != null) {
+        if (temporary) {
+            // 限定单一获准对象和固定单位，不接受公式字符串、隐式连接或倍率。
+            var field = plan.fields().get(0);
+            var column = QueryCorpus.confirmedColumn(basis,field);
+            var fact = column == null ? null : basis.fact("COLUMN",column.columnId());
+            if (fact == null || plan.unit()==null || !MetricRules.validUnit(plan.unit())
+                    || !plan.unit().equals(fact.getContent().path("unit").asString(""))
+                    || !"SUM".equals(fact.getContent().path("usageRule").asString(""))
+                    || !column.nativeType().toLowerCase(Locale.ROOT).matches(
+                            "(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|double|float|real).*")
+                    || time==null || comparison!=null || !field.table().equals(time.field().table())
+                    || filters.stream().anyMatch(item -> !field.table().equals(item.field().table()))
+                    || plan.grouping()!=null && !field.table().equals(plan.grouping().field().table())) {
+                throw QueryFailure.knowledge();
+            }
+            usage.fact(fact);
+            unit=plan.unit();
+            meaning="临时计算，按本次指定范围汇总已授权字段。";
+            columns.add(new QueryColumnVO("value","临时计算 · "+detailColumn(basis,field).getLabel()+"合计"));
+        } else if (arity != null) {
             // 核验真实表达式与确认指标，不让模型擅改字段、单位或必需连接。
             var metric = metric(basis, plan);
             usage.fact(metric);
@@ -909,7 +930,7 @@ final class QuerySql {
         var first = fields.get(0);
         return switch (operation) {
             case "COUNT_DISTINCT" -> "COUNT(DISTINCT " + first + ")";
-            case "SUM" -> "SUM(" + first + ")";
+            case "SUM", "FIELD_SUM" -> "SUM(" + first + ")";
             case "SUM_DIFFERENCE" -> "SUM(" + first + " - " + fields.get(1) + ")";
             case "SUM_PRODUCT" -> "SUM(1.0 * " + first + " * " + fields.get(1) + ")";
             case "SUM_RATIO" -> ratio("SUM(" + first + ")", "CAST(SUM(" + fields.get(1) + ") AS DECIMAL(65, 12))");

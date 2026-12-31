@@ -35,7 +35,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TimeSelection,
 )
-from dataocean_ai.query.engine import expand, select
+from dataocean_ai.query.engine import expand, select, temporary
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
 from dataocean_ai.query.history import (
     REPLACEMENT,
@@ -1356,8 +1356,20 @@ def primary(job: Input) -> Resolution | None:
     if not label:
         return None
     try:
-        definition = select(job.evidence, label, previous.binding if previous else None)
-        if not definition or definition.rules.get("operation") not in ("SUM", "COUNT_DISTINCT"):
+        scope = previous.binding if previous else None
+        definition = select(job.evidence, label, scope)
+        if change.output == "FIELD_SUM" or (
+            previous and previous.operation == "FIELD_SUM" and not goal.measure
+        ):
+            # 正式指标与字段同名时必须先消歧，不能隐式删除固定规则。
+            if definition:
+                return wait("请区分正式指标与本次求和的原始字段。")
+            definition = temporary(job.evidence, label, scope)
+        if not definition or definition.rules.get("operation") not in (
+            "SUM",
+            "COUNT_DISTINCT",
+            "FIELD_SUM",
+        ):
             # 未识别到正式口径时仍需按授权候选进行概念定位。
             return None
         if definition.rules.get("unitMode") != "FIXED" or not definition.rules.get("dateField"):

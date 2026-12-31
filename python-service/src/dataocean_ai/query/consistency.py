@@ -12,9 +12,9 @@ def conflict(job: ModelJob) -> str | None:
     仅报告属性类别。错误计划不能由语言模型放行。
     """
     change, plan, goal = job.changes, job.plan, job.goal
-    if not change or not plan or not goal or plan.decision != "READY" or change.output != "VALUE":
+    if not change or not plan or not goal or plan.decision != "READY" or change.output == "RAW":
         return None
-    if plan.operation not in ("SUM", "COUNT_DISTINCT"):
+    if plan.operation not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM"):
         return None
     prior = None
     if goal.link:
