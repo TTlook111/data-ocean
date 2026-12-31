@@ -235,6 +235,34 @@ it('发布依据未就绪时不提交，重新核对后回读实际生效入口'
   await waitFor(() => expect(router.state.location.pathname).toBe('/releases/versions/23'));
   expect(router.state.location.state.publishedVersionReturn.taskId).toBe('41');
 });
+/**
+ * 发布写入后任务先于正式入口返回，不能把自己的新版本提示成另一人修改。
+ */
+it('发布成功回读期间不误报版本变化，仍等待真实入口', async () => {
+  const { mount, data, read, checks } = begin('READY_TO_PUBLISH');
+  mount();
+  await press('确认发布');
+  const dialog = within(await screen.findByRole('dialog'));
+  await dialog.findByText(/4 个片段已核实/);
+  let finish!: () => void;
+  checks.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        // 保持原验证回读进行中，让任务的真实版本先更新。
+        finish = () => resolve(validation);
+      }),
+  );
+  read.mockResolvedValue({ ...data, task: { ...data.task, status: 'PUBLISHED', version: 6 } });
+  const confirm = dialog.getByRole('button', { name: '确认发布' });
+  fireEvent.click(confirm);
+  await screen.findByText('本次发布结果');
+  expect(dialog.queryByText(/任务已变化/)).toBeNull();
+  expect(confirm).toBeDisabled();
+  await act(async () => finish());
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
 it('发布核对未返回有效片段时不得确认，修订变化后原窗口仍不能确认', async () => {
   const { mount, preview, data } = begin('READY_TO_PUBLISH');
   preview.mockResolvedValueOnce({ verifiedChunks: 0, reviewToken: 'stale' });

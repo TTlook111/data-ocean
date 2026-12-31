@@ -331,7 +331,8 @@ export function PublishReleaseDialog({
           )}
         </ReadState>
       )}
-      {version !== baseline && !command.pending && (
+      {/* 本次发布会先推进任务版本，等生效入口回读结束再判断是否发生外部冲突。 */}
+      {version !== baseline && !command.pending && !command.busy && (
         <Alert type="warning" showIcon title="任务已变化，请关闭窗口后重新核对。" />
       )}
       {command.note && (
