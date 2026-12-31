@@ -88,7 +88,8 @@ class Change(BaseModel):
     可逐节采纳的结构化建议。
     """
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    # 章节位置和主动依据都是身份编号，禁止将布尔、字符串或小数转换成整数。
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     # 替换原节时使用零起始序号，新增时传 null。
     sectionIndex: int | None = Field(ge=0, le=11)  # noqa: N815
     # 建议章节标题。
@@ -219,15 +220,27 @@ def confirmed_scope(fact: Definition, columns: dict[tuple[str, str], str]) -> li
     return lines
 
 
-def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tuple[str, str]:
+def confirmed_name(fact: Definition) -> str:
     """
-    生成章节的最小完整证据单元。使用同一确认修订的原句，避免剪掉否定、计量单位和例外条件。
+    章节展示与检索共用同版确认名称，缺少业务名称时仅沿用该条目的原始标签。
     """
     content = fact.content
     if not isinstance(content, dict):
         # 未知定义形状不能凭标题补出正文。
         raise ModelFailure("MODEL_FORMAT")
     name = content.get("businessName") or content.get("name") or fact.label
+    if not isinstance(name, str) or not name.strip():
+        # 非法名称不能变成检索词。
+        raise ModelFailure("MODEL_FORMAT")
+    return name
+
+
+def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tuple[str, str]:
+    """
+    生成章节的最小完整证据单元。使用同一确认修订的原句，避免剪掉否定、计量单位和例外条件。
+    """
+    name = confirmed_name(fact)
+    content = fact.content
     lines = [
         (label, value.strip())
         for field, label in _TEXT_FIELDS
@@ -263,7 +276,7 @@ def confirmed_text(fact: Definition, columns: dict[tuple[str, str], str]) -> tup
                 # 成员别名留在确切编码之下，不能与字段定位术语混用。
                 lines.append((f"{row['code']} 的取值别名", aliases))
     lines.extend(confirmed_scope(fact, columns))
-    if not lines or not isinstance(name, str) or not name.strip():
+    if not lines:
         # 没有可核实的正文时不采用模型填充内容。
         raise ModelFailure("MODEL_FORMAT")
     if len(lines) == 1 and lines[0][0] in {"用途", "含义", "记录粒度"}:
@@ -344,7 +357,9 @@ def search_text(title: str, body: str, facts: list[Basis]) -> str:
     """
     索引保留完整正式章节，补入本节必要依赖的确认术语。不能跨节、跨修订查找最新别名。
     """
-    parts = [title, body]
+    # 单项正文只包含释义，标题可能因展示上限缩写。检索保留完整名称，不改变人工核对稿。
+    selected = [item.fact for item in facts if item.selected]
+    parts = [confirmed_name(selected[0]) if len(selected) == 1 else title, body]
     for item in sorted(facts, key=lambda entry: entry.fact.target.targetId):
         # 已主动选择的事实完整出现在正文，不能让反复出现的公共描述支配相似度。
         fact = item.fact

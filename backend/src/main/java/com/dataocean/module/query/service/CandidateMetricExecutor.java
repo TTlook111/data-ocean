@@ -191,8 +191,9 @@ class CandidateMetricExecutor implements KnowledgeMetricExecutor {
         if (rules == null
                 || !"BUSINESS_DAY".equals(rules.getDateMode())
                 || formula == null
-                || !formula.composite() && !List.of("SUM", "SUM_DIFFERENCE").contains(formula.operation())) {
-            // 纯去重计数仍走独立的计数题审核和验算。
+                || !formula.composite()
+                        && !List.of("SUM", "SUM_DIFFERENCE", "COUNT_DISTINCT").contains(formula.operation())) {
+            // 仅已绑定业务日的去重指标可按日验算。无日期的计数仍走独立计数题。
             throw QueryFailure.knowledge();
         }
         var fields = QuerySql.confirmedMetricFields(basis, metric, formula);

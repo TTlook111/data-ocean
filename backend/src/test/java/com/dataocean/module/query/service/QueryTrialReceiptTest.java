@@ -300,6 +300,37 @@ class QueryTrialReceiptTest {
     }
 
     /**
+     * 预期拒答即使状态正确，也不能留有派发凭据、业务结果或冒充关联覆盖的执行血缘。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"PERMISSION_DENIED", "KNOWLEDGE_INSUFFICIENT", "WAITING", "OUT_OF_SCOPE"})
+    void requiresNoExecutionTracesForNegativeCases(String action) {
+        var test = new Content("EXPLANATION", "BOUNDARY", "检修记录", null, "", "", null, "11", null, null, action);
+        when(row.state()).thenReturn(action);
+        when(row.executionState()).thenReturn("NOT_SUBMITTED");
+        when(row.executionId()).thenReturn(null);
+        when(row.bindingId()).thenReturn(null);
+        // 每次只留下一个执行痕迹，避免其他检查提前拒绝而遮住回归。
+        var statement = row.reasoning();
+        when(row.reasoning()).thenReturn(null);
+        assertThat(trials.relations("request")).isEmpty();
+        when(row.result()).thenReturn(null);
+        assertThat(assess(test)).isEqualTo(new Result(false, "UNEXPECTED_SQL"));
+        when(row.usageRefs()).thenReturn(null);
+        when(row.executionFingerprint()).thenReturn(new byte[] {1}).thenReturn(null);
+        assertThat(assess(test)).isEqualTo(new Result(false, "UNEXPECTED_SQL"));
+        when(row.sourceSession()).thenReturn("session").thenReturn(null);
+        assertThat(assess(test)).isEqualTo(new Result(false, "UNEXPECTED_SQL"));
+        when(row.result()).thenReturn("{}").thenReturn(null);
+        assertThat(assess(test)).isEqualTo(new Result(false, "UNEXPECTED_SQL"));
+        // 即使删除了所有许可痕迹，仍不允许负例保留准备执行的语句。
+        when(row.reasoning()).thenReturn(statement);
+        assertThat(assess(test)).isEqualTo(new Result(false, "UNEXPECTED_SQL"));
+        when(row.reasoning()).thenReturn(null);
+        assertThat(assess(test)).isEqualTo(new Result(true, action));
+    }
+
+    /**
      * 任一关键模型修订漂移都会使原成绩失效。
      */
     @ParameterizedTest

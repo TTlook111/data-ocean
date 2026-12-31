@@ -22,6 +22,8 @@ from dataocean_ai.governance.table_description import grounded_field
         ("zeroMeaning", "无读数", "10 表示无读数。", False),
         ("nullMeaning", "未上报", "NULL：未上报。", True),
         ("nullMeaning", "未上报", "仅在暂停期间，空值表示未上报。", False),
+        ("nullMeaning", "未上报", "仅在暂停期间：空值表示未上报。", False),
+        ("zeroMeaning", "未借出", "反例：零表示未借出。", False),
         ("nullMeaning", "缺失", "零表示未登记，空值表示缺失，仅适用于旧记录。", False),
         ("meaning", "借阅次数，NULL 表示未借阅", "NULL 表示未记录。", False),
         ("unit", "件", "按物品编号去重计数，单位件。", False),
