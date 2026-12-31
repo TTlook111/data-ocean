@@ -17,6 +17,7 @@ from dataocean_ai.adapters.chat import (
 )
 from dataocean_ai.query.binding import metric_unit_matches
 from dataocean_ai.query.calculation import calculation_hint
+from dataocean_ai.query.consistency import conflict
 from dataocean_ai.query.contracts import (
     Check,
     Column,
@@ -1281,6 +1282,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
     system = PLAN_PROMPT if planning else CHECK_PROMPTS[kind]
     members = {}
     if kind == "semantic" and job.plan:
+        if reason := conflict(job):
+            # 记录冲突类别，原值、敏感条件及用户原话均不写日志。
+            logger.info("语义复核阻断，属性=%s", reason)
+            return Check(decision="MISMATCH")
+        if job.changes:
+            system += "对照 changes 与上轮，核实期间、展示、成员和固定条件。缺证拒绝。"
         # 对应实际执行谓词选择审核结构，避免覆盖后续追加的全量、历史及重试要求。
         members = _member_sets(job.plan.filters, job.plan.grouping)
         if (
@@ -1552,6 +1559,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         else:
             system = (
                 "核对原问题能否仅由正式章节 excerpt 完整回答。对定义、计算规则或变动方向的提问，"
+                "询问某状态是否计入时，章节明确排除该状态即能回答不计入，不能把否定答案当成缺少依据。"
                 "逐项核对所问对象，只有每项均有直接依据才允许通过，无需给出未询问的实际数值。"
                 "要求实际统计数据、同时需要数值、"
                 "缺乏定义或存在歧义时不能通过。"

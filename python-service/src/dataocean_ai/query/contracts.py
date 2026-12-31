@@ -996,6 +996,8 @@ class ModelJob(BaseModel):
     evidence: list[dict] = Field(default_factory=list, max_length=MAX_PLAN_EVIDENCE, repr=False)
     # 本轮生效的输出限制。
     rules: list[str] = Field(default_factory=list, max_length=32, repr=False)
+    # 独立于实际计划的冻结语义。
+    changes: Changes | None = None
     # 当前等待核验或修正的查询计划。
     plan: Plan | None = Field(default=None, repr=False)
     # 经裁剪和授权核对的会话上下文。
@@ -1034,7 +1036,7 @@ class ModelJob(BaseModel):
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
         data = handler(self)
-        for name in ("requestedTerms", "selection", "goal", "resolvedClarification"):
+        for name in ("requestedTerms", "selection", "goal", "resolvedClarification", "changes"):
             # 明确的空条件列表属于新请求，仍保留。
             if data.get(name) is None:
                 data.pop(name, None)

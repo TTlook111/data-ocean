@@ -420,7 +420,12 @@ class QueryWorker {
                 runAccess.requireRules(row, signature);
                 return corpus.outputColumns(row.sourceId(), candidates, Set.copyOf(fieldRules));
             });
-            models.checkRequest(row.id(), question, List.of(), columns);
+            if (intent != null && intent.changes() != null) {
+                // 仅传递待核实的正式目标，不在平台解释含义。
+                models.checkRequest(row.id(), question, List.of(), columns, intent);
+            } else {
+                models.checkRequest(row.id(), question, List.of(), columns);
+            }
         }
         var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, evidenceOrder, frame.targets());
         var bases = scope.bases();

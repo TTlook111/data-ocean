@@ -8,14 +8,17 @@ from datetime import date
 import pytest
 
 from dataocean_ai.query.calendar_scope import CalendarScope
+from dataocean_ai.query.consistency import conflict
 from dataocean_ai.query.contracts import (
     Changes,
     Column,
     Condition,
     Intent,
+    ModelJob,
     RequestedTerm,
     TimeSelection,
 )
+from dataocean_ai.query.delivery import RequestReview, review_request
 from dataocean_ai.query.members import Unresolved, constrained, member
 from dataocean_ai.query.reading import Reading, checked
 from dataocean_ai.query.resolution import Input, resolve
@@ -147,3 +150,27 @@ def test_structured_data_path():
     assert result.plan.fields == [col]
     assert result.plan.filters == [state]
     assert not result.conditions
+
+    # 保持同一份冻结意图，模拟最终计划在后续步骤被更改。
+    audit = ModelJob.model_construct(
+        plan=result.plan, changes=job.intent.changes, goal=job.intent.goal
+    )
+    assert conflict(audit) is None
+    result.plan.time.mode = "RANGE"
+    assert conflict(audit) == "GRAIN"
+    result.plan.time.end = "2026-04-03"
+    assert conflict(audit) == "PERIOD"
+
+
+def test_raw_projection_is_separate():
+    """
+    原值被禁用时，即使动作词在列名之后也要识别披露用途。
+    """
+    job = RequestReview(
+        question="能把测点号全给我吗",
+        changes=Changes(period="UNSET", grain="TOTAL", output="RAW"),
+        requested="测点号",
+        policies=[],
+        columns=[{"name": "测点号", "column": "station", "aliases": "", "restricted": True}],
+    )
+    assert review_request(job).decision == "DENY"

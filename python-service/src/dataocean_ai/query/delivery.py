@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.core.text import utf16_units
-from dataocean_ai.query.contracts import Check
+from dataocean_ai.query.contracts import Changes, Check
 from dataocean_ai.query.roles import names
 
 
@@ -39,6 +39,10 @@ class RequestReview(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     # 经过身份校验的原话及同轮补答。
     question: str = Field(min_length=1, max_length=1210)
+    # 已核实的输出目标，必须能从实际原话定位。
+    requested: str | None = Field(default=None, max_length=120)
+    # 输出与内部运算独立核权。
+    changes: Changes | None = None
     # 既有通用预检只收到策略编号。
     policies: list[Literal["PROCUREMENT", "CUSTOMER_PHONE"]] = Field(max_length=2)
     # 召回后按本轮可核实的列名补查明确披露，实际投影仍由平台核权。
@@ -167,6 +171,18 @@ def review_request(job: RequestReview) -> Check:
     if not job.policies and not any(column.restricted for column in job.columns):
         # 空策略或仅提供公开字段不能成为有效核权凭据。
         return Check(decision="DENY")
+    if job.changes and job.changes.output == "RAW" and job.requested:
+        # 仅对原话中明确索取的受限字段生效，其他输出仍按实际投影核验。
+        for field in job.columns:
+            if (
+                field.restricted
+                and job.requested in job.question
+                and job.requested
+                in names(
+                    {"code": field.column, "businessName": field.name, "aliases": field.aliases}
+                )
+            ):
+                return Check(decision="DENY")
     if job.columns and asks_for_restricted_column(text, job.columns):
         # 明确披露命中时，即使还没有可编译计划也不能进入执行。
         return Check(decision="DENY")

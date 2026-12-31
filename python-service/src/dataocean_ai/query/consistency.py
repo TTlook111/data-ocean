@@ -1,0 +1,72 @@
+"""
+在独立语言复核之前核实用户变更与编译后的日期、成员和粒度。
+"""
+
+from datetime import date, timedelta
+
+from dataocean_ai.query.contracts import ModelJob, Plan
+
+
+def conflict(job: ModelJob) -> str | None:
+    """
+    仅报告属性类别。错误计划不能由语言模型放行。
+    """
+    change, plan, goal = job.changes, job.plan, job.goal
+    if not change or not plan or not goal or plan.decision != "READY" or change.output != "VALUE":
+        return None
+    if plan.operation not in ("SUM", "COUNT_DISTINCT"):
+        return None
+    prior = None
+    if goal.link:
+        matches = [
+            item
+            for item in (job.memory or {}).get("recent", [])
+            if item["requestId"] == goal.link.requestId
+        ]
+        if len(matches) != 1:
+            return "REFERENCE"
+        prior = Plan.model_validate(matches[0]["plan"])
+    tm = plan.time
+    if change.period == "GIVEN":
+        if not tm or (tm.start, tm.end) != (change.start, change.end):
+            return "PERIOD"
+    if change.period in ("SAME", "NEXT", "PREVIOUS"):
+        if not tm or not prior or not prior.time:
+            return "REFERENCE"
+        delta = timedelta(days={"SAME": 0, "NEXT": 1, "PREVIOUS": -1}[change.period])
+        try:
+            for before, after in ((prior.time.start, tm.start), (prior.time.end, tm.end)):
+                # 起止边界都要核对，不能只验证业务日期列。
+                if not before or (date.fromisoformat(before) + delta).isoformat() != after:
+                    return "PERIOD"
+        except (ValueError, OverflowError):
+            return "PERIOD"
+    if change.grain == "DAY" and (not tm or tm.mode not in ("TREND", "TREND_DESC")):
+        return "GRAIN"
+    if change.grain == "TOTAL" and tm and tm.mode.startswith("TREND"):
+        return "GRAIN"
+    if change.grain == "KEEP" and prior and prior.time and tm:
+        if prior.time.mode.startswith("TREND") != tm.mode.startswith("TREND"):
+            return "GRAIN"
+    if goal.ranking and goal.ranking.order in ("ASC", "DESC"):
+        if not plan.grouping or (plan.grouping.order, plan.grouping.limit) != (
+            goal.ranking.order,
+            goal.ranking.limit,
+        ):
+            return "RANKING"
+    if prior and prior.metric == plan.metric and prior.binding == plan.binding:
+        # 没有声明修改的成员必须保留，不能依赖提案再复述一次。
+        if not job.requestedTerms and any(x not in plan.filters for x in prior.filters):
+            return "FILTER"
+        if (
+            prior.grouping
+            and not goal.dimension
+            and not goal.ranking
+            and prior.grouping != plan.grouping
+        ):
+            return "GROUPING"
+    if job.selection and job.selection.selected and tm and tm.start and tm.end:
+        # 只读 Java 编译时实际绑定的日期，不能从原始计划自证。
+        if not {tm.start, tm.end}.issubset(job.selection.selected.boundDates):
+            return "BOUND_DATE"
+    return None

@@ -1,5 +1,6 @@
 package com.dataocean.module.query.entity.dto;
 
+import com.dataocean.module.query.service.QueryProtocol.Changes;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.QueryGoal;
@@ -76,4 +77,10 @@ public class QueryModelInputDTO<M> {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean resolvedClarification;
+
+    /**
+     * 复核时与计划独立比较的时间和交付要求。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Changes changes;
 }
