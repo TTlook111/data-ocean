@@ -95,6 +95,17 @@ def test_confirmed_object_names_replace_count_placeholder():
     removed = clear.model_copy(update={"value": "北站"})
     blocked = accumulate(expanded, reply.model_copy(update={"conditions": [removed, *members]}))
     assert any(term.action == "REMOVE" for term in blocked.conditions)
+    # 全量修饰语偶尔被当作独立成员，不能把它算入下文已经完整给出的名单。
+    coverage = clear.model_copy(
+        update={"action": "REPLACE", "mode": "INCLUDE", "value": "全部", "through": "按全部"}
+    )
+    duplicate = reply.model_copy(update={"conditions": [coverage, *members]})
+    exact = accumulate(expanded, duplicate)
+    assert exact.resolvesClarification and not exact.ambiguous
+    assert [term.value for term in exact.conditions] == ["东站", "北站"]
+    # 相同字样若没有修饰本轮维度，不能将其作为量词剔除。
+    other = expanded.model_copy(update={"question": "按全部线路汇总，包括东站、北站"})
+    assert not accumulate(other, duplicate).goal.memberCount
 
 
 def test_later_answer_does_not_restore_missing_dimension():
