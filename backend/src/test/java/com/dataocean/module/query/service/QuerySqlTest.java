@@ -2247,4 +2247,22 @@ class QuerySqlTest {
                 .extracting(QueryUsage.FactRef::targetId)
                 .contains("80", "81");
     }
+
+    /**
+     * 名录核对只有两个参数位置且不返回业务原值。
+     */
+    @Test
+    void checksOnlyBoundMemberCandidates() {
+        var body = JsonMapper.builder().build().createObjectNode().put("businessName", "门店名称");
+        var basis = orderBasis(new GovernanceFactVO(
+                new GovernanceTargetVO("1", "COLUMN", "15"), "15", 1, "10", "门店名称", body, List.of()));
+        basis.facts().put("COLUMN:15", basis.facts().remove("15"));
+        var sql = new QuerySql();
+        assertThat(sql.memberStatement(basis, basis.fields().get("15"), true, "sales"))
+                .contains("EXISTS")
+                .contains("outlet_label")
+                .contains(" = ?");
+        assertThatThrownBy(() -> sql.memberStatement(basis, basis.fields().get("13"), true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
 }

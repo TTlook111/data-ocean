@@ -536,6 +536,72 @@ class QueryWorker {
         if (checked == null) {
             return null;
         }
+        if (resolved.lookup() != null) {
+            // 先核对正式查询的字段与授权，再开放同列、同原词的一次有限成员取证。
+            var lookup = resolved.lookup();
+            var term = lookup.condition();
+            var approved = checked.basis();
+            if (!onlyFieldRules
+                    || generated
+                    || intent == null
+                    || intent.changes() == null
+                    || term == null
+                    || term.value() == null
+                    || term.excluded()
+                    || Boolean.TRUE.equals(term.member())
+                    || lookup.candidate() == null
+                    || lookup.candidate().isBlank()
+                    || !term.value().startsWith(lookup.candidate())
+                    || lookup.candidate().equals(term.value())
+                    || !List.of(term).equals(resolved.conditions())
+                    || !checked.plan().filters().contains(term)
+                    || intent.conditions().stream().noneMatch(t -> term.value().equals(t.value()))) {
+                throw QueryFailure.planTargetMismatch();
+            }
+            output.checkProjection(rules, approved, checked.compiled().projection());
+            output.checkProjection(rules, approved, List.of(term.field()));
+            output.checkDisclosure(
+                    rules, approved.binding().title(), checked.compiled().scope());
+            verifyEarlier(row, signature, memory);
+            var config = approved.source().configurationId();
+            var bindingId = approved.binding().id();
+            Runnable verify = () -> runAccess.verifyBinding(row, bindingId, signature, config);
+            verify.run();
+            log.info("成员取证开始，request={}，binding={}，候选数量=2", row.id(), bindingId);
+            var presence = jdbc.presence(approved, lookup, verify);
+            log.info("成员取证完成，request={}，binding={}", row.id(), bindingId);
+            var confirmed =
+                    models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
+            if (confirmed.lookup() != null || confirmed.action() == QueryModels.Next.PLAN) {
+                // 同轮禁止循环探测。
+                throw QueryFailure.planTargetMismatch();
+            }
+            if (confirmed.plan() != null) {
+                var values = confirmed.conditions();
+                if (values.size() != 1
+                        || !term.field().equals(values.get(0).field())
+                        || !Set.of(term.value(), lookup.candidate())
+                                .contains(values.get(0).value())
+                        || !Objects.equals(
+                                confirmed.plan().binding(), resolved.plan().binding())
+                        || !Objects.equals(
+                                confirmed.plan().metric(), resolved.plan().metric())
+                        || !Objects.equals(
+                                confirmed.plan().operation(), resolved.plan().operation())
+                        || !Objects.equals(
+                                confirmed.plan().time(), resolved.plan().time())
+                        || !Objects.equals(
+                                confirmed.plan().fields(), resolved.plan().fields())
+                        || !Objects.equals(
+                                confirmed.plan().grouping(), resolved.plan().grouping())) {
+                    throw QueryFailure.planTargetMismatch();
+                }
+            }
+            checked = compile(scope, confirmed, prior, row, signature, intent, rules);
+            if (checked == null) {
+                return null;
+            }
+        }
         var plan = checked.plan();
         var basis = checked.basis();
         var compiled = checked.compiled();

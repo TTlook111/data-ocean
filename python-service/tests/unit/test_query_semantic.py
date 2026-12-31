@@ -436,3 +436,80 @@ def test_bound_column_alias_does_not_drop_a_fixed_scope():
         {"field": field.model_dump(), "value": "0"}
     ]
     assert not select([evidence], "耗时")
+
+
+def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
+    """
+    原称呼和候选同时命中、同时缺失均要消歧，不能按固定后缀直接改名。
+    """
+    site = Column(table="station", column="site")
+    day = Column(table="station", column="day")
+    units = Column(table="station", column="units")
+    facts = [
+        {
+            "kind": "COLUMN",
+            "id": "1",
+            "label": "station.site",
+            "businessName": "站点名称",
+            "usageFacts": [{"path": "fieldRole", "value": "TEXT"}],
+        },
+        {"kind": "METRIC", "id": "22", "label": "到发量", "dimensions": ["1"]},
+    ]
+    rules = {
+        "dateField": day.model_dump(),
+        "unitMode": "FIXED",
+        "unit": "次",
+        "operation": "SUM",
+        "fixedFilters": [],
+        "fields": [units.model_dump()],
+    }
+    basis = Evidence(
+        snippet={
+            "binding": "2",
+            "semantic": {"concepts": facts},
+            "metrics": [{"name": "到发量", "metricRules": rules}],
+        },
+        fields={"1": site},
+        dates=[day],
+    )
+    raw = "青峰站点到发量"
+    reading = Reading(
+        kind="NEW",
+        metric="到发量",
+        members=[Member(phrase="青峰站点", value="青峰站点", action="INCLUDE")],
+        changes={"period": "UNSET", "grain": "TOTAL", "output": "VALUE"},
+    )
+    args = Input(
+        frame={
+            "calendar": {"anchor": date(2026, 12, 1)},
+            "history": {"search": raw},
+            "targets": [],
+            "earlier": [],
+            "action": "UNDERSTAND",
+        },
+        context={
+            "question": raw,
+            "memory": {"timeAnchor": "2026-12-01T11:01:01Z", "recent": [], "earlier": []},
+        },
+        evidence=[basis],
+        intent=checked(reading, raw, []),
+    )
+    first = asyncio.run(resolve(args))
+    assert first.lookup.candidate == "青峰" and first.plan.filters[0].value == "青峰站点"
+    assert "presence" not in args.model_dump()
+    for original, candidate, expected in [
+        (True, True, None),
+        (False, False, None),
+        (True, False, "青峰站点"),
+        (False, True, "青峰"),
+    ]:
+        # 只有一份经过核权的存在性证明可以确定成员。
+        verified = Input.model_validate(
+            {**args.model_dump(), "presence": {"original": original, "candidate": candidate}}
+        )
+        result = asyncio.run(resolve(verified))
+        if expected:
+            assert result.plan.filters[0].value == expected
+            assert result.lookup is None
+        else:
+            assert result.action == "WAIT"

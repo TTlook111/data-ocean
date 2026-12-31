@@ -82,6 +82,44 @@ class QueryJdbc {
     }
 
     /**
+     * 一次只读等值核实，限定两个有明确出处的参数，独立于正式结果取数。
+     */
+    QueryModels.Presence presence(QueryCorpus.Basis basis, QueryModels.MemberQuery request, Runnable verify) {
+        var source = basis.source();
+        var column = request.condition().field();
+        var database = connections.database(source.id(), source.configurationId());
+        var sql = new QuerySql(review).memberStatement(basis, column, "MYSQL".equals(database.type()), database.name());
+        verify.run();
+        try {
+            var opened = connections.open(source.id(), source.configurationId(), 3, "do-query-membership");
+            try (var connection = opened.connection()) {
+                if (!jdbc.readOnlySafety(connection, opened.target())) {
+                    throw QueryFailure.denied();
+                }
+                try (var statement = connection.prepareStatement(sql)) {
+                    statement.setQueryTimeout(
+                            Math.max(1, Math.min(3, opened.target().queryTimeoutSeconds())));
+                    statement.setMaxRows(1);
+                    statement.setString(1, request.condition().value());
+                    statement.setString(2, request.candidate());
+                    verify.run();
+                    try (var result = statement.executeQuery()) {
+                        if (!result.next()) {
+                            throw QueryFailure.technical();
+                        }
+                        return new QueryModels.Presence(result.getBoolean(1), result.getBoolean(2));
+                    }
+                }
+            }
+        } catch (SQLException error) {
+            // 取证失败不能按候选不存在处理。
+            throw QueryFailure.technical();
+        } finally {
+            verify.run();
+        }
+    }
+
+    /**
      * 根据真实源列比较输入参数，使用同一只读连接和单次超时。
      */
     Map<TextPair, Boolean> compareText(QueryCorpus.Basis basis, Field field, List<TextPair> pairs, int remaining) {

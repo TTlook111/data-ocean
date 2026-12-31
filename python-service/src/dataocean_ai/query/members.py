@@ -89,3 +89,20 @@ def constrained(condition: Condition, fixed: list[Condition]) -> bool:
         if rule.exclude or (rule.value == condition.value) == bool(condition.exclude):
             raise Unresolved("指定范围与正式指标的固定条件冲突，请选择适用口径。")
     return True
+
+
+def alternative(name: str, labels: set[str]) -> str | None:
+    """
+    仅用已确认维度称呼生成一个待核实的成员边界。此函数不决定哪个名称真实存在。
+    """
+    candidates = set()
+    for label in labels:
+        # 名称前后缀可能是维度称呼的一部分，保留至少一个字符作为成员。
+        length = min(len(label), len(name) - 1)
+        for width in range(length, 1, -1):
+            part = name[-width:]
+            if label.startswith(part) or label.endswith(part):
+                # 同一标签只保留最长的完整重叠，多个候选不自行消歧。
+                candidates.add(name[:-width])
+                break
+    return next(iter(candidates)) if len(candidates) == 1 else None

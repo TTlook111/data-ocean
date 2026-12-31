@@ -23,6 +23,7 @@ import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -244,7 +245,23 @@ class QueryModels {
     /**
      * 生成、复用和参数修正的输入共享同一范围。
      */
-    record ResolutionInput(Frame frame, FrameInput context, List<Evidence> evidence, Intent intent, Plan draft) {}
+    record ResolutionInput(
+            Frame frame,
+            FrameInput context,
+            List<Evidence> evidence,
+            Intent intent,
+            Plan draft,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Presence presence) {}
+
+    /**
+     * 仅限已编译的单列筛选和同一原词的候选片段。
+     */
+    record MemberQuery(QueryProtocol.Condition condition, String candidate) {}
+
+    /**
+     * 源端只返回存在性，不复制名录。
+     */
+    record Presence(boolean original, boolean candidate) {}
 
     /**
      * 经 Python 确认的最终执行状态与参数。
@@ -255,7 +272,21 @@ class QueryModels {
             String prompt,
             String previousId,
             boolean retain,
-            List<QueryProtocol.Condition> conditions) {}
+            List<QueryProtocol.Condition> conditions,
+            @JsonInclude(JsonInclude.Include.NON_NULL) MemberQuery lookup) {
+        /**
+         * 旧版结果及不需要额外取证的基础查询。
+         */
+        Resolution(
+                Next action,
+                Plan plan,
+                String prompt,
+                String previousId,
+                boolean retain,
+                List<QueryProtocol.Condition> conditions) {
+            this(action, plan, prompt, previousId, retain, conditions, null);
+        }
+    }
 
     /**
      * 原问不在平台解析，同一次回执用于跨阶段恢复。
@@ -297,6 +328,22 @@ class QueryModels {
             List<QueryEvidenceSnippetDTO> snippets,
             Intent intent,
             Plan draft) {
+        return resolve(run, step, frame, context, bases, snippets, intent, draft, null);
+    }
+
+    /**
+     * 取证后仅在同一次获准上下文重新确定实际取值。
+     */
+    Resolution resolve(
+            Run run,
+            String step,
+            Frame frame,
+            FrameInput context,
+            List<QueryCorpus.Basis> bases,
+            List<QueryEvidenceSnippetDTO> snippets,
+            Intent intent,
+            Plan draft,
+            Presence presence) {
         // 成对的物理依据和授权片段必须来自同一有序列表。
         if (bases.size() != snippets.size()) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
@@ -310,7 +357,11 @@ class QueryModels {
             evidence.add(new Evidence(snippets.get(i), basis.fields(), dates));
         }
         var result = observe(
-                run, step, "/resolve", new ResolutionInput(frame, context, evidence, intent, draft), Resolution.class);
+                run,
+                step,
+                "/resolve",
+                new ResolutionInput(frame, context, evidence, intent, draft, presence),
+                Resolution.class);
         if (result.action() == null
                 || result.conditions() == null
                 || (result.action() == Next.READY) != (result.plan() != null)

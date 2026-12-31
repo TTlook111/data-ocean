@@ -919,6 +919,24 @@ final class QuerySql {
     }
 
     /**
+     * 候选核实仅返回两个布尔值，列来自同版普通表；绝不返回原始行。
+     */
+    String memberStatement(Basis basis, Field field, boolean mysql, String database) {
+        checkField(basis, field);
+        var column = QueryCorpus.confirmedColumn(basis, field);
+        if (column == null
+                || basis.fact("COLUMN", column.columnId()) == null
+                || !column.nativeType()
+                        .toLowerCase(Locale.ROOT)
+                        .matches("(varchar|char|text|nvarchar|character varying).*")) {
+            throw QueryFailure.knowledge();
+        }
+        String predicate = "EXISTS (SELECT 1 FROM " + sqlTable(basis, field.table(), mysql, database) + " WHERE "
+                + quote(field.column(), mysql) + " = ?)";
+        return "SELECT " + predicate + ", " + predicate;
+    }
+
+    /**
      * 明细表头与可读说明共用已确认的短业务名称。
      */
     private QueryColumnVO detailColumn(Basis basis, Field field) {

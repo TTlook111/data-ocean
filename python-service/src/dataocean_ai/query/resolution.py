@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from dataocean_ai.query.binding import published_expression
 from dataocean_ai.query.calendar_scope import (
@@ -45,7 +45,7 @@ from dataocean_ai.query.history import (
     select_reference,
     shifted_month,
 )
-from dataocean_ai.query.members import Unresolved
+from dataocean_ai.query.members import Unresolved, alternative
 from dataocean_ai.query.roles import (
     covers_all,
     grouped_scope,
@@ -74,6 +74,30 @@ from dataocean_ai.query.understanding import stated_numbers
 logger = logging.getLogger(__name__)
 
 
+class MemberQuery(BaseModel):
+    """
+    两个候选都必须来自同一原始值和已发布维度。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 已绑定的用户筛选，不能扩展到其他字段。
+    condition: Condition
+    # 由同一原词派生的候选片段。
+    candidate: str = Field(min_length=1, max_length=120)
+
+
+class Presence(BaseModel):
+    """
+    授权源仅回传两个等值条件的存在性。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 原取值是否存在。
+    original: bool
+    # 候选值是否存在。
+    candidate: bool
+
+
 class Input(BaseModel):
     """
     只允许本次已选版本或同一会话的上一轮正式计划。
@@ -88,8 +112,20 @@ class Input(BaseModel):
     evidence: list[Evidence] = Field(min_length=1, max_length=8)
     # 问题理解节点提取的用户要求。
     intent: Intent | None = None
+    # 仅限已核权后的第二次绑定。
+    presence: Presence | None = None
     # 等待核实的模型计划，历史复用时可以省略。
     draft: Plan | None = None
+
+    @model_serializer(mode="wrap")
+    def stable_request(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        无取证事实的已登记请求须沿用原始输入指纹。
+        """
+        payload = handler(self)
+        if self.presence is None:
+            payload.pop("presence", None)
+        return payload
 
 
 class Resolution(BaseModel):
@@ -100,6 +136,8 @@ class Resolution(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     # 不能表达完整时间范围时返回明确的能力缺口编码。
     action: Literal["PLAN", "WAIT", "READY", "GAP", "UNSUPPORTED_TIME_WINDOWS"]
+    # 可选取证请求，不能把建议的片段直接当作正式条件。
+    lookup: MemberQuery | None = None
     # 只有准备就绪的决定才携带可执行计划。
     plan: Plan | None = None
     # 需要用户补充的未确认事项。
@@ -1383,9 +1421,34 @@ def primary(job: Input) -> Resolution | None:
         plan, conditions = expand(
             definition, goal, change, intent.conditions or [], job.frame.calendar, previous
         )
+        lookup = None
+        if len(conditions) == 1 and not conditions[0].exclude and not conditions[0].member:
+            # 仅对本轮明确提出的单值维度核实名称边界。重用历史不重复探测。
+            original = conditions[0]
+            facts = [fact for col, fact in fields(definition.evidence) if col == original.field]
+            labels = {f["businessName"] for f in facts if f.get("businessName")}
+            candidate = alternative(original.value, labels)
+            if (
+                candidate
+                and facts
+                and all(not f.get("mappings") for f in facts)
+                and any(
+                    t.value == original.value and t.source != "SUPPLEMENT"
+                    for t in intent.conditions or []
+                )
+            ):
+                if job.presence is None:
+                    lookup = MemberQuery(condition=original, candidate=candidate)
+                elif job.presence.original == job.presence.candidate:
+                    return wait("名称无法唯一定位，请提供该对象的正式名称。")
+                elif job.presence.candidate:
+                    # 仅在完整名称不存在、短名称存在时按正式候选重新绑定。
+                    conditions = [original.model_copy(update={"value": candidate})]
+                    plan = plan.model_copy(update={"filters": conditions + definition.fixed})
         return Resolution(
             action="READY",
             plan=plan,
+            lookup=lookup,
             conditions=conditions,
             previousId=link.requestId if link else None,
             retain=bool(previous and previous.metric == plan.metric),
