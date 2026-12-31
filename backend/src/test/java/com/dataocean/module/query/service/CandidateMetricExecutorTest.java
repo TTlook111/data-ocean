@@ -194,11 +194,58 @@ class CandidateMetricExecutorTest {
         assertThatThrownBy(() -> executor.verify(source, selected, overridden, List.of()))
                 .isInstanceOf(BizIllegalException.class);
 
-        // 纯计数不能经由数值题通道绕过原有计数题的单独约束。
+        // 无业务日的纯计数仍须沿用独立计数题，不能让题单自行附加日期。
         var fact = references.readVerified(source, selected).get(reference(0, "METRIC", 8));
         ((ObjectNode) fact.getContent()).put("rule", "COUNT(DISTINCT readings.business_day)");
+        ((ObjectNode) fact.getContent().path("metricRules"))
+                .put("dateMode", "NONE")
+                .remove("dateFieldId");
         assertThatThrownBy(() -> executor.verify(source, selected, rule(DAY, DAY), List.of()))
                 .isInstanceOf(BizIllegalException.class);
+    }
+
+    /**
+     * 已确认业务日的单表去重指标无需虚构第二张表，单日零值和逐日缺行分别验证。
+     */
+    @Test
+    void executesDatedDistinctCountThroughTheApprovedMetric() throws SQLException {
+        var fact = references.readVerified(source, selected).get(reference(0, "METRIC", 8));
+        var content = (ObjectNode) fact.getContent();
+        content.put("rule", "COUNT(DISTINCT readings.amount)");
+        ((ObjectNode) content.path("metricRules")).put("unit", "种");
+        fact.setLabel("不同读数种数");
+        var day = rule(DAY, DAY);
+        var period = rule(DAY, DAY.plusDays(1));
+        executor.verify(source, selected, day, List.of(), "种");
+        executor.verify(source, selected, period, List.of(), "种");
+
+        // 仅代替源端回读，使用正式编译器检查投影、日期参数和确认单位。
+        doAnswer(call -> {
+                    // 查询窗口固定，单日无记录的计数为零，多日按源端分组保留缺行。
+                    QuerySql.Compiled compiled = call.getArgument(2);
+                    assertThat(compiled.sql()).contains("COUNT(DISTINCT", "amount", "business_day");
+                    assertThat(compiled.unit()).isEqualTo("种");
+                    boolean trend = compiled.sql().contains("GROUP BY");
+                    assertThat(compiled.parameters()).isEqualTo(trend ? List.of(DAY, DAY.plusDays(1)) : List.of(DAY));
+                    var rows = trend ? List.of(List.of(DAY.toString(), "2")) : List.of(List.of("0"));
+                    Consumer<Session> permit = call.getArgument(4);
+                    permit.accept(null);
+                    Predicate<QueryDataVO> capture = call.getArgument(5);
+                    assertThat(capture.test(new QueryDataVO(List.of(), rows, false, "种", "", null, null)))
+                            .isTrue();
+                    return null;
+                })
+                .when(jdbc)
+                .execute(eq(source), anyString(), any(), eq(4), any(), any());
+        var permitted = new AtomicBoolean();
+        var first = executor.execute(source, selected, day, List.of(), 4, () -> permitted.set(true));
+        assertThat(permitted).isTrue();
+        assertThat(first.values().getPoints()).containsExactly(new Point(DAY, "VALUE", "0"));
+        permitted.set(false);
+        var next = executor.execute(source, selected, period, List.of(), 4, () -> permitted.set(true));
+        assertThat(permitted).isTrue();
+        assertThat(next.values().getPoints())
+                .containsExactly(new Point(DAY, "VALUE", "2"), new Point(DAY.plusDays(1), "MISSING", null));
     }
 
     /**

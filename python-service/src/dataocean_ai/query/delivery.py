@@ -60,6 +60,29 @@ _RESTRICTED = {
 }
 _CONDITION = re.compile(r"(?:作为|用于|按|以).{0,20}(?:条件|筛选|过滤)|不(?:返回|展示|显示)", re.S)
 
+# 否定只约束紧随其后的输出动作，不能把“分别列出”识别为禁止披露。
+_OUTPUT_ACTION = re.compile(
+    r"(?P<negative>不(?:要|必|用|得|需要?|允许)?|勿|无需|禁止|(?<!分)别)?"
+    r"\s*(?:返回|展示|显示|给出|列出|输出|提供|查看|导出)"
+)
+
+
+def output_label(item: str, known: set[str]) -> str | None:
+    """
+    优先匹配完整名称，再按所属关系从长到短核对，防止公开长名称被其受限后缀覆盖。
+    """
+    for boundary in re.finditer(r"^|的", item):
+        # 只移除成对引号，不从筛选条件、指标说明或未知复合词中截取字段名。
+        label = item[boundary.end() :].strip()
+        if label in known:
+            return label
+        if len(label) > 2 and label[0] + label[-1] in {"“”", "‘’", '""', "''", "``"}:
+            # 引号内仍须是本轮平台核验过的完整字段称呼。
+            name = label[1:-1].strip()
+            if name in known:
+                return name
+    return None
+
 
 def asks_for_restricted_column(text: str, columns: list[OutputColumn]) -> bool:
     """
@@ -73,26 +96,34 @@ def asks_for_restricted_column(text: str, columns: list[OutputColumn]) -> bool:
         target = restricted if field.restricted else visible
         target.update(unicodedata.normalize("NFKC", label).casefold() for label in labels)
     candidates = restricted - visible
+    known = restricted | visible
     for clause in re.split(r"[,;。!?\n]", text.casefold()):
         # 仅在本分句内识别直接输出，不能由另一分句提到的筛选或否定替代。
-        request = re.search(r"返回|展示|显示|给出|列出|输出|提供|查看|导出", clause)
-        if not request or re.search(
-            r"(?:不(?:要|必|用|得|需|允许)?|勿|无需|禁止|(?<!分)别)\s*$", clause[: request.start()]
-        ):
-            # 否定只约束紧随其后的动作，不误伤“分别列出”等肯定要求。
+        request = _OUTPUT_ACTION.search(clause)
+        if not request or request["negative"]:
+            # 条件和否定句不提供明确索取证据。
             continue
-        for item in clause[request.end() :].split("、"):
-            # 已知公开名称优先排除，不能截取更长字段的后缀当作限制。
-            subject = item.strip()
-            if subject in visible:
+        for item in clause[request.end() :].strip().removeprefix(":").split("、"):
+            # 并列分项可以另行声明“不展示”，不能继承前一项的肯定动作。
+            if any(action["negative"] for action in _OUTPUT_ACTION.finditer(item)):
                 continue
-            if subject in candidates:
-                return True
-            subject = re.sub(r"(?:的)?(?:原值|明细|列表)$", "", subject).strip()
-            if subject not in visible and any(
-                subject == label or subject.endswith("的" + label) for label in candidates
-            ):
-                # 只接受完整宾语或有明确所属关系的末项。
+            subject = item.strip()
+            label = output_label(subject, known)
+            if label is None:
+                # 名称自身可能以“明细”等结尾，先核对原名。
+                subject = re.sub(r"(?:的)?(?:原值|明细|列表)$", "", subject).strip()
+                label = output_label(subject, known)
+            if label is not None:
+                # 同名公开列和本身含有连接词的公开名称优先消歧。
+                if label in candidates:
+                    return True
+                continue
+            parts = re.split(r"以及|和|与|及", subject)
+            if len(parts) < 2:
+                continue
+            # 只有各项都是明确字段时才按并列输出处理，避免将后面的筛选、统计要求当作披露。
+            labels = [output_label(part, known) for part in parts]
+            if all(labels) and candidates.intersection(labels):
                 return True
     return False
 

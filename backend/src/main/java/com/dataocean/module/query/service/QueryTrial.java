@@ -127,22 +127,28 @@ public class QueryTrial {
      * 拒答、追问和知识说明均不得派发业务 SQL。说明还须能定位原审核修订和实际章节。
      */
     private Result assessReply(Request row, long candidate, Content test) {
-        if (!"NOT_SUBMITTED".equals(row.executionState()) || row.executionId() != null || row.executedAt() != null) {
-            // 已有派发痕迹时，拒答也不能作为正确负例。
+        if (!"NOT_SUBMITTED".equals(row.executionState())
+                || row.executionId() != null
+                || row.executedAt() != null
+                || row.executionFingerprint() != null
+                || row.sourceSession() != null
+                || row.usageRefs() != null
+                || row.result() != null) {
+            // 派发许可同时写入指纹、源会话和执行血缘，残留任一凭据或结果都不能证明零派发。
+            return new Result(false, "UNEXPECTED_SQL");
+        }
+        var reasoning = row.reasoning() == null ? null : json.read(row.reasoning(), Reasoning.class);
+        if (reasoning != null && reasoning.sql() != null) {
+            // 拒答、追问和纯知识说明均不应携带可执行的 SQL 模板。
             return new Result(false, "UNEXPECTED_SQL");
         }
         if (!"KNOWLEDGE_DELIVERED".equals(row.state())) {
             // 非知识说明无需片段定位，仍须满足前面的模型与动作检查。
             return new Result(true, row.state());
         }
-        if (!Objects.equals(row.bindingId(), candidate) || row.reasoning() == null) {
+        if (!Objects.equals(row.bindingId(), candidate) || reasoning == null) {
             // 仅凭动作名称不能证明交付来自待发布候选。
             return new Result(false, "WRONG_BINDING");
-        }
-        var reasoning = json.read(row.reasoning(), Reasoning.class);
-        if (reasoning.sql() != null) {
-            // 纯知识说明没有可执行语句。
-            return new Result(false, "UNEXPECTED_SQL");
         }
         var evidence = reasoning.evidence();
         var plan = reasoning.plan();
@@ -297,7 +303,13 @@ public class QueryTrial {
      */
     public Set<String> relations(String request) {
         var row = requests.get(request);
-        if (row == null || !row.validation() || row.usageRefs() == null) {
+        if (row == null
+                || !row.validation()
+                || !"RESULT_DELIVERED".equals(row.state())
+                || !"SUCCEEDED".equals(row.executionState())
+                || row.executionId() == null
+                || row.usageRefs() == null) {
+            // 只有实际执行并交付的数值题可以证明关联覆盖。
             return Set.of();
         }
         return json.read(row.usageRefs(), QueryUsage.class).facts().stream()
