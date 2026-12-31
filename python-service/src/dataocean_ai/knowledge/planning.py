@@ -160,6 +160,54 @@ def valid_references(result: PlanResult, planning: Planning) -> bool:
     )
 
 
+def grounded_documents(result: PlanResult, planning: Planning) -> PlanResult:
+    """
+    沿已授权的依赖补齐选中的依据，只有已确认的完整适用条款才能进入排除项。
+    """
+    by_number = {item.number: item.fact for item in planning.facts}
+    by_target = {
+        (item.fact.target.kind, item.fact.target.objectId, item.fact.target.targetId): item.number
+        for item in planning.facts
+    }
+    documents = []
+    for doc in result.documents:
+        # 广度遍历只覆盖本次授权事实，循环引用按同一修订去重。
+        basis = list(doc.basis)
+        supported = set()
+        missing = False
+        for number in basis:
+            fact = by_number[number]
+            if isinstance(fact.content, dict):
+                # 只接受完整治理用途或范围，禁止从肯定句截出否定片段。
+                for key in ("usage", "exclusions", "applicability"):
+                    value = fact.content.get(key)
+                    if isinstance(value, str) and value.strip():
+                        supported.add(value.strip())
+            for dependency in fact.dependencies:
+                ref = by_target.get((dependency.kind, dependency.objectId, dependency.targetId))
+                if not ref or (ref not in basis and len(basis) >= 24):
+                    missing = True
+                elif ref not in basis:
+                    basis.append(ref)
+        kept = [value for value in doc.exclusions if value in supported]
+        gaps = []
+        if missing:
+            gaps.append("所选依据的依赖尚未完整覆盖，请核实引用范围。")
+        if len(kept) != len(doc.exclusions):
+            # 不把无据原句放进缺口正文，防止它再次被索引为事实。
+            gaps.append("部分排除条件缺少完整的治理依据，未纳入适用范围。")
+        documents.append(
+            doc.model_copy(
+                update={
+                    "basis": basis,
+                    "exclusions": kept,
+                    "gaps": list(dict.fromkeys(gaps + doc.gaps))[:5],
+                }
+            )
+        )
+    return PlanResult(documents=documents)
+
+
 @router.post("/document-plans")
 async def document_plans(request: Request) -> PlanResult:
     """
@@ -176,6 +224,7 @@ async def document_plans(request: Request) -> PlanResult:
         "existingDocumentId。basis 使用输入里存在的事实序号 number，必须至少引用一个。"
         "结合条目依赖与现有文档识别职责，不重复创建同一用途，匹配已有文档时只写输入存在的 id。"
         "没有既有对应文档时 existingDocumentId 填 JSON null；匹配已有文档时 id 为字符串。"
+        "exclusions 仅复制所引确认事实中完整的适用限制原句。没有原句一律填空数组。"
         "questions、exclusions、gaps 必须是字符串数组，没有对应内容填空数组。"
         "业务定义未确认只能记入缺项。"
         "用途和代表问题必须同时符合用户目标与所选依据，不能从单表用途延伸出未经确认的跨表场景。"
@@ -207,7 +256,7 @@ async def document_plans(request: Request) -> PlanResult:
                     try:
                         result, _ = await generate(job.model, prompt, data, PlanResult)
                         if valid_references(result, job.planning):
-                            return result
+                            return grounded_documents(result, job.planning)
                     except StructuredOutputError:
                         # 只允许修复已经完整返回的结构错误。
                         if attempt:

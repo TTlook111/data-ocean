@@ -96,3 +96,53 @@ def test_document_plan_uses_its_model_and_approved_facts(monkeypatch, first_resp
     assert invalid.status_code == 422
     assert "配置占位秘密" not in invalid.text
     assert generate.await_count == (1 if first_response == "normal" else 2)
+
+
+def test_scope_is_bound_to_authorized_definition():
+    """
+    补齐同版列引用，拒绝模型从地域和日期描述中自行推导限制。
+    """
+    col = {"kind": "COLUMN", "objectId": "4", "targetId": "22"}
+    metric = {"kind": "METRIC", "objectId": "4", "targetId": "23"}
+    source = planning.Planning(
+        sourceName="计量",
+        goal="",
+        existingDocuments=[],
+        facts=[
+            {
+                "number": 1,
+                "fact": {
+                    "target": metric,
+                    "revisionId": "5",
+                    "label": "产量",
+                    "content": {"usage": "不计撤销"},
+                    "dependencies": [col],
+                },
+            },
+            {
+                "number": 2,
+                "fact": {
+                    "target": col,
+                    "revisionId": "6",
+                    "label": "数量",
+                    "content": {},
+                    "dependencies": [],
+                },
+            },
+        ],
+    )
+    plan = planning.PlanResult(
+        documents=[
+            {
+                "title": "范围",
+                "purpose": "说明用法",
+                "basis": [1],
+                "exclusions": ["只统计沿海地区", "不计撤销"],
+            }
+        ]
+    )
+    doc = planning.grounded_documents(plan, source).documents[0]
+    assert doc.basis == [1, 2]
+    assert doc.exclusions == ["不计撤销"]
+    assert doc.gaps and "沿海" not in str(doc.gaps)
+    assert plan.documents[0].basis == [1]
