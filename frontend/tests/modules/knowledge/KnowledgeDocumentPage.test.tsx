@@ -23,7 +23,11 @@ const previewPath = '/knowledge/sources/2/documents/section-preview';
 /**
  * 以真实草稿入口打开带固定治理修订的原稿。
  */
-async function editChapter(preview: () => Promise<typeof approved>, editorNote = '人工备注') {
+async function editChapter(
+  preview: () => Promise<typeof approved>,
+  editorNote = '人工备注',
+  canConfirm = false,
+) {
   vi.mocked(api).mockImplementation(async (path) => {
     // 当前资料只允许编辑这一个来源。
     if (path.startsWith('/datasources/options'))
@@ -64,7 +68,7 @@ async function editChapter(preview: () => Promise<typeof approved>, editorNote =
     >
       <App>
         <QueryClientProvider client={client}>
-          {/* 沿用原有文档编辑权，不授予正式确认权。 */}
+          {/* 只有核对确认入口的用例才授予文档确认权。 */}
           <SessionContext.Provider
             value={{
               userId: '1',
@@ -73,7 +77,11 @@ async function editChapter(preview: () => Promise<typeof approved>, editorNote =
               version: 1,
               mustChangePassword: false,
               securityVersion: '1',
-              permissionCodes: ['knowledge.view', 'knowledge.edit'],
+              permissionCodes: [
+                'knowledge.view',
+                'knowledge.edit',
+                ...(canConfirm ? ['knowledge.confirm'] : []),
+              ],
             }}
           >
             <RouterProvider router={router} />
@@ -87,6 +95,31 @@ async function editChapter(preview: () => Promise<typeof approved>, editorNote =
   await waitFor(() => expect(button).toBeEnabled());
   return button;
 }
+
+/**
+ * 业务拒绝必须退出遮罩，保留原稿并让键盘可直接进入编辑，不能重复提交。
+ */
+it('正文确认失败后读到章节错误并能继续编辑', async () => {
+  const reason = '第 1 节与治理依据不一致，请在编辑页核对正文';
+  vi.mocked(mutation).mockRejectedValueOnce(new Error(reason));
+  await editChapter(async () => approved, '原始备注', true);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  const approve = await screen.findByRole('button', { name: '确认文档' });
+  approve.focus();
+  fireEvent.click(approve);
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认当前修订' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await screen.findByText(reason)).toBeVisible();
+  const edit = screen.getByRole('button', { name: '编辑草稿' });
+  await waitFor(() => expect(edit).toHaveFocus());
+  expect(edit).toHaveAccessibleDescription(reason);
+  fireEvent.click(edit);
+  fireEvent.click(await screen.findByRole('button', { name: '旧编号' }));
+  expect(screen.getByLabelText('章节正文')).toHaveValue('原始说明');
+  expect(screen.getByLabelText('编辑备注（不参与问数）')).toHaveValue('原始备注');
+  expect(mutation).toHaveBeenCalledTimes(1);
+});
 
 /**
  * 保留当前稿和明确采纳走同一个真实弹窗，取消不应产生未保存状态。

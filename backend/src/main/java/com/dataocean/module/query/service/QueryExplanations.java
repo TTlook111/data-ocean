@@ -532,9 +532,10 @@ public class QueryExplanations {
         }
         var columns = data.getColumns();
         if (rows.size() == 1 && columns.size() == 1) {
-            // 单值说明直接交付实际指标，单位来自原快照。
-            return List.of("本次查询的" + columns.get(0).getLabel() + "为 "
-                    + displayValue(rows.get(0).get(0), data.getUnit()) + "。");
+            // 单值空值与工作台首答保持相同表述，不拼接数值前缀和单位。
+            var value = rows.get(0).get(0);
+            var prefix = value == null ? "" : "本次查询的";
+            return List.of(prefix + displayCell(columns.get(0).getLabel(), value, data.getUnit()) + "。");
         }
         var facts = new ArrayList<String>();
         for (int index = 0; index < rows.size(); index++) {
@@ -545,7 +546,7 @@ public class QueryExplanations {
                 // 日期列与实际汇总值分别按各自含义展示。
                 var descriptor = columns.get(column);
                 var unit = columns.size() == 1 || "value".equals(descriptor.getName()) ? data.getUnit() : null;
-                cells.add(descriptor.getLabel() + "为 " + displayValue(values.get(column), unit));
+                cells.add(displayCell(descriptor.getLabel(), values.get(column), unit));
             }
             facts.add("第 " + (index + 1) + " 行，" + String.join("，", cells) + "。");
         }
@@ -555,11 +556,12 @@ public class QueryExplanations {
     /**
      * 有值时保留快照的数值精度与单位，空值不附带单位。
      */
-    private String displayValue(String value, String unit) {
+    private String displayCell(String label, String value, String unit) {
         if (value == null) {
-            return "暂无数据";
+            // 不把缺失值排成“为 暂无数据”，也不替换成零。
+            return label + "暂无数据";
         }
-        return unit == null || unit.isBlank() ? value : value + " " + unit;
+        return label + "为 " + value + (unit == null || unit.isBlank() ? "" : " " + unit);
     }
 
     /**

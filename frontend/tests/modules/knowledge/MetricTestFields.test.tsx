@@ -26,6 +26,35 @@ function mount(disabled = false) {
   );
   return finish;
 }
+
+/**
+ * 两个日期输入框确认手输日期时不能连带触发表单的默认提交。
+ */
+it('回车只确认起止日，保留 Tab 切换和显式保存', async () => {
+  const finish = mount();
+  for (const [label, date] of [
+    ['开始日期', '2026-03-02'],
+    ['结束日期', '2026-03-04'],
+  ]) {
+    // jsdom 不负责浏览器隐式提交，直接核对按键的默认行为被取消且日期仍被组件接受。
+    const input = screen.getByLabelText(label);
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: date } });
+    expect(fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' })).toBe(true);
+    fireEvent.blur(input);
+  }
+  expect(await screen.findByLabelText('2026-03-04期望值')).toBeEnabled();
+  expect(screen.queryByLabelText('2026-03-01期望值')).toBeNull();
+  expect(finish).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '核对' }));
+  await waitFor(() => expect(finish).toHaveBeenCalledOnce());
+  expect(finish.mock.calls[0][0].metricRule).toMatchObject({
+    fromDate: '2026-03-02',
+    toDate: '2026-03-04',
+  });
+});
+
 it('起止范围按日登记期望，筛选列移除后不提交孤立值', async () => {
   const finish = mount();
   const choose = async (label: string, text: string) => {

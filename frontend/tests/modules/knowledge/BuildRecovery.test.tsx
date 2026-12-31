@@ -235,6 +235,34 @@ it('发布依据未就绪时不提交，重新核对后回读实际生效入口'
   await waitFor(() => expect(router.state.location.pathname).toBe('/releases/versions/23'));
   expect(router.state.location.state.publishedVersionReturn.taskId).toBe('41');
 });
+/**
+ * 发布写入后任务先于正式入口返回，不能把自己的新版本提示成另一人修改。
+ */
+it('发布成功回读期间不误报版本变化，仍等待真实入口', async () => {
+  const { mount, data, read, checks } = begin('READY_TO_PUBLISH');
+  mount();
+  await press('确认发布');
+  const dialog = within(await screen.findByRole('dialog'));
+  await dialog.findByText(/4 个片段已核实/);
+  let finish!: () => void;
+  checks.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        // 保持原验证回读进行中，让任务的真实版本先更新。
+        finish = () => resolve(validation);
+      }),
+  );
+  read.mockResolvedValue({ ...data, task: { ...data.task, status: 'PUBLISHED', version: 6 } });
+  const confirm = dialog.getByRole('button', { name: '确认发布' });
+  fireEvent.click(confirm);
+  await screen.findByText('本次发布结果');
+  expect(dialog.queryByText(/任务已变化/)).toBeNull();
+  expect(confirm).toBeDisabled();
+  await act(async () => finish());
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
 it('发布核对未返回有效片段时不得确认，修订变化后原窗口仍不能确认', async () => {
   const { mount, preview, data } = begin('READY_TO_PUBLISH');
   preview.mockResolvedValueOnce({ verifiedChunks: 0, reviewToken: 'stale' });
@@ -340,6 +368,59 @@ it('异常题只能查看既有结果，待裁定题按实际运行修订提交�
     { expectedVersion: 5, decision: 'FAILED', reason: '缺少依据' },
     'test-cases.judge',
   ]);
+});
+
+/**
+ * 分别控制任务和逐题结果的回读时机，覆盖先收到新任务版本的真实顺序。
+ */
+it('自己的裁定成功后等待逐题结果时不误报版本冲突', async () => {
+  const { mount, data, read, checks } = begin('AWAITING_JUDGMENT');
+  checks.mockResolvedValue(validation);
+  mount();
+  await press('处理 1 道待裁定题');
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('radio', { name: '通过' }));
+  fireEvent.change(dialog.getByLabelText('裁定依据'), { target: { value: '已核对' } });
+  let finish!: () => void;
+  checks.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        // 模拟慢速结果查询，先让任务版本从 5 推进到 6。
+        finish = () => resolve(validation);
+      }),
+  );
+  read.mockResolvedValue({
+    ...data,
+    task: { ...data.task, version: 6, status: 'READY_TO_PUBLISH' },
+  });
+  await press('确认裁定');
+  await screen.findByRole('button', { name: '确认发布' });
+  expect(dialog.queryByText(/任务已变化/)).toBeNull();
+  expect(dialog.getByLabelText('裁定依据')).toBeDisabled();
+  await act(async () => finish());
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(mutation).toHaveBeenCalledOnce();
+});
+
+/**
+ * 别人先完成操作时仍须阻止把旧证据提交到新版本。
+ */
+it('裁定前任务版本变化仍阻断旧提交', async () => {
+  const { mount, data, checks } = begin('AWAITING_JUDGMENT');
+  checks.mockResolvedValue(validation);
+  const { cache } = mount();
+  await press('处理 1 道待裁定题');
+  const dialog = within(await screen.findByRole('dialog'));
+  await act(async () => {
+    // 未发送本人的命令，版本变化属于外部更新。
+    cache.setQueryData(['release-build', '2', '41'], {
+      ...data,
+      task: { ...data.task, version: 6 },
+    });
+  });
+  await waitFor(() => expect(dialog.getByText(/任务已变化/)).toBeVisible());
+  expect(dialog.getByRole('button', { name: '确认裁定' })).toBeDisabled();
+  expect(mutation).not.toHaveBeenCalled();
 });
 
 it('补题、查看当前修订与旧候选均绑定确切文档和任务', async () => {

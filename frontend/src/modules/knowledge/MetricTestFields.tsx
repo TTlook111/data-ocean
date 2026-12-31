@@ -129,7 +129,16 @@ export function MetricTestFields({
             getValueProps={(value?: string) => ({ value: value ? dayjs(value) : null })}
             normalize={(value: Dayjs | null) => value?.format('YYYY-MM-DD')}
           >
-            <DatePicker disabled={disabled} format="YYYY-MM-DD" />
+            <DatePicker
+              disabled={disabled}
+              format="YYYY-MM-DD"
+              onKeyDown={(event) => {
+                // 日期组件已处理回车选日，阻止浏览器同时提交尚未填完的标准题。
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                }
+              }}
+            />
           </Form.Item>
         ))}
       </div>

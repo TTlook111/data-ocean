@@ -73,18 +73,9 @@
 /* 多章节通过目录定位，单章节直接显示正文。 */
 .knowledge-reader:has(> nav) {
   display: grid;
-  grid-template-columns: clamp(156px, 16vw, 208px) minmax(0, 1fr);
+  grid-template-columns: clamp(252px, 21.5vw, 312px) minmax(0, 1fr);
   align-items: start;
   gap: 24px;
-}
-
-.knowledge-reader > nav > .ant-btn {
-  inline-size: 100%;
-  justify-content: flex-start;
-  text-align: start;
-  white-space: normal;
-  block-size: auto;
-  min-block-size: 36px;
 }
 
 .knowledge-section {
@@ -796,22 +787,96 @@
   gap: 12px;
 }
 
-/* 阅读区保持章节选中及分节证据，与原型的目录和正文布局一致。 */
+/* 目录独立于正文，短文档自然收拢，长目录在可用高度内滚动。 */
 .knowledge-reader > nav {
   display: grid;
-  align-content: start;
-  grid-auto-rows: max-content;
-  gap: 4px;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-inline-size: 0;
+  max-block-size: max(320px, calc(100dvh - 296px));
   padding: 8px;
   background: var(--do-subtle);
+  border-radius: 8px;
+}
+
+/* 目录标题和当前位置单独成行，避免与首节标题混在一起。 */
+.knowledge-chapter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 12px;
+  margin-block-end: 8px;
+  border-block-end: 1px solid var(--do-line);
+  line-height: 22px;
+}
+
+/* 页内位置作为次要读数，切换时保持位宽。 */
+.knowledge-chapter-heading > span {
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 阅读与编辑的条目共用行距、留白及相同的标题起点。 */
+.knowledge-chapter-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+/* 章号与首行对齐，长标题自然换行且不挤压相邻条目。 */
+.knowledge-chapter-list .knowledge-chapter-link.ant-btn {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  inline-size: 100%;
+  block-size: auto;
+  min-block-size: 44px;
+  padding: 10px 12px;
+  text-align: start;
+  white-space: normal;
+  line-height: 22px;
   border-radius: 6px;
 }
 
-.knowledge-reader > nav > .ant-btn[aria-current='true'],
-.knowledge-reader > nav > .ant-btn[aria-current='true']:hover {
+/* 普通章节用次要色标出位置，数字不会挤占标题的换行空间。 */
+.knowledge-chapter-number {
+  color: var(--do-muted);
+  font-size: var(--do-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 优先在顿号等自然边界换行，连续技术标识过长时仍可断行。 */
+.knowledge-chapter-title {
+  min-inline-size: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* 选中项同时使用位置线、字重和底色，悬停时仍可辨认。 */
+.knowledge-chapter-list .knowledge-chapter-link.ant-btn[aria-current] {
   font-weight: 600;
   color: var(--do-primary);
   background: var(--do-selected);
+  box-shadow: inset 3px 0 var(--do-primary);
+}
+
+/* 当前章号与对应标题共享强调色。 */
+.knowledge-chapter-link[aria-current] .knowledge-chapter-number {
+  color: inherit;
+}
+
+/* 内描边在滚动容器首尾也完整可见。 */
+.knowledge-chapter-list .knowledge-chapter-link.ant-btn:focus-visible {
+  outline: 2px solid var(--do-primary);
+  outline-offset: -2px;
 }
 
 /* 阅读排版按目录之外的实际可用宽度调整。 */
@@ -882,7 +947,7 @@
 }
 
 /* 宽桌面让正文与实际依据并排，窄桌面按阅读顺序展开。 */
-@container document-reading (min-width: 896px) {
+@container document-reading (min-width: 768px) {
   .knowledge-reading-layout:has(.knowledge-reading-basis) {
     grid-template-columns: minmax(0, 800px) minmax(208px, 1fr);
     gap: 32px;
@@ -1095,7 +1160,7 @@
 .knowledge-draft-workspace {
   display: grid;
   flex: 1;
-  grid-template-columns: clamp(188px, 18vw, 232px) minmax(0, 1fr);
+  grid-template-columns: clamp(252px, 21.5vw, 312px) minmax(0, 1fr);
 }
 
 /* 实际章节和引用入口沿竖向目录排列。 */
@@ -1112,6 +1177,7 @@
 /* 章节与文档范围用一条细线分隔。 */
 .knowledge-draft-chapters {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding-block-start: 12px;
   margin-block-start: 8px;
@@ -1143,18 +1209,12 @@
   overflow-wrap: anywhere;
 }
 
-/* 允许短标题自然换行，超长标题保留两行和完整悬停文本。 */
-.knowledge-draft-nav .knowledge-chapter-link {
-  min-inline-size: 0;
-  padding-block: 8px;
-}
-
-.knowledge-chapter-title {
+/* 编辑区保留三行预览与原始悬停标题，正文仍可阅读全名。 */
+.knowledge-draft-nav .knowledge-chapter-title {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  text-wrap: balance;
+  -webkit-line-clamp: 3;
 }
 
 /* 保留左侧选中线和键盘焦点。 */

@@ -49,6 +49,29 @@ type Draft = {
 };
 
 /**
+ * 阅读与编辑使用同一章节顺序。序号独占一列，换行从标题起点继续。
+ */
+function ChapterLabel({
+  index,
+  title,
+}: {
+  /** 文档中的实际位置，增删章节后随列表更新。 */
+  index: number;
+  /** 保留原始标题，不拆分业务名称或重新生成目录。 */
+  title: string;
+}) {
+  return (
+    <>
+      {/* 辅助技术通过有序列表识别顺序，按钮名称沿用完整标题。 */}
+      <span className="knowledge-chapter-number" aria-hidden>
+        {String(index + 1).padStart(2, '0')}
+      </span>
+      <span className="knowledge-chapter-title">{title}</span>
+    </>
+  );
+}
+
+/**
  * 加载当前可读文档或准备独立的新草稿。
  */
 export function KnowledgeDocumentPage() {
@@ -204,6 +227,9 @@ function DocumentEditor({
     command: string;
   }>(undefined);
   const [error, setError] = useState<Error>();
+  // 搜索结果按来源和关键词分页；编辑期间另存实际选择，避免换页后丢失修订。
+  const [factKeyword, setFactKeyword] = useState('');
+  const [pickedFacts, setPickedFacts] = useState(new Map<string, KnowledgeFact>());
   const [dependencyKeyword, setDependencyKeyword] = useState('');
   const historic = Boolean(current && current.document.headRevisionId !== current.revisionId);
   // 只从已读回的历史正文记录返回位置，题单接口仍按文档查询。
@@ -231,30 +257,37 @@ function DocumentEditor({
     referenceCounts.set(kind, (referenceCounts.get(kind) ?? 0) + 1);
   }
   const options = useInfiniteQuery({
-    queryKey: ['knowledge-facts', source],
+    queryKey: ['knowledge-facts', source, factKeyword],
     enabled: editing && allowed(session, 'knowledge.edit'),
     initialPageParam: 1,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api<Page<FactOption>>(
         '/knowledge/sources/' +
           source +
           '/facts?' +
-          queryString({ pageNum: pageParam, pageSize: 30 }),
+          queryString({ keyword: factKeyword, pageNum: pageParam, pageSize: 30 }),
+        { signal },
       ),
     getNextPageParam: (last) =>
       last.pageNum * last.pageSize < last.total ? last.pageNum + 1 : undefined,
   });
-  const choices = new Map<string, KnowledgeFact>();
-  // 历史选择可显示原修订，当前选择器只追加实际有效的修订。
+  // 已保存引用和本轮新增项仅用于回显与提交，不能冒充本次可选搜索结果。
+  const choices = new Map(pickedFacts);
   chosen.forEach((ref) => {
     const fact = { target: ref.target, revisionId: ref.factRevisionId, label: ref.label };
     choices.set(factKey(fact), fact);
   });
-  options.data?.pages.forEach((page) =>
-    page.items.forEach(({ fact }) => {
-      if (fact) choices.set(factKey(fact), fact);
-    }),
-  );
+  const matches = new Map<string, KnowledgeFact>();
+  for (const page of options.data?.pages ?? []) {
+    // 后端核实当前来源可见性及完整分页，失效目标不提供新增入口。
+    for (const { fact } of page.items) {
+      if (fact) {
+        // 只保留选择器所需的身份和显示名，不复制治理正文。
+        const { target, revisionId, label } = fact;
+        matches.set(factKey(fact), { target, revisionId, label });
+      }
+    }
+  }
   const documentOptions = useInfiniteQuery({
     queryKey: ['knowledge-document-dependencies', source, dependencyKeyword],
     enabled: editing && allowed(session, 'knowledge.edit'),
@@ -472,6 +505,35 @@ function DocumentEditor({
   }, []);
 
   /**
+   * 等待本次确认回执。失败原因由详情页展示，关闭遮罩后才能继续核对原稿。
+   */
+  function confirmRevision() {
+    let rejected = false;
+    void modal.confirm({
+      title: '确认当前修订？',
+      content: '请核对各节正文和治理依据。',
+      okText: '确认当前修订',
+      cancelText: '继续核对',
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: async () => {
+        try {
+          // 提交期间保留弹窗的等待状态，避免反复确认同一修订。
+          await save.mutateAsync({ action: 'confirm' });
+        } catch {
+          // onError 已保留原稿和具体错误，继续向弹窗抛出会把操作入口挡在遮罩后。
+          rejected = true;
+        }
+      },
+      afterClose: () => {
+        // 只在原详情仍挂载时引导编辑；没有编辑权或取消时沿用弹窗的默认焦点恢复。
+        if (rejected && heading.current?.isConnected) {
+          document.getElementById('knowledge-edit-document')?.focus();
+        }
+      },
+    });
+  }
+
+  /**
    * 返回原列表时让查询与入口按钮一并恢复。
    */
   function back() {
@@ -618,24 +680,28 @@ function DocumentEditor({
                           添加章节
                         </Button>
                       </div>
-                      {fields.map(({ key, name }) => {
-                        // 新增或清空标题时，用章节位置定位当前录入项。
-                        const title =
-                          (draftSections?.[name]?.title ?? initial.sections[name]?.title)?.trim() ||
-                          '第 ' + (name + 1) + ' 节';
-                        return (
-                          <Button
-                            key={key}
-                            className="knowledge-chapter-link"
-                            type="text"
-                            title={title}
-                            aria-current={draftPane === name ? 'page' : undefined}
-                            onClick={() => setDraftPane(name)}
-                          >
-                            <span className="knowledge-chapter-title">{title}</span>
-                          </Button>
-                        );
-                      })}
+                      <ol className="knowledge-chapter-list">
+                        {fields.map(({ key, name }) => {
+                          // 新增或清空标题时，用章节位置定位当前录入项。
+                          const title =
+                            (
+                              draftSections?.[name]?.title ?? initial.sections[name]?.title
+                            )?.trim() || '第 ' + (name + 1) + ' 节';
+                          return (
+                            <li key={key}>
+                              <Button
+                                className="knowledge-chapter-link"
+                                type="text"
+                                title={title}
+                                aria-current={draftPane === name ? 'page' : undefined}
+                                onClick={() => setDraftPane(name)}
+                              >
+                                <ChapterLabel index={name} title={title} />
+                              </Button>
+                            </li>
+                          );
+                        })}
+                      </ol>
                     </div>
                   </nav>
                   {fields.map(({ key, name }) => (
@@ -678,18 +744,36 @@ function DocumentEditor({
                       <Form.Item name={[name, 'referenceKeys']} label="已确认治理依据">
                         <Select
                           mode="multiple"
-                          showSearch={{ searchIcon: selectSearchIcon }}
-                          optionFilterProp="label"
+                          showSearch={{
+                            searchIcon: selectSearchIcon,
+                            filterOption: false,
+                            onSearch: setFactKeyword,
+                          }}
                           maxCount={24}
                           placeholder="从当前来源选择已确认的治理定义"
-                          loading={options.isPending || options.isFetchingNextPage}
-                          options={[...choices].map(([value, fact]) => ({
+                          loading={options.isFetching}
+                          notFoundContent={options.isFetching ? '正在查找' : '暂无匹配依据'}
+                          options={[...matches].map(([value, fact]) => ({
                             value,
-                            label:
-                              fact.target.kind === 'TABLE'
-                                ? fact.label
-                                : fact.label + ' · ' + factKindNames[fact.target.kind],
+                            label: factLabel(fact),
                           }))}
+                          labelRender={({ value, label }) => {
+                            // 当前结果未含选中项时仍显示原修订名。
+                            const fact = choices.get(String(value));
+                            return fact ? factLabel(fact) : label;
+                          }}
+                          onSelect={(key: string) => {
+                            // 用户选中时固定该修订，禁止清空搜索后自动替换为另一版本。
+                            const selected = matches.get(key);
+                            if (selected) {
+                              setPickedFacts((previous) => new Map(previous).set(key, selected));
+                            }
+                            setFactKeyword('');
+                          }}
+                          onOpenChange={(open) => {
+                            // 同一表单中的其他章节不继承上次查找条件。
+                            if (!open) setFactKeyword('');
+                          }}
                           onPopupScroll={(event) => {
                             // 保留已选内容，滚动到底继续读取同源依据。
                             const node = event.currentTarget;
@@ -859,19 +943,30 @@ function DocumentEditor({
           >
             {tab === 'body' && section && (
               <div className="knowledge-reader">
-                {/* 多章节才需要目录定位，当前章节标题在正文内提供。 */}
+                {/* 多章节才显示目录，序号与正文和校验消息的章节位置一致。 */}
                 {current.content.sections.length > 1 && (
                   <nav aria-label="文档章节">
-                    {current.content.sections.map((item, index) => (
-                      <Button
-                        key={index}
-                        type="text"
-                        aria-current={chapterIndex === index ? 'true' : undefined}
-                        onClick={() => setChapter(index)}
-                      >
-                        {item.title}
-                      </Button>
-                    ))}
+                    <div className="knowledge-chapter-heading">
+                      <strong>章节目录</strong>
+                      <span>
+                        {chapterIndex + 1} / {current.content.sections.length}
+                      </span>
+                    </div>
+                    <ol className="knowledge-chapter-list">
+                      {current.content.sections.map((item, index) => (
+                        <li key={index}>
+                          <Button
+                            type="text"
+                            className="knowledge-chapter-link"
+                            title={item.title}
+                            aria-current={chapterIndex === index ? 'true' : undefined}
+                            onClick={() => setChapter(index)}
+                          >
+                            <ChapterLabel index={index} title={item.title} />
+                          </Button>
+                        </li>
+                      ))}
+                    </ol>
                   </nav>
                 )}
                 <div className="knowledge-reading-pane">
@@ -1079,7 +1174,9 @@ function DocumentEditor({
             {current.document.state === 'REVIEW' && (
               <Alert type="warning" title="治理依据需要重新核对" />
             )}
-            {error && <Alert type="error" title={readErrorMessage(error)} />}
+            {error && (
+              <Alert id="knowledge-confirm-error" type="error" title={readErrorMessage(error)} />
+            )}
             {!historic && (
               <footer className="knowledge-actions">
                 {missing.length > 0 && (
@@ -1091,6 +1188,7 @@ function DocumentEditor({
                   {allowed(session, 'knowledge.edit') && (
                     <Button
                       id="knowledge-edit-document"
+                      aria-describedby={error ? 'knowledge-confirm-error' : undefined}
                       type={approve && missing.length ? 'primary' : 'default'}
                       disabled={save.isPending}
                       onClick={() => {
@@ -1108,17 +1206,14 @@ function DocumentEditor({
                       type={missing.length ? 'default' : 'primary'}
                       loading={save.isPending}
                       disabled={Boolean(missing.length)}
-                      aria-describedby={missing.length ? 'knowledge-confirm-reason' : undefined}
-                      onClick={() =>
-                        void modal.confirm({
-                          title: '确认当前修订？',
-                          content: '请核对各节正文和治理依据。',
-                          okText: '确认当前修订',
-                          cancelText: '继续核对',
-                          focusable: { autoFocusButton: 'cancel' },
-                          onOk: () => save.mutateAsync({ action: 'confirm' }),
-                        })
+                      aria-describedby={
+                        missing.length
+                          ? 'knowledge-confirm-reason'
+                          : error
+                            ? 'knowledge-confirm-error'
+                            : undefined
                       }
+                      onClick={confirmRevision}
                     >
                       确认文档
                     </Button>
@@ -1157,6 +1252,15 @@ function DocumentEditor({
  */
 function factKey(fact: KnowledgeFact) {
   return [fact.target.kind, fact.target.targetId, fact.revisionId].join(':');
+}
+
+/**
+ * 下拉结果和已选依据共用名称，表说明自带类型提示。
+ */
+function factLabel(fact: KnowledgeFact) {
+  return fact.target.kind === 'TABLE'
+    ? fact.label
+    : fact.label + ' · ' + factKindNames[fact.target.kind];
 }
 
 /**
