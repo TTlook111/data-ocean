@@ -2,7 +2,111 @@
 澄清只处理本次增量，原问及已回答的目标和条件均来自冻结回执。
 """
 
+import re
+
 from dataocean_ai.query.contracts import ContextJob, Intent, QueryGoal
+from dataocean_ai.query.understanding import stated_numbers
+
+# 只在本轮冻结的追问中接受名单或明确的全量答复，不能由用户原话自行触发。
+LIST_SCOPE_PROMPT = "请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。"
+WHOLE_SCOPE_PROMPT = "请确认是统计当前数据源的全部记录，还是限定在某个具体范围？"
+_COUNTED = re.compile(
+    r"([一二两三四五六七八九十百\d]+)(?:个|条|家|所|种|项|组|台|位|座|份|支)([\u3400-\u9fff]{2,})"
+)
+_ALL_RECORDS = re.compile(
+    r"\s*(?:请)?(?:统计|查询|按)?(?:当前|本)?(?:数据源|来源|授权范围|范围)?(?:内)?的?"
+    r"(?:全部|所有)(?:数据|记录|对象)(?:统计|汇总|查询)?(?:[，,]不限定([\w]{2,20}))?[。.!！\s]*"
+)
+
+
+def counted_dimension(value: str | None) -> tuple[int, str] | None:
+    """
+    识别数量指代的规模与字段原词，是否指称当前维度仍需由发布事实核对。
+    """
+    match = _COUNTED.fullmatch(value or "")
+    if match and (count := stated_numbers(match[1]).get(match[1], 0)) > 1:
+        return count, match[2]
+    return None
+
+
+def scope_reply(job: ContextJob, previous: Intent, delta: Intent) -> Intent | None:
+    """
+    对单项范围追问，明确的全体或完整名单替代原来的未决指代。其他补答沿用增量核实。
+    """
+    if (
+        job.clarification not in (LIST_SCOPE_PROMPT, WHOLE_SCOPE_PROMPT)
+        or not job.prior
+        or job.prior.answers
+        or not previous.goal
+        or previous.goal.link
+        or previous.scopeReference
+        or len(previous.conditions or []) != 1
+    ):
+        return None
+    term = previous.conditions[0]
+    if (
+        not term.value
+        or term.mode != "INCLUDE"
+        or term.action
+        or term.field
+        or term.value not in term.phrase
+        or term.phrase not in (job.originalQuestion or "")
+    ):
+        return None
+    quantity = counted_dimension(term.value)
+    if job.clarification == LIST_SCOPE_PROMPT:
+        if not quantity:
+            return None
+    elif not previous.goal.whole or term.value not in previous.goal.whole:
+        return None
+    whole = _ALL_RECORDS.fullmatch(job.question)
+    goal = previous.goal.model_copy(update={"whole": None, "memberCount": None})
+    if whole and (not whole[1] or whole[1] in term.value):
+        # 只有完整短答能清除这一项待解释的范围，含附带限制的回答不得扩张。
+        return previous.model_copy(
+            update={
+                "goal": goal,
+                "conditions": [],
+                "ambiguous": False,
+                "ambiguity": None,
+                "prompt": None,
+                "resolvesClarification": True,
+            }
+        )
+    if not quantity or not delta.conditions:
+        return None
+    count, dimension = quantity
+    if not all(
+        item.value
+        and item.mode == "INCLUDE"
+        and item.action in ("APPEND", "REPLACE")
+        and item.field in (None, dimension)
+        and item.value in item.phrase
+        and item.phrase in job.question
+        and job.question.count(item.value) == 1
+        for item in delta.conditions
+    ):
+        return None
+    # 名单的每个取值仍须通过同版列和原词绑定，仅计数相同不能决定筛选。
+    complete = (
+        delta.resolvesClarification is True
+        and not delta.ambiguous
+        and len({item.value for item in delta.conditions}) == len(delta.conditions) == count
+    )
+    return annotate(
+        delta.model_copy(
+            update={
+                "goal": goal.model_copy(update={"memberCount": count}),
+                "conditions": [
+                    item.model_copy(update={"source": "SUPPLEMENT"}) for item in delta.conditions
+                ],
+                "ambiguous": not complete,
+                "ambiguity": None if complete else "MEMBERS",
+                "resolvesClarification": True if complete else None,
+            }
+        ),
+        job.originalQuestion or "",
+    )
 
 
 def missing_dimension(question: str, intent: Intent) -> str | None:
@@ -122,6 +226,9 @@ def accumulate(job: ContextJob, delta: Intent) -> Intent:
         return delta
     previous = job.prior.snapshot
     original = job.originalQuestion or ""
+    if replacement := scope_reply(job, previous, delta):
+        # 本次已核对的范围不能再与尚未解释的数量短语同时作为条件。
+        return replacement
     pending = previous.scopeReference or missing_dimension(original, previous)
     prefix = "".join(answer + "；" for answer in job.prior.answers)
     terms = [

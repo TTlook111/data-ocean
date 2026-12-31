@@ -35,6 +35,55 @@ def response(text):
     )
 
 
+def test_confirm_all_only_releases_the_single_unresolved_scope():
+    """
+    只接受本轮实际追问的全量答复，其他条件和含排除的长答均不得被宽化。
+    """
+    prompt = "请确认是统计当前数据源的全部记录，还是限定在某个具体范围？"
+    text = "全省站点运费合计"
+    original = Intent(
+        retrievalQuery=text,
+        goal={"measure": "运费", "whole": "全省站点"},
+        conditions=[{"phrase": text, "value": "全省站点", "mode": "INCLUDE"}],
+    )
+    question = "统计当前数据源的全部记录。"
+    job = context(original, [], question, prompt).model_copy(update={"originalQuestion": text})
+    reply = Intent(retrievalQuery=question, ambiguous=True, ambiguity="SCOPE", conditions=[])
+    result = accumulate(job, reply)
+    assert result.resolvesClarification and not result.ambiguous
+    assert result.conditions == [] and result.goal.measure == "运费" and not result.goal.whole
+    # 原话追加限制或提示问题不一致时沿用原有保护。
+    for update in ({"question": "全部记录，排除北站"}, {"clarification": "请指定运费口径。"}):
+        assert accumulate(job.model_copy(update=update), reply).conditions
+
+
+def test_confirmed_object_names_replace_count_placeholder():
+    """
+    只有收到完整、不同且全部来自用户答复的名称后，才能移除原来的数量占位。
+    """
+    prompt = "请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。"
+    text = "统计两个站点的运费"
+    initial = Intent(
+        retrievalQuery=text,
+        goal={"measure": "运费"},
+        conditions=[{"phrase": text, "value": "两个站点", "mode": "INCLUDE"}],
+    )
+    job = context(initial, [], "东站、北站", prompt).model_copy(update={"originalQuestion": text})
+    reply = Intent(
+        retrievalQuery=job.question,
+        ambiguous=False,
+        resolvesClarification=True,
+        conditions=[
+            {"phrase": job.question, "mode": "INCLUDE", "action": "APPEND", "value": value}
+            for value in ("东站", "北站")
+        ],
+    )
+    result = accumulate(job, reply)
+    assert result.goal.memberCount == 2
+    assert [term.value for term in result.conditions] == ["东站", "北站"]
+    assert not accumulate(job, response("东站")).resolvesClarification
+
+
 def test_later_answer_does_not_restore_missing_dimension():
     """
     第一次给筛选，第二次给指标。恢复后不能复活缺项。

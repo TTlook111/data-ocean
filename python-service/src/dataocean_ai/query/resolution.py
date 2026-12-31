@@ -20,6 +20,11 @@ from dataocean_ai.query.calendar_scope import (
     partial_days,
     repeats_comparison_period,
 )
+from dataocean_ai.query.clarification import (
+    LIST_SCOPE_PROMPT,
+    WHOLE_SCOPE_PROMPT,
+    counted_dimension,
+)
 from dataocean_ai.query.contracts import (
     Column,
     Condition,
@@ -259,6 +264,20 @@ def locate(
     if not value or value not in term.phrase:
         return None
     candidates = identities(evidence, term.replyDimension or term.field)
+    if (
+        not candidates
+        and term.source == "SUPPLEMENT"
+        and term.field
+        and term.field in term.phrase
+        and not term.replyDimension
+        and term.mode == "INCLUDE"
+    ):
+        # 名单中的维度简称只能匹配同版唯一的名称列，并须有规划实际提议的同列原值。
+        matches = identities(evidence, term.field + "名称")
+        if len(matches) == 1 and any(
+            c.field == matches[0] and c.value == value and not c.exclude for c in draft.filters
+        ):
+            candidates = matches
     if (
         not candidates
         and term.action == "REPLACE"
@@ -1564,15 +1583,29 @@ async def resolve(job: Input) -> Resolution:
     if (
         previous
         and intent
-        and not link
         and not reuse
         and not calendar.start
-        and not intent.scopeReference
         and (member := same_day_member(job, previous, plan, fixed, dates))
+        and intent.scopeReference in (None, member.value)
+        and (
+            not link
+            or (
+                link.period in ("SAME", "QUESTION")
+                and not link.month
+                and not link.grouping
+                and link.scope in (None, member.value)
+            )
+        )
     ):
         # 日期来自上一轮真实执行，当前对象来自新的逐字条件，两者均须通过后续核验。
         history = history.model_copy(update={"kind": "KEEP_DATE", "continuation": True})
-        intent = intent.model_copy(update={"conditions": [member]})
+        if link:
+            # 已核实的新值不能再当作历史字段查找，保留该轮身份与日期回指。
+            link = link.model_copy(update={"scope": None})
+            goal = goal.model_copy(update={"link": link})
+        intent = intent.model_copy(
+            update={"conditions": [member], "scopeReference": None, "goal": goal}
+        )
         job = job.model_copy(update={"intent": intent})
     requirement = goal.answer.requirement if goal and goal.answer else None
     if calendar.kind == "MODEL" and goal:
@@ -1797,13 +1830,9 @@ async def resolve(job: Input) -> Resolution:
     ):
         # 如果没有任何已确认的同名编码，规划器复述「数量＋量词＋字段」也不能证明名单。
         term = intent.conditions[0]
-        quantity = re.fullmatch(
-            r"([一二两三四五六七八九十百\d]+)(?:个|条|家|所|种|项|组|台|位|座|份|支)([\u3400-\u9fff]{2,})",
-            term.value or "",
-        )
+        quantity = counted_dimension(term.value)
         if (
             quantity
-            and stated_numbers(quantity[1]).get(quantity[1], 0) > 1
             and term.mode == "INCLUDE"
             and not term.action
             and not term.field
@@ -1812,12 +1841,12 @@ async def resolve(job: Input) -> Resolution:
             and term.phrase in job.context.question
             and term.value not in words
             and any(
-                quantity[2] in {name, name.removesuffix("名称")}
+                quantity[1] in {name, name.removesuffix("名称")}
                 for _, fact in fields(evidence)
                 for name in names(fact)
             )
         ):
-            return wait("请列出要统计的对象名称，或确认是否统计当前范围内的全部对象。")
+            return wait(LIST_SCOPE_PROMPT)
     conditions = apply_terms(job, plan, evidence, fixed, base, operands, words)
     if conditions is None:
         # 不记录用户的筛选原词、业务值或具体规划内容。
@@ -1835,7 +1864,7 @@ async def resolve(job: Input) -> Resolution:
             ):
                 if goal and goal.whole and term.value in goal.whole and term.value.startswith("全"):
                     # 没有足够依据判断用户所指总体时，明确说明要核实的范围。
-                    return wait("请确认是统计当前数据源的全部记录，还是限定在某个具体范围？")
+                    return wait(WHOLE_SCOPE_PROMPT)
         return (
             gap if intent and intent.resolvesClarification else wait("你想包含或排除哪些业务范围？")
         )
