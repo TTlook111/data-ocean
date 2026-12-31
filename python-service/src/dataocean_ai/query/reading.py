@@ -365,6 +365,69 @@ async def followup(
     return checked(choice, job.question, history)
 
 
+def recover_basic(result: Intent, clock: CalendarScope, has_history: bool) -> Intent:
+    """
+    通用理解得到明确首问时也使用同一套身份和期间核验。不能把旧回执或补答升级。
+    """
+    goal = result.goal
+    if (
+        has_history
+        or not goal
+        or not goal.answer
+        or goal.answer.mode != "DATA"
+        or goal.answer.calculations
+        or not goal.measure
+        or goal.qualifier
+        or goal.link
+        or goal.filterOnly
+        or goal.subset
+        or goal.population
+        or goal.weight
+        or goal.memberCount
+        or result.scopeReference
+        or clock.multiple_windows
+        or not clock.start
+        or not clock.end
+        or clock.kind not in ("DAY", "RANGE", "MONTH")
+        or not clock.timeIntent
+        or len(clock.timeIntent.windows) != 1
+        or (goal.axis and not clock.daily)
+    ):
+        return result
+    terms = list(result.conditions or [])
+    if result.ambiguous:
+        # 只消除与已独立核实的唯一日历边界完全相同的无字段日期重复项。
+        if result.ambiguity != "SCOPE" or len(terms) != 1 or goal.whole:
+            return result
+        term = terms[0]
+        if term.field or term.action or term.mode != "INCLUDE" or not term.value:
+            return result
+        if (
+            term.value != clock.start.isoformat()
+            or clock.start != clock.end
+            or clock.timeIntent.windows[0] not in term.phrase
+            or term.phrase.count(clock.timeIntent.windows[0]) != 1
+        ):
+            return result
+        terms = []
+    if any(m.action or not m.mode or not m.value or m.value not in m.phrase for m in terms):
+        # 不能把未经证实的规范化值变成字面匹配。
+        return result
+    unit = goal.answer.requirement.unit if goal.answer.requirement else None
+    changes = Changes(
+        period="GIVEN",
+        span=clock.timeIntent.windows[0],
+        start=clock.start.isoformat(),
+        end=clock.end.isoformat(),
+        grain="DAY" if clock.daily else "TOTAL",
+        unit=unit or None,
+        output="VALUE",
+    )
+    return result.model_copy(
+        update={"conditions": terms, "changes": changes, "ambiguous": False, "ambiguity": None}
+    )
+
+
 async def read_demand(job: ContextJob) -> Intent | None:
     """
     仅在原始结构或角色校验失败时允许一次有界纠正。

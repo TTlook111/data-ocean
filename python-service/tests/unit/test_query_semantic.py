@@ -32,6 +32,7 @@ from dataocean_ai.query.reading import (
     checked,
     followup,
     reconcile_calendar,
+    recover_basic,
     verify_scope,
 )
 from dataocean_ai.query.resolution import Input, resolve
@@ -513,3 +514,35 @@ def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
             assert result.lookup is None
         else:
             assert result.action == "WAIT"
+
+
+def test_generic_intent_can_reenter_basic_binding():
+    """
+    有明确日期、对象和单一度量时不因前一个模型分支不同丢失取证机会。
+    """
+    clock = CalendarScope(
+        anchor=date(2027, 1, 1),
+        start=date(2026, 12, 1),
+        end=date(2026, 12, 1),
+        kind="DAY",
+        timeIntent={"windows": ["上月一日"], "output": "SINGLE"},
+    )
+    term = RequestedTerm(phrase="青峰站点", value="青峰站点", mode="INCLUDE")
+    base = Intent(
+        retrievalQuery="上月一日青峰站点的能耗",
+        conditions=[term],
+        goal=QueryGoal(measure="能耗", answer={"mode": "DATA", "calculations": []}),
+    )
+    assert recover_basic(base, clock, False).changes.start == "2026-12-01"
+    assert recover_basic(base, clock, True).changes is None
+    uncertain = base.model_copy(update={"ambiguous": True, "ambiguity": "SCOPE"})
+    assert recover_basic(uncertain, clock, False).ambiguous
+    # 独立日历已经确认的同一日期不得再次充当成员。
+    duplicate = term.model_copy(update={"value": "2026-12-01", "phrase": "上月一日"})
+    adjusted = recover_basic(uncertain.model_copy(update={"conditions": [duplicate]}), clock, False)
+    assert not adjusted.ambiguous and not adjusted.conditions
+    # 明确指定字段时禁止按日期重复去掉它。
+    duplicate.field = "日期编号"
+    assert recover_basic(
+        uncertain.model_copy(update={"conditions": [duplicate]}), clock, False
+    ).ambiguous

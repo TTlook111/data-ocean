@@ -34,7 +34,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.explanation import explain_result
 from dataocean_ai.query.planning import decide, published_metric_request, select_expression
-from dataocean_ai.query.reading import read_demand
+from dataocean_ai.query.reading import read_demand, recover_basic
 from dataocean_ai.query.retrieval import rank_documents, recall
 from dataocean_ai.query.understanding import (
     confirm_ranking,
@@ -112,6 +112,9 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
                 CalendarInput(anchor=job.memory["timeAnchor"], question=job.question)
             )
             comparison = calendar.kind == "COMPARE"
+            if job.workflowVersion == 5:
+                # 通用模型也可能给出完整的基础查询，交回相同的确定性绑定入口。
+                result = recover_basic(result, calendar, bool(job.memory.get("recent")))
         return {"result": result, "comparison": comparison}
     except StructuredOutputError as failure:
         # 只写协议字段名及验证类型，禁止记录原话、模型返回和配置。
