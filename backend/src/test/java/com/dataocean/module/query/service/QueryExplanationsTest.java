@@ -768,7 +768,7 @@ class QueryExplanationsTest {
      * 空记录、空值和零必须生成不同的事实，空单位不应带来额外空格。
      */
     @ParameterizedTest
-    @CsvSource({"empty,本次查询没有匹配记录。", "missing,本次查询的净能耗为 暂无数据。", "zero,本次查询的净能耗为 0。"})
+    @CsvSource({"empty,本次查询没有匹配记录。", "missing,净能耗暂无数据。", "zero,本次查询的净能耗为 0。"})
     void preservesAbsenceAndZero(String kind, String text) {
         queued();
         var data = dataWithRows(1);
@@ -776,7 +776,8 @@ class QueryExplanationsTest {
                 "empty".equals(kind)
                         ? List.of()
                         : List.of(Collections.singletonList("zero".equals(kind) ? "0" : null)));
-        data.setUnit(" ");
+        // 有单位的空值不附带单位，空白单位的实测零照常保留。
+        data.setUnit("missing".equals(kind) ? "千瓦时" : " ");
         when(row.result()).thenReturn(json.write(data));
         when(models.explain(id, 1, 5L, 22, data.getScope(), List.of(text))).thenReturn(List.of(1));
         service.work();
