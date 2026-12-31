@@ -965,6 +965,45 @@ def test_plain_text_replacement_uses_exactly_one_previous_dimension():
     assert decide(q, plan=None, previous=previous, intent=edit).action != "READY"
 
 
+def test_repeat_day_and_change_one_member_checks_the_previous_filter():
+    """
+    同一日期换对象要使用上轮已执行日期。当前规划给出的新对象必须逐字命中相同筛选列。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1]["mappings"] = []
+    old = decide("昨天北站的运费", intent=intent(term("北站", field="站点")), proof=proof).plan
+    text = "改为同一天的东站，总运费多少？"
+    proposal = BASE.model_copy(update={"filters": [Condition(field=SITE, value="东站")]})
+    # 意图可能只提取日期回指，规划已给出正确的成员。
+    ask = intent(term("同一天", phrase=text), measure="运费")
+    result = decide(text, plan=proposal, previous=old, intent=ask, proof=proof)
+    assert result.action == "READY" and result.previousId == "old"
+    assert result.plan.time == old.time and result.plan.filters == proposal.filters
+    # 错列或使用另一成员时不能沿用原日期直接执行。
+    for field, value in ((STATE, "东站"), (SITE, "南站")):
+        wrong = BASE.model_copy(update={"filters": [Condition(field=field, value=value)]})
+        assert decide(text, plan=wrong, previous=old, intent=ask, proof=proof).action != "READY"
+
+
+def test_missing_measure_with_only_qualifier_is_not_a_filter_question():
+    """
+    原文已经给出需核实的统计依据，缺该指标不能反复要求填写筛选范围。
+    """
+    text = "按实际签收算，昨日的签收时长是多少？"
+    phrase = "按实际签收算"
+    ask = Intent(
+        retrievalQuery=text,
+        conditions=[{"phrase": phrase}],
+        goal={"measure": "签收时长", "qualifier": phrase},
+        ambiguous=True,
+        ambiguity="SCOPE",
+    )
+    assert decide(text, plan=None, intent=ask).action == "GAP"
+    present = text.replace("签收时长", "运费")
+    with_metric = ask.model_copy(update={"goal": ask.goal.model_copy(update={"measure": "运费"})})
+    assert decide(present, plan=None, intent=with_metric).action == "WAIT"
+
+
 def test_restate_previous_range_as_daily_values():
     """
     逐日展开必须保持上轮筛选和确切日数，不能偷换成默认窗口。
@@ -992,6 +1031,23 @@ def test_undefined_scope_needs_specific_clarification(value, prompt):
     question = value + "的运费是多少"
     decision = decide(question, intent=intent(term(value), measure="运费", whole=value))
     assert decision.action == "WAIT" and decision.plan is None and prompt in decision.prompt
+
+
+def test_quantity_in_a_dimension_is_not_an_unverified_name():
+    """
+    模型重复总数加维度名不能证明对象名称。业务字典明确同名时仍按确认值处理。
+    """
+    phrase = "五个站点一共收了多少运费"
+    value = "五个站点"
+    goal = intent(term(value, phrase=phrase), measure="运费")
+    draft = BASE.model_copy(update={"filters": [Condition(field=SITE, value=value)]})
+    proof = evidence()
+    fact = proof.snippet["semantic"]["concepts"][1]
+    fact.update(mappings=[], businessName="站点名称")
+    result = decide(phrase, intent=goal, plan=draft, proof=proof)
+    assert result.action == "WAIT" and result.plan is None and "对象名称" in result.prompt
+    fact["mappings"] = [{"code": value, "meaning": value}]
+    assert decide(phrase, intent=goal, plan=draft, proof=proof).action == "READY"
 
 
 @pytest.mark.parametrize("echo", ["*", "站点"])
