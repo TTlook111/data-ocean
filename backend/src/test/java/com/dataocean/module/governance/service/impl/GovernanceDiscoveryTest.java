@@ -81,7 +81,7 @@ class GovernanceDiscoveryTest {
      */
     @BeforeEach
     void acknowledgeReview() {
-        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(true, List.of()));
+        when(review.inspect(any(Definition.class), any())).thenReturn(new DefinitionReview.Decision(true, List.of()));
         when(discoverySource.id()).thenReturn(2L);
         when(mapper.list(any(), eq(2L), eq(1L), eq("METRIC"), eq("CONFIRMED"))).thenReturn(new Page<>());
         doAnswer(call -> {
@@ -137,6 +137,7 @@ class GovernanceDiscoveryTest {
             mapper,
             catalog,
             entries,
+            mock(GovernanceQueries.class),
             mock(GovernanceNotes.class),
             permissions,
             json,
@@ -547,7 +548,7 @@ class GovernanceDiscoveryTest {
      */
     @Test
     void leavesUnsupportedRelationConditionsInDraft() {
-        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(false, List.of()));
+        when(review.inspect(any(Definition.class), any())).thenReturn(new DefinitionReview.Decision(false, List.of()));
         var source = mock(Source.class);
         var window = new RelationWindowDTO();
         window.setMode("NONE");

@@ -3,7 +3,10 @@ package com.dataocean.module.knowledge.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -31,6 +34,7 @@ import java.sql.SQLException;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -100,7 +104,7 @@ class KnowledgeCountBindingTest {
         request.setCategoryValue("北区");
         request.setMetricId("10");
         request.setRelationId("11");
-        when(review.inspect(any(Definition.class))).thenReturn(new DefinitionReview.Decision(true, List.of()));
+        when(review.inspect(any(Definition.class), any())).thenReturn(new DefinitionReview.Decision(true, List.of()));
         structure(
                 2L,
                 stations,
@@ -108,6 +112,13 @@ class KnowledgeCountBindingTest {
                         new Column(4L, 9L, "region", "varchar", false, null, 1),
                         new Column(5L, 9L, "id", "int", false, null, 2)));
         structure(3L, samples, List.of(new Column(6L, 9L, "station_id", "int", false, null, 1)));
+        for (var id : List.of(5L, 6L)) {
+            // 业务名来自同版事实，故意与下方的引用显示名不同。
+            var name = id == 5L ? "监测点编号" : "归属监测点";
+            var body = json.createObjectNode().put("businessName", name);
+            when(governance.require(source, GovernanceTarget.column(1, id == 5L ? 2 : 3, id)))
+                    .thenReturn(new GovernanceFactVO(null, "8", 1, "9", name, body, List.of()));
+        }
         metric("COUNT(DISTINCT lab.stations.id)");
         relation("5", "6");
     }
@@ -117,7 +128,11 @@ class KnowledgeCountBindingTest {
      */
     private void structure(long id, ObjectRef object, List<Column> columns) {
         var shape = new Structure(
-                object, List.of(), List.of(new Key("primary", "id", 1, null, null, true)), List.of(), List.of());
+                object,
+                List.of(),
+                id == 2L ? List.of(new Key("primary", "id", 1, null, null, true)) : List.of(),
+                id == 3L ? List.of(new Key("parent", "station_id", 1, "lab.stations", "id", false)) : List.of(),
+                List.of());
         var observation = new Observation(90 + id, 80L, id, 9L, null, null, null, shape, null);
         when(catalog.current(source, id)).thenReturn(new Entry(id, 1, false, observation, columns));
     }
@@ -173,6 +188,45 @@ class KnowledgeCountBindingTest {
         query.verify(source, evidence(1, 1, 9), request);
         verifyNoInteractions(rows);
         assertThat(query.execute(source, evidence(1, 1, 9), request)).isEqualTo(expected);
+        verify(review, times(2))
+                .inspect(
+                        any(Definition.class),
+                        eq(List.of(
+                                new DefinitionReview.JoinKey("监测点编号", true, false),
+                                new DefinitionReview.JoinKey("归属监测点", false, true))));
+    }
+
+    /**
+     * 真实单列键齐备也不能抵消 Python 对附加筛选的拒绝，审核与执行均在 JDBC 前终止。
+     */
+    @Test
+    void rejectsUnsupportedUsageEvenWithCompleteKeys() {
+        var definition = governance.require(source, new GovernanceTarget(1L, 2L, "RELATION", 11L));
+        definition.setContent(
+                json.readTree(
+                        """
+                {"defaultMetric":false,"pairs":[{"left":"5","right":"6"}],
+                "usage":"只关联已核准的站点","relationWindow":{"mode":"NONE"}}
+                """));
+        when(review.inspect(any(Definition.class), any())).thenReturn(new DefinitionReview.Decision(false, List.of()));
+        assertThatThrownBy(() -> query.verify(source, evidence(1, 1, 9), request))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("不限日期的关联");
+        assertThatThrownBy(() -> query.execute(source, evidence(1, 1, 9), request))
+                .isInstanceOf(BizIllegalException.class)
+                .hasMessageContaining("不限日期的关联");
+        verifyNoInteractions(rows);
+    }
+
+    /**
+     * 题目命中的列结构已变化时，不向核验器递交另一修订的业务名称。
+     */
+    @Test
+    void rejectsChangedEndpointBeforeReview() {
+        governance.require(source, GovernanceTarget.column(1, 3, 6)).setStructureRevisionId("10");
+        assertThatThrownBy(() -> query.verify(source, evidence(1, 1, 9), request))
+                .isInstanceOf(BizIllegalException.class);
+        verifyNoInteractions(review, rows);
     }
 
     /**

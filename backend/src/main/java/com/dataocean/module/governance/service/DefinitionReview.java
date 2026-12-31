@@ -2,6 +2,8 @@ package com.dataocean.module.governance.service;
 
 import com.dataocean.common.exception.BizIllegalException;
 import com.dataocean.infrastructure.JsonCodec;
+import com.dataocean.module.datasource.source.SourceMetadata.Key;
+import com.dataocean.module.datasource.source.SourceMetadata.Structure;
 import com.dataocean.module.governance.entity.dto.MetricRulesDTO;
 import com.dataocean.module.governance.entity.vo.GovernanceCandidateVO.Definition;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
@@ -56,6 +58,51 @@ public class DefinitionReview {
     public record JoinKey(String name, boolean primary, boolean referencesPeer) {}
 
     /**
+     * 仅用于组装内部核验请求，原始目录不传给 Python。
+     *
+     * @param structure 同版成功目录中的完整结构
+     * @param field 已核实的物理列名
+     * @param name 本列确认修订中的业务名称
+     */
+    public record JoinEndpoint(Structure structure, String field, String name) {
+
+        /**
+         * 复合键的单个成员不能证明唯一性或指向对端的完整引用。
+         */
+        private JoinKey describe(JoinEndpoint peer) {
+            var primary = structure.primaryKeys();
+            boolean single = primary.size() == 1
+                    && primary.get(0).ordinal() == 1
+                    && field.equals(primary.get(0).field());
+            return new JoinKey(name, single, referencesPeer(peer));
+        }
+
+        /**
+         * 按实际模式、目标表和完整列身份核实引用方向，不使用候选来源标记代替外键。
+         */
+        public boolean referencesPeer(JoinEndpoint peer) {
+            var object = peer.structure().object();
+            String qualified = object.schema() == null || object.schema().isBlank()
+                    ? object.name()
+                    : object.schema() + "." + object.name();
+            return Key.groups(structure.foreignKeys()).stream()
+                    .filter(group -> group.size() == 1)
+                    .map(group -> group.get(0))
+                    .anyMatch(key -> key.ordinal() == 1
+                            && field.equals(key.field())
+                            && qualified.equals(key.referencedObject())
+                            && peer.field().equals(key.referencedField()));
+        }
+    }
+
+    /**
+     * 治理确认、题单和问数只提交完整的一对。缺少任一端时不提供局部证据。
+     */
+    public static List<JoinKey> joinKeys(JoinEndpoint left, JoinEndpoint right) {
+        return left == null || right == null ? List.of() : List.of(left.describe(right), right.describe(left));
+    }
+
+    /**
      * 只接受明确的决定。引用仍须与本次获准依赖逐个比对。
      */
     public record Decision(boolean allowed, List<String> references) {}
@@ -63,7 +110,7 @@ public class DefinitionReview {
     /**
      * 正文解释统一使用 Python 的结构化结果。
      */
-    public Decision inspect(Definition value) {
+    public Decision inspect(Definition value, List<JoinKey> keys) {
         // 键对和指标规则来自互斥的候选协议，不能把关联正文当公式树送审。
         boolean relation = value.getPairs() != null && !value.getPairs().isEmpty();
         return inspect(new Input(
@@ -73,7 +120,7 @@ public class DefinitionReview {
                 value.getUsage(),
                 relation ? RelationWindows.bounds(value.getRelationWindow()) : null,
                 value.getMetricRules(),
-                List.of()));
+                relation ? keys : List.of()));
     }
 
     /**

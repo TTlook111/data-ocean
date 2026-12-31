@@ -28,6 +28,8 @@ import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper;
 import com.dataocean.module.governance.mapper.GovernanceDiscoveryMapper.Candidate;
 import com.dataocean.module.governance.mapper.GovernanceSampleMapper;
 import com.dataocean.module.governance.service.DefinitionReview;
+import com.dataocean.module.governance.service.DefinitionReview.JoinEndpoint;
+import com.dataocean.module.governance.service.DefinitionReview.JoinKey;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Basis;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.Field;
 import com.dataocean.module.governance.service.GovernanceDiscoveryWire.MetricCheck;
@@ -97,6 +99,11 @@ public class GovernanceDiscovery {
      * 已确认的表和列定义版本。
      */
     private final GovernanceEntries entries;
+
+    /**
+     * 只读取当前可用的列确认修订，排除待补、已禁止及失效的业务名称。
+     */
+    private final GovernanceQueries queries;
 
     /**
      * 确切业务资料修订。
@@ -659,9 +666,9 @@ public class GovernanceDiscovery {
             // 部分草稿允许没有依赖，正式确认至少需要当前对象的实际字段。
             throw BizIllegalException.invalid("请为当前治理对象选择依赖字段");
         }
-        var reviewed = references(definition, basis.structures());
         if ("METRIC".equals(kind)) {
             // 计算公式及独立的固定筛选均须能用已选目录字段执行。
+            var reviewed = references(definition, basis.structures(), List.of());
             var formula = MetricFormula.parse(definition.getRule());
             if (formula == null) {
                 throw BizIllegalException.invalid("请填写使用已选依赖的纯计算公式。固定条件请在固定筛选中填写");
@@ -681,13 +688,56 @@ public class GovernanceDiscovery {
             if (!MetricRules.validOperands(formula, definition.getMetricRules(), ids, types::get)) {
                 throw BizIllegalException.invalid("请核对公式字段和类型。复合量须指定固定单位，条件占比用 %，分子条件不可再作全局筛选");
             }
-        } else if (definition.getRelationWindow() == null
+            return dependencies(origin, basis, target -> entries.get(origin, target));
+        }
+        // 先核对原依赖的确认和结构修订，再从同一次读取中按字段身份定位两端。
+        var columns = new LinkedHashMap<String, GovernanceEntries.Context>();
+        var confirmed = dependencies(origin, basis, target -> {
+            // 额外依赖与两个关联端点共用一份核验结果，不能按字段顺序取前两列。
+            var context = entries.get(origin, target);
+            if (target.isColumn()) {
+                // 稳定列编号只在当前来源的完整依赖内使用。
+                columns.put(Ids.text(target.target()), context);
+            }
+            return context;
+        });
+        List<JoinKey> keys = List.of();
+        if (definition.getPairs().size() == 1) {
+            // 复合关联不能拆成独立的主外键证明。
+            var pair = definition.getPairs().get(0);
+            keys = DefinitionReview.joinKeys(endpoint(columns.get(pair.left())), endpoint(columns.get(pair.right())));
+        }
+        var reviewed = references(definition, basis.structures(), keys);
+        if (definition.getRelationWindow() == null
                 || RelationWindows.bounds(definition.getRelationWindow()) == null
                 || !reviewed.allowed()) {
             // 有额外条件或日期待核实时，保留草稿供治理人员处理。
             throw BizIllegalException.invalid("请核实关联适用条件。日期限制须填写有效适用期，其他筛选条件暂不能确认");
         }
-        return dependencies(origin, basis);
+        return confirmed;
+    }
+
+    /**
+     * 只交付同一确认版本的名称和目录证据，历史候选保存的外键标记不能代替当前结构。
+     */
+    private JoinEndpoint endpoint(GovernanceEntries.Context context) {
+        if (context == null) {
+            // 缺少任一端点时不拼凑证据。
+            return null;
+        }
+        var revision = queries.confirmedForKnowledge(context, false);
+        if (revision == null
+                || !Objects.equals(revision.getId(), context.item().getHeadRevisionId())
+                || !Objects.equals(revision.getColumnRevisionId(), context.columnRevision())) {
+            // 未决变更或不同列修订均不能替代当前确认。
+            return null;
+        }
+        var name = json.mapper()
+                .readTree(revision.getContent())
+                .path("businessName")
+                .asString("");
+        return new JoinEndpoint(
+                context.entry().observation().structure(), context.field().name(), name);
     }
 
     /**
@@ -919,7 +969,7 @@ public class GovernanceDiscovery {
                 .anyMatch(value -> value.length() > 4000)) {
             return null;
         }
-        references(definition, structures);
+        references(definition, structures, List.of());
         return new Prepared(definition, new Basis(structures, noteRefs, foreignKey));
     }
 
@@ -978,8 +1028,8 @@ public class GovernanceDiscovery {
     /**
      * 技术引用须能在给出的实际字段集合中找到。
      */
-    private DefinitionReview.Decision references(Definition value, List<StructureRef> structures) {
-        var result = review.inspect(value);
+    private DefinitionReview.Decision references(Definition value, List<StructureRef> structures, List<JoinKey> keys) {
+        var result = review.inspect(value, keys);
         for (var qualified : result.references()) {
             // 只核验确切目录引用，不读正文决定依赖。
             if (structures.stream()
@@ -993,13 +1043,6 @@ public class GovernanceDiscovery {
             }
         }
         return result;
-    }
-
-    /**
-     * 审核前锁定当前表说明和字段定义。
-     */
-    private List<Dependency> dependencies(Source origin, Basis basis) {
-        return dependencies(origin, basis, target -> entries.get(origin, target));
     }
 
     /**
