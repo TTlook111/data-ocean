@@ -965,7 +965,8 @@ def test_plain_text_replacement_uses_exactly_one_previous_dimension():
     assert decide(q, plan=None, previous=previous, intent=edit).action != "READY"
 
 
-def test_repeat_day_and_change_one_member_checks_the_previous_filter():
+@pytest.mark.parametrize("linked", [False, True])
+def test_repeat_day_and_change_one_member_checks_the_previous_filter(linked):
     """
     同一日期换对象要使用上轮已执行日期。当前规划给出的新对象必须逐字命中相同筛选列。
     """
@@ -975,10 +976,31 @@ def test_repeat_day_and_change_one_member_checks_the_previous_filter():
     text = "改为同一天的东站，总运费多少？"
     proposal = BASE.model_copy(update={"filters": [Condition(field=SITE, value="东站")]})
     # 意图可能只提取日期回指，规划已给出正确的成员。
-    ask = intent(term("同一天", phrase=text), measure="运费")
+    link = (
+        {
+            "requestId": "old",
+            "repeat": False,
+            "period": "QUESTION",
+            "grouping": False,
+            "scope": "东站",
+        }
+        if linked
+        else None
+    )
+    ask = intent(term("同一天", phrase=text), measure="运费", link=link)
     result = decide(text, plan=proposal, previous=old, intent=ask, proof=proof)
     assert result.action == "READY" and result.previousId == "old"
     assert result.plan.time == old.time and result.plan.filters == proposal.filters
+    if linked:
+        # 旧维度的其他引用与新词不同，不能借同日换值覆盖。
+        other = intent(
+            term("同一天", phrase=text),
+            measure="运费",
+            link={**link, "scope": "运输状态"},
+        )
+        assert (
+            decide(text, plan=proposal, previous=old, intent=other, proof=proof).action != "READY"
+        )
     # 错列或使用另一成员时不能沿用原日期直接执行。
     for field, value in ((STATE, "东站"), (SITE, "南站")):
         wrong = BASE.model_copy(update={"filters": [Condition(field=field, value=value)]})
