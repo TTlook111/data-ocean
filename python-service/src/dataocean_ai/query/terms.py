@@ -270,7 +270,7 @@ def day_subject(
         if (
             len(action) >= 2
             and action + "的" in (metric.get("grain") or "")
-            and values == {window + fragment}
+            and values in ({window + fragment}, {noun})
         ):
             member = noun
     elif fragment.endswith("后"):
@@ -280,9 +280,10 @@ def day_subject(
                 continue
             stem = re.sub(r"(?:业务日期|业务日|日期)$", "", fact.get("businessName") or "")
             suffix = stem + "后"
-            if len(stem) >= 2 and fragment.endswith(suffix) and suffix in values:
+            if len(stem) >= 2 and fragment.endswith(suffix):
                 noun = fragment.removesuffix(suffix)
-                if values <= {noun, suffix}:
+                # 模型可能正确地只交回了对象名。动作来自同一日期列，不要求在条件中重复。
+                if values and values <= {noun, suffix}:
                     member = noun
     if (
         not member

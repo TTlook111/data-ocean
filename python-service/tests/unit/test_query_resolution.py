@@ -1072,6 +1072,29 @@ def test_quantity_in_a_dimension_is_not_an_unverified_name():
     assert decide(phrase, intent=goal, plan=draft, proof=proof).action == "READY"
 
 
+def test_confirmed_name_list_requires_published_column_and_proposed_values():
+    """
+    短维度名须匹配唯一的已发布名称列，补充的多个成员进入同列清单，不得遗漏其中一个。
+    """
+    proof = evidence()
+    proof.snippet["semantic"]["concepts"][1].update(mappings=[], businessName="站点名称")
+    answer = "按全部站点汇总，包括东站、北站"
+    draft = BASE.model_copy(
+        update={"filters": [Condition(field=SITE, value=name) for name in ("东站", "北站")]}
+    )
+    goal = intent(
+        *[
+            term(name, phrase=answer, field="站点", source="SUPPLEMENT", action="APPEND")
+            for name in ("东站", "北站")
+        ],
+        measure="运费",
+        memberCount=2,
+    ).model_copy(update={"resolvesClarification": True})
+    actual = decide("两个站点运费合计", intent=goal, plan=draft, supplement=answer, proof=proof)
+    assert actual.action == "READY"
+    assert {c.value for c in actual.plan.filters if c.member} == {"东站", "北站"}
+
+
 @pytest.mark.parametrize("echo", ["*", "站点"])
 def test_grouped_aggregate_has_no_wildcard_predicate(echo):
     """
@@ -1098,7 +1121,9 @@ def test_grouped_aggregate_has_no_wildcard_predicate(echo):
     ("subject", "terms"),
     [
         ("签收的北院", ["2026年10月11日签收的北院"]),
+        ("签收的北院", ["北院"]),
         ("北院入账后", ["北院", "入账后"]),
+        ("北院入账后", ["北院"]),
         ("北院入账后", ["入账后"]),
     ],
 )

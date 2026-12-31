@@ -76,6 +76,21 @@ def scope_reply(job: ContextJob, previous: Intent, delta: Intent) -> Intent | No
     if not quantity or not delta.conditions:
         return None
     count, dimension = quantity
+    members = delta.conditions
+    head = members[0]
+    if (
+        len(members) == count + 1
+        and head.action == "REMOVE"
+        and not head.value
+        and not head.mode
+        and head.field == dimension
+        and head.through
+        and job.question.startswith(head.through)
+        and head.through.endswith(("全部" + dimension, "所有" + dimension))
+        and not re.search(r"不含|排除|不要|去掉|不包括", job.question)
+    ):
+        # 原条件只是数量占位，没有可删除的成员。保留用户明列的名单，仍逐项核验。
+        members = members[1:]
     if not all(
         item.value
         and item.mode == "INCLUDE"
@@ -84,21 +99,21 @@ def scope_reply(job: ContextJob, previous: Intent, delta: Intent) -> Intent | No
         and item.value in item.phrase
         and item.phrase in job.question
         and job.question.count(item.value) == 1
-        for item in delta.conditions
+        for item in members
     ):
         return None
     # 名单的每个取值仍须通过同版列和原词绑定，仅计数相同不能决定筛选。
     complete = (
         delta.resolvesClarification is True
         and not delta.ambiguous
-        and len({item.value for item in delta.conditions}) == len(delta.conditions) == count
+        and len({item.value for item in members}) == len(members) == count
     )
     return annotate(
         delta.model_copy(
             update={
                 "goal": goal.model_copy(update={"memberCount": count}),
                 "conditions": [
-                    item.model_copy(update={"source": "SUPPLEMENT"}) for item in delta.conditions
+                    item.model_copy(update={"source": "SUPPLEMENT"}) for item in members
                 ],
                 "ambiguous": not complete,
                 "ambiguity": None if complete else "MEMBERS",
