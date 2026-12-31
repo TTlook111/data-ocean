@@ -179,6 +179,15 @@ export type MutationReceipt = {
   targetId?: string;
   /** 采集入口返回的任务编号。 */
   taskId?: string;
+  /**
+   * 调整定时采集后返回来源详情，只读取用于定位的最小信息。
+   */
+  source?: {
+    /**
+     * 实际受理变更的数据源编号。
+     */
+    id: string;
+  };
   /** 治理生成入口返回的请求编号。 */
   requestId?: string;
   /** 可用于后续状态核对的业务版本。 */
