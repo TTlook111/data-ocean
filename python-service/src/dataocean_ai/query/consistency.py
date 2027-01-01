@@ -4,7 +4,39 @@
 
 from datetime import date, timedelta
 
-from dataocean_ai.query.contracts import FIELD_OPS, ModelJob, Plan
+from dataocean_ai.query.contracts import FIELD_OPS, CompiledShape, ModelJob, Plan
+
+
+def physical(plan: Plan, shape: CompiledShape) -> str | None:
+    """逐项核对写入 SQL 的谓词来源及运算，禁止漏项、重复和集合扩大。"""
+    group = plan.grouping
+    axis = plan.time.field if plan.time and plan.time.mode.startswith("TREND") else None
+    if shape.axis != axis or shape.dimension != (group.field if group else None):
+        return "GROUPING"
+    if (shape.direction, shape.maximum) != ((group.order, group.limit) if group else (None, None)):
+        return "RANKING"
+    expected = {
+        i for i, item in enumerate(plan.filters) if not plan.time or item.field != plan.time.field
+    }
+    last = 0
+    for use in shape.predicates:
+        # 复用参数、复用来源和不存在的来源都必须阻断。
+        if use.position <= last or use.source not in expected:
+            return "FILTER"
+        expected.remove(use.source)
+        last = use.position
+        item = plan.filters[use.source]
+        eligible = [
+            x
+            for x in plan.filters
+            if x.field == item.field and not x.exclude and (x.member or x.field == shape.dimension)
+        ]
+        operator = (
+            "NE" if item.exclude else "IN" if item in eligible and len(eligible) > 1 else "EQ"
+        )
+        if (use.field, use.operator) != (item.field, operator):
+            return "FILTER"
+    return "FILTER" if expected else None
 
 
 def conflict(job: ModelJob) -> str | None:
@@ -12,6 +44,9 @@ def conflict(job: ModelJob) -> str | None:
     仅报告属性类别。错误计划不能由语言模型放行。
     """
     change, plan, goal = job.changes, job.plan, job.goal
+    selected = job.selection.selected if job.selection else None
+    if plan and selected and selected.actual and (difference := physical(plan, selected.actual)):
+        return difference
     if not change or not plan or not goal or plan.decision != "READY" or change.output == "RAW":
         return None
     if change.output in {"STATE_END", "STATE_AVG"}:

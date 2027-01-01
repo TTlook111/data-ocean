@@ -994,11 +994,35 @@ class JoinAssessment(BaseModel):
     relations: list[RelationEvidence]
 
 
+class PredicateUse(BaseModel):
+    """实际参数及其条件来源，不复制受控取值。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # 绑定列、比较运算、原条件下标及参数序号。
+    field: Column
+    operator: Literal["IN", "EQ", "NE"]
+    source: int = Field(ge=0)
+    position: int = Field(ge=1)
+
+
+class CompiledShape(BaseModel):
+    """单分支编译器实际采用的轴、排序和绑定。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    predicates: list[PredicateUse]
+    axis: Column | None = None
+    dimension: Column | None = None
+    direction: Literal["ASC", "DESC"] | None = None
+    maximum: int | None = Field(default=None, ge=1)
+
+
 class CandidateEvidence(BaseModel):
     """
     候选的正式片段、物理列及实际编译的范围。
     """
 
+    # 旧工作流及未完成编译的候选没有该回执。
+    actual: CompiledShape | None = None
     # 已获准的正文和指标规则。
     snippet: dict
     # 能用来比较两个候选的物理列和当前修订。
@@ -1139,7 +1163,7 @@ class ModelJob(BaseModel):
             for evidence in candidates:
                 # 保持已登记复核输入的原有字段形状。
                 if evidence is not None:
-                    for name in ("joinKeys", "joinAssessment"):
+                    for name in ("joinKeys", "joinAssessment", "actual"):
                         if evidence.get(name) is None:
                             evidence.pop(name, None)
                     for relation in (evidence.get("joinAssessment") or {}).get("relations", []):

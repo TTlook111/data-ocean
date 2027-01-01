@@ -9,14 +9,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 from dataocean_ai.query.calendar_scope import CalendarScope
-from dataocean_ai.query.consistency import conflict
+from dataocean_ai.query.consistency import conflict, physical
 from dataocean_ai.query.contracts import (
     Changes,
     Column,
+    CompiledShape,
     Condition,
     ContextJob,
+    Grouping,
     Intent,
     ModelJob,
+    Plan,
     QueryGoal,
     RequestedTerm,
     TimeSelection,
@@ -635,3 +638,30 @@ def test_time_and_business_grouping_are_orthogonal():
     plan, _ = expand(definition, goal, change, [], clock, None)
     assert (plan.grouping.field, plan.time.mode) == (dim, "TREND")
     assert plan.time.end == "2026-09-04"
+
+
+def test_verify_bound_predicates():
+    """同列名单按参数重排后仍逐个核对，拒绝遗漏、反向和截取变化。"""
+    col = Column(table="asset", column="district")
+    group = Grouping(field=col, order="DESC", limit=2)
+    plan = Plan(
+        decision="READY",
+        grouping=group,
+        filters=[Condition(field=col, value=v) for v in ("b", "a")],
+    )
+    shape = CompiledShape(
+        predicates=[dict(field=col, source=i, position=2 - i, operator="IN") for i in (1, 0)],
+        dimension=col,
+        direction="DESC",
+        maximum=2,
+    )
+    assert physical(plan, shape) is None
+    assert physical(plan, shape.model_copy(update={"axis": col})) == "GROUPING"
+    assert physical(plan, shape.model_copy(update={"maximum": 3})) == "RANKING"
+    for predicates in (
+        shape.predicates[:1],
+        shape.predicates[::-1],
+        [shape.predicates[0].model_copy(update={"operator": "NE"})],
+    ):
+        # 同列其他成员不能替代遗漏条件。
+        assert physical(plan, shape.model_copy(update={"predicates": predicates})) == "FILTER"

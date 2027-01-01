@@ -525,6 +525,21 @@ class QuerySqlTest {
                 .doesNotContain("WEST", "EAST");
         assertThat(compiled.parameters()).containsExactly("EAST", "WEST", "NORTH", "DONE", 3);
 
+        // 回执必须与 JDBC 重排后的参数对应，同时保持原始条件索引。
+        var shape = compiled.actual();
+        assertThat(shape.predicates())
+                .extracting(QueryProtocol.PredicateUse::operator)
+                .containsExactly("IN", "IN", "NE", "EQ");
+        assertThat(shape.predicates())
+                .extracting(QueryProtocol.PredicateUse::source)
+                .containsExactly(1, 0, 2, 3);
+        assertThat(shape.predicates())
+                .extracting(QueryProtocol.PredicateUse::position)
+                .containsExactly(1, 2, 3, 4);
+        assertThat(shape.dimension()).isEqualTo(group);
+        assertThat(shape.direction()).isEqualTo("ASC");
+        assertThat(shape.maximum()).isEqualTo(3);
+
         // 只有重复等值、没有名单依据时保持交集，不把任意模型条件放宽为并集。
         var single = new Plan("READY", null, "1", "SUM", "订单金额", null, List.of(amount), conditions);
         assertThat(new QuerySql().compile(basis, single, mysql, "sales").sql()).doesNotContain(" IN (");

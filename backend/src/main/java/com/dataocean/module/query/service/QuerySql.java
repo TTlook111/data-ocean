@@ -77,7 +77,23 @@ final class QuerySql {
             boolean verifiesUnit,
             QuerySeriesWindowVO series,
             QueryUsage usage,
-            Set<Set<Field>> joinKeys) {}
+            Set<Set<Field>> joinKeys,
+            QueryProtocol.CompiledShape actual) {
+        /** 复合查询和既有构造没有单分支回执。 */
+        Compiled(
+                String sql,
+                List<Object> parameters,
+                List<QueryColumnVO> columns,
+                List<Field> projection,
+                String unit,
+                String scope,
+                boolean verifiesUnit,
+                QuerySeriesWindowVO series,
+                QueryUsage usage,
+                Set<Set<Field>> joinKeys) {
+            this(sql, parameters, columns, projection, unit, scope, verifiesUnit, series, usage, joinKeys, null);
+        }
+    }
 
     /**
      * 实际筛选列及其 JDBC 类型化值，用于核对固定条件和跨发布等价性。
@@ -752,6 +768,11 @@ final class QuerySql {
                 .collect(Collectors.toUnmodifiableSet());
 
         var predicates = new ArrayList<String>();
+        var uses = new ArrayList<QueryProtocol.PredicateUse>();
+        Field groupKey = null;
+        Field axis = null;
+        String direction = null;
+        Integer maximum = null;
         var scope = new ArrayList<String>();
         if (comparison != null) {
             // 两个自然月各自限制参与行，非连续月份也不读取中间任意日期。
@@ -788,8 +809,12 @@ final class QuerySql {
                 usage.field(field, "FILTER");
                 var markers = String.join(", ", Collections.nCopies(values.size(), "?"));
                 predicates.add(sqlField(field, aliases, mysql) + " IN (" + markers + ")");
-                values.forEach(
-                        member -> parameters.add(bindFilter(basis, member).value()));
+                for (var member : values) {
+                    // 与实际占位符一起生成来源，不能把排序后的下标当成原计划下标。
+                    parameters.add(bindFilter(basis, member).value());
+                    uses.add(new QueryProtocol.PredicateUse(
+                            field, "IN", plan.filters().indexOf(member), parameters.size()));
+                }
                 continue;
             }
             // 采用真实列类型，避免依赖数据库隐式类型转换。
@@ -797,6 +822,8 @@ final class QuerySql {
             predicates.add(sqlField(field, aliases, mysql) + (filter.excluded() ? " <> ?" : " = ?"));
             var argument = bindFilter(basis, filter).value();
             parameters.add(argument);
+            uses.add(new QueryProtocol.PredicateUse(
+                    field, filter.excluded() ? "NE" : "EQ", plan.filters().indexOf(filter), parameters.size()));
             // 业务取值可能本身受限，只有执行逻辑使用形如 sku.code = ? 的实际值。
             if (argument instanceof LocalDate day) {
                 scope.add(day.toString());
@@ -812,9 +839,11 @@ final class QuerySql {
         }
         if (trend) {
             // 两种方向使用完全相同的日期键与过滤参数。
+            axis = time.field();
             sql.append(" GROUP BY ").append(periodColumn);
             if (grouping != null) {
                 // 按实际日期和维度共同分组，不截断参与聚合的成员。
+                groupKey = grouping.field();
                 sql.append(", ").append(dimension);
             }
             sql.append(" ORDER BY ").append(periodColumn);
@@ -830,10 +859,12 @@ final class QuerySql {
             sql.append(" GROUP BY 1 ORDER BY 1");
         } else if (grouping != null) {
             // 固定空指标排后，以维度作为并列结果的稳定顺序。
+            groupKey = grouping.field();
             sql.append(" GROUP BY ").append(dimension).append(" ORDER BY ");
             scope.add("按" + columns.get(0).getLabel() + "分组");
             if (grouping.order() != null) {
                 // 排序取指标投影，维度值只用于消除并列顺序的不确定性。
+                direction = grouping.order();
                 parameters.addAll(expressionParameters);
                 sql.append("CASE WHEN ")
                         .append(measure)
@@ -845,6 +876,7 @@ final class QuerySql {
             if (grouping.limit() != null) {
                 // 只绑定有界整数，截取作用在已分组并排序的数据库结果上。
                 sql.append(" LIMIT ?");
+                maximum = grouping.limit();
                 parameters.add(grouping.limit());
                 scope.add("取前 " + grouping.limit() + " 组");
             }
@@ -860,7 +892,8 @@ final class QuerySql {
                 unitField != null,
                 trend && grouping == null ? new QuerySeriesWindowVO(time.start(), time.end()) : null,
                 usage.finish(aliases.keySet()),
-                joinKeys);
+                joinKeys,
+                new QueryProtocol.CompiledShape(List.copyOf(uses), axis, groupKey, direction, maximum));
     }
 
     /**

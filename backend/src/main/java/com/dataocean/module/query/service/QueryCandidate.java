@@ -91,6 +91,11 @@ record QueryCandidate(
      * 为已编译候选保留真实物理列、日期参数和连接键。
      */
     static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled) {
+        return candidateEvidence(basis, plan, compiled, true);
+    }
+
+    /** 由受理时的版本决定能否附加新字段，避免旧任务回放指纹变化。 */
+    static CandidateEvidence candidateEvidence(Basis basis, Plan plan, Compiled compiled, boolean includeActual) {
         var columns = basis.labels().keySet().stream()
                 .map(field -> physical(basis, field))
                 .filter(Objects::nonNull)
@@ -109,7 +114,8 @@ record QueryCandidate(
                 .sorted(Comparator.comparing((List<Field> pair) -> pair.get(0), fieldOrder)
                         .thenComparing(pair -> pair.get(pair.size() - 1), fieldOrder))
                 .toList();
-        return new CandidateEvidence(basis.snippet(), columns, plan, objects, dates, keys, null);
+        return new CandidateEvidence(
+                basis.snippet(), columns, plan, objects, dates, keys, null, includeActual ? compiled.actual() : null);
     }
 
     /**

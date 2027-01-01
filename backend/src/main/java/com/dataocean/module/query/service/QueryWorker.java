@@ -515,7 +515,7 @@ class QueryWorker {
         }
         QueryCandidate checked;
         try {
-            checked = compile(scope, resolved, prior, row, signature, intent, rules);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
         } catch (QueryFailure invalid) {
             if (!generated || !invalid.parameterMismatch()) {
                 throw invalid;
@@ -559,7 +559,7 @@ class QueryWorker {
                 // 参数修正不能扩大可用运算。
                 throw QueryFailure.planTargetMismatch();
             }
-            checked = compile(scope, resolved, prior, row, signature, intent, rules);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
         }
         if (checked == null) {
             return null;
@@ -585,7 +585,7 @@ class QueryWorker {
             var confirmed =
                     models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
             lookup.requireReply(resolved, confirmed, presence);
-            checked = compile(scope, confirmed, prior, row, signature, intent, rules);
+            checked = compile(scope, confirmed, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
             if (checked == null) {
                 return null;
             }
@@ -1165,7 +1165,8 @@ class QueryWorker {
             Request row,
             String signature,
             QueryProtocol.Intent intent,
-            List<OutputRuleVO> rules) {
+            List<OutputRuleVO> rules,
+            boolean includeActual) {
         if (result.action() == QueryModels.Next.WAIT) {
             waitForAnswer(row, output.readableClarification(rules, result.prompt()));
             return null;
@@ -1232,7 +1233,7 @@ class QueryWorker {
                                 intent.conditions(),
                                 result.conditions(),
                                 List.of(),
-                                QueryCandidate.candidateEvidence(basis, plan, compiled));
+                                QueryCandidate.candidateEvidence(basis, plan, compiled, includeActual));
                 available.add(new QueryCandidate(plan, basis, compiled, parameters, review));
             } catch (QueryFailure failure) {
                 // 只排除无法绑定的物理候选，权限、模型和运行故障必须立即返回。

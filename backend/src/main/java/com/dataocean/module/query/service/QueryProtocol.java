@@ -595,7 +595,27 @@ public final class QueryProtocol {
             List<String> actualObjects,
             List<String> boundDates,
             List<List<Field>> joinKeys,
-            @JsonInclude(JsonInclude.Include.NON_NULL) JoinAssessment joinAssessment) {}
+            @JsonInclude(JsonInclude.Include.NON_NULL) JoinAssessment joinAssessment,
+            @JsonInclude(JsonInclude.Include.NON_NULL) CompiledShape actual) {
+        /** 冻结请求及编译前落选项没有新执行回执。 */
+        public CandidateEvidence(
+                QueryEvidenceSnippetDTO snippet,
+                List<ColumnIdentity> columns,
+                Plan observedPlan,
+                List<String> actualObjects,
+                List<String> boundDates,
+                List<List<Field>> joinKeys,
+                JoinAssessment joinAssessment) {
+            this(snippet, columns, observedPlan, actualObjects, boundDates, joinKeys, joinAssessment, null);
+        }
+    }
+
+    /** 参数位置从一开始，条件下标从零开始，值仍留在已授权的计划内。 */
+    public record PredicateUse(Field field, String operator, int source, int position) {}
+
+    /** 只报告实际写入查询的分组、截取、日期轴和条件。 */
+    public record CompiledShape(
+            List<PredicateUse> predicates, Field axis, Field dimension, String direction, Integer maximum) {}
 
     /**
      * 未通过编译的关联及其判断上下文。
