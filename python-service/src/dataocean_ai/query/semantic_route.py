@@ -23,6 +23,8 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.expansion import Input, Resolution, primary, wait
 from dataocean_ai.query.reading import Reading, checked
+from dataocean_ai.query.roles import names
+from dataocean_ai.query.terms import fields
 
 
 class EngineJob(BaseModel):
@@ -68,7 +70,7 @@ class Selection(BaseModel):
     chapter: int | None = Field(default=None, ge=0, le=7)
     metric: str | None = Field(default=None, min_length=1, max_length=120)
     # 只传递业务选择。期间边界优先使用日历定位，轴与成员相互独立。
-    members: list[Restriction] = Field(default_factory=list, max_length=8)
+    members: list[Restriction | str] = Field(default_factory=list, max_length=8)
     dimension: str | None = Field(default=None, min_length=1, max_length=80)
     daily: bool = False
     order: Literal["ASC", "DESC"] | None = None
@@ -138,9 +140,23 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         if choice.limit and not choice.order:
             raise MissingEvidence("排名缺少方向")
         if choice.dimension and choice.dimension not in source:
-            raise MissingEvidence("缺少分组依据")
+            # 只接受同一正式维度的唯一原文别名。不能只凭固定列名补入新的分组。
+            alternatives = {
+                name
+                for _, fact in fields(job.evidence)
+                if choice.dimension in names(fact)
+                for name in names(fact)
+                if name in source
+            }
+            if len(alternatives) != 1:
+                raise MissingEvidence(
+                    "缺少分组依据，dimension只能填原问中实际要求逐组展示的维度原词"
+                )
+            choice = choice.model_copy(update={"dimension": next(iter(alternatives))})
         terms = []
-        for item in choice.members:
+        for term_input in choice.members:
+            # 字符串成员是单个肯定值，排除和名单编辑必须使用明确动作。
+            item = Restriction(value=term_input) if isinstance(term_input, str) else term_input
             # 记录补答的实际来源，不把任意章节中的业务值当作用户限定。
             if item.value not in question and item.value not in (supplement or ""):
                 raise MissingEvidence("范围没有原文证据")
@@ -208,6 +224,43 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
     return Answer(intent=intent, resolution=result or Resolution(action="GAP"))
 
 
+def business_choices(job: Input) -> list[dict]:
+    """按发布身份组织候选，不把库表名、计算公式和技术依赖当成用户筛选。"""
+    result = []
+    seen = set()
+    question = job.context.question + " " + (job.context.supplement or "")
+    for entry in job.evidence:
+        doc = entry.snippet
+        concepts = (doc.get("semantic") or {}).get("concepts", [])
+        columns = {c["id"]: c for c in concepts if c["kind"] == "COLUMN"}
+        for metric in concepts:
+            if metric["kind"] != "METRIC":
+                continue
+            ident = (doc.get("binding"), metric["id"], metric.get("revision"))
+            if ident in seen:
+                continue
+            seen.add(ident)
+            dims = []
+            for key in metric.get("dimensions") or []:
+                column = columns.get(key)
+                if not column:
+                    continue
+                # 只有获准的成员映射可以作为命名线索，不能把完整名录发给模型。
+                mentions = sorted(word for word in names(column) if word in question)
+                dims.append({"name": column.get("businessName"), "mentions": mentions})
+            result.append(
+                {
+                    "metric": metric["label"],
+                    "meaning": (metric.get("meaning") or "")[:160],
+                    "mentions": sorted(
+                        word for word in names(metric) | {metric["label"]} if word in question
+                    ),
+                    "dimensions": dims,
+                }
+            )
+    return result
+
+
 def locate_payload(job: Input) -> dict:
     """只有业务名称、片段原文和可见轮次进入模型，不下发表列与物理关联协议。"""
     items = []
@@ -224,6 +277,7 @@ def locate_payload(job: Input) -> dict:
     names = list(dict.fromkeys(name for entry in items for name in entry["metrics"]))
     return {
         "availableMetrics": names,
+        "analysisChoices": business_choices(job),
         "question": job.context.question,
         "supplement": job.context.supplement,
         "calendar": job.frame.calendar.model_dump(mode="json", exclude_none=True),
@@ -277,6 +331,8 @@ async def route_engine(request: EngineJob) -> Answer:
         "只有用户明确分组时才给dimension，必须逐字复制question中的维度名。"
         "只有用户点名具体对象或状态才填members数组。不要给任何默认或示例值。"
         "字段和指标公式中的固定条件不可复制为用户限定。成员value必须是question中的连续子串。"
+        "analysisChoices给出获准指标与可用维度，mentions只提示命中原词，不能据此增加条件。"
+        "成员若为单个肯定值，用字符串数组。排除、替换、追加必须用对象，含value与action。"
         "成员value只给名称本身，不含限定动作。业务主语不当成其他类别的成员。"
         "成员可选dimension为字段原词，action为INCLUDE、EXCLUDE、APPEND、REPLACE或REMOVE。"
         "逐日展示用daily=true，同时按类别分组还要给dimension。只按日期筛选不用daily。"
@@ -290,6 +346,10 @@ async def route_engine(request: EngineJob) -> Answer:
         '例如分组占比后取前二的steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
         "其他未用属性直接省略。不提供SQL、公式、物理表列或额外说明。"
     )
+    if payload["analysisChoices"] and job.intent and job.intent.changes:
+        # 已确定数值需求时只做业务身份定位，不把长章节中的示例和编码交给模型重组。
+        payload.pop("catalog")
+        system += "取数已确认，只从availableMetrics里选择指标，不复述用户条件。"
     raw = json.dumps(payload, ensure_ascii=False)
     for attempt in range(2):
         # 只有格式确已返回且具备回执才允许在同一次定位预算内纠正。已确认的业务缺口不重复请求。

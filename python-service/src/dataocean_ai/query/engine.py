@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.contracts import (
     FIELD_OPS,
+    FORMAL_ARITY,
+    FORMAL_OPS,
     Changes,
     Column,
     Condition,
@@ -198,11 +200,12 @@ def expand(
     沿用可核实的用户条件，按当前定义重建正式度量、时间和名单。
     """
     rules = definition.rules
-    if (
-        rules.get("operation") not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS)
-        or len(rules.get("fields") or []) != 1
-    ):
-        raise Unresolved("该指标需要复合计算，请明确要使用的基础指标。")
+    op = rules.get("operation")
+    count = len(rules.get("fields") or [])
+    # 单个正式复合指标直接引用发布时核过的列序，不拆成多个自由计算的字段。
+    expected = 1 if op in FIELD_OPS else FORMAL_ARITY.get(op)
+    if not 1 <= count <= 4 if op == "EXPRESSION" else count != expected:
+        raise Unresolved("正式指标的计算输入不完整，请核实发布定义。")
     if not rules.get("dateField") or rules.get("unitMode") != "FIXED" or not rules.get("unit"):
         raise Unresolved("该指标缺少可直接使用的业务日或固定单位。")
     if change.unit and change.unit != rules["unit"]:
@@ -226,7 +229,7 @@ def expand(
             if previous.operation in FIELD_OPS
             else select(definition.evidence, previous.metric or "", previous.binding)
         )
-        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS):
+        if not prior or previous.operation not in (*FORMAL_OPS, *FIELD_OPS):
             raise Unresolved("上一轮的指标依据已不可用，请重新指定。")
         old = [
             x
@@ -280,6 +283,13 @@ def expand(
         raise Unresolved("请明确排名是按各期分别计算还是按整个期间计算。")
     if rank and rank.limit and (not grouping or not grouping.order):
         raise Unresolved("请明确排名依据。")
+    if op == "COUNT_SHARE":
+        # 分子专属条件不可用于缩小总体。
+        subset = Column.model_validate(rules["fields"][1])
+        if (grouping and grouping.field == subset) or any(
+            c.field == subset for c in actual + fixed
+        ):
+            raise Unresolved("分组或条件会改变该指标的分母，请明确总体。")
     plan = Plan(
         decision="READY",
         binding=definition.binding,

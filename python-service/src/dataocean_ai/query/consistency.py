@@ -4,7 +4,7 @@
 
 from datetime import date, timedelta
 
-from dataocean_ai.query.contracts import FIELD_OPS, CompiledShape, ModelJob, Plan
+from dataocean_ai.query.contracts import FIELD_OPS, FORMAL_OPS, CompiledShape, ModelJob, Plan
 
 
 def physical(plan: Plan, shape: CompiledShape) -> str | None:
@@ -92,7 +92,7 @@ def conflict(job: ModelJob) -> str | None:
         ):
             return "BOUND_DATE"
         return None
-    if plan.operation not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS):
+    if plan.operation not in (*FORMAL_OPS, *FIELD_OPS):
         return None
     prior = None
     if goal.link:

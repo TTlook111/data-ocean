@@ -657,6 +657,19 @@ class Reset(BaseModel):
     phrase: str = Field(min_length=1, max_length=120)
 
 
+# 受理过的正式公式携带完整列序，模型没有修改公式或选择其物理操作数的权限。
+FORMAL_ARITY = {
+    "SUM": 1,
+    "COUNT_DISTINCT": 1,
+    "SUM_DIFFERENCE": 2,
+    "SUM_PRODUCT": 2,
+    "SUM_PER_DISTINCT": 2,
+    "SUM_RATIO": 2,
+    "COUNT_SHARE": 2,
+}
+FORMAL_OPS = (*FORMAL_ARITY, "EXPRESSION")
+
+
 class Changes(BaseModel):
     """
     仅表达本轮时间、展示和取值用途，沿用已有条件、目标和历史身份。

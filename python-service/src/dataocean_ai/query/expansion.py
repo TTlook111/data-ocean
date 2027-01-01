@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler
 from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.contracts import (
     FIELD_OPS,
+    FORMAL_OPS,
     Changes,
     Condition,
     Intent,
@@ -186,8 +187,7 @@ def expand_request(
             operation = change.output if change.output in FIELD_OPS else previous.operation
             definition = temporary(evidence, label, scope, operation)
         if not definition or definition.rules.get("operation") not in (
-            "SUM",
-            "COUNT_DISTINCT",
+            *FORMAL_OPS,
             *FIELD_OPS,
         ):
             # 未识别到正式口径时仍需按授权候选进行概念定位。
@@ -208,7 +208,11 @@ def expand_request(
                 # 两次独立提取的同一名称边界只作为候选，仍需真实取值证明。
                 if source.boundary and original.value.startswith(source.boundary):
                     candidate = source.boundary
-                mode = "DIRECTORY" if original.field.table != plan.fields[0].table else "TEXT"
+                mode = (
+                    "DIRECTORY"
+                    if all(original.field.table != c.table for c in plan.fields)
+                    else "TEXT"
+                )
                 candidate = candidate or original.value
             if (
                 candidate

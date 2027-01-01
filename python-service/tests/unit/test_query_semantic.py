@@ -45,6 +45,7 @@ from dataocean_ai.query.semantic_route import (
     Chapter,
     EngineJob,
     Selection,
+    business_choices,
     resolve_selected,
     route_engine,
     verify_member,
@@ -575,6 +576,14 @@ def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
         intent=checked(reading, raw, []),
     )
     first = asyncio.run(resolve(args))
+    # 目录卡片只暴露业务维度和用户原词。只用字符串声明的肯定成员也要经过真实取证。
+    candidates = business_choices(args)
+    assert candidates[0]["metric"] == "到发量" and candidates[0]["dimensions"]
+    without = args.model_copy(update={"intent": None})
+    selected = resolve_selected(
+        without, Selection(action="DATA", metric="到发量", members=["青峰站点"])
+    )
+    assert selected.resolution.lookup.candidate == "青峰"
     assert first.lookup.candidate == "青峰" and first.plan.filters[0].value == "青峰站点"
     assert "presence" not in args.model_dump()
     # 独立目录里有两条同名记录时，不能把名称当成唯一身份继续执行。
@@ -789,3 +798,41 @@ def test_reset_keeps_independent_history(target):
         checked(reading, "第一轮", turns)
     with pytest.raises(Unresolved):
         reset_history(None, [], intent.changes, None, None)
+
+
+@pytest.mark.parametrize(
+    "op",
+    ["SUM_DIFFERENCE", "SUM_PRODUCT", "SUM_PER_DISTINCT", "SUM_RATIO", "COUNT_SHARE", "EXPRESSION"],
+)
+def test_formal_formula_uses_only_published_operands(op):
+    """正式复合定义直接携带已确认列序，改变用户展示方式不会改动输入。"""
+    source = [Column(table="tasks", column=x) for x in ("amount", "factor")]
+    origin = Definition(
+        "7",
+        {"label": "业务度量", "dimensions": []},
+        {
+            "operation": op,
+            "fields": [x.model_dump() for x in source],
+            "unitMode": "FIXED",
+            "unit": "组",
+            "dateField": {"table": "tasks", "column": "day"},
+            "fixedFilters": [],
+        },
+        [],
+    )
+    goal = QueryGoal(measure="业务度量")
+    changes = Changes(
+        period="GIVEN", start="2026-09-01", end="2026-09-02", grain="DAY", output="VALUE"
+    )
+    clock = CalendarScope(anchor=date(2026, 9, 3))
+    result, terms = expand(origin, goal, changes, [], clock, None)
+    assert result.fields == source and result.operation == op
+    assert result.time.mode == "TREND" and not terms
+    if op == "COUNT_SHARE":
+        # 不把分子条件作为全局范围。
+        origin.rules["fixedFilters"] = [Condition(field=source[1], value="1").model_dump()]
+        with pytest.raises(Unresolved):
+            expand(origin, goal, changes, [], clock, None)
+    origin.rules["fields"] = []
+    with pytest.raises(Unresolved):
+        expand(origin, goal, changes, [], clock, None)

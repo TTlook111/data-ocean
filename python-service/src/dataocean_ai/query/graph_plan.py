@@ -96,6 +96,8 @@ def graph_plan(
             raise Unresolved("请确认各输入的同版正式定义。")
         binding = definition.binding
         plan, filters = expand(definition, source_goal, period, terms, clock, None)
+        if plan.operation not in ("SUM", "COUNT_DISTINCT"):
+            raise Unresolved("该复合指标还不能作为分析图的基础分支。")
         if roots and (grouping != plan.grouping or filters != common):
             # 相同显示名并不证明两个分支的物理身份相同。
             raise Unresolved("各指标没有共同的分组身份或筛选范围。")
