@@ -2505,6 +2505,291 @@ class QuerySqlTest {
                 .doesNotContain("LIMIT", "paid");
         assertThat(compiled.parameters()).hasSize(3).contains("paid");
         assertThat(compiled.projection()).contains(amount, label, day.field());
+        var compiler = new QuerySql();
+        var changes = new QueryProtocol.Changes(
+                "GIVEN", "TOTAL", null, day.start(), day.end(), null, "ANALYSIS", null, program, null);
+        QueryWorker.requireOrigin(plan, changes, false);
+        assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, changes, true)).isInstanceOf(QueryFailure.class);
+        assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, null, false)).isInstanceOf(QueryFailure.class);
+        var other = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "VALUE", null);
+        assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, other, false)).isInstanceOf(QueryFailure.class);
+        for (var malformed : List.of(
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "SUM",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        java.util.Collections.nCopies(5, input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        new QueryProtocol.Program(
+                                List.of("订单金额"), "MONTH", java.util.Collections.nCopies(25, steps.get(0)), 0, false)),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        day,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        1,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        null,
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元".repeat(33),
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        new Grouping(label, "DESC", 1),
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        new Grouping(label, "ASC", null),
+                        null,
+                        null,
+                        List.of(input),
+                        program),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "ANALYSIS",
+                        null,
+                        "元",
+                        List.of(amount),
+                        filters,
+                        null,
+                        null,
+                        null,
+                        null,
+                        java.util.Collections.singletonList(null),
+                        program))) {
+            // 最外层的任意排序、截断或外来修饰都不能先于计算图生效。
+            assertThatThrownBy(() -> compiler.compile(basis, malformed, mysql, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var wrong : List.of(
+                new QueryProtocol.Operand("其他", "SUM", amount, day, "元", filters),
+                new QueryProtocol.Operand("订单金额", "AVG", amount, day, "元", filters),
+                new QueryProtocol.Operand("订单金额", "SUM", label, day, "元", filters),
+                new QueryProtocol.Operand("订单金额", "SUM", amount, null, "元", filters),
+                new QueryProtocol.Operand("订单金额", "SUM", amount, day, null, filters),
+                new QueryProtocol.Operand("订单金额", "SUM", amount, day, "件", filters),
+                new QueryProtocol.Operand("订单金额", "SUM", amount, day, "元", List.of()),
+                new QueryProtocol.Operand("订单金额", "SUM", amount, day, "元", null))) {
+            // 更换度量来源、日期、单位、操作或移除条件均不允许进入 JDBC。
+            var invalid = new Plan(
+                    "READY",
+                    null,
+                    "1",
+                    "ANALYSIS",
+                    null,
+                    "%",
+                    List.of(amount),
+                    filters,
+                    null,
+                    null,
+                    null,
+                    null,
+                    List.of(wrong),
+                    program);
+            assertThatThrownBy(() -> compiler.compile(basis, invalid, mysql, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        for (var wrong : List.of(
+                new QueryProtocol.Program(List.of(), "DAY", steps, 0, false),
+                new QueryProtocol.Program(List.of("订单金额"), "DAY", List.of(), 0, false),
+                new QueryProtocol.Program(List.of("订单金额"), "INVALID", steps, 0, false),
+                new QueryProtocol.Program(List.of("订单金额"), "TOTAL", steps, 0, false))) {
+            // 只允许输入分支与时间轴相符的计算图。
+            var invalid = new Plan(
+                    "READY",
+                    null,
+                    "1",
+                    "ANALYSIS",
+                    null,
+                    "%",
+                    List.of(amount),
+                    filters,
+                    null,
+                    null,
+                    null,
+                    null,
+                    List.of(input),
+                    wrong);
+            assertThatThrownBy(() -> compiler.compile(basis, invalid, mysql, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
+        var totalTime = new TimeSelection(day.field(), "RANGE", day.start(), day.end(), false);
+        var total = new QueryProtocol.Operand("订单金额", "SUM", amount, totalTime, "元", filters);
+        var difference = new QueryProtocol.Program(
+                List.of("订单金额", "订单金额"),
+                "TOTAL",
+                List.of(new QueryProtocol.AnalysisStep("SUBTRACT", 0, 1, null)),
+                0,
+                false);
+        var values = new Plan(
+                "READY",
+                null,
+                "1",
+                "ANALYSIS",
+                null,
+                "元",
+                List.of(amount, amount),
+                filters,
+                null,
+                null,
+                null,
+                null,
+                List.of(total, total),
+                difference);
+        assertThat(compiler.compile(basis, values, mysql, "sales").sql()).contains("UNION ALL", "NULL, NULL");
     }
 
     /**
@@ -2595,6 +2880,64 @@ class QuerySqlTest {
         var average = new Plan("READY", null, "1", "STATE_AVG", "余额", "件", fields, List.of(), time);
         var end = new Plan("READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), time);
         var sql = new QuerySql();
+        var change =
+                new QueryProtocol.Changes("GIVEN", "TOTAL", null, time.start(), time.end(), null, "STATE_END", null);
+        QueryWorker.requireOrigin(end, change, false);
+        assertThatThrownBy(() -> QueryWorker.requireOrigin(average, change, false))
+                .isInstanceOf(QueryFailure.class);
+        var operand = new QueryProtocol.Operand("数量", "SUM", fields.get(0), time, "件", List.of());
+        var extra = new QueryProtocol.Program(
+                List.of("数量"), "TOTAL", List.of(new QueryProtocol.AnalysisStep("TOTAL", 0, null, null)), 0, false);
+        for (var malformed : List.of(
+                new Plan("READY", null, "1", "STATE_END", "余额", "件", null, List.of(), time),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "STATE_END",
+                        "余额",
+                        "件",
+                        java.util.Collections.nCopies(5, fields.get(0)),
+                        List.of(),
+                        time),
+                new Plan(
+                        "READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), time, null, null, 3, null, null),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "STATE_END",
+                        "余额",
+                        "件",
+                        fields,
+                        List.of(),
+                        time,
+                        null,
+                        null,
+                        null,
+                        List.of(operand),
+                        null),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "STATE_END",
+                        "余额",
+                        "件",
+                        fields,
+                        List.of(),
+                        time,
+                        null,
+                        null,
+                        null,
+                        null,
+                        extra),
+                new Plan("READY", null, "1", "STATE_END", "余额", null, fields, List.of(), time),
+                new Plan("READY", null, "1", "STATE_END", "余额", "", fields, List.of(), time))) {
+            // 观察日模式不能同时输入其他图、倍率、非法单位或未知角色。
+            assertThatThrownBy(() -> sql.compile(basis, malformed, true, "sales"))
+                    .isInstanceOf(QueryFailure.class);
+        }
         var output = sql.compile(basis, average, true, "sales");
         assertThat(output.parameters()).hasSize(4);
         assertThat(output.sql())
@@ -2604,6 +2947,52 @@ class QuerySqlTest {
         if ("VERSION".equals(mode)) {
             // 左闭右开，失效日不再参与。
             assertThat(output.sql()).contains("expires_on", "IS NULL", " > d.day_key");
+        }
+        for (var wrong : List.of(
+                new TimeSelection(time.field(), mode, time.end(), time.start(), false),
+                new TimeSelection(time.field(), mode, time.start(), "2028-09-01", false),
+                new TimeSelection(time.field(), "INVALID", time.start(), time.end(), false),
+                new TimeSelection(
+                        time.field(),
+                        switch (mode) {
+                            case "VERSION" -> "DELTA";
+                            case "DELTA" -> "SNAPSHOT";
+                            default -> "VERSION";
+                        },
+                        time.start(),
+                        time.end(),
+                        false),
+                new TimeSelection(fields.get(0), mode, time.start(), time.end(), false))) {
+            // 日期倒置、跨度过大、角色错配和伪时钟都不能读取源库。
+            var invalid = new Plan("READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), wrong);
+            assertThatThrownBy(() -> sql.compile(basis, invalid, true, "sales")).isInstanceOf(QueryFailure.class);
+        }
+        for (var invalid : List.of(
+                new Plan("READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), null),
+                new Plan("READY", null, "1", "STATE_END", "余额", "件", fields.subList(0, 2), List.of(), time),
+                new Plan("READY", null, "1", "STATE_END", "余额", "个", fields, List.of(), time),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "STATE_END",
+                        "余额",
+                        "件",
+                        fields,
+                        List.of(new Condition(fields.get(1), "1")),
+                        time),
+                new Plan(
+                        "READY",
+                        null,
+                        "1",
+                        "STATE_END",
+                        "余额",
+                        "件",
+                        fields,
+                        List.of(),
+                        time,
+                        new Grouping(fields.get(1), null, null)))) {
+            assertThatThrownBy(() -> sql.compile(basis, invalid, true, "sales")).isInstanceOf(QueryFailure.class);
         }
         basis.facts().remove("COLUMN:103");
         assertThatThrownBy(() -> sql.compile(basis, average, true, "sales")).isInstanceOf(QueryFailure.class);

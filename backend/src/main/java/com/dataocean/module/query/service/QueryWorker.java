@@ -485,37 +485,12 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             resolved = models.resolve(run, "bind", frame, payload, bases, evidence, intent, proposed);
         }
-        if (resolved.plan() != null
-                && resolved.plan().program() != null
-                && (generated
-                        || intent == null
-                        || intent.changes() == null
-                        || !resolved.plan().program().equals(intent.changes().program()))) {
-            // 计算图必须与冻结意图完全相同，不能在模型提案中插入节点。
-            throw QueryFailure.planTargetMismatch();
-        }
-        if (resolved.plan() != null
-                && ("STATE_END".equals(resolved.plan().operation())
-                        || "STATE_AVG".equals(resolved.plan().operation()))
-                && (generated
-                        || intent == null
-                        || intent.changes() == null
-                        || !resolved.plan().operation().equals(intent.changes().output()))) {
-            // 状态查询只能从受权的结构化变更进入。
-            throw QueryFailure.planTargetMismatch();
-        }
-        // 临时操作只能来自新协议的确定性展开，不能来自模型提案。
-        if (resolved.plan() != null
-                && (resolved.plan().operation() != null
-                                && QuerySql.FIELD_OPERATIONS.containsKey(
-                                        resolved.plan().operation())
-                        || resolved.plan().operands() != null)
-                && (generated || intent == null || intent.changes() == null)) {
-            throw QueryFailure.planTargetMismatch();
-        }
+        var changes = intent == null ? null : intent.changes();
+        requireOrigin(resolved.plan(), changes, generated);
+        boolean includeActual = Integer.valueOf(6).equals(frozen.workflowVersion());
         QueryCandidate checked;
         try {
-            checked = compile(scope, resolved, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules, includeActual);
         } catch (QueryFailure invalid) {
             if (!generated || !invalid.parameterMismatch()) {
                 throw invalid;
@@ -551,15 +526,9 @@ class QueryWorker {
             usedRepair = repair;
             runAccess.requireRules(row, signature);
             resolved = models.resolve(run, "rebind", frame, payload, bases, evidence, intent, revised);
-            if (resolved.plan() != null
-                    && (resolved.plan().operation() != null
-                                    && QuerySql.FIELD_OPERATIONS.containsKey(
-                                            resolved.plan().operation())
-                            || resolved.plan().operands() != null)) {
-                // 参数修正不能扩大可用运算。
-                throw QueryFailure.planTargetMismatch();
-            }
-            checked = compile(scope, resolved, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
+            // 修复只能替换原有普通提案，不得引入新的执行模板。
+            requireOrigin(resolved.plan(), changes, true);
+            checked = compile(scope, resolved, prior, row, signature, intent, rules, includeActual);
         }
         if (checked == null) {
             return null;
@@ -585,7 +554,7 @@ class QueryWorker {
             var confirmed =
                     models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
             lookup.requireReply(resolved, confirmed, presence);
-            checked = compile(scope, confirmed, prior, row, signature, intent, rules, frozen.workflowVersion() >= 6);
+            checked = compile(scope, confirmed, prior, row, signature, intent, rules, includeActual);
             if (checked == null) {
                 return null;
             }
@@ -719,6 +688,26 @@ class QueryWorker {
         }
         var usage = compiled.usage().withBasis(basis, parameterBases, contextIds);
         return new PreparedPlan(basis, compiled, reasoning, usage, resolved.previousId() == null ? null : prior);
+    }
+
+    /** 只有受理时冻结的变更能授权特殊执行协议。旧提案及参数修复都不可插入计算分支。 */
+    static void requireOrigin(QueryProtocol.Plan plan, QueryProtocol.Changes changes, boolean generated) {
+        if (plan == null) {
+            return;
+        }
+        var op = plan.operation();
+        boolean state = "STATE_END".equals(op) || "STATE_AVG".equals(op);
+        boolean graph = plan.program() != null;
+        boolean field = op != null && QuerySql.FIELD_OPERATIONS.containsKey(op);
+        if (!graph && !state && !field && plan.operands() == null) {
+            return;
+        }
+        if (generated
+                || changes == null
+                || graph && !plan.program().equals(changes.program())
+                || state && !op.equals(changes.output())) {
+            throw QueryFailure.planTargetMismatch();
+        }
     }
 
     /**

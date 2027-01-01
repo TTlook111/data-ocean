@@ -1334,4 +1334,20 @@ class QueryModelsTest {
         assertThat(models.bindScope(run, "能耗", intent, List.of(basis)).retrievalQuery())
                 .isEqualTo("能耗");
     }
+    /** 纯运算回包只能使用声明的轴和一列结果，超长值与字段越界不得交付。 */
+    @Test
+    void validatesCalculationRows() {
+        var input = List.of(List.of("0", "A", "10"));
+        for (var rows : List.of("null", "[null]", "[[\"A\",\"B\"]]", "[[\"" + "长".repeat(201) + "\"]]")) {
+            // 标量模式严禁多列或未知行。
+            var models = client(
+                    (r, b, e) -> response(HttpStatus.OK, "{\"timed\":false,\"grouped\":false,\"rows\":" + rows + "}"));
+            assertThatThrownBy(() -> models.calculate("q", null, input)).isInstanceOf(QueryFailure.class);
+        }
+        var models = client((r, b, e) -> {
+            assertThat(r.getURI().getPath()).endsWith("/analysis-result");
+            return response(HttpStatus.OK, "{\"timed\":true,\"grouped\":true,\"rows\":[[\"2026-09\",\"Lab\",null]]}");
+        });
+        assertThat(models.calculate("q", null, input).rows().get(0)).containsExactly("2026-09", "Lab", null);
+    }
 }
