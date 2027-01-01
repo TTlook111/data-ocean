@@ -1297,6 +1297,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             )
         elif job.plan.operands:
             system += "两项 operands 必须逐项满足同版定义及各自范围，按顺序独立汇总后再相除或相减。"
+        if job.plan.operation in ("STATE_END", "STATE_AVG"):
+            # 时态核验要区分观察日与记录创建日。
+            system += (
+                "核实状态字段、实体键和观察区间，STATE_END取期末，STATE_AVG为完整逐日日末均值。"
+            )
         if job.plan.operation in FIELD_OPS:
             # 明确的字段求和按治理事实核验，不把它当作企业指标。
             system += "FIELD_ 前缀表示本次临时字段计算，检查用户明确要求、已确认字段、单位与范围。"
@@ -1736,6 +1741,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             job.plan
                             and job.plan.decision == "READY"
                             and not job.plan.operands
+                            and job.plan.operation not in ("STATE_END", "STATE_AVG")
                             and job.plan.operation not in FIELD_OPS
                             and (
                                 explicit_measure(job)

@@ -621,6 +621,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
     if job.workflowVersion == 6:
         # 模型只控制业务操作与依赖，类型、范围和资源均由程序核实。
         system += (
+            "观察时点余额和期间日均余额用STATE_END或STATE_AVG，metric为状态度量原词。"
             "临时计算的字段平均、最小、最大、计数和去重计数分别用 FIELD_AVG、FIELD_MIN、"
             "FIELD_MAX、FIELD_COUNT、FIELD_COUNT_DISTINCT，只有明确要求按原始字段计算时才用。"
             "高级分析优先用NEW，changes.output=ANALYSIS。日期必需，metric取第一个指标。"

@@ -14,6 +14,21 @@ def conflict(job: ModelJob) -> str | None:
     change, plan, goal = job.changes, job.plan, job.goal
     if not change or not plan or not goal or plan.decision != "READY" or change.output == "RAW":
         return None
+    if change.output in {"STATE_END", "STATE_AVG"}:
+        # 对期末查询只派发截止日。日均查询还需核验整个业务日历。
+        if (
+            plan.operation != change.output
+            or not plan.time
+            or (plan.time.start, plan.time.end) != (change.start, change.end)
+        ):
+            return "PERIOD"
+        if (
+            job.selection
+            and job.selection.selected
+            and change.end not in job.selection.selected.boundDates
+        ):
+            return "BOUND_DATE"
+        return None
     if change.program or plan.program:
         # 核对有序图及其每个输入，禁止生成提案自行增删分析步骤。
         if (

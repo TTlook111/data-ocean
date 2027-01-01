@@ -12,6 +12,7 @@ from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.contracts import Changes, Operand, Plan, QueryGoal, RequestedTerm
 from dataocean_ai.query.engine import expand, select
 from dataocean_ai.query.members import Unresolved
+from dataocean_ai.query.temporal import balance
 from dataocean_ai.query.terms import Evidence
 
 
@@ -155,6 +156,15 @@ def materialize(job: Materialized) -> Delivery:
     分支值只能经同一轴身份唯一定位，缺失、重行或截断不能隐式覆盖。
     """
     plan = job.plan
+    if plan.operation in ("STATE_END", "STATE_AVG") and plan.time:
+        # 只对有完整性凭证的结果计算日均或期末。
+        amount = balance(
+            job.rows,
+            date.fromisoformat(plan.time.start),
+            date.fromisoformat(plan.time.end),
+            plan.operation == "STATE_AVG",
+        )
+        return Delivery(timed=False, grouped=False, rows=[[format(amount, "f")]])
     operands = plan.operands
     program = plan.program
     if (

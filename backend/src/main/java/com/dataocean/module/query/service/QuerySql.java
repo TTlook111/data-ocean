@@ -386,6 +386,10 @@ final class QuerySql {
      * 编译有限读操作，并按已确认指标及所有实际依赖检查口径。
      */
     Compiled compile(Basis basis, Plan proposal, boolean mysql, String database) {
+        if ("STATE_END".equals(proposal.operation()) || "STATE_AVG".equals(proposal.operation())) {
+            // 业务时间类型已经在受权语义计划中明确指定。
+            return temporalInput(basis, proposal, mysql, database);
+        }
         if (proposal.program() != null) {
             // 多个分支先分别聚合，在同一个只读语句中形成受限计算输入。
             return analysisInput(basis, proposal, mysql, database);
@@ -1292,5 +1296,105 @@ final class QuerySql {
                 null,
                 capture.finish(tables),
                 Set.copyOf(keys));
+    }
+
+    /**
+     * 按 Python 绑定的已确认时钟和有界日历生成查询。只接受一张物理表，任何键重复都由汇总事实暴露。
+     */
+    private Compiled temporalInput(Basis basis, Plan plan, boolean mysql, String database) {
+        var time = plan.time();
+        if (time == null
+                || plan.fields() == null
+                || plan.fields().size() < 3
+                || plan.fields().size() > 4
+                || plan.grouping() != null
+                || !plan.filters().isEmpty()
+                || plan.factor() != null
+                || plan.operands() != null
+                || plan.program() != null
+                || plan.unit() == null
+                || !MetricRules.validUnit(plan.unit())) {
+            throw QueryFailure.knowledge();
+        }
+        var fields = plan.fields();
+        var value = fields.get(0);
+        var table = value.table();
+        var usage = new QueryUsage.Capture(basis);
+        var roles = new ArrayList<String>();
+        for (var f : fields) {
+            // 所有时间、标识和度量列都要求同一版正式引用，参数不得改变物理表。
+            checkField(basis, f);
+            var column = QueryCorpus.confirmedColumn(basis, f);
+            var fact = column == null ? null : basis.fact("COLUMN", column.columnId());
+            if (!f.table().equals(table) || fact == null) {
+                throw QueryFailure.knowledge();
+            }
+            if (f.equals(value)
+                    && (!plan.unit().equals(fact.getContent().path("unit").asString(""))
+                            || !column.nativeType()
+                                    .toLowerCase(Locale.ROOT)
+                                    .matches(
+                                            "(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|double|float|real).*"))) {
+                throw QueryFailure.knowledge();
+            }
+            roles.add(fact.getContent().path("usageRule").asString(""));
+            usage.field(f, "COMPUTE");
+        }
+        if (!time.field().equals(fields.get(2)) || !QueryCorpus.isDateField(basis, time.field())) {
+            throw QueryFailure.knowledge();
+        }
+        var start = parseDay(time.start());
+        var end = parseDay(time.end());
+        if (end.isBefore(start) || ChronoUnit.DAYS.between(start, end) > 365) {
+            throw QueryFailure.resource();
+        }
+        String observed = "a." + quote(fields.get(2).column(), mysql);
+        String on;
+        if ("SNAPSHOT".equals(time.mode()) && roles.equals(List.of("SNAPSHOT", "ENTITY_KEY", "OBSERVED_DAY"))) {
+            // 快照必须命中观察日。
+            on = observed + " = d.day_key";
+        } else if ("VERSION".equals(time.mode())
+                && roles.equals(List.of("VERSION", "ENTITY_KEY", "VALID_FROM", "VALID_TO"))
+                && QueryCorpus.isDateField(basis, fields.get(3))) {
+            // 区间左闭右开，失效日为空代表尚未失效。
+            String until = "a." + quote(fields.get(3).column(), mysql);
+            on = observed + " <= d.day_key AND (" + until + " IS NULL OR " + until + " > d.day_key)";
+        } else if ("DELTA".equals(time.mode()) && roles.equals(List.of("DELTA", "ENTITY_KEY", "EVENT_DAY"))) {
+            // 仅接受已确认从期初到观察日完整的增减流水。键按事件去重核实。
+            on = observed + " <= d.day_key";
+        } else {
+            throw QueryFailure.knowledge();
+        }
+        var days = new ArrayList<String>();
+        var parameters = new ArrayList<Object>();
+        var first = "STATE_END".equals(plan.operation()) ? end : start;
+        for (var day = first; !day.isAfter(end); day = day.plusDays(1)) {
+            // 闭区间按占位符传入，不拼接任何日期文本。
+            days.add("SELECT CAST(? AS DATE) AS day_key");
+            parameters.add(day);
+            if (day.equals(end)) {
+                break;
+            }
+        }
+        String amount = "a." + quote(value.column(), mysql);
+        String identity = "a." + quote(fields.get(1).column(), mysql);
+        String sql = "SELECT d.day_key, SUM(" + amount + "), CASE WHEN COUNT(*)=COUNT(DISTINCT " + identity
+                + ") AND COUNT(*)=COUNT("
+                + amount + ") THEN 1 ELSE 0 END FROM (" + String.join(" UNION ALL ", days) + ") d LEFT JOIN "
+                + sqlTable(basis, table, mysql, database) + " a ON " + on + " GROUP BY d.day_key ORDER BY d.day_key";
+        return new Compiled(
+                sql,
+                parameters,
+                List.of(
+                        new QueryColumnVO("date", "观察日"),
+                        new QueryColumnVO("value", "余额"),
+                        new QueryColumnVO("valid", "完整性")),
+                List.copyOf(fields),
+                plan.unit(),
+                "按获准的日期与状态定义核对。",
+                false,
+                null,
+                usage.finish(List.of(table)),
+                Set.of());
     }
 }

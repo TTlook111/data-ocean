@@ -331,7 +331,8 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         # 不论模型选择路径，实际提案不得跳过明确的已发布度量身份。
         return {"result": Plan(decision="NO_KNOWLEDGE")}
     if isinstance(result, Plan) and (
-        result.operation in (*FIELD_OPS, "TOTAL_RATIO", "TOTAL_DIFFERENCE", "ANALYSIS")
+        result.operation
+        in (*FIELD_OPS, "TOTAL_RATIO", "TOTAL_DIFFERENCE", "ANALYSIS", "STATE_END", "STATE_AVG")
         or result.program is not None
         or result.operands is not None
         or result.factor is not None

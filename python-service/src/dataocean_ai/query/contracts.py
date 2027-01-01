@@ -156,7 +156,9 @@ class TimeSelection(BaseModel):
     # 统计窗口使用的业务日期列。
     field: Column
     # 趋势按日期升序，显式倒序独立于聚合值的排名。
-    mode: Literal["DAY", "TREND", "TREND_DESC", "RANGE", "MONTH_COMPARE"]
+    mode: Literal[
+        "DAY", "TREND", "TREND_DESC", "RANGE", "MONTH_COMPARE", "SNAPSHOT", "VERSION", "DELTA"
+    ]
     # 已确定的起始业务日。
     start: str | None = Field(default=None, min_length=10, max_length=10)
     # 已确定的结束业务日。
@@ -271,6 +273,8 @@ class Plan(BaseModel):
             "FIELD_COUNT",
             "FIELD_COUNT_DISTINCT",
             "ANALYSIS",
+            "STATE_END",
+            "STATE_AVG",
             "TOTAL_RATIO",
             "TOTAL_DIFFERENCE",
             "SUM_DIFFERENCE",
@@ -672,6 +676,8 @@ class Changes(BaseModel):
         "DIVIDE",
         "SUBTRACT",
         "ANALYSIS",
+        "STATE_END",
+        "STATE_AVG",
     ]
     # 仅高级计算要求可使用受限运算图。
     program: Program | None = None

@@ -494,6 +494,16 @@ class QueryWorker {
             // 计算图必须与冻结意图完全相同，不能在模型提案中插入节点。
             throw QueryFailure.planTargetMismatch();
         }
+        if (resolved.plan() != null
+                && ("STATE_END".equals(resolved.plan().operation())
+                        || "STATE_AVG".equals(resolved.plan().operation()))
+                && (generated
+                        || intent == null
+                        || intent.changes() == null
+                        || !resolved.plan().operation().equals(intent.changes().output()))) {
+            // 状态查询只能从受权的结构化变更进入。
+            throw QueryFailure.planTargetMismatch();
+        }
         // 临时操作只能来自新协议的确定性展开，不能来自模型提案。
         if (resolved.plan() != null
                 && (resolved.plan().operation() != null
@@ -929,7 +939,9 @@ class QueryWorker {
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
                             var issued = prepared.reasoning().plan();
-                            if (issued.program() != null) {
+                            if (issued.program() != null
+                                    || "STATE_END".equals(issued.operation())
+                                    || "STATE_AVG".equals(issued.operation())) {
                                 // 截断的原始汇总不允许用于分母、连续判断或排名。
                                 if (data.isTruncated()) {
                                     throw QueryFailure.resource();

@@ -35,6 +35,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -2517,5 +2518,79 @@ class QuerySqlTest {
         var unapproved = new Plan("READY", null, "1", "FIELD_SUM", "采样值", "件", inputs, List.of(), time);
         assertThatThrownBy(() -> new QuerySql().compile(basis, unapproved, true, "sales"))
                 .isInstanceOf(QueryFailure.class);
+    }
+
+    /**
+     * 快照、历史区间和期初齐全的流水必须用各自的受控编译模板。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"SNAPSHOT", "VERSION", "DELTA"})
+    void approvedStateProfiles(String mode) {
+        // 版本表有两个日期，不能把专用时钟混入普通单业务日的关联样例。
+        var table = orderTable(
+                1,
+                "ledger",
+                "TABLE",
+                List.of(),
+                orderColumn(13, "value", "decimal"),
+                orderColumn(103, "entity", "bigint"),
+                orderColumn(16, "start_day", "date"),
+                orderColumn(116, "expires_on", "date"));
+        var columns = table.entry().columns().stream()
+                .collect(
+                        Collectors.toMap(col -> Long.toString(col.columnId()), col -> new Field("ledger", col.name())));
+        var basis = new Basis(
+                null,
+                null,
+                0,
+                "状态",
+                Map.of("ledger", table),
+                columns,
+                new HashMap<>(),
+                columns.values().stream().collect(Collectors.toMap(field -> field, Field::column)));
+        var roles =
+                switch (mode) {
+                    case "SNAPSHOT" -> List.of("SNAPSHOT", "ENTITY_KEY", "OBSERVED_DAY");
+                    case "VERSION" -> List.of("VERSION", "ENTITY_KEY", "VALID_FROM", "VALID_TO");
+                    default -> List.of("DELTA", "ENTITY_KEY", "EVENT_DAY");
+                };
+        var ids = List.of("13", "103", "16", "116");
+        for (int i = 0; i < roles.size(); i++) {
+            // 每个输入都有独立确认的角色。
+            var content = JsonMapper.builder()
+                    .build()
+                    .createObjectNode()
+                    .put("usageRule", roles.get(i))
+                    .put("unit", "件");
+            basis.facts()
+                    .put(
+                            "COLUMN:" + ids.get(i),
+                            new GovernanceFactVO(
+                                    new GovernanceTargetVO("1", "COLUMN", ids.get(i)),
+                                    ids.get(i),
+                                    1,
+                                    "10",
+                                    "数量",
+                                    content,
+                                    List.of()));
+        }
+        var time = new TimeSelection(basis.fields().get("16"), mode, "2026-03-01", "2026-03-04", false);
+        var fields =
+                ids.subList(0, roles.size()).stream().map(basis.fields()::get).toList();
+        var average = new Plan("READY", null, "1", "STATE_AVG", "余额", "件", fields, List.of(), time);
+        var end = new Plan("READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), time);
+        var sql = new QuerySql();
+        var output = sql.compile(basis, average, true, "sales");
+        assertThat(output.parameters()).hasSize(4);
+        assertThat(output.sql())
+                .contains("COUNT(DISTINCT", "LEFT JOIN", "GROUP BY")
+                .doesNotContain("2026-03");
+        assertThat(sql.compile(basis, end, false, "sales").parameters()).hasSize(1);
+        if ("VERSION".equals(mode)) {
+            // 左闭右开，失效日不再参与。
+            assertThat(output.sql()).contains("expires_on", "IS NULL", " > d.day_key");
+        }
+        basis.facts().remove("COLUMN:103");
+        assertThatThrownBy(() -> sql.compile(basis, average, true, "sales")).isInstanceOf(QueryFailure.class);
     }
 }

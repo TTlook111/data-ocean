@@ -56,6 +56,7 @@ from dataocean_ai.query.roles import (
     object_tail,
     series_member,
 )
+from dataocean_ai.query.temporal import state_plan
 from dataocean_ai.query.terms import (
     Evidence,
     Predicate,
@@ -1396,6 +1397,14 @@ def primary(job: Input) -> Resolution | None:
     if not label:
         return None
     try:
+        if change.output in {"STATE_END", "STATE_AVG"}:
+            # 状态口径不允许退化为普通跨期求和。
+            return Resolution(
+                action="READY",
+                plan=state_plan(
+                    job.evidence, goal, change, intent.conditions or [], job.frame.calendar
+                ),
+            )
         if change.output == "ANALYSIS":
             # 业务计算图只允许在证据齐全时进入编译。
             graph, scope_terms = graph_plan(

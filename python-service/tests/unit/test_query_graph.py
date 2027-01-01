@@ -11,6 +11,8 @@ from dataocean_ai.query.analysis import Program, Shape, evaluate, infer, ticks
 from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.contracts import Changes, Column, QueryGoal
 from dataocean_ai.query.graph_plan import Materialized, graph_plan, materialize
+from dataocean_ai.query.members import Unresolved
+from dataocean_ai.query.temporal import balance, state_plan
 from dataocean_ai.query.terms import Evidence
 
 
@@ -165,3 +167,78 @@ def test_reject_cycle_and_absent_month():
             Program(sources=["a"], period="DAY", steps=[{"op": "CUMULATIVE", "left": 0}]),
             [Shape(unit="件", timed=True, grouped=False)],
         )
+
+
+def test_snapshot_is_not_a_flow():
+    """
+    只有完整的三十个观察日才能求日均。重复版本、漏日、缺值分别停止。
+    """
+    first = date(2026, 4, 1)
+    last = date(2026, 4, 30)
+    rows = [
+        [f"2026-04-{i:02d}", str(100 if i <= 10 else 130 if i <= 20 else 110), "1"]
+        for i in range(1, 31)
+    ]
+    assert balance(rows, first, last, False) == 110
+    assert balance(rows, first, last, True) == D(3400) / 30
+    for invalid in [
+        rows[:-1],
+        rows[1:],
+        rows + rows[:1],
+        rows[:-1] + [["2026-04-30", "290", "0"]],
+        rows[:-1] + [["2026-04-30", None, "1"]],
+    ]:
+        with pytest.raises(ValueError):
+            # 不能通过截短区间或补零来通过。
+            balance(invalid, first, last, True)
+
+
+@pytest.mark.parametrize(
+    "mode,roles",
+    [
+        ("SNAPSHOT", ["OBSERVED_DAY"]),
+        ("VERSION", ["VALID_FROM", "VALID_TO"]),
+        ("DELTA", ["EVENT_DAY"]),
+    ],
+)
+def test_state_binding_and_delivery(mode, roles):
+    """
+    没有明确的时间适用角色或实体键就不能使用余额列。
+    """
+    concepts = [{"kind": "TABLE", "objectId": "4", "id": "4", "grain": "一条记录"}]
+    fields = {}
+    dates = []
+    for n, role in enumerate([mode, "ENTITY_KEY", *roles]):
+        # 模拟平台确认角色和字段身份。
+        column = Column(table="device", column=f"field_{n}")
+        fields[str(n)] = column
+        if n >= 2:
+            dates.append(column)
+        concepts.append(
+            {
+                "kind": "COLUMN",
+                "objectId": "4",
+                "id": str(n),
+                "businessName": "余额" if n == 0 else role,
+                "usageFacts": [
+                    {"path": "fieldRole", "value": ["MEASURE", "IDENTIFIER", "TIME", "TIME"][n]},
+                    {"path": "usageRule", "value": role},
+                    {"path": "unit", "value": "台"},
+                    {"path": "timeSemantics", "value": "业务日"},
+                ],
+            }
+        )
+    proof = Evidence(
+        snippet={"binding": "22", "semantic": {"concepts": concepts}}, fields=fields, dates=dates
+    )
+    change = Changes(
+        output="STATE_END", period="GIVEN", grain="TOTAL", start="2026-04-01", end="2026-04-30"
+    )
+    args = ([proof], QueryGoal(measure="余额"), change, [], CalendarScope(anchor=date(2026, 5, 1)))
+    plan = state_plan(*args)
+    assert plan.time.mode == mode
+    assert materialize(Materialized(plan=plan, rows=[["2026-04-30", "110", "1"]])).rows == [["110"]]
+    proof.dates.clear()
+    with pytest.raises(Unresolved):
+        # 没有可核实的日期类型。
+        state_plan(*args)
