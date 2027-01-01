@@ -33,8 +33,10 @@ from dataocean_ai.governance.discovery import (
     DiscoveryScope,
     catalog_relations,
     discovery_excerpt,
+    grain_evidence,
     metric_fields,
     negated_declaration,
+    related_tables,
     relation_candidates,
 )
 from dataocean_ai.governance.security import worker_token
@@ -389,7 +391,7 @@ def fit_discovery(scope: DiscoveryScope, budget: int, limits: set[str]) -> list[
     先保留发起表身份和可用字段，超额时缩去注释，外键必须完整可见。
     """
     tables = []
-    for table in sorted(scope.tables, key=lambda entry: entry.id != scope.anchor):
+    for table in related_tables(scope):
         # 未展示的字段不能通过外键附带给模型。
         value = table.model_dump()
         size = len(compact_json(value).encode()) + 1
@@ -587,6 +589,13 @@ def prepare(state: ModelGraphState) -> ModelGraphState:
         }
         room = min(11000, MAX_PROMPT_BYTES - len(compact_json(payload).encode()))
         tables.extend(fit_discovery(context.discovery, room, limits))
+        if "INPUT_BUDGET" not in limits:
+            # 裁剪过的复合键不能冒充完整身份。候选证据最多占用独立余量。
+            profile = grain_evidence(tables)
+            if len(compact_json(profile).encode()) <= min(
+                2000, MAX_PROMPT_BYTES - len(compact_json(payload).encode()) - 2300
+            ):
+                payload["grainEvidence"] = profile
         # 已确认指标与当前可见目录共同提供复用依据，保留业务资料的剩余预算。
         visible = {field["id"] for table in tables for field in table["fields"]}
         existing = []

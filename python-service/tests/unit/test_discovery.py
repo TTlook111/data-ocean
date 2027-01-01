@@ -908,3 +908,31 @@ def test_discovery_material_cannot_mix_independent_technical_subjects():
     for raw in ("共同说明", "event.key 关联 cost_event.key", "event.value：实际合计"):
         # 保留原件字节来源，不拼接或改写证据。
         assert source_sections(raw, context) == [(0, raw)]
+
+
+def test_neighbors_and_snapshot_candidates():
+    """
+    名录排在无关表前，复合身份中的日期只形成时点候选。
+    """
+    from dataocean_ai.governance.discovery import DiscoveryScope, grain_evidence, related_tables
+
+    def table(n):
+        """
+        使用跨对象唯一的结构编号。
+        """
+        return dict(
+            id=n,
+            name=n,
+            fields=[dict(id=n, type="int", name=n, primary=True, comment=None)],
+            foreignKeys=[],
+        )
+
+    current = table("1")
+    current["fields"].append(dict(id="4", name="day", type="date", primary=True, comment=None))
+    current["foreignKeys"] = [[dict(left="1", right="3")]]
+    scope = DiscoveryScope(kind="METRIC", anchor="1", tables=[table("2"), current, table("3")])
+    ordered = related_tables(scope)
+    assert [t.id for t in ordered] == ["1", "3", "2"]
+    proof = grain_evidence([t.model_dump() for t in ordered])
+    assert proof[0]["timeInIdentity"]
+    assert proof[0]["links"] == [{"target": "3", "columns": ["1"], "role": "referenceCandidate"}]
