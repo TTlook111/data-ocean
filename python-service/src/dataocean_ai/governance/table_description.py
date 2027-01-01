@@ -960,11 +960,17 @@ async def propose_discovery(
     sample: Callable[[int, str, str | None], Awaitable[dict]] | None,
 ) -> tuple[DiscoveryAnswer, CallReceipt]:
     """
-    已完成的指标回包若结构或字段引用无效，在原任务内复核后仅补一次。不重复取样。
+    已完成的发现回包若结构或字段引用无效，在原任务内复核后仅补一次。不重复取样。
     """
     scope = json.loads(prompt)["scope"]
     metric = scope["kind"] == "METRIC"
     system = DISCOVERY_PROMPT
+    if not metric:
+        # 关联仅允许当前可见编号，不能由表名称或结构线索代替字段身份。
+        system += (
+            "关联的 pairs.left 和 pairs.right 必须各自复制 scope.tables[].fields[].id，"
+            "禁止填列名、表编号或对象，fields 为空数组。资料不能独立证明时返回空 candidates。"
+        )
     if metric:
         # 公式中的限定列名与结构化依赖的稳定编号不能互换。
         system += (
@@ -981,20 +987,38 @@ async def propose_discovery(
             )
     except StructuredOutputError as error:
         # 拒绝、结果未知和没有消费回执的失败不能触发补发。
-        if not metric or error.receipt is None:
+        if error.receipt is None:
             raise
         receipt = error.receipt
     else:
-        # 空候选是合法结果。关联仍保持已有结构核对路径。
-        if not metric or references_visible(answer, scope):
+        # 空候选是合法结果。所有发现类型使用同一可见范围。
+        if references_visible(answer, scope):
             return answer, receipt
 
+    return await correct_discovery(config, prompt, recheck, system, receipt)
+
+
+async def correct_discovery(
+    config: ChatConfiguration,
+    prompt: str,
+    recheck: Callable[[], Awaitable[None]],
+    system: str,
+    receipt: CallReceipt,
+) -> tuple[DiscoveryAnswer, CallReceipt]:
+    """仅对完整消费回执补一次，原授权、范围和调用台账不变。"""
+    scope = json.loads(prompt)["scope"]
+    instruction = (
+        "重新提交完整指标，逐个核对日期、筛选、分组、计量和公式的字段编号。"
+        if scope["kind"] == "METRIC"
+        else "关联键对只填字段编号字符串，不能填列名。缺证返回空 candidates。"
+    )
     # 不透传失败正文，不补造引用，不用外部目录扩张可见字段范围。
     await recheck()
     corrected, extra = await generate(
         config,
-        system + "上轮结构或引用无效。只用原始输入重新提交完整指标，逐个核对日期、筛选、分组、"
-        "计量和公式的字段编号，不要返回不在本次目录内的编号。"
+        system
+        + "上轮结构或引用无效。只用原始输入，不要返回不在本次目录内的编号。"
+        + instruction
         + compact_json(DiscoveryAnswer.model_json_schema()),
         prompt,
         DiscoveryAnswer,
@@ -1069,6 +1093,11 @@ async def invoke_model(state: ModelGraphState, runtime: Runtime[TaskContext]) ->
                         if error.receipt is None:
                             raise
                         discovered, call = DiscoveryAnswer(candidates=[]), error.receipt
+                    if not references_visible(discovered, json.loads(state["prompt"])["scope"]):
+                        # 错误的模型补充不可污染已确认技术键，纠正失败时仍按缺证停止。
+                        discovered, call = await correct_discovery(
+                            config, state["prompt"], recheck, DISCOVERY_PROMPT, call
+                        )
                     return {"discovered": discovered, "call": call}
             # 仅在没有技术键的资料发现或需要获取指标依据时才可能调用取样工具。
             discovered, call = await propose_discovery(config, state["prompt"], recheck, sample)

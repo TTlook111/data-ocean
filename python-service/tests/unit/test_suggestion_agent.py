@@ -290,14 +290,15 @@ def test_all_governance_nodes_can_request_a_sample(
 @pytest.mark.parametrize(
     "scenario", ["valid", "foreign", "repeated", "expired", "format", "unknown"]
 )
-def test_metric_discovery_rechecks_invalid_references_once(monkeypatch, scenario):
+@pytest.mark.parametrize("kind", ["METRIC", "RELATION"])
+def test_discovery_rechecks_invalid_references_once(monkeypatch, scenario, kind):
     """
     仅凭已完成回执对错用物理列名的建议发起一次纠正。不能重放未知结果或扩大读取。
     """
     from unittest.mock import AsyncMock
 
     table = {"id": "9", "fields": [{"id": "42", "name": "duration"}]}
-    prompt = json.dumps({"scope": {"kind": "METRIC", "tables": [table]}})
+    prompt = json.dumps({"scope": {"kind": kind, "tables": [table]}})
     config = SimpleNamespace(revision_id="17")
     receipt = CallReceipt(
         revision_id="17",
@@ -320,6 +321,14 @@ def test_metric_discovery_rechecks_invalid_references_once(monkeypatch, scenario
     invalid = table_description.DiscoveryAnswer(
         candidates=[{**candidate, "metricRules": {"dimensionFieldIds": ["log.channel"]}}]
     )
+    if kind == "RELATION":
+        # 物理列名不能充当编号。缺少独立依据时允许纠正为空候选。
+        valid = table_description.DiscoveryAnswer(candidates=[])
+        invalid = table_description.DiscoveryAnswer(
+            candidates=[
+                {**candidate, "fields": [], "pairs": [{"left": "42", "right": "log.channel"}]}
+            ]
+        )
     # 未知状态没有可确认的上次回执，不能进入补发。
     first = (valid if scenario == "valid" else invalid, receipt)
     if scenario in {"format", "unknown"}:
