@@ -21,8 +21,8 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TurnLink,
 )
+from dataocean_ai.query.expansion import Input, Resolution, primary, wait
 from dataocean_ai.query.reading import Reading, checked
-from dataocean_ai.query.resolution import Input, Resolution, primary, wait
 
 
 class EngineJob(BaseModel):

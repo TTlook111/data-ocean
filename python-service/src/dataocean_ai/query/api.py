@@ -36,11 +36,12 @@ from dataocean_ai.query.delivery import (
     summarize,
 )
 from dataocean_ai.query.dispatch import Decision, Observation, next_action
+from dataocean_ai.query.expansion import Input as ResolutionInput
+from dataocean_ai.query.expansion import Resolution
 from dataocean_ai.query.frame import Frame, FrameInput, frame
 from dataocean_ai.query.graph_plan import Delivery, Materialized, materialize
 from dataocean_ai.query.journal import QueryStepError, journal
-from dataocean_ai.query.resolution import Input as ResolutionInput
-from dataocean_ai.query.resolution import Resolution, resolve
+from dataocean_ai.query.resolution import resolve
 from dataocean_ai.query.roles import ScopeBinding, bind_scope
 from dataocean_ai.query.semantic_route import Answer, EngineJob, route_engine, verify_member
 from dataocean_ai.query.workflow import run
