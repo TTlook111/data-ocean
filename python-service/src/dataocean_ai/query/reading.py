@@ -16,6 +16,7 @@ from dataocean_ai.adapters.chat import (
 )
 from dataocean_ai.query.calendar_scope import CalendarInput, CalendarScope, calendar_scope
 from dataocean_ai.query.contracts import (
+    FIELD_OPS,
     AnswerIntent,
     Changes,
     ContextJob,
@@ -332,7 +333,7 @@ async def followup(
     if not prior.get("time") or prior.get("operation") not in (
         "SUM",
         "COUNT_DISTINCT",
-        "FIELD_SUM",
+        *FIELD_OPS,
     ):
         return None
     instruction = (
@@ -499,7 +500,7 @@ async def recover_daily(job: ContextJob, result: Intent, clock: CalendarScope) -
         return result
     plan = selected.get("plan") or {}
     if (
-        plan.get("operation") not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM")
+        plan.get("operation") not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS)
         or (plan.get("time") or {}).get("mode") != "RANGE"
         or plan.get("grouping")
         or goal.measure not in (None, plan.get("metric"), plan.get("unit"))
@@ -620,6 +621,8 @@ async def read_demand(job: ContextJob) -> Intent | None:
     if job.workflowVersion == 6:
         # 模型只控制业务操作与依赖，类型、范围和资源均由程序核实。
         system += (
+            "临时计算的字段平均、最小、最大、计数和去重计数分别用 FIELD_AVG、FIELD_MIN、"
+            "FIELD_MAX、FIELD_COUNT、FIELD_COUNT_DISTINCT，只有明确要求按原始字段计算时才用。"
             "高级分析优先用NEW，changes.output=ANALYSIS。日期必需，metric取第一个指标。"
             "changes.program为对象，sources按顺序列出1至4个指标原文，不重复，period为TOTAL、DAY或MONTH。"
             "steps每项有op和left，按从零起的输入序号引用，后续步骤依次编号。"

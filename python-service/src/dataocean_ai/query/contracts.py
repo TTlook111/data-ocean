@@ -198,6 +198,12 @@ class ExpressionSelection(BaseModel):
     groupIndex: StrictInt | None = Field(default=None, ge=0)  # noqa: N815
 
 
+# 临时度量只能在受权的确定性路径出现。
+FIELD_OPS = frozenset(
+    ("FIELD_SUM", "FIELD_AVG", "FIELD_MIN", "FIELD_MAX", "FIELD_COUNT", "FIELD_COUNT_DISTINCT")
+)
+
+
 class Operand(BaseModel):
     """
     已发布的独立标量输入，禁止自由连接或嵌套子查询。
@@ -259,6 +265,11 @@ class Plan(BaseModel):
             "COUNT_DISTINCT",
             "SUM",
             "FIELD_SUM",
+            "FIELD_AVG",
+            "FIELD_MIN",
+            "FIELD_MAX",
+            "FIELD_COUNT",
+            "FIELD_COUNT_DISTINCT",
             "ANALYSIS",
             "TOTAL_RATIO",
             "TOTAL_DIFFERENCE",
@@ -649,7 +660,19 @@ class Changes(BaseModel):
     # 只保留明确的计量单位请求。
     unit: str | None = Field(default=None, max_length=32)
     # 区别原值披露与统计计算。
-    output: Literal["VALUE", "RAW", "FIELD_SUM", "DIVIDE", "SUBTRACT", "ANALYSIS"]
+    output: Literal[
+        "VALUE",
+        "RAW",
+        "FIELD_SUM",
+        "FIELD_AVG",
+        "FIELD_MIN",
+        "FIELD_MAX",
+        "FIELD_COUNT",
+        "FIELD_COUNT_DISTINCT",
+        "DIVIDE",
+        "SUBTRACT",
+        "ANALYSIS",
+    ]
     # 仅高级计算要求可使用受限运算图。
     program: Program | None = None
     # 第二个指标的原词，顺序决定分母或减数。

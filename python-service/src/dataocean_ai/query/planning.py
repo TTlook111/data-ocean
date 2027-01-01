@@ -19,6 +19,7 @@ from dataocean_ai.query.binding import metric_unit_matches
 from dataocean_ai.query.calculation import calculation_hint
 from dataocean_ai.query.consistency import conflict
 from dataocean_ai.query.contracts import (
+    FIELD_OPS,
     Check,
     Column,
     Condition,
@@ -1296,9 +1297,9 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             )
         elif job.plan.operands:
             system += "两项 operands 必须逐项满足同版定义及各自范围，按顺序独立汇总后再相除或相减。"
-        if job.plan.operation == "FIELD_SUM":
+        if job.plan.operation in FIELD_OPS:
             # 明确的字段求和按治理事实核验，不把它当作企业指标。
-            system += "FIELD_SUM 是本次临时字段求和，检查用户明确要求、已确认字段、单位与范围。"
+            system += "FIELD_ 前缀表示本次临时字段计算，检查用户明确要求、已确认字段、单位与范围。"
         members = _member_sets(job.plan.filters, job.plan.grouping)
         if (
             not members
@@ -1735,7 +1736,7 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
                             job.plan
                             and job.plan.decision == "READY"
                             and not job.plan.operands
-                            and job.plan.operation != "FIELD_SUM"
+                            and job.plan.operation not in FIELD_OPS
                             and (
                                 explicit_measure(job)
                                 or job.goal

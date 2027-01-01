@@ -194,7 +194,8 @@ def test_raw_projection_is_separate():
     assert review_request(job).decision == "DENY"
 
 
-def test_field_sum_needs_approved_additivity():
+@pytest.mark.parametrize("aggregate", ["SUM", "COUNT", "COUNT_DISTINCT", "MIN", "MAX", "AVG"])
+def test_field_sum_needs_approved_additivity(aggregate):
     """
     同一字段只有在明确允许累加、单位和业务时间已确认时可以临时求和。
     """
@@ -230,9 +231,9 @@ def test_field_sum_needs_approved_additivity():
     with pytest.raises(Unresolved):
         # 数值列不自动具有求和资格。
         temporary([evidence], "件数")
-    facts[1]["usageFacts"].append({"path": "usageRule", "value": "SUM"})
-    selection = temporary([evidence], "件数")
-    assert selection.rules["operation"] == "FIELD_SUM"
+    facts[1]["usageFacts"].append({"path": "usageRule", "value": aggregate})
+    selection = temporary([evidence], "件数", operation="FIELD_" + aggregate)
+    assert selection.rules["operation"] == "FIELD_" + aggregate
     assert selection.rules["unit"] == "件"
     assert selection.fixed == []
 

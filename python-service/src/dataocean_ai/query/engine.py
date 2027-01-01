@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.contracts import (
+    FIELD_OPS,
     Changes,
     Column,
     Condition,
@@ -114,10 +115,14 @@ def select(evidence: list[Evidence], label: str, binding: str | None = None) -> 
     return next(iter(choices.values()), None)
 
 
-def temporary(evidence: list[Evidence], label: str, binding: str | None = None) -> Definition:
+def temporary(
+    evidence: list[Evidence], label: str, binding: str | None = None, operation: str = "FIELD_SUM"
+) -> Definition:
     """
     仅允许已发布字段的显式求和资格和单一业务时间，不改写任何正式指标。
     """
+    if operation not in FIELD_OPS:
+        raise Unresolved("未获准的字段运算。")
     options = {}
     for item in evidence:
         source = item.snippet["binding"]
@@ -131,8 +136,14 @@ def temporary(evidence: list[Evidence], label: str, binding: str | None = None) 
             # 只有明确确认的结构化授权标记才表示可加，不能根据数字类型推断。
             uses = {v["path"]: v["value"] for v in fact.get("usageFacts", [])}
             if (
-                uses.get("fieldRole") != "MEASURE"
-                or uses.get("usageRule") != "SUM"
+                (
+                    uses.get("fieldRole") != "MEASURE"
+                    and not (
+                        operation in {"FIELD_COUNT", "FIELD_COUNT_DISTINCT"}
+                        and uses.get("fieldRole") in {"IDENTIFIER", "CATEGORY", "TEXT"}
+                    )
+                )
+                or uses.get("usageRule") != operation.removeprefix("FIELD_")
                 or not uses.get("unit")
             ):
                 continue
@@ -162,7 +173,7 @@ def temporary(evidence: list[Evidence], label: str, binding: str | None = None) 
             rule = {
                 "unitMode": "FIXED",
                 "unit": uses["unit"],
-                "operation": "FIELD_SUM",
+                "operation": operation,
                 "fields": [col.model_dump()],
                 "dateField": dates[0].model_dump(),
                 "fixedFilters": [],
@@ -171,7 +182,7 @@ def temporary(evidence: list[Evidence], label: str, binding: str | None = None) 
                 source, {**fact, "label": label, "dimensions": dims}, rule, [item]
             )
     if len(options) != 1:
-        raise Unresolved("无法唯一核实字段求和资格、单位、统计粒度与业务日。")
+        raise Unresolved("无法唯一核实字段运算资格、单位、统计粒度与业务日。")
     return next(iter(options.values()))
 
 
@@ -188,7 +199,7 @@ def expand(
     """
     rules = definition.rules
     if (
-        rules.get("operation") not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM")
+        rules.get("operation") not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS)
         or len(rules.get("fields") or []) != 1
     ):
         raise Unresolved("该指标需要复合计算，请明确要使用的基础指标。")
@@ -209,11 +220,13 @@ def expand(
     if previous:
         # 先剥离旧公式约束，不能将旧指标固定条件带入新定义。
         prior = (
-            temporary(definition.evidence, previous.metric or "", previous.binding)
-            if previous.operation == "FIELD_SUM"
+            temporary(
+                definition.evidence, previous.metric or "", previous.binding, previous.operation
+            )
+            if previous.operation in FIELD_OPS
             else select(definition.evidence, previous.metric or "", previous.binding)
         )
-        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT", "FIELD_SUM"):
+        if not prior or previous.operation not in ("SUM", "COUNT_DISTINCT", *FIELD_OPS):
             raise Unresolved("上一轮的指标依据已不可用，请重新指定。")
         old = [
             x

@@ -2490,4 +2490,32 @@ class QuerySqlTest {
         assertThat(compiled.parameters()).hasSize(3).contains("paid");
         assertThat(compiled.projection()).contains(amount, label, day.field());
     }
+
+    /**
+     * 字段计算只能使用该列已发布的运算，调用方不能通过切换模板扩大资格。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"AVG", "MIN", "MAX", "COUNT", "COUNT_DISTINCT"})
+    void fieldAggregationMatchesPublishedGrant(String allowed) {
+        var content = JsonMapper.builder()
+                .build()
+                .createObjectNode()
+                .put("businessName", "采样值")
+                .put("usageRule", allowed)
+                .put("unit", "件");
+        var basis = orderBasis();
+        basis.facts()
+                .put(
+                        "COLUMN:13",
+                        new GovernanceFactVO(
+                                new GovernanceTargetVO("1", "COLUMN", "13"), "13", 1, "10", "样本值", content, List.of()));
+        var time = new TimeSelection(basis.fields().get("16"), "DAY", "2026-03-01", "2026-03-01", false);
+        var inputs = List.of(basis.fields().get("13"));
+        var plan = new Plan("READY", null, "1", "FIELD_" + allowed, "采样值", "件", inputs, List.of(), time);
+        var compiled = new QuerySql().compile(basis, plan, true, "sales");
+        assertThat(compiled.sql()).contains(allowed.equals("COUNT_DISTINCT") ? "COUNT(DISTINCT" : allowed + "(");
+        var unapproved = new Plan("READY", null, "1", "FIELD_SUM", "采样值", "件", inputs, List.of(), time);
+        assertThatThrownBy(() -> new QuerySql().compile(basis, unapproved, true, "sales"))
+                .isInstanceOf(QueryFailure.class);
+    }
 }
