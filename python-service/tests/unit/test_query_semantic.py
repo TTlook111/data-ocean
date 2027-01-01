@@ -46,7 +46,9 @@ from dataocean_ai.query.semantic_route import (
     EngineJob,
     Selection,
     business_choices,
+    percentage,
     resolve_selected,
+    roles,
     route_engine,
     verify_member,
 )
@@ -584,6 +586,20 @@ def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
         without, Selection(action="DATA", metric="到发量", members=["青峰站点"])
     )
     assert selected.resolution.lookup.candidate == "青峰"
+    # 名称只出现一次，用户要求的是按该维度排名。排序分组和单值筛选分别校验。
+    ranked = Selection(
+        action="DATA",
+        metric="到发量",
+        dimension="站点名称",
+        members=["站点名称"],
+        order="DESC",
+        limit=3,
+    )
+    assert not roles(without, ranked, "按站点名称列出到发量前三名").members
+    assert roles(without, ranked, "按站点名称列出名为站点名称的对象").members
+    scoped = ranked.model_copy(update={"members": ["青峰"], "order": None, "limit": None})
+    assert roles(without, scoped, "青峰到发量").dimension is None
+    assert roles(without, scoped, "青峰到发量按站点名称分组").dimension == "站点名称"
     assert first.lookup.candidate == "青峰" and first.plan.filters[0].value == "青峰站点"
     assert "presence" not in args.model_dump()
     # 独立目录里有两条同名记录时，不能把名称当成唯一身份继续执行。
@@ -836,3 +852,15 @@ def test_formal_formula_uses_only_published_operands(op):
     origin.rules["fields"] = []
     with pytest.raises(Unresolved):
         expand(origin, goal, changes, [], clock, None)
+
+
+@pytest.mark.parametrize("order,operation", [("ASC", "BOTTOM"), ("DESC", "TOP")])
+def test_share_expands_once_before_ranking(order, operation):
+    """不同业务对象使用完全相同的分母和排名依赖。"""
+    choice = Selection(
+        action="DATA", metric="检测量", dimension="检验室", share=True, order=order, limit=4
+    )
+    graph = percentage(choice)
+    assert [(x.op, x.left, x.size) for x in graph.steps] == [("SHARE", 0, None), (operation, 1, 4)]
+    with pytest.raises(ValueError):
+        percentage(choice.model_copy(update={"program": graph}))

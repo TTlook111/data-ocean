@@ -21,6 +21,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TurnLink,
 )
+from dataocean_ai.query.engine import select
 from dataocean_ai.query.expansion import Input, Resolution, primary, wait
 from dataocean_ai.query.reading import Reading, checked
 from dataocean_ai.query.roles import names
@@ -78,8 +79,56 @@ class Selection(BaseModel):
     follow: Literal["SAME", "NEXT", "PREVIOUS"] | None = None
     start: str | None = Field(default=None, max_length=10)
     end: str | None = Field(default=None, max_length=10)
+    # 整体占比由引擎展开固定顺序，不能先截取再选择分母。
+    share: bool = False
     program: Program | None = None
     prompt: str | None = Field(default=None, min_length=1, max_length=180)
+
+
+def roles(job: Input, choice: Selection, source: str) -> Selection:
+    """核对原词承担的角色。一个位置不能同时声明同名取值和排序分组。"""
+    dim = choice.dimension
+    if not dim:
+        return choice
+    terms = [Restriction(value=t) if isinstance(t, str) else t for t in choice.members]
+    if len(terms) == 1 and terms[0].action == "INCLUDE":
+        member = terms[0]
+        if member.value == dim and source.count(dim) == 1 and choice.order and choice.limit:
+            # 只有一处维度原文，单值等于排行分组名称，不能再据此创建同名条件。
+            return choice.model_copy(update={"members": []})
+        if (
+            dim not in source
+            and not choice.order
+            and not choice.share
+            and not choice.program
+            and choice.metric
+        ):
+            # 唯一的筛选值已经确定维度，且该维度名未在原问出现，不能凭模型补出的字段称呼投影。
+            definition = select(job.evidence, choice.metric)
+            if (
+                definition
+                and len(definition.dimensions) == 1
+                and any(
+                    column == definition.dimensions[0] and dim in names(fact)
+                    for column, fact in fields(definition.evidence)
+                )
+            ):
+                return choice.model_copy(update={"dimension": None})
+    return choice
+
+
+def percentage(choice: Selection) -> Program:
+    """把明确的分组占比编译成标准运算图，输入是授权范围内同一度量。"""
+    if not choice.dimension or not choice.metric or choice.program or choice.follow:
+        raise MissingEvidence("占比需要唯一的指标、分组和共同期间")
+    steps = [{"op": "SHARE", "left": 0}]
+    if choice.order:
+        if not choice.limit:
+            raise MissingEvidence("此处排序还需要明确截取组数")
+        steps.append(
+            {"op": "TOP" if choice.order == "DESC" else "BOTTOM", "left": 1, "size": choice.limit}
+        )
+    return Program(sources=[choice.metric], period="DAY" if choice.daily else "TOTAL", steps=steps)
 
 
 def resolve_selected(job: Input, choice: Selection) -> Answer:
@@ -139,6 +188,9 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
             raise MissingEvidence("取数缺少正式指标")
         if choice.limit and not choice.order:
             raise MissingEvidence("排名缺少方向")
+        choice = roles(job, choice, source)
+        if choice.share:
+            choice = choice.model_copy(update={"program": percentage(choice)})
         if choice.dimension and choice.dimension not in source:
             # 只接受同一正式维度的唯一原文别名。不能只凭固定列名补入新的分组。
             alternatives = {
@@ -342,10 +394,12 @@ async def route_engine(request: EngineJob) -> Answer:
         "已给known时只确定对应业务指标，不得改条件。"
         "排序方向用order ASC或DESC，限制数量用limit。只有确定的计算组合才给program，"
         "sources为已发布指标完整名称数组，period为TOTAL、DAY或MONTH。"
-        "各组占总体百分比用SHARE，输入序号从0开始，后续步骤按顺序编号。"
-        '例如分组占比后取前二的steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
+        "按同一范围计算各组占总体百分比时用share=true，同时给metric、dimension，"
+        "需要排名时另给order与limit。这时不要填写program。不得用普通求和代替百分比。"
         "其他未用属性直接省略。不提供SQL、公式、物理表列或额外说明。"
     )
+    if not job.intent or not job.intent.changes:
+        system += "只有原问明确要求分组才给dimension。填写members时不可用维度名代替成员。"
     if payload["analysisChoices"] and job.intent and job.intent.changes:
         # 已确定数值需求时只做业务身份定位，不把长章节中的示例和编码交给模型重组。
         payload.pop("catalog")
