@@ -1350,4 +1350,61 @@ class QueryModelsTest {
         });
         assertThat(models.calculate("q", null, input).rows().get(0)).containsExactly("2026-09", "Lab", null);
     }
+    /** 新版本拒绝旧路由。语义引擎不得要求回到提案模型，知识可以只选章。 */
+    @Test
+    void engineHasNoSqlProposalExit() {
+        var fresh = new Run("query-a", 3, 0, 7);
+        when(steps.issue("query-a", 3, "engine")).thenReturn(1);
+        String intent =
+                "{\"retrievalQuery\":\"载荷\",\"conditions\":[],\"ambiguous\":false,\"goal\":{\"answer\":{\"mode\":\"KNOWLEDGE\",\"calculations\":[]}}}";
+        for (var action : List.of("WAIT", "GAP", "READY", "PLAN")) {
+            // 合法回包不依赖 SQL 生成修订，要求回退的协议直接失败。
+            String tail =
+                    switch (action) {
+                        case "WAIT" -> ",\"prompt\":\"请选择单位\"";
+                        case "READY" -> ",\"plan\":{\"decision\":\"KNOWLEDGE\",\"binding\":\"1\",\"section\":0,\"fields\":[],\"filters\":[]}";
+                        default -> "";
+                    };
+            var models = client((r, b, e) -> {
+                assertThat(r.getURI().getPath()).endsWith("/engine");
+                return response(
+                        HttpStatus.OK,
+                        "{\"intent\":" + intent + ",\"resolution\":{\"action\":\"" + action
+                                + "\",\"conditions\":[],\"retain\":false" + tail + "}}");
+            });
+            assertThatThrownBy(() -> models.resolve(fresh, "route", null, null, List.of(), List.of(), null, null))
+                    .isInstanceOf(QueryFailure.class);
+            if ("PLAN".equals(action)) {
+                assertThatThrownBy(() -> models.engine(fresh, 31, null, null, List.of(), List.of(), null, null))
+                        .isInstanceOf(QueryFailure.class);
+            } else {
+                assertThat(models.engine(fresh, 31, null, null, List.of(), List.of(), null, null)
+                                .resolution()
+                                .action()
+                                .name())
+                        .isEqualTo(action);
+            }
+        }
+    }
+    /** 引擎回执必须明确给出范围、意图、回答用途及取数变更。 */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "null",
+                "{}",
+                "{\"goal\":{}}",
+                "{\"goal\":{\"answer\":{\"mode\":\"DATA\",\"calculations\":[]}}}",
+                "{\"conditions\":[],\"goal\":{\"answer\":{\"mode\":\"DATA\",\"calculations\":[]}}}"
+            })
+    void rejectsIncompleteEngineResponse(String intent) {
+        var fresh = new Run("query-a", 3, 0, 7);
+        when(steps.issue("query-a", 3, "engine")).thenReturn(1);
+        var models = client(
+                (r, b, e) -> response(
+                        HttpStatus.OK,
+                        "{\"intent\":" + intent
+                                + ",\"resolution\":{\"action\":\"READY\",\"conditions\":[],\"plan\":{\"decision\":\"READY\"}}}"));
+        assertThatThrownBy(() -> models.engine(fresh, 31, null, null, List.of(), List.of(), null, null))
+                .isInstanceOf(QueryFailure.class);
+    }
 }

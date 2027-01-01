@@ -461,6 +461,8 @@ class RequestedTerm(BaseModel):
     action: Literal["APPEND", "REPLACE", "REMOVE"] | None = None
     # 从补充原文开头到当次值或字段末尾的前缀，用于验证实际位置。
     through: str | None = Field(default=None, min_length=1, max_length=1210)
+    # 独立提取的同一名称短边界，不能由物理计划赋值。
+    boundary: SkipJsonSchema[str | None] = Field(default=None, min_length=1, max_length=120)
     # 仅由本地流程按实际追问绑定，外部模型无权指定。
     replyDimension: SkipJsonSchema[str | None] = Field(default=None, max_length=80)  # noqa: N815
 
@@ -470,6 +472,8 @@ class RequestedTerm(BaseModel):
         原问和旧回执未提供定位时，保留原响应与模型输入形状。
         """
         data = handler(self)
+        if self.boundary is None:
+            data.pop("boundary", None)
         if self.replyDimension is None:
             data.pop("replyDimension", None)
         if self.through is None:
@@ -794,7 +798,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2, 3, 4, 5, 6] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3, 4, 5, 6, 7] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -809,14 +813,14 @@ class ContextJob(BaseModel):
         """
         第二版起冻结答复目标，后续协议不降低已有意图核验。
         """
-        return self.workflowVersion in (2, 3, 4, 5, 6)
+        return self.workflowVersion in (2, 3, 4, 5, 6, 7)
 
     @property
     def scoped_workflow(self) -> bool:
         """
         第四版只增加发布身份依据，继续沿用第三版意图和范围核验。
         """
-        return self.workflowVersion in (3, 4, 5, 6)
+        return self.workflowVersion in (3, 4, 5, 6, 7)
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:

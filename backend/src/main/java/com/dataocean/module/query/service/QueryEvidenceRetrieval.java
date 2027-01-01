@@ -140,7 +140,8 @@ class QueryEvidenceRetrieval {
             throw QueryFailure.technical();
         }
         var ranked = rankBasis(row, signature, search, frozen, run, memory, hits);
-        if (QueryProtocol.dispatched(run.workflowVersion())
+        if (!QueryProtocol.unified(run.workflowVersion())
+                && QueryProtocol.dispatched(run.workflowVersion())
                 && row.supplement() == null
                 && (intent == null || intent.changes() == null)
                 && memory.recent().isEmpty()) {

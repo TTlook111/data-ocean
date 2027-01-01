@@ -36,7 +36,13 @@ public final class QueryProtocol {
      * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
      */
     static boolean structured(Integer version) {
-        if (version != null && version != 2 && version != 3 && version != 4 && version != 5 && version != 6) {
+        if (version != null
+                && version != 2
+                && version != 3
+                && version != 4
+                && version != 5
+                && version != 6
+                && version != 7) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         return version != null;
@@ -49,7 +55,8 @@ public final class QueryProtocol {
         return Integer.valueOf(3).equals(version)
                 || Integer.valueOf(4).equals(version)
                 || Integer.valueOf(5).equals(version)
-                || Integer.valueOf(6).equals(version);
+                || Integer.valueOf(6).equals(version)
+                || unified(version);
     }
 
     /**
@@ -509,7 +516,20 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) String source,
             @JsonInclude(JsonInclude.Include.NON_NULL) String action,
             @JsonInclude(JsonInclude.Include.NON_NULL) String through,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String replyDimension) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String replyDimension,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String boundary) {
+        /** 旧协议无独立的成员边界证据。 */
+        public RequestedTerm(
+                String phrase,
+                String value,
+                String field,
+                String mode,
+                String source,
+                String action,
+                String through,
+                String replyDimension) {
+            this(phrase, value, field, mode, source, action, through, replyDimension, null);
+        }
         /**
          * 模型只能提交原话，不能自行将短答指定给某一维度。
          */
@@ -536,7 +556,7 @@ public final class QueryProtocol {
          * Java 按实际发送的原问或补充设置来源。
          */
         RequestedTerm from(String origin) {
-            return new RequestedTerm(phrase, value, field, mode, origin, action, through);
+            return new RequestedTerm(phrase, value, field, mode, origin, action, through, null, boundary);
         }
     }
 
@@ -1030,4 +1050,8 @@ public final class QueryProtocol {
     }
     /** 结构化历史撤销动作及本轮原文依据，Java 不解释操作内容。 */
     public record Reset(String target, String phrase) {}
+    /** 第七版只接受语义引擎回执，早期任务继续使用各自受理版本。 */
+    static boolean unified(Integer version) {
+        return Integer.valueOf(7).equals(version);
+    }
 }

@@ -1015,6 +1015,11 @@ final class QuerySql {
      * 候选核实仅返回两个布尔值，列来自同版普通表；绝不返回原始行。
      */
     String memberStatement(Basis basis, Field field, boolean mysql, String database) {
+        return memberStatement(basis, field, mysql, database, false);
+    }
+
+    /** 名录同名行只核实是否存在第二条，不返回计数、标识或任何候选原文。 */
+    String memberStatement(Basis basis, Field field, boolean mysql, String database, boolean directory) {
         checkField(basis, field);
         var column = QueryCorpus.confirmedColumn(basis, field);
         if (column == null
@@ -1026,7 +1031,14 @@ final class QuerySql {
         }
         String predicate = "EXISTS (SELECT 1 FROM " + sqlTable(basis, field.table(), mysql, database) + " WHERE "
                 + quote(field.column(), mysql) + " = ?)";
-        return "SELECT " + predicate + ", " + predicate;
+        var statement = "SELECT " + predicate + ", " + predicate;
+        if (directory) {
+            // 两种数据库均按原列比较，只读取判断重名所需的第二行。
+            var duplicate = "EXISTS (SELECT 1 FROM " + sqlTable(basis, field.table(), mysql, database) + " WHERE "
+                    + quote(field.column(), mysql) + " = ? LIMIT 1 OFFSET 1)";
+            statement += ", " + duplicate + ", " + duplicate;
+        }
+        return statement;
     }
 
     /**

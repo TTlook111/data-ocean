@@ -172,4 +172,19 @@ class QueryMemberContractTest {
         assertThatThrownBy(() -> lookup.requireReply(bound(original), result, new Presence("both".equals(mode), true)))
                 .isInstanceOf(QueryFailure.class);
     }
+    /** 名录原值必须存在且唯一。重名、未命中或替换成未给出的短名均须阻断。 */
+    @Test
+    void exactNameRequiresOneAuthorizedMatch() {
+        var exact = new MemberQuery(original, original.value(), "DIRECTORY");
+        var start = bound(original);
+        exact.requireRequest(true, false, request("valid"), start);
+        exact.requireReply(start, start, new Presence(true, false, false));
+        for (var proof : List.of(
+                new Presence(false, false, false), new Presence(true, false, true), new Presence(false, true, false))) {
+            assertThatThrownBy(() -> exact.requireReply(start, start, proof)).isInstanceOf(QueryFailure.class);
+        }
+        var unknown = new MemberQuery(original, original.value(), "EXTRA");
+        assertThatThrownBy(() -> unknown.requireRequest(true, false, request("valid"), start))
+                .isInstanceOf(QueryFailure.class);
+    }
 }

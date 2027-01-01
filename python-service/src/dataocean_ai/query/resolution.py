@@ -87,6 +87,8 @@ class MemberQuery(BaseModel):
     condition: Condition
     # 由同一原词派生的候选片段。
     candidate: str = Field(min_length=1, max_length=120)
+    # 名录要多核实是否存在两条同名记录，普通类别只确认存在。
+    lookupMode: Literal["TEXT", "DIRECTORY"] | None = None  # noqa: N815
 
 
 class Presence(BaseModel):
@@ -99,6 +101,8 @@ class Presence(BaseModel):
     original: bool
     # 候选值是否存在。
     candidate: bool
+    # 来源只报告是否发现重名，不传回计数。
+    ambiguous: bool | None = None
 
 
 class Input(BaseModel):
@@ -126,6 +130,8 @@ class Input(BaseModel):
         无取证事实的已登记请求须沿用原始输入指纹。
         """
         payload = handler(self)
+        if self.presence and self.presence.ambiguous is None:
+            payload["presence"].pop("ambiguous", None)
         if self.presence is None:
             payload.pop("presence", None)
         return payload
@@ -1368,7 +1374,7 @@ def explicit_grouping(job: Input, plan: Plan, columns: list[Column]) -> Grouping
     return Grouping(field=columns[0]) if tail.startswith(tuple(tails)) else None
 
 
-def primary(job: Input) -> Resolution | None:
+def primary(job: Input, *, verify_text: bool = False) -> Resolution | None:
     """
     只将可核实的基础问题交给确定性引擎，未支持的公式仍用受控规划。
     """
@@ -1377,7 +1383,11 @@ def primary(job: Input) -> Resolution | None:
         return None
     goal = intent.goal
     change = intent.changes
-    if change.output == "RAW" or job.context.supplement or goal.answer.calculations:
+    if (
+        change.output == "RAW"
+        or (job.context.supplement and not verify_text)
+        or (goal.answer and goal.answer.calculations and change.output == "VALUE")
+    ):
         return None
     link = goal.link
     previous = None
@@ -1445,7 +1455,17 @@ def primary(job: Input) -> Resolution | None:
             original = conditions[0]
             facts = [fact for col, fact in fields(definition.evidence) if col == original.field]
             labels = {f["businessName"] for f in facts if f.get("businessName")}
+            source = next(
+                (term for term in intent.conditions or [] if term.value == original.value), None
+            )
             candidate = alternative(original.value, labels)
+            mode = None
+            if verify_text and source and change.output == "VALUE":
+                # 两次独立提取的同一名称边界只作为候选，仍需真实取值证明。
+                if source.boundary and original.value.startswith(source.boundary):
+                    candidate = source.boundary
+                mode = "DIRECTORY" if original.field.table != plan.fields[0].table else "TEXT"
+                candidate = candidate or original.value
             if (
                 candidate
                 and facts
@@ -1456,7 +1476,11 @@ def primary(job: Input) -> Resolution | None:
                 )
             ):
                 if job.presence is None:
-                    lookup = MemberQuery(condition=original, candidate=candidate)
+                    lookup = MemberQuery(condition=original, candidate=candidate, lookupMode=mode)
+                elif job.presence.ambiguous or (
+                    mode == "DIRECTORY" and job.presence.ambiguous is None
+                ):
+                    return wait("该名称未能唯一定位，请提供能区分对象的正式名称。")
                 elif job.presence.original == job.presence.candidate:
                     return wait("名称无法唯一定位，请提供该对象的正式名称。")
                 elif job.presence.candidate:

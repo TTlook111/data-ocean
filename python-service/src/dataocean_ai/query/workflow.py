@@ -73,6 +73,18 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
     首问和补充单独记账，同一段原话仅理解一次。
     """
     job = runtime.context["job"]
+    if job.workflowVersion == 7 and state["phase"] == "intent":
+        # 新版只生成检索意图。复杂或不完整的要求由同一语义引擎结合候选补齐。
+        demand = await read_demand(job)
+        return {
+            "result": demand
+            or Intent(
+                retrievalQuery=job.question,
+                goal=QueryGoal(answer={"mode": "DATA", "calculations": []}),
+                conditions=[],
+                ambiguous=False,
+            )
+        }
     if (
         state["phase"] == "amend"
         and job.scoped_workflow
@@ -172,7 +184,12 @@ def freeze_answer(state: State, runtime: Runtime[Context]) -> State:
     """
     job = runtime.context["job"]
     result = state["result"]
-    if not isinstance(job, ContextJob) or not job.structured_answer or result.changes:
+    if (
+        not isinstance(job, ContextJob)
+        or not job.structured_answer
+        or result.changes
+        or job.workflowVersion == 7
+    ):
         return {"result": result}
     goal = result.goal or QueryGoal()
     answer = job.prior.goal.answer if job.prior and job.prior.goal else goal.answer

@@ -88,7 +88,9 @@ class QueryJdbc {
         var source = basis.source();
         var column = request.condition().field();
         var database = connections.database(source.id(), source.configurationId());
-        var sql = new QuerySql(review).memberStatement(basis, column, "MYSQL".equals(database.type()), database.name());
+        boolean directory = "DIRECTORY".equals(request.lookupMode());
+        var sql = new QuerySql(review)
+                .memberStatement(basis, column, "MYSQL".equals(database.type()), database.name(), directory);
         verify.run();
         try {
             var opened = connections.open(source.id(), source.configurationId(), 3, "do-query-membership");
@@ -102,12 +104,19 @@ class QueryJdbc {
                     statement.setMaxRows(1);
                     statement.setString(1, request.condition().value());
                     statement.setString(2, request.candidate());
+                    if (directory) {
+                        // 第二行检测沿用完全相同的候选，不允许增加其他名称。
+                        statement.setString(3, request.condition().value());
+                        statement.setString(4, request.candidate());
+                    }
                     verify.run();
                     try (var result = statement.executeQuery()) {
                         if (!result.next()) {
                             throw QueryFailure.technical();
                         }
-                        return new QueryModels.Presence(result.getBoolean(1), result.getBoolean(2));
+                        boolean alternate = !request.exact() && result.getBoolean(2);
+                        Boolean duplicate = directory ? result.getBoolean(3) || result.getBoolean(4) : null;
+                        return new QueryModels.Presence(result.getBoolean(1), alternate, duplicate);
                     }
                 }
             }

@@ -42,6 +42,7 @@ from dataocean_ai.query.journal import QueryStepError, journal
 from dataocean_ai.query.resolution import Input as ResolutionInput
 from dataocean_ai.query.resolution import Resolution, resolve
 from dataocean_ai.query.roles import ScopeBinding, bind_scope
+from dataocean_ai.query.semantic_route import Answer, EngineJob, route_engine, verify_member
 from dataocean_ai.query.workflow import run
 
 
@@ -112,6 +113,19 @@ async def frame_step(job: FrameInput, request: Request) -> Frame:
     从已冻结的原始上下文确定时间、话题和目标表。
     """
     return await journal(request, job, lambda: frame(job))
+
+
+@router.post("/engine")
+async def semantic_engine(job: EngineJob, request: Request) -> Answer:
+    """本轮只允许理解修订定位缺少的概念，确定性计算无需外发。"""
+    with model_call_scope("QUERY", "intent", request.headers.get("X-Query-Id", "")):
+        return await journal(request, job, lambda: route_engine(job))
+
+
+@router.post("/engine-member")
+async def member_confirmation(job: ResolutionInput, request: Request) -> Answer:
+    """核对来源和已冻结的执行条件。"""
+    return await journal(request, job, lambda: verify_member(job))
 
 
 @router.post("/resolve")

@@ -41,6 +41,13 @@ from dataocean_ai.query.reading import (
     verify_scope,
 )
 from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.semantic_route import (
+    EngineJob,
+    Selection,
+    resolve_selected,
+    route_engine,
+    verify_member,
+)
 from dataocean_ai.query.state import merge, reset_history, window
 from dataocean_ai.query.terms import Evidence
 
@@ -105,7 +112,7 @@ def test_independent_grain_and_edit():
     assert prior.mode == "RANGE"
 
 
-def test_structured_data_path():
+def test_structured_data_path(monkeypatch):
     """
     核对新工作流从业务身份到真实日期和固定条件的贯通，未提供模型提案。
     """
@@ -172,6 +179,32 @@ def test_structured_data_path():
     assert result.plan.filters == [state]
     assert not result.conditions
 
+    # 第七版直接展开，故意使所有旧提案不可用。
+    generator = AsyncMock(side_effect=AssertionError("不得调用提案"))
+    monkeypatch.setattr("dataocean_ai.query.semantic_route.generate", generator)
+    fresh = EngineJob.model_construct(input=job)
+    answer = asyncio.run(route_engine(fresh))
+    assert answer.resolution.plan == result.plan
+    assert not generator.await_count
+    # 旧提案即使内容正确也不能进入该入口。
+    with pytest.raises(ValueError):
+        asyncio.run(
+            route_engine(
+                EngineJob.model_construct(input=job.model_copy(update={"draft": result.plan}))
+            )
+        )
+    evidence.snippet.update(section=0, text="按日累计已确认的记录")
+    chosen = resolve_selected(job, Selection(action="KNOWLEDGE", chapter=0))
+    assert chosen.resolution.plan.decision == "KNOWLEDGE"
+    with pytest.raises(ValueError):
+        resolve_selected(job, Selection(action="KNOWLEDGE", chapter=2))
+    with pytest.raises(ValueError):
+        resolve_selected(job, Selection(action="DATA", metric="虚构定义"))
+    assert resolve_selected(job, Selection(action="GAP")).resolution.action == "GAP"
+    assert (
+        resolve_selected(job, Selection(action="WAIT", prompt="哪个时段？")).resolution.action
+        == "WAIT"
+    )
     # 保持同一份冻结意图，模拟最终计划在后续步骤被更改。
     audit = ModelJob.model_construct(
         plan=result.plan, changes=job.intent.changes, goal=job.intent.goal
@@ -504,6 +537,20 @@ def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
     first = asyncio.run(resolve(args))
     assert first.lookup.candidate == "青峰" and first.plan.filters[0].value == "青峰站点"
     assert "presence" not in args.model_dump()
+    # 独立目录里有两条同名记录时，不能把名称当成唯一身份继续执行。
+    duplicate = Input.model_validate(
+        {**args.model_dump(), "presence": {"original": True, "candidate": False, "ambiguous": True}}
+    )
+    assert asyncio.run(verify_member(duplicate)).resolution.action == "WAIT"
+    confirmed = Input.model_validate(
+        {
+            **args.model_dump(),
+            "presence": {"original": False, "candidate": True, "ambiguous": False},
+        }
+    )
+    assert asyncio.run(verify_member(confirmed)).resolution.plan.filters[0].value == "青峰"
+    with pytest.raises(ValueError):
+        asyncio.run(verify_member(args))
     for original, candidate, expected in [
         (True, True, None),
         (False, False, None),

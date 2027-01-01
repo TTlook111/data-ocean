@@ -478,8 +478,19 @@ class QueryJdbcTest {
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(false);
         assertThatThrownBy(() -> query.presence(basis, request, access)).hasMessage("PERMISSION_DENIED");
         verify(statement, times(2)).executeQuery();
-        // 驱动异常不输出业务值。
+        // 驱动只返回重名标志，不能输出名录中的原始记录。
         when(sourceJdbc.readOnlySafety(eq(connection), any())).thenReturn(true);
+        var directory = new QuerySql().memberStatement(basis, site, true, "energy", true);
+        assertThat(directory).contains("LIMIT 1 OFFSET 1").doesNotContain("青峰");
+        when(connection.prepareStatement(directory)).thenReturn(statement);
+        when(rows.next()).thenReturn(true);
+        when(rows.getBoolean(1)).thenReturn(true);
+        when(rows.getBoolean(3)).thenReturn(true, false);
+        var exact = new QueryModels.MemberQuery(
+                request.condition(), request.condition().value(), "DIRECTORY");
+        assertThat(query.presence(basis, exact, access)).isEqualTo(new QueryModels.Presence(true, false, true));
+        assertThat(query.presence(basis, exact, access)).isEqualTo(new QueryModels.Presence(true, false, false));
+        // 驱动异常不输出业务值。
         when(statement.executeQuery()).thenThrow(new SQLException("offline"));
         assertThatThrownBy(() -> query.presence(basis, request, access)).hasMessage("TECHNICAL_FAILURE");
     }

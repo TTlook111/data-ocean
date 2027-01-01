@@ -391,16 +391,17 @@ class QueryWorker {
         }
         var retrieval = evidenceRetrieval.retrieveBasis(
                 row, signature, question, frozen, run, memory, fixedDate, frame.calendar(), frame.history());
-        var intent = retrieval.intent();
+        var retrievalIntent = retrieval.intent();
         // 引用只能指向本次获准的同会话轮次，编译和派发锁内仍按原执行血缘复验。
-        var link =
-                intent == null || intent.goal() == null ? null : intent.goal().link();
+        var link = retrievalIntent == null || retrievalIntent.goal() == null
+                ? null
+                : retrievalIntent.goal().link();
         var prior = link == null ? latest : memory.requireRecent(link.requestId());
         var evidenceOrder = retrieval;
         if (prior != null
                 && (link != null
                         || frame.history().continuation()
-                        || intent != null && intent.scopeReference() != null)) {
+                        || retrievalIntent != null && retrievalIntent.scopeReference() != null)) {
             // 血缘来自本人的原始执行，模型不能添加其他轮次。
             var retained = runAccess.asActor(row, () -> {
                 runAccess.requireRules(row, signature);
@@ -411,7 +412,8 @@ class QueryWorker {
                 }
                 return corpus.retainHistory(row.sourceId(), frozen.bindings(), retrieval.bases(), usage);
             });
-            evidenceOrder = new QueryEvidenceRetrieval.RetrievedBasis(retained, retrieval.modelRevision(), intent);
+            evidenceOrder =
+                    new QueryEvidenceRetrieval.RetrievedBasis(retained, retrieval.modelRevision(), retrievalIntent);
         }
         if (!fieldRules.isEmpty()) {
             // 先核对明确要求披露的字段，避免规划、绑定或编译提前结束时遗漏权限拒绝。
@@ -421,17 +423,17 @@ class QueryWorker {
                 runAccess.requireRules(row, signature);
                 return corpus.outputColumns(row.sourceId(), candidates, Set.copyOf(fieldRules));
             });
-            if (intent != null && intent.changes() != null) {
+            if (retrievalIntent != null && retrievalIntent.changes() != null) {
                 // 仅传递待核实的正式目标，不在平台解释含义。
-                models.checkRequest(row.id(), question, List.of(), columns, intent);
+                models.checkRequest(row.id(), question, List.of(), columns, retrievalIntent);
             } else {
                 models.checkRequest(row.id(), question, List.of(), columns);
             }
         }
         var scope = evidenceRetrieval.planningScope(row, signature, frozen, memory, evidenceOrder, frame.targets());
         var bases = scope.bases();
-        if (bases.isEmpty() && intent != null && Boolean.TRUE.equals(intent.ambiguous())) {
-            waitForAnswer(row, output.readableClarification(rules, intent.prompt()));
+        if (bases.isEmpty() && retrievalIntent != null && Boolean.TRUE.equals(retrievalIntent.ambiguous())) {
+            waitForAnswer(row, output.readableClarification(rules, retrievalIntent.prompt()));
             return null;
         }
         if (bases.isEmpty()) {
@@ -442,12 +444,44 @@ class QueryWorker {
                 .map(basis -> Basis.evidenceSnippet(basis, frozen.workflowVersion()))
                 .toList();
         var payload = new QueryModels.FrameInput(row.question(), row.supplement(), row.clarification(), memory);
-        var initial = models.resolve(run, "route", frame, payload, bases, evidence, intent, null);
+        boolean unified = QueryProtocol.unified(run.workflowVersion());
+        // 新请求只有语义引擎入口，旧协议仅按受理时冻结的版本恢复。
+        QueryProtocol.Intent intent;
+        QueryModels.Resolution initial;
+        if (unified) {
+            var answer =
+                    models.engine(run, frozen.intentRevision(), frame, payload, bases, evidence, retrievalIntent, null);
+            intent = answer.intent();
+            initial = answer.resolution();
+            if (initial.action() == QueryModels.Next.PLAN) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+            }
+            if (initial.action() == QueryModels.Next.WAIT) {
+                waitForAnswer(row, output.readableClarification(rules, initial.prompt()));
+                return null;
+            }
+            if (initial.action() == QueryModels.Next.GAP) {
+                throw QueryFailure.evidence(true);
+            }
+            if (initial.plan() != null && "KNOWLEDGE".equals(initial.plan().decision())) {
+                deliverKnowledge(row, run, frozen, question, bases, initial.plan(), memory, intent);
+                return null;
+            }
+            if (!fieldRules.isEmpty()) {
+                // 检索后再次核实模型定位的输出用途，不能经概念补全扩大可见范围。
+                var columns = runAccess.asActor(
+                        row, () -> corpus.outputColumns(row.sourceId(), bases, Set.copyOf(fieldRules)));
+                models.checkRequest(row.id(), question, List.of(), columns, intent);
+            }
+        } else {
+            intent = retrievalIntent;
+            initial = models.resolve(run, "route", frame, payload, bases, evidence, intent, null);
+        }
         if (initial.action() == QueryModels.Next.UNSUPPORTED_TIME_WINDOWS) {
             // 旧回执在 Python 完整性核对中被阻止，不申请规划或复用工具。
             throw QueryFailure.unsupportedDefinition(initial.action().name());
         }
-        boolean generated = initial.action() == QueryModels.Next.PLAN;
+        boolean generated = !unified && initial.action() == QueryModels.Next.PLAN;
         if (flow.active()) {
             // 仅按结构化回执来源调度，业务选择由 Python 完成。
             boolean expanded = intent != null && intent.changes() != null && initial.action() == QueryModels.Next.READY;
@@ -487,7 +521,7 @@ class QueryWorker {
         }
         var changes = intent == null ? null : intent.changes();
         requireOrigin(resolved.plan(), changes, generated);
-        boolean includeActual = Integer.valueOf(6).equals(frozen.workflowVersion());
+        boolean includeActual = unified || Integer.valueOf(6).equals(frozen.workflowVersion());
         QueryCandidate checked;
         try {
             checked = compile(scope, resolved, prior, row, signature, intent, rules, includeActual);
@@ -548,11 +582,13 @@ class QueryWorker {
             var bindingId = approved.binding().id();
             Runnable verify = () -> runAccess.verifyBinding(row, bindingId, signature, config);
             verify.run();
-            log.info("成员取证开始，request={}，binding={}，候选数量=2", row.id(), bindingId);
+            log.info("成员取证开始，request={}，binding={}，候选数量={}", row.id(), bindingId, lookup.exact() ? 1 : 2);
             var presence = jdbc.presence(approved, lookup, verify);
             log.info("成员取证完成，request={}，binding={}", row.id(), bindingId);
-            var confirmed =
-                    models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
+            var confirmed = unified
+                    ? models.engine(run, frozen.intentRevision(), frame, payload, bases, evidence, intent, presence)
+                            .resolution()
+                    : models.resolve(run, "verify-member", frame, payload, bases, evidence, intent, null, presence);
             lookup.requireReply(resolved, confirmed, presence);
             checked = compile(scope, confirmed, prior, row, signature, intent, rules, includeActual);
             if (checked == null) {
@@ -798,7 +834,8 @@ class QueryWorker {
         var snippet = Basis.evidenceSnippet(basis, frozen.workflowVersion());
         var review = new QueryModels.Review(question, List.of(snippet), rules, plan, memory);
         var revisions = new ArrayList<String>();
-        revisions.add(Ids.text(frozen.generationRevision()));
+        revisions.add(Ids.text(
+                QueryProtocol.unified(run.workflowVersion()) ? frozen.intentRevision() : frozen.generationRevision()));
         revisions.add(Ids.text(frozen.semanticRevision()));
         verifyEarlier(row, frozen.signature(), memory);
         if (!"ALLOW"
@@ -1320,14 +1357,15 @@ class QueryWorker {
                 throw QueryFailure.noPublishedKnowledge();
             }
             var memory = memory(row, signature);
+            int workflow = models.workflowVersion();
             var frozen = new RunInput(
                     signature,
                     memory,
                     bindings,
-                    models.revision("sql-generate"),
+                    QueryProtocol.unified(workflow) ? 0L : models.revision("sql-generate"),
                     models.revision("sql-semantic-check"),
                     noRules ? null : models.revision("output-meaning"),
-                    models.repairRevision(),
+                    QueryProtocol.unified(workflow) ? null : models.repairRevision(),
                     models.revision("intent"),
                     memory.earlier().isEmpty() ? 0L : models.historySummaryRevision(),
                     null,
@@ -1336,7 +1374,7 @@ class QueryWorker {
                     null,
                     null,
                     List.of(),
-                    models.workflowVersion());
+                    workflow);
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();

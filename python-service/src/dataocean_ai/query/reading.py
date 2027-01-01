@@ -7,6 +7,7 @@ from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from dataocean_ai.adapters.chat import (
     ChatConfiguration,
@@ -59,6 +60,8 @@ class Reading(BaseModel):
     metric: str | None = Field(default=None, max_length=120)
     # 业务分组原词。
     dimension: str | None = Field(default=None, max_length=80)
+    # 只能由两次独立提取的值对照后写入。
+    variant: SkipJsonSchema[str | None] = None
     # 逐日展示和业务分组必须有各自的独立证据。
     daily: str | None = Field(default=None, min_length=1, max_length=80)
     # 只引用分组要求，不包括具体筛选成员。
@@ -166,6 +169,9 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
         terms.append(
             RequestedTerm(
                 phrase=m.phrase,
+                boundary=reading.variant
+                if reading.variant and m.value.startswith(reading.variant)
+                else None,
                 value=m.value,
                 field=m.dimension if m.dimension and m.dimension in question else None,
                 mode="EXCLUDE" if m.action == "EXCLUDE" else "INCLUDE",
@@ -242,6 +248,7 @@ async def verify_scope(job: ContextJob, payload: str, reading: Reading) -> Readi
         raise ValueError("业务范围缺少证据")
     # 只接受在原话中可逐项定位的补充，不能抹去第一次提取的限定。
     members = list(reading.members)
+    variants = set()
     for found in check.members:
         if found.value not in found.phrase or found.phrase not in job.question:
             raise ValueError("成员无法回指原文")
@@ -266,9 +273,17 @@ async def verify_scope(job: ContextJob, payload: str, reading: Reading) -> Readi
             # 两次提取均指向同一原词，第二次还有独立的维度名称依据。
             members.remove(covers[0])
         elif any(m.value in found.value or found.value in m.value for m in members):
+            if (
+                job.workflowVersion == 7
+                and len(covers) == 1
+                and covers[0].value.startswith(found.value)
+            ):
+                variants.add(found.value)
             # 边界冲突不能扩充成多个并列条件。
             continue
         members.append(found)
+    if len(members) == 1 and len(variants) == 1:
+        return reading.model_copy(update={"members": members, "variant": next(iter(variants))})
     return reading.model_copy(update={"members": members})
 
 
@@ -595,7 +610,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
         },
         ensure_ascii=False,
     )
-    if job.workflowVersion == 6 and len(history) > 1:
+    if job.workflowVersion in (6, 7) and len(history) > 1:
         # 序号来自服务端顺序，原始请求编号不提供给模型。
         inputs = json.loads(payload)
         inputs["turns"] = [
@@ -605,7 +620,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
         payload = json.dumps(inputs, ensure_ascii=False)
     amendment = (
         await followup(job, payload, history, clock)
-        if len(history) <= 1 or job.workflowVersion != 6
+        if len(history) <= 1 or job.workflowVersion not in (6, 7)
         else None
     )
     if amendment:
@@ -649,7 +664,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
         '"daily":"逐天","members":[]}。禁止照抄示例和未提及的条件。'
         "排序用ranking对象，order为ASC或DESC，limit为用户指定的整数。没有值的可选项直接省略。"
     )
-    if job.workflowVersion == 6:
+    if job.workflowVersion in (6, 7):
         # 模型只控制业务操作与依赖，类型、范围和资源均由程序核实。
         system += (
             "明确指向更早问数时，顶层previous取turns中对应offset，reference逐字复制指代原文。"
@@ -672,6 +687,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
         # 只纠正已定位的结构问题，不重发执行状态未知的调用。
         try:
             answer, _ = await generate(job.model, system, payload, Reading)
+            answer = answer.model_copy(update={"variant": None})
             answer = reconcile_calendar(answer, clock, history, job.question)
             initial = checked(answer, job.question, history)
             confirmed = await verify_scope(job, payload, answer)

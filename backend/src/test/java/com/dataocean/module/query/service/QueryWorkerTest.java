@@ -778,4 +778,50 @@ class QueryWorkerTest extends QueryServiceFixture {
         verify(requests, never()).deliver(anyString(), anyInt());
         verify(explanations, never()).initial(any(), any());
     }
+    /** 第七版从理解到编译只允许语义引擎，等待、缺口、非法提案均不得触发旧节点。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"READY", "PLAN", "WAIT", "GAP", "KNOWLEDGE", "UNSUPPORTED_TIME_WINDOWS"})
+    void unifiedFlowDoesNotReenterProposal(String action) throws SQLException {
+        ready();
+        when(models.workflowVersion()).thenReturn(7);
+        when(models.dispatch(any(), any())).thenAnswer(call -> {
+            var o = call.<QueryDispatch.Observation>getArgument(1);
+            var next =
+                    switch (o.stage()) {
+                        case OPEN -> QueryDispatch.Action.UNDERSTAND;
+                        case INTENT -> QueryDispatch.Action.RECALL;
+                        case HITS -> QueryDispatch.Action.USE_HITS;
+                        case EVIDENCE -> QueryDispatch.Action.EXPAND;
+                        default -> QueryDispatch.Action.STOP;
+                    };
+            return new QueryDispatch.Decision(o.stage(), next);
+        });
+        var changes = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "RAW", null);
+        var intent = new QueryProtocol.Intent("线路", List.of(), false, null, null, null, null, null, changes);
+        var knowledge = "KNOWLEDGE".equals(action);
+        var kind = knowledge ? QueryModels.Next.READY : QueryModels.Next.valueOf(action);
+        var proposed = knowledge
+                ? new Plan("KNOWLEDGE", null, "6", null, null, null, List.of(), List.of(), null, null, 0)
+                : plan;
+        var resolved = new QueryModels.Resolution(
+                kind,
+                kind == QueryModels.Next.READY ? proposed : null,
+                kind == QueryModels.Next.WAIT ? "请选择线路" : null,
+                null,
+                false,
+                List.of());
+        when(models.engine(any(), eq(31L), any(), any(), anyList(), anyList(), any(), isNull()))
+                .thenReturn(new QueryModels.EngineReply(intent, resolved));
+        worker.work();
+        verify(models).engine(any(), eq(31L), any(), any(), anyList(), anyList(), any(), isNull());
+        verify(models, never()).revision("sql-generate");
+        verify(models, never()).repairRevision();
+        verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
+        verify(models, never()).resolve(any(), anyString(), any(), any(), anyList(), anyList(), any(), any());
+        if ("READY".equals(action)) {
+            verify(jdbc).compile(any(), eq(plan));
+        } else {
+            verify(requests, never()).permit(any());
+        }
+    }
 }

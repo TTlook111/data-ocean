@@ -769,7 +769,8 @@ public class QueryCorpus {
             }
             if (Integer.valueOf(4).equals(version)
                     || Integer.valueOf(5).equals(version)
-                    || Integer.valueOf(6).equals(version)) {
+                    || Integer.valueOf(6).equals(version)
+                    || QueryProtocol.unified(version)) {
                 // 旧节点输入不得增加字段，以便使用原检查点指纹恢复。
                 result.setPublishedMetricNames(basis.publishedMetricNames());
             }

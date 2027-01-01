@@ -180,7 +180,7 @@ class QueryModels {
      * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
      */
     int workflowVersion() {
-        return 6;
+        return 7;
     }
 
     /**
@@ -255,7 +255,18 @@ class QueryModels {
     /**
      * 仅限已编译的单列筛选和同一原词的候选片段。
      */
-    record MemberQuery(QueryProtocol.Condition condition, String candidate) {
+    record MemberQuery(
+            QueryProtocol.Condition condition,
+            String candidate,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String lookupMode) {
+        /** 已冻结的两值存在性比较。 */
+        MemberQuery(QueryProtocol.Condition condition, String candidate) {
+            this(condition, candidate, null);
+        }
+        /** 同一名称只验证原值，不允许引入替代参数。 */
+        boolean exact() {
+            return lookupMode != null && condition.value().equals(candidate);
+        }
         /**
          * 核实同列、单一输入、授权规则形态与候选出处，不能由模型提案扩大取证范围。
          */
@@ -271,7 +282,8 @@ class QueryModels {
                     || candidate == null
                     || candidate.isBlank()
                     || !condition.value().startsWith(candidate)
-                    || candidate.equals(condition.value())
+                    || lookupMode != null && !"TEXT".equals(lookupMode) && !"DIRECTORY".equals(lookupMode)
+                    || lookupMode == null && candidate.equals(condition.value())
                     || !List.of(condition).equals(source.conditions())
                     || !source.plan().filters().contains(condition)
                     || intent.conditions() == null
@@ -296,6 +308,8 @@ class QueryModels {
             }
             var values = response.conditions();
             if (values.size() != 1
+                    || Boolean.TRUE.equals(proof.ambiguous())
+                    || exact() && !proof.original()
                     || proof.original() == proof.candidate()
                     || !Objects.equals(source.previousId(), response.previousId())
                     || source.retain() != response.retain()) {
@@ -336,7 +350,12 @@ class QueryModels {
     /**
      * 源端只返回存在性，不复制名录。
      */
-    record Presence(boolean original, boolean candidate) {}
+    record Presence(boolean original, boolean candidate, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ambiguous) {
+        /** 原比较不包含名录行的唯一性信息。 */
+        Presence(boolean original, boolean candidate) {
+            this(original, candidate, null);
+        }
+    }
 
     /**
      * 经 Python 确认的最终执行状态与参数。
@@ -419,7 +438,70 @@ class QueryModels {
             Intent intent,
             Plan draft,
             Presence presence) {
-        // 成对的物理依据和授权片段必须来自同一有序列表。
+        if (QueryProtocol.unified(run.workflowVersion())) {
+            // 新协议不允许调用旧提案、旧回填或旧修正。
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        var evidence = authorizedEvidence(bases, snippets);
+        var result = observe(
+                run,
+                step,
+                "/resolve",
+                new ResolutionInput(frame, context, evidence, intent, draft, presence),
+                Resolution.class);
+        return checkedResolution(result, draft);
+    }
+
+    /** 已冻结的问题理解修订仅在需要定位候选概念时外发。 */
+    private record EngineInput<T>(T model, ResolutionInput input) {}
+
+    /** 意图与结果一并保存。编译与复核读取同一次决定。 */
+    record EngineReply(Intent intent, Resolution resolution) {}
+
+    /** 第七版没有物理提案入口，补充成员证据时也不能发起模型调用。 */
+    EngineReply engine(
+            Run run,
+            long revision,
+            Frame frame,
+            FrameInput context,
+            List<QueryCorpus.Basis> bases,
+            List<QueryEvidenceSnippetDTO> snippets,
+            Intent intent,
+            Presence presence) {
+        var input = new ResolutionInput(frame, context, authorizedEvidence(bases, snippets), intent, null, presence);
+        var step = run.key(presence == null ? "engine" : "engine-member");
+        EngineReply reply;
+        if (presence != null) {
+            reply = observe(run, "engine-member", "/engine-member", input, EngineReply.class);
+            if (!Objects.equals(reply.intent(), intent)) {
+                throw QueryFailure.planTargetMismatch();
+            }
+        } else {
+            var reference = new EngineInput<>(models.revisionReference(revision), input);
+            if (lookupIssuedStep(run, step)) {
+                reply = call(run.id(), step, true, "/engine", reference, EngineReply.class);
+            } else {
+                var request = new EngineInput<>(invocation(revision, 28, "/engine"), input);
+                reply = callFirst(run, step, "/engine", request, reference, EngineReply.class);
+            }
+        }
+        var decision = checkedResolution(reply.resolution(), null);
+        if (decision.action() == Next.PLAN
+                || reply.intent() == null
+                || reply.intent().goal() == null
+                || reply.intent().goal().answer() == null
+                || reply.intent().conditions() == null
+                || decision.action() == Next.READY
+                        && !"KNOWLEDGE".equals(decision.plan().decision())
+                        && reply.intent().changes() == null) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        return reply;
+    }
+
+    /** 两代协议只共享已核权的列和日期清单，来源和顺序必须一致。 */
+    private List<Evidence> authorizedEvidence(List<QueryCorpus.Basis> bases, List<QueryEvidenceSnippetDTO> snippets) {
+
         if (bases.size() != snippets.size()) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
@@ -431,13 +513,14 @@ class QueryModels {
                     .toList();
             evidence.add(new Evidence(snippets.get(i), basis.fields(), dates));
         }
-        var result = observe(
-                run,
-                step,
-                "/resolve",
-                new ResolutionInput(frame, context, evidence, intent, draft, presence),
-                Resolution.class);
-        if (result.action() == null
+
+        return evidence;
+    }
+
+    /** 验证动作的必填字段，业务含义只由 Python 决定。 */
+    private Resolution checkedResolution(Resolution result, Plan draft) {
+        if (result == null
+                || result.action() == null
                 || result.conditions() == null
                 || (result.action() == Next.READY) != (result.plan() != null)
                 || (result.action() == Next.WAIT) != (result.prompt() != null)
