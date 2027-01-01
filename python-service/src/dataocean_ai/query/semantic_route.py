@@ -40,6 +40,10 @@ class Answer(BaseModel):
     resolution: Resolution
 
 
+class MissingEvidence(ValueError):
+    """仅封闭的核验原因可进入纠正请求，不携带原值或模型正文。"""
+
+
 class Restriction(BaseModel):
     """取值只接受用户原文，禁止填入未经确认的编码或数据库字段。"""
 
@@ -88,10 +92,10 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         )
     if choice.action == "KNOWLEDGE":
         if choice.chapter is None or choice.chapter >= len(job.evidence):
-            raise ValueError("知识引用不在本次候选中")
+            raise MissingEvidence("知识引用不在本次候选中")
         snippet = job.evidence[choice.chapter].snippet
         if not snippet.get("text") or not snippet.get("binding") or snippet.get("section") is None:
-            raise ValueError("缺少正式章节")
+            raise MissingEvidence("缺少正式章节")
         # 仅回传身份，完整原文仍需经过独立语义和披露核验。
         intent = checked(Reading(kind="KNOWLEDGE"), question, [])
         return Answer(
@@ -104,7 +108,7 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
             ),
         )
     if base.goal and base.goal.answer and base.goal.answer.mode == "KNOWLEDGE":
-        raise ValueError("定义问题不能执行取数")
+        raise MissingEvidence("定义问题不能执行取数")
     intent = base
     if not base.changes or supplement:
         # 结构化日历只决定边界，不应要求模型重复输出已经确定的日期。
@@ -114,7 +118,7 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         link = base.goal.link if base.goal else None
         if choice.follow:
             if not job.context.memory.recent:
-                raise ValueError("缺少可承接历史")
+                raise MissingEvidence("缺少可承接历史")
             if not link:
                 link = TurnLink(
                     requestId=job.context.memory.recent[-1].requestId,
@@ -123,16 +127,16 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
                     period=choice.follow,
                 )
         if not link and not choice.metric:
-            raise ValueError("取数缺少正式指标")
+            raise MissingEvidence("取数缺少正式指标")
         if choice.limit and not choice.order:
-            raise ValueError("排名缺少方向")
+            raise MissingEvidence("排名缺少方向")
         if choice.dimension and choice.dimension not in source:
-            raise ValueError("缺少分组依据")
+            raise MissingEvidence("缺少分组依据")
         terms = []
         for item in choice.members:
             # 记录补答的实际来源，不把任意章节中的业务值当作用户限定。
             if item.value not in question and item.value not in (supplement or ""):
-                raise ValueError("范围没有原文证据")
+                raise MissingEvidence("范围没有原文证据")
             term = RequestedTerm(
                 phrase=item.value,
                 value=item.value,
@@ -142,19 +146,21 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
                 action=item.action if item.action in ("APPEND", "REPLACE", "REMOVE") else None,
             )
             if term.action and not link:
-                raise ValueError("缺少历史引用")
+                raise MissingEvidence("缺少历史引用")
             terms.append(term)
         if base.conditions and any(
             not any(t.value == old.value and t.mode == old.mode for t in terms)
             for old in base.conditions
         ):
-            raise ValueError("定位时遗漏条件")
+            raise MissingEvidence("定位时遗漏条件")
         start = clock.start.isoformat() if clock.start else choice.start
         end = clock.end.isoformat() if clock.end else choice.end
+        if clock.kind == "MODEL" and not (start and end) and not choice.follow:
+            raise MissingEvidence("日历仅提取了原词，必须据其明确填写start和end。单日相同")
         if (start or end) and (not start or not end or choice.follow):
-            raise ValueError("日期不完整或与继承矛盾")
+            raise MissingEvidence("日期不完整或与继承矛盾")
         if choice.program and choice.metric != choice.program.sources[0]:
-            raise ValueError("图输入与已选指标不符")
+            raise MissingEvidence("图输入与已选指标不符")
         changes = Changes(
             period="GIVEN" if start else choice.follow or ("SAME" if link else "UNSET"),
             grain="DAY" if choice.daily or clock.daily else "KEEP" if link else "TOTAL",
@@ -179,9 +185,9 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         if choice.metric not in {
             m["name"] for item in job.evidence for m in item.snippet.get("metrics") or []
         }:
-            raise ValueError("选择了不可见的指标")
+            raise MissingEvidence("选择了不可见的指标")
         if intent.changes.output != "VALUE" and choice.metric != intent.goal.measure:
-            raise ValueError("不能修改临时公式")
+            raise MissingEvidence("不能修改临时公式")
         intent = intent.model_copy(
             update={"goal": intent.goal.model_copy(update={"measure": choice.metric})}
         )
@@ -207,7 +213,10 @@ def locate_payload(job: Input) -> dict:
                 "excerpt": doc.get("text", ""),
             }
         )
+    # 按当前片段生成有序候选表，明确与原始字段名称的区别。
+    names = list(dict.fromkeys(name for entry in items for name in entry["metrics"]))
     return {
+        "availableMetrics": names,
         "question": job.context.question,
         "supplement": job.context.supplement,
         "calendar": job.frame.calendar.model_dump(mode="json", exclude_none=True),
@@ -226,7 +235,7 @@ async def route_engine(request: EngineJob) -> Answer:
     """首选同版确定性展开。缺少概念身份时只做一次受控业务定位。"""
     job = request.input
     if job.draft or job.presence:
-        raise ValueError("新请求不接受旧提案或外来成员证明")
+        raise MissingEvidence("新请求不接受旧提案或外来成员证明")
     if job.intent and job.intent.changes and not job.context.supplement:
         result = primary(job, verify_text=True)
         if result is not None:
@@ -245,7 +254,8 @@ async def route_engine(request: EngineJob) -> Answer:
         "成员可选dimension为字段原词，action为INCLUDE、EXCLUDE、APPEND、REPLACE或REMOVE。"
         "逐日展示用daily=true，同时按类别分组还要给dimension。只按日期筛选不用daily。"
         "只有确实承接时填follow为SAME、NEXT或PREVIOUS。"
-        "日历中已有起止日期不要重复，若缺失而原问明确才填start和end。"
+        "calendar.kind为MODEL时从日期原词给start及end，ISO日期，单日相同。其余已有日期不用重复。"
+        "turns为空绝不输出follow。只选择catalog的metrics数组中的原名。不要把度量名、日期、组织主体当成员。"
         "已给known时只确定对应业务指标，不得改条件。"
         "复杂运算用program，来源必须在本次指标列表内，给sources数组和period（TOTAL、DAY、MONTH）。"
         '例如分组占比后取前二的steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
@@ -264,17 +274,24 @@ async def route_engine(request: EngineJob) -> Answer:
             system += "请按给定结构重新选择，不增加键。" + json.dumps(
                 Selection.model_json_schema(), ensure_ascii=False
             )
-        except ValueError:
-            logging.getLogger(__name__).info("目录选择缺少可核实的原词或身份")
-            return resolve_selected(job, Selection(action="GAP"))
-    raise ValueError("未能完成目录核对")
+        except MissingEvidence as failure:
+            # 只将本地固定的差异类别交回同一节点，保持原始证据集合，绝不补发 SQL。
+            logging.getLogger(__name__).info("目录选择不成立，原因=%s", failure)
+            if attempt:
+                return resolve_selected(job, Selection(action="GAP"))
+            system += f"上次核验失败，{failure}。仅依据原问题和获准目录纠正，不能跳过缺少的条件。"
+        except ValueError as failure:
+            # 协议构造错误不能伪装成知识缺失。
+            logging.getLogger(__name__).warning("目录选择协议异常，类型=%s", type(failure).__name__)
+            raise
+    raise MissingEvidence("未能完成目录核对")
 
 
 async def verify_member(job: Input) -> Answer:
     """取证后只允许使用已有结构和同一套定义，不再次进行语言理解。"""
     if not job.presence or job.draft or not job.intent or not job.intent.changes:
-        raise ValueError("缺少已核实的成员输入")
+        raise MissingEvidence("缺少已核实的成员输入")
     result = primary(job, verify_text=True)
     if not result or result.lookup:
-        raise ValueError("取证回执不能派生新探测")
+        raise MissingEvidence("取证回执不能派生新探测")
     return Answer(intent=job.intent, resolution=result)

@@ -198,6 +198,19 @@ def test_structured_data_path(monkeypatch):
     partial = job.model_copy(update={"intent": None})
     complete = resolve_selected(partial, Selection(action="DATA", metric="输送量", daily=True))
     assert complete.resolution.plan == result.plan
+    # 候选身份超出目录仅允许纠正一次，不改变原发布依据、用户范围或调用端点。
+    available = Selection(action="DATA", metric="输送量", daily=True)
+    missing = Selection(action="DATA", metric="虚构定义", daily=True)
+    finish = EngineJob.model_construct(model=object(), input=partial)
+    generator.side_effect = [(missing, None), (available, None)]
+    assert asyncio.run(route_engine(finish)).resolution.plan == result.plan
+    assert (
+        generator.await_count == 2
+        and generator.await_args_list[0].args[2] == generator.await_args_list[1].args[2]
+    )
+    generator.side_effect = [(missing, None), (missing, None)]
+    assert asyncio.run(route_engine(finish)).resolution.action == "GAP"
+    assert generator.await_count == 4
     with pytest.raises(ValueError):
         resolve_selected(
             partial, Selection(action="DATA", metric="输送量", members=[{"value": "陌生成员"}])
