@@ -97,17 +97,70 @@ def compare(before: dict, after: dict) -> dict:
     return groups
 
 
+def engine_coverage(cases: dict, receipts: list[dict]) -> dict:
+    """用实际执行节点和模型台账证明取数没有走旧提案。未提交、权限前置拦截单列。"""
+    index = {row["id"]: row for row in receipts}
+    if len(index) != len(receipts):
+        raise ValueError("重复执行回执")
+    result = {
+        "submitted": 0,
+        "engine": [],
+        "member": [],
+        "before_engine": [],
+        "blocked": [],
+        "legacy": [],
+    }
+    seen = set()
+    for key, row in cases.items():
+        rid = row.get("request")
+        if not rid and row.get("state") == "BLOCKED":
+            result["blocked"].append(key)
+            continue
+        if not rid or rid in seen or rid not in index:
+            raise ValueError(f"执行回执缺失或重复 {key}")
+        seen.add(rid)
+        entry = index[rid]
+        result["submitted"] += 1
+        steps = set((entry.get("steps") or "").split(","))
+        nodes = set((entry.get("nodes") or "").split(","))
+        # 旧代码即使没有产出答案也要计入。取数前被规则挡住的问题不能记成引擎完成。
+        if (
+            entry.get("ver") != 7
+            or entry.get("gen") not in (0, "0")
+            or steps
+            & {"route", "bind", "plan", "repair-parameter", "rebind", "verify-member"}
+            or nodes & {"sql-generate", "sql-repair", "sql-fix"}
+        ):
+            result["legacy"].append(key)
+        if "engine-member" in steps:
+            result["member"].append(key)
+        if "engine" in steps:
+            result["engine"].append(key)
+        elif row.get("sent") or row["state"] in (
+            "RESULT_DELIVERED",
+            "KNOWLEDGE_DELIVERED",
+        ):
+            raise ValueError(f"交付或派发没有引擎回执 {key}")
+        else:
+            result["before_engine"].append(key)
+    return result
+
+
 if __name__ == "__main__":
     # 排除旧题必须显式指定并同时应用于两组。
     parser = argparse.ArgumentParser()
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--receipts", type=Path)
     args = parser.parse_args()
     omitted = set(args.exclude)
-    print(
-        json.dumps(
-            compare(read(args.before, omitted), read(args.after, omitted)),
-            ensure_ascii=False,
-        )
-    )
+    after = read(args.after, omitted)
+    result = compare(read(args.before, omitted), after)
+    if args.receipts:
+        # 未附台账时只能比较准确率，不能声称没有旧入口。
+        receipts = json.loads(args.receipts.read_text(encoding="utf-8"))
+        result["路由核对"] = engine_coverage(after, receipts)
+    print(json.dumps(result, ensure_ascii=False))
+    if args.receipts and result["路由核对"]["legacy"]:
+        raise SystemExit(1)
