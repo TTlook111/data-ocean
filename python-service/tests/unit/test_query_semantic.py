@@ -42,6 +42,7 @@ from dataocean_ai.query.reading import (
 )
 from dataocean_ai.query.resolution import Input, resolve
 from dataocean_ai.query.semantic_route import (
+    Chapter,
     EngineJob,
     Selection,
     resolve_selected,
@@ -221,6 +222,14 @@ def test_structured_data_path(monkeypatch):
         resolve_selected(partial, Selection(action="DATA", metric="输送量", follow="NEXT"))
     chosen = resolve_selected(job, Selection(action="KNOWLEDGE", chapter=0))
     assert chosen.resolution.plan.decision == "KNOWLEDGE"
+    # 知识路由的模型只能选章，不传递普通的取数计划。
+    explain = EngineJob.model_construct(
+        model=object(), input=partial.model_copy(update={"intent": chosen.intent})
+    )
+    generator.side_effect = [(Chapter(chapter=0), None), (Chapter(chapter=4), None)]
+    assert asyncio.run(route_engine(explain)).resolution.plan == chosen.resolution.plan
+    assert generator.await_args.args[-1] is Chapter
+    assert asyncio.run(route_engine(explain)).resolution.action == "GAP"
     with pytest.raises(ValueError):
         resolve_selected(job, Selection(action="KNOWLEDGE", chapter=2))
     with pytest.raises(ValueError):
@@ -390,6 +399,12 @@ def test_independent_member_and_explanation(monkeypatch):
     definition = asyncio.run(verify_scope(job, "{}", candidate))
     assert checked(definition, "用量的单位是什么", []).goal.answer.mode == "KNOWLEDGE"
     assert candidate.members == []
+    # 新版核对筛选范围的节点不能擅自将数据请求改成定义问题。
+    responder.side_effect = [(Coverage(kind="KNOWLEDGE"), None)]
+    disputed = asyncio.run(
+        verify_scope(job.model_copy(update={"workflowVersion": 7}), "{}", candidate)
+    )
+    assert disputed.kind == "OTHER" and checked(disputed, job.question, []) is None
 
 
 def test_dimension_abbreviation_is_unique():

@@ -238,14 +238,20 @@ async def verify_scope(job: ContextJob, payload: str, reading: Reading) -> Readi
     )
     if job.workflowVersion == 7:
         # JSON 模式没有工具形参描述。明确省略无关属性，避免多输出判断过程导致回执丢失。
-        system += (
+        system = (
+            "仅从question识别肯定或否定筛选范围，严禁重新判断问答类型。"
+            "限定具体对象才算筛选，同维度多个成员分别给出。组织主体、度量、时间条件、单位、"
+            "排名和分组都不属于成员。成员value逐字复制原文名称本身，不含完成动作。"
+            "有具体成员用FILTERED，其他用UNRESTRICTED，无法判断用UNCERTAIN。只输出JSON。"
+            "每项须有phrase和value原文及action INCLUDE或EXCLUDE，可选dimension为维度原词。"
             '只准使用kind、members两个键。无筛选例 {"kind":"UNRESTRICTED","members":[]}。'
             '{"kind":"FILTERED","members":[{"phrase":"甲组","value":"甲","action":"INCLUDE"}]}。'
             "禁止增加分析、reason、说明或统计目标。"
         )
     check, _ = await generate(job.model, system, payload, Coverage)
     if check.kind == "KNOWLEDGE":
-        return Reading(kind="KNOWLEDGE")
+        # 范围识别没有修改答复类型的权限。新版发生分歧时必须结合目录重新定位。
+        return Reading(kind="OTHER" if job.workflowVersion == 7 else "KNOWLEDGE")
     if check.kind == "UNRESTRICTED" and not check.members:
         if reading.members:
             # 两个阶段对范围判断相反，不能无声删条件或将业务主语直接变为筛选。
