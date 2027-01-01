@@ -1289,7 +1289,12 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
             logger.info("语义复核阻断，属性=%s", reason)
             return Check(decision="MISMATCH")
         if job.changes:
-            system += "对照 changes 与上轮，核实期间、展示、成员和固定条件。缺证拒绝。"
+            system += (
+                "对照 changes 与上轮，核实期间、展示、成员和固定条件。缺证拒绝。"
+                "逐项区分组织主体、业务事件、工序等具体限定和度量名。缺少限定条件或将主语当成其他维度的取值应判MISMATCH。"
+                "同一正式枚举的固定等值已排除其余编码，无需重复排除。"
+                "撤销历史设置必须有resets原词依据，不能撤销正式条件。"
+            )
         # 对应实际执行谓词选择审核结构，避免覆盖后续追加的全量、历史及重试要求。
         if job.plan.program:
             system += (

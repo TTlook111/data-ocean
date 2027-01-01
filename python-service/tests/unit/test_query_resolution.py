@@ -290,10 +290,10 @@ def test_excluding_one_state_does_not_authorize_another_fixed_state(monkeypatch)
         == "READY"
     )
     active = ask.model_copy(update={"conditions": [term("完成"), term("退回", mode="EXCLUDE")]})
-    assert (
-        decide("完成的运单，去掉退回，还剩多少笔", plan=narrow, intent=active, proof=proof).action
-        == "READY"
-    )
+    verified = decide("完成的运单，去掉退回，还剩多少笔", plan=narrow, intent=active, proof=proof)
+    assert verified.action == "READY"
+    # 固定等值已经满足用户排除要求，独立计划只应绑定一次。
+    assert verified.plan.filters == [Condition(field=STATE, value="F")]
     # 验证规划只给本轮使用的视图剔除缩窄口径，原证据完整保留。
     payload = []
 

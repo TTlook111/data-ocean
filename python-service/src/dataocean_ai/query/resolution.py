@@ -2148,6 +2148,24 @@ async def resolve(job: Input) -> Resolution:
             # 只保留拒绝阶段及封闭原因，不记录具体原词和参数。
             logger.info("问数范围绑定拒绝，原因=UNVERIFIED_FILTER")
             return gap
+    if fixed and any(item.exclude for item in conditions):
+        # 只有同一正式枚举里不同的两个编码才能证明排除已被等值蕴含。
+        # 保留用户原条件供独立复核，不把排除条件转换成新的状态限制。
+        codes = {entry for options in words.values() for entry in options}
+        implied = {
+            (col.table, col.column, value)
+            for rule in fixed
+            if not rule.exclude
+            for col in (rule.field,)
+            if (col.table, col.column, rule.value) in codes
+            for table, name, value in codes
+            if (table, name) == (col.table, col.column) and value != rule.value
+        }
+        conditions = [
+            item
+            for item in conditions
+            if not (item.exclude and (item.field.table, item.field.column, item.value) in implied)
+        ]
     filters = [item for item in conditions if item not in fixed] + fixed
     if len(filters) > 8:
         return gap
