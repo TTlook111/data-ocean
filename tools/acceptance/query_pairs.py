@@ -54,6 +54,8 @@ def compare(before: dict, after: dict) -> dict:
                     "lost": [],
                     "blocked": [],
                     "wrong": [],
+                    "failed_after_dispatch": [],
+                    "outcomes": {},
                 },
             )
             group["total"] += 1
@@ -62,8 +64,36 @@ def compare(before: dict, after: dict) -> dict:
                 group["fixed" if row["ok"] else "lost"].append(key)
             if row["state"] == "BLOCKED":
                 group["blocked"].append(key)
-            if row.get("sent") and not row["ok"]:
-                group["wrong"].append(key)
+            # 派发后失败与错误交付对应不同责任环节。分母包含所有未提交题。
+            group["outcomes"].setdefault(row["state"], []).append(key)
+            if not row["ok"]:
+                if row["state"] in ("RESULT_DELIVERED", "KNOWLEDGE_DELIVERED"):
+                    group["wrong"].append(key)
+                elif row.get("sent"):
+                    group["failed_after_dispatch"].append(key)
+    # 以每个实际对话根为单位核对完整链条，避免仅末轮碰巧正确就算成功。
+    chains = {}
+    for key, row in after.items():
+        if not row.get("prior"):
+            continue
+        path = {key}
+        parent = row["prior"]
+        while parent:
+            if parent not in after or parent in path:
+                raise ValueError(f"存在循环或缺失上文 {key}")
+            path.add(parent)
+            root = parent
+            parent = after[root].get("prior")
+        chains.setdefault(root, set()).update(path)
+    dialogs = {"total": len(chains), "correct": 0, "fixed": [], "lost": []}
+    for root, members in chains.items():
+        # 保留同一上文下的所有分支，包括因上轮失败而未提交的题。
+        old_ok = all(before[key]["ok"] for key in members)
+        new_ok = all(after[key]["ok"] for key in members)
+        dialogs["correct"] += int(new_ok)
+        if old_ok != new_ok:
+            dialogs["fixed" if new_ok else "lost"].append(root)
+    groups["整段对话"] = dialogs
     return groups
 
 
