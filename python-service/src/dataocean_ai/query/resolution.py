@@ -37,6 +37,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.engine import combine, expand, select, temporary
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT, Frame, FrameInput
+from dataocean_ai.query.graph_plan import graph_plan
 from dataocean_ai.query.history import (
     REPLACEMENT,
     HistoricalField,
@@ -1394,6 +1395,12 @@ def primary(job: Input) -> Resolution | None:
     if not label:
         return None
     try:
+        if change.output == "ANALYSIS":
+            # 业务计算图只允许在证据齐全时进入编译。
+            graph, scope_terms = graph_plan(
+                job.evidence, goal, change, intent.conditions or [], job.frame.calendar
+            )
+            return Resolution(action="READY", plan=graph, conditions=scope_terms)
         if change.output in ("DIVIDE", "SUBTRACT"):
             # 只使用已确认的分支计划，绝不让模型提供物理子查询。
             combined = combine(

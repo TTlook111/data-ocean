@@ -14,6 +14,17 @@ def conflict(job: ModelJob) -> str | None:
     change, plan, goal = job.changes, job.plan, job.goal
     if not change or not plan or not goal or plan.decision != "READY" or change.output == "RAW":
         return None
+    if change.program or plan.program:
+        # 核对有序图及其每个输入，禁止生成提案自行增删分析步骤。
+        if (
+            plan.operation != "ANALYSIS"
+            or not change.program
+            or change.program != plan.program
+            or not plan.operands
+            or [leaf.metric for leaf in plan.operands] != change.program.sources
+        ):
+            return "PROGRAM"
+        return None
     if plan.operands or change.output in ("DIVIDE", "SUBTRACT"):
         # 每个分支独立核对原始顺序、确认身份和编译日期。
         expected = {"DIVIDE": "TOTAL_RATIO", "SUBTRACT": "TOTAL_DIFFERENCE"}.get(change.output)

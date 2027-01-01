@@ -36,7 +36,7 @@ public final class QueryProtocol {
      * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
      */
     static boolean structured(Integer version) {
-        if (version != null && version != 2 && version != 3 && version != 4 && version != 5) {
+        if (version != null && version != 2 && version != 3 && version != 4 && version != 5 && version != 6) {
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         return version != null;
@@ -48,7 +48,8 @@ public final class QueryProtocol {
     static boolean dispatched(Integer version) {
         return Integer.valueOf(3).equals(version)
                 || Integer.valueOf(4).equals(version)
-                || Integer.valueOf(5).equals(version);
+                || Integer.valueOf(5).equals(version)
+                || Integer.valueOf(6).equals(version);
     }
 
     /**
@@ -717,6 +718,17 @@ public final class QueryProtocol {
             String metric, String operation, Field field, TimeSelection time, String unit, List<Condition> filters) {}
 
     /**
+     * 有界计算图的单步引用，不接收表达式字符串。
+     */
+    public record AnalysisStep(String op, int left, Integer right, Integer size) {}
+
+    /**
+     * 模型在 Python 中选择的业务运算，Java 只检查执行协议与资源边界。
+     */
+    public record Program(
+            List<String> sources, String period, List<AnalysisStep> steps, int baseline, boolean members) {}
+
+    /**
      * 规划节点只给出运算、业务条件和依据归属。
      */
     public record Plan(
@@ -732,7 +744,42 @@ public final class QueryProtocol {
             @JsonInclude(JsonInclude.Include.NON_NULL) Grouping grouping,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer section,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer factor,
-            @JsonInclude(JsonInclude.Include.NON_NULL) List<Operand> operands) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<Operand> operands,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Program program) {
+
+        /**
+         * 第五版双标量计划没有下游分析步骤。
+         */
+        public Plan(
+                String decision,
+                String clarification,
+                String binding,
+                String operation,
+                String metric,
+                String unit,
+                List<Field> fields,
+                List<Condition> filters,
+                TimeSelection time,
+                Grouping grouping,
+                Integer section,
+                Integer factor,
+                List<Operand> operands) {
+            this(
+                    decision,
+                    clarification,
+                    binding,
+                    operation,
+                    metric,
+                    unit,
+                    fields,
+                    filters,
+                    time,
+                    grouping,
+                    section,
+                    factor,
+                    operands,
+                    null);
+        }
 
         /**
          * 基础查询和旧计划没有计算分支。
@@ -943,5 +990,21 @@ public final class QueryProtocol {
             String end,
             String unit,
             String output,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String operand) {}
+            @JsonInclude(JsonInclude.Include.NON_NULL) String operand,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Program program) {
+        /**
+         * 已冻结的旧操作不引入新字段。
+         */
+        public Changes(
+                String period,
+                String grain,
+                String span,
+                String start,
+                String end,
+                String unit,
+                String output,
+                String operand) {
+            this(period, grain, span, start, end, unit, output, operand, null);
+        }
+    }
 }

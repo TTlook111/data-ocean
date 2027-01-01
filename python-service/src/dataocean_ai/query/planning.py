@@ -1290,7 +1290,11 @@ async def decide(step: str, job: ModelJob) -> Plan | Check:
         if job.changes:
             system += "对照 changes 与上轮，核实期间、展示、成员和固定条件。缺证拒绝。"
         # 对应实际执行谓词选择审核结构，避免覆盖后续追加的全量、历史及重试要求。
-        if job.plan.operands:
+        if job.plan.program:
+            system += (
+                "按输入编号核实 program 的每个操作和最终范围，数据源先分别聚合，不直接连接明细。"
+            )
+        elif job.plan.operands:
             system += "两项 operands 必须逐项满足同版定义及各自范围，按顺序独立汇总后再相除或相减。"
         if job.plan.operation == "FIELD_SUM":
             # 明确的字段求和按治理事实核验，不把它当作企业指标。

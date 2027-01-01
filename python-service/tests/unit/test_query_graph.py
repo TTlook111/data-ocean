@@ -1,0 +1,167 @@
+"""
+检查正式目录、分析图及内部交付之间的数值语义。
+"""
+
+from datetime import date
+from decimal import Decimal as D
+
+import pytest
+
+from dataocean_ai.query.analysis import Program, Shape, evaluate, infer, ticks
+from dataocean_ai.query.calendar_scope import CalendarScope
+from dataocean_ai.query.contracts import Changes, Column, QueryGoal
+from dataocean_ai.query.graph_plan import Materialized, graph_plan, materialize
+from dataocean_ai.query.terms import Evidence
+
+
+def evidence():
+    """
+    同版的两个事实表通过同一已确认实体维度对齐。
+    """
+    zone = Column(table="zones", column="key")
+    sheets = []
+    for index, (metric, table, unit) in enumerate(
+        [("收入", "orders", "元"), ("人数", "sessions", "人")]
+    ):
+        # 度量、时间和关系只由已确认目录提供。
+        col = Column(table=table, column="amount")
+        day = Column(table=table, column="day")
+        rule = {
+            "unitMode": "FIXED",
+            "unit": unit,
+            "dateField": day.model_dump(),
+            "fields": [col.model_dump()],
+            "fixedFilters": [],
+            "operation": "SUM",
+        }
+        concepts = [
+            {"kind": "COLUMN", "id": "4", "businessName": "分区", "label": "zones.key"},
+            {"kind": "METRIC", "id": str(index + 20), "label": metric, "dimensions": ["4"]},
+        ]
+        sheets.append(
+            Evidence(
+                snippet={
+                    "binding": "5",
+                    "semantic": {"concepts": concepts},
+                    "metrics": [{"name": metric, "metricRules": rule}],
+                },
+                fields={"4": zone},
+                dates=[day],
+            )
+        )
+    return sheets
+
+
+def compute(steps, rows, metrics=None, period="TOTAL", baseline=0, members=False):
+    """
+    使用固定窗口走实际生成、序列化、回执计算。
+    """
+    req = Program(
+        sources=metrics or ["收入"], period=period, steps=steps, baseline=baseline, members=members
+    )
+    change = Changes(
+        period="GIVEN",
+        grain="TOTAL",
+        start="2026-02-01",
+        end="2026-03-31",
+        output="ANALYSIS",
+        program=req,
+    )
+    plan, scope = graph_plan(
+        evidence(), QueryGoal(dimension="分区"), change, [], CalendarScope(anchor=date(2026, 4, 1))
+    )
+    assert not scope
+    return materialize(Materialized.model_validate({"plan": plan.model_dump(), "rows": rows}))
+
+
+def test_whole_before_truncation():
+    """
+    先求占比再排序，不能只用前二名重新计算分母。
+    """
+    rows = [["0", None, "北", "20"], ["0", None, "东", "35"], ["0", None, "南", "45"]]
+    result = compute([{"op": "SHARE", "left": 0}, {"op": "TOP", "left": 1, "size": 2}], rows)
+    assert result.rows == [["南", "45"], ["东", "35"]]
+    with pytest.raises(ValueError):
+        # 已经截断的成员不再具备原总体加性。
+        compute([{"op": "TOP", "left": 0, "size": 2}, {"op": "SHARE", "left": 1}], rows)
+
+
+def test_align_and_zero_denominator():
+    """
+    两分支按身份而非行号对齐，单侧缺失和零分母不生成伪值。
+    """
+    rows = [
+        ["0", None, "甲", "66"],
+        ["0", None, "乙", "9"],
+        ["1", None, "丙", "7"],
+        ["1", None, "乙", "0"],
+        ["1", None, "甲", "3"],
+    ]
+    result = compute([{"op": "DIVIDE", "left": 0, "right": 1}], rows, ["收入", "人数"])
+    assert dict(result.rows) == {"甲": "22", "乙": None, "丙": None}
+    with pytest.raises(ValueError):
+        # 重复业务键不能静默覆盖。
+        compute([{"op": "DIVIDE", "left": 0, "right": 1}], rows + rows[:1], ["收入", "人数"])
+
+
+def test_complete_calendar():
+    """
+    缺一个月不能认定连续增长，一月只提供二月的基数。
+    """
+    rows = [
+        ["0", "2026-0" + str(i + 1), who, str(v)]
+        for who in ("A", "B")
+        for i, v in enumerate([4, 5, 8])
+        if not (i == 1 and who == "B")
+    ]
+    result = compute(
+        [
+            {"op": "LAG", "left": 0, "size": 1},
+            {"op": "GT", "left": 0, "right": 1},
+            {"op": "ALL", "left": 2},
+        ],
+        rows,
+        period="MONTH",
+        baseline=1,
+        members=True,
+    )
+    assert result.rows == [["A", "是"]]
+
+
+@pytest.mark.parametrize(
+    "op,answer",
+    [
+        ("ADD", "6"),
+        ("MULTIPLY", "8"),
+        ("SUBTRACT", "2"),
+        ("DIVIDE", "2"),
+        ("GROWTH", "100"),
+        ("EQ", False),
+        ("GT", True),
+        ("LT", False),
+    ],
+)
+def test_numeric_contracts(op, answer):
+    """
+    运算顺序与单位由输入决定。
+    """
+    p = Program(sources=["x", "y"], period="TOTAL", steps=[{"op": op, "left": 0, "right": 1}])
+    t = Shape(unit="件", grouped=False, timed=False)
+    k = (None, None)
+    result = evaluate(p, [t, t], [{k: D(4)}, {k: D(2)}], [None])
+    assert result[k] == (D(answer) if isinstance(answer, str) else answer)
+
+
+def test_reject_cycle_and_absent_month():
+    """
+    参数、拓扑、粒度与期间均需独立检查。
+    """
+    with pytest.raises(ValueError):
+        Program(sources=["a"], period="MONTH", steps=[{"op": "TOTAL", "left": 1}])
+    with pytest.raises(ValueError):
+        ticks(date(2026, 1, 3), date(2026, 3, 31), "MONTH")
+    with pytest.raises(ValueError):
+        infer(
+            Program(sources=["a"], period="DAY", steps=[{"op": "CUMULATIVE", "left": 0}]),
+            [Shape(unit="件", timed=True, grouped=False)],
+        )

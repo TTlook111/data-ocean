@@ -10,6 +10,7 @@ import com.dataocean.module.access.service.OutputRuleSupport;
 import com.dataocean.module.datasource.source.SourceMetadata.Session;
 import com.dataocean.module.iam.service.AuthorizationGuard;
 import com.dataocean.module.iam.service.IdentityDirectory;
+import com.dataocean.module.query.entity.vo.QueryColumnVO;
 import com.dataocean.module.query.entity.vo.QueryDataVO;
 import com.dataocean.module.query.mapper.QueryRequestMapper;
 import com.dataocean.module.query.mapper.QueryRequestMapper.Permit;
@@ -484,6 +485,15 @@ class QueryWorker {
             runAccess.requireRules(row, signature);
             resolved = models.resolve(run, "bind", frame, payload, bases, evidence, intent, proposed);
         }
+        if (resolved.plan() != null
+                && resolved.plan().program() != null
+                && (generated
+                        || intent == null
+                        || intent.changes() == null
+                        || !resolved.plan().program().equals(intent.changes().program()))) {
+            // 计算图必须与冻结意图完全相同，不能在模型提案中插入节点。
+            throw QueryFailure.planTargetMismatch();
+        }
         // 临时操作只能来自新协议的确定性展开，不能来自模型提案。
         if (resolved.plan() != null
                 && ("FIELD_SUM".equals(resolved.plan().operation())
@@ -914,6 +924,28 @@ class QueryWorker {
                             }
                             // 输出限制核验通过前不把业务数据写入平台库。
                             output.checkResult(rules, data, json);
+                            var issued = prepared.reasoning().plan();
+                            if (issued.program() != null) {
+                                // 截断的原始汇总不允许用于分母、连续判断或排名。
+                                if (data.isTruncated()) {
+                                    throw QueryFailure.resource();
+                                }
+                                runAccess.verifyBinding(
+                                        row, binding, signature, basis.source().configurationId());
+                                var computed = models.calculate(row.id(), issued, data.getRows());
+                                var headers = new ArrayList<QueryColumnVO>();
+                                if (computed.timed()) {
+                                    headers.add(new QueryColumnVO("date", "统计期间"));
+                                }
+                                if (computed.grouped()) {
+                                    headers.add(new QueryColumnVO("dimension", "分组"));
+                                }
+                                headers.add(new QueryColumnVO("value", "分析结果"));
+                                data.setColumns(headers);
+                                data.setRows(computed.rows());
+                                data.setSeries(null);
+                                output.checkResult(rules, data, json);
+                            }
                         } catch (QueryFailure rejected) {
                             // 已完整收到 JDBC 结果。交付核验拒绝不能把已知执行误记为回执不明。
                             stop(row, rejected.state(), "SUCCEEDED", rejected.diagnostic(), signature, null);

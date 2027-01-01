@@ -22,6 +22,7 @@ from dataocean_ai.adapters.chat import (
     RerankProtocol,
 )
 from dataocean_ai.knowledge.index import Verified
+from dataocean_ai.query.analysis import Program
 from dataocean_ai.semantics import SemanticCatalog
 
 Identity = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
@@ -258,6 +259,7 @@ class Plan(BaseModel):
             "COUNT_DISTINCT",
             "SUM",
             "FIELD_SUM",
+            "ANALYSIS",
             "TOTAL_RATIO",
             "TOTAL_DIFFERENCE",
             "SUM_DIFFERENCE",
@@ -283,7 +285,9 @@ class Plan(BaseModel):
     # 业务维度分组与日期范围分别表达，旧计划可省略分组。
     grouping: Grouping | None = None
     # 操作数只能由确定性引擎依据已确认的输入构造。
-    operands: SkipJsonSchema[list[Operand] | None] = Field(default=None, min_length=2, max_length=2)
+    operands: SkipJsonSchema[list[Operand] | None] = Field(default=None, min_length=1, max_length=4)
+    # 规划模型只能通过结构化意图提议运算，不允许物理提案携带计算图。
+    program: SkipJsonSchema[Program | None] = None
     # 只允许 Python 根据确认目标生成展示倍率，不能通过模型指令变更。
     factor: SkipJsonSchema[Literal[10, 100] | None] = None
 
@@ -293,6 +297,9 @@ class Plan(BaseModel):
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
         data = handler(self)
+        if self.program is None:
+            # 旧计划不得因可选属性变化改变指纹。
+            data.pop("program", None)
         if self.operands is None:
             # 不改变普通和旧计划的结构。
             data.pop("operands", None)
@@ -642,9 +649,21 @@ class Changes(BaseModel):
     # 只保留明确的计量单位请求。
     unit: str | None = Field(default=None, max_length=32)
     # 区别原值披露与统计计算。
-    output: Literal["VALUE", "RAW", "FIELD_SUM", "DIVIDE", "SUBTRACT"]
+    output: Literal["VALUE", "RAW", "FIELD_SUM", "DIVIDE", "SUBTRACT", "ANALYSIS"]
+    # 仅高级计算要求可使用受限运算图。
+    program: Program | None = None
     # 第二个指标的原词，顺序决定分母或减数。
     operand: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @model_serializer(mode="wrap")
+    def unchanged(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """
+        不改变第五版已受理轮次的回放结构。
+        """
+        result = handler(self)
+        if self.program is None:
+            result.pop("program", None)
+        return result
 
 
 class Intent(BaseModel):
@@ -734,7 +753,7 @@ class ContextJob(BaseModel):
     # Java 核验过的同源历史和原业务时间锚点。
     memory: dict | None = Field(default=None, repr=False)
     # 版本冻结后不因恢复而自动升级。
-    workflowVersion: Literal[2, 3, 4, 5] | None = None  # noqa: N815
+    workflowVersion: Literal[2, 3, 4, 5, 6] | None = None  # noqa: N815
     # 新请求的补充理解不丢失此前已经给出的目标。
     prior: ClarificationContext | None = Field(default=None, repr=False)
     # 用户实际看到的澄清问题，帮助识别只有一个值的答复。
@@ -749,14 +768,14 @@ class ContextJob(BaseModel):
         """
         第二版起冻结答复目标，后续协议不降低已有意图核验。
         """
-        return self.workflowVersion in (2, 3, 4, 5)
+        return self.workflowVersion in (2, 3, 4, 5, 6)
 
     @property
     def scoped_workflow(self) -> bool:
         """
         第四版只增加发布身份依据，继续沿用第三版意图和范围核验。
         """
-        return self.workflowVersion in (3, 4, 5)
+        return self.workflowVersion in (3, 4, 5, 6)
 
     @model_serializer(mode="wrap")
     def keep_legacy_context_shape(self, handler: SerializerFunctionWrapHandler) -> dict:

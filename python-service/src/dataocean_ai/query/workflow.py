@@ -90,7 +90,7 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
             )
         }
     try:
-        if job.workflowVersion == 5 and state["phase"] == "intent":
+        if job.workflowVersion in (5, 6) and state["phase"] == "intent":
             # 已核实的基础要求直接冻结，不经过旧的句式重建。
             demand = await read_demand(job)
             if demand:
@@ -112,7 +112,7 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
                 CalendarInput(anchor=job.memory["timeAnchor"], question=job.question)
             )
             comparison = calendar.kind == "COMPARE"
-            if job.workflowVersion == 5:
+            if job.workflowVersion in (5, 6):
                 # 通用模型也可能给出完整的基础查询，交回相同的确定性绑定入口。
                 result = recover_basic(result, calendar, bool(job.memory.get("recent")))
                 result = await recover_daily(job, result, calendar)
@@ -330,7 +330,8 @@ async def propose(state: State, runtime: Runtime[Context]) -> State:
         # 不论模型选择路径，实际提案不得跳过明确的已发布度量身份。
         return {"result": Plan(decision="NO_KNOWLEDGE")}
     if isinstance(result, Plan) and (
-        result.operation in ("FIELD_SUM", "TOTAL_RATIO", "TOTAL_DIFFERENCE")
+        result.operation in ("FIELD_SUM", "TOTAL_RATIO", "TOTAL_DIFFERENCE", "ANALYSIS")
+        or result.program is not None
         or result.operands is not None
         or result.factor is not None
         or any(c.member for c in result.filters)

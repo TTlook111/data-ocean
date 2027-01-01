@@ -180,7 +180,7 @@ class QueryModels {
      * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
      */
     int workflowVersion() {
-        return 5;
+        return 6;
     }
 
     /**
@@ -556,6 +556,37 @@ class QueryModels {
      * @param text 不适用时为空
      */
     private record SeriesSummary(String text) {}
+
+    /**
+     * 聚合后的受限输入，原始行不进入计算服务。
+     */
+    private record GraphInput(Plan plan, List<List<String>> rows) {}
+
+    /**
+     * 回复仅含既有轴与运算值，输出规则在交付前再次核对。
+     */
+    record GraphResult(boolean timed, boolean grouped, List<List<String>> rows) {}
+
+    /**
+     * 已获准的完整结果仅能在内部纯计算，不能再进入外部模型。
+     */
+    GraphResult calculate(String id, Plan plan, List<List<String>> rows) {
+        requireWorker();
+        var result = pure(id, "analysis-result", new GraphInput(plan, rows), GraphResult.class);
+        if (result == null || result.rows() == null || result.rows().size() > QueryJdbc.MAX_RESULT_ROWS) {
+            throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+        }
+        int width = 1 + (result.timed() ? 1 : 0) + (result.grouped() ? 1 : 0);
+        for (var row : result.rows()) {
+            // 限制列数与单元长度，禁止计算服务增加任意输出字段。
+            if (row == null
+                    || row.size() != width
+                    || row.stream().anyMatch(value -> value != null && value.length() > 200)) {
+                throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
+            }
+        }
+        return result;
+    }
 
     /**
      * 直接核验机器回包，计算结果不触发供应商调用或新的 SQL 执行。

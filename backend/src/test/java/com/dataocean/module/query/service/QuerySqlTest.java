@@ -2443,4 +2443,51 @@ class QuerySqlTest {
                     .isInstanceOf(QueryFailure.class);
         }
     }
+
+    /**
+     * 分析图的完整分母在数据库截取前形成，原始名称始终作为参数。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void compilesGroupedCalendarGraph(boolean mysql) {
+        var basis = orderBasis();
+        var metric = basis.facts().get("80");
+        var rules = (ObjectNode) metric.getContent().path("metricRules");
+        rules.put("dateMode", "BUSINESS_DAY")
+                .put("dateFieldId", "16")
+                .put("unitMode", "FIXED")
+                .put("unit", "元");
+        metric.setDependencies(
+                List.of(new GovernanceTargetVO("1", "COLUMN", "13"), new GovernanceTargetVO("1", "COLUMN", "16")));
+        var day = new TimeSelection(basis.fields().get("16"), "TREND", "2026-01-01", "2026-03-31", false);
+        var label = basis.fields().get("15");
+        var amount = basis.fields().get("13");
+        var filters = List.of(new Condition(basis.fields().get("18"), "paid"));
+        var input = new QueryProtocol.Operand("订单金额", "SUM", amount, day, "元", filters);
+        var steps = List.of(
+                new QueryProtocol.AnalysisStep("SHARE", 0, null, null),
+                new QueryProtocol.AnalysisStep("TOP", 1, null, 2));
+        var program = new QueryProtocol.Program(List.of("订单金额"), "MONTH", steps, 0, false);
+        var plan = new Plan(
+                "READY",
+                null,
+                "1",
+                "ANALYSIS",
+                null,
+                "%",
+                List.of(amount),
+                filters,
+                null,
+                new Grouping(label, null, null),
+                null,
+                null,
+                List.of(input),
+                program);
+        var compiled = new QuerySql().compile(basis, plan, mysql, "sales");
+        assertThat(compiled.sql())
+                .contains("WITH agg0", mysql ? "DATE_FORMAT" : "TO_CHAR", "member_key")
+                .doesNotContain("LIMIT", "paid");
+        assertThat(compiled.parameters()).hasSize(3).contains("paid");
+        assertThat(compiled.projection()).contains(amount, label, day.field());
+    }
 }

@@ -98,6 +98,16 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
             raise ValueError("日期边界无效")
     elif change.start or change.end:
         raise ValueError("继承期间不能另给日期")
+    if (change.output == "ANALYSIS") != bool(change.program):
+        raise ValueError("缺少完整的计算步骤")
+    if change.program:
+        # 度量只能来自原问，不授予任何物理表名或功能。
+        if (
+            edit
+            or reading.metric != change.program.sources[0]
+            or any(x not in question for x in change.program.sources)
+        ):
+            raise ValueError("计算输入无明确依据")
     if (change.output in ("DIVIDE", "SUBTRACT")) != bool(change.operand):
         raise ValueError("缺少对应的运算或操作数")
     for term in (reading.metric, reading.dimension, change.span, change.unit, change.operand):
@@ -607,6 +617,18 @@ async def read_demand(job: ContextJob) -> Intent | None:
         '"daily":"逐天","members":[]}。禁止照抄示例和未提及的条件。'
         "排序用ranking对象，order为ASC或DESC，limit为用户指定的整数。没有值的可选项直接省略。"
     )
+    if job.workflowVersion == 6:
+        # 模型只控制业务操作与依赖，类型、范围和资源均由程序核实。
+        system += (
+            "高级分析优先用NEW，changes.output=ANALYSIS。日期必需，metric取第一个指标。"
+            "changes.program为对象，sources按顺序列出1至4个指标原文，不重复，period为TOTAL、DAY或MONTH。"
+            "steps每项有op和left，按从零起的输入序号引用，后续步骤依次编号。"
+            "二元ADD SUBTRACT MULTIPLY DIVIDE GROWTH GT LT EQ AND OR FILTER WEIGHTED_AVG另填right。"
+            "一元PERCENT TOTAL SHARE CUMULATIVE END TIME_AVG RANK ALL ANY只填left。"
+            "LAG MOVING_AVG CONSECUTIVE TOP BOTTOM另填正整数size。占比先SHARE再TOP。"
+            "按期连续比较先LAG再GT或LT，需额外基期时给baseline。仅列符合条件的成员给members=true。"
+            "分组仍用顶层dimension和grouping。不能完整表达才选OTHER。"
+        )
     for attempt in range(2):
         # 只纠正已定位的结构问题，不重发执行状态未知的调用。
         try:

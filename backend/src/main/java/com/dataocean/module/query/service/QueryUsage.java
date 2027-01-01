@@ -275,6 +275,32 @@ record QueryUsage(
         }
 
         /**
+         * 合并已经编译的分支物理血缘，按真实字段身份去重，禁止引入新版本。
+         */
+        void include(QueryUsage branch, Set<String> tables) {
+            facts.addAll(branch.facts());
+            for (var object : branch.objects()) {
+                // 确认同一目录对象和世代。
+                var table = basis.tables().entrySet().stream()
+                        .filter(entry -> Ids.text(entry.getValue().entry().id()).equals(object.objectId())
+                                && entry.getValue().entry().generation() == object.generation())
+                        .findFirst()
+                        .orElseThrow(QueryFailure::knowledge);
+                tables.add(table.getKey());
+                for (var col : object.columns()) {
+                    // 每个投影、筛选、分组和连接都保留原用途。
+                    var ref = basis.fields().get(col.columnId());
+                    if (ref == null || !table.getKey().equals(ref.table())) {
+                        throw QueryFailure.knowledge();
+                    }
+                    for (String role : col.usages()) {
+                        field(ref, role);
+                    }
+                }
+            }
+        }
+
+        /**
          * 生成独立于结果保留窗口的不可变引用。
          */
         QueryUsage finish(Iterable<String> usedTables) {

@@ -369,10 +369,21 @@ final class QuerySql {
      * 编译有限读操作，并按已确认指标及所有实际依赖检查口径。
      */
     Compiled compile(Basis basis, Plan proposal, boolean mysql, String database) {
+        if (proposal.program() != null) {
+            // 多个分支先分别聚合，在同一个只读语句中形成受限计算输入。
+            return analysisInput(basis, proposal, mysql, database);
+        }
         if (proposal.operands() != null) {
             // 两个标量必须在同一执行快照内分别聚合。
             return aggregateBranches(basis, proposal, mysql, database);
         }
+        return compileLeaf(basis, proposal, mysql, database, false);
+    }
+
+    /**
+     * 自然月必须在源端完成分组，不能从每天的去重结果相加。
+     */
+    private Compiled compileLeaf(Basis basis, Plan proposal, boolean mysql, String database, boolean monthly) {
         var plan = applyMetricFilters(basis, proposal);
         if (plan.operation() == null
                 || plan.fields() == null
@@ -648,6 +659,8 @@ final class QuerySql {
         String measure = select;
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
         var parameters = new ArrayList<Object>();
+        String periodColumn =
+                monthly ? (mysql ? "DATE_FORMAT(" + date + ", '%Y-%m')" : "TO_CHAR(" + date + ", 'YYYY-MM')") : date;
         if (trend) {
             if (grouping != null) {
                 // 同一日期可以有多个业务组，返回独立的维度列。
@@ -659,7 +672,7 @@ final class QuerySql {
                 select = dimension + ", " + select;
             }
             columns.add(0, new QueryColumnVO("date", "业务日期"));
-            select = date + ", " + select;
+            select = periodColumn + ", " + select;
         } else if (comparison != null) {
             // 日期和值均用参数绑定，分组只使用此模板定义的第一列。
             columns.add(0, new QueryColumnVO(QueryMonthComparison.COLUMN, "业务月份"));
@@ -773,12 +786,12 @@ final class QuerySql {
         }
         if (trend) {
             // 两种方向使用完全相同的日期键与过滤参数。
-            sql.append(" GROUP BY ").append(date);
+            sql.append(" GROUP BY ").append(periodColumn);
             if (grouping != null) {
                 // 按实际日期和维度共同分组，不截断参与聚合的成员。
                 sql.append(", ").append(dimension);
             }
-            sql.append(" ORDER BY ").append(date);
+            sql.append(" ORDER BY ").append(periodColumn);
             if (descendingDays) {
                 // SQL 方向只从封闭模式生成。
                 sql.append(" DESC");
@@ -1153,5 +1166,106 @@ final class QuerySql {
                 null,
                 usage.finish(tables),
                 Set.of());
+    }
+
+    /**
+     * 受控 CTE 使用固定列名和分支编号。各分支调用原有授权、公式、日期及关联核验。
+     */
+    private Compiled analysisInput(Basis basis, Plan plan, boolean mysql, String database) {
+        var program = plan.program();
+        var leaves = plan.operands();
+        if (!"ANALYSIS".equals(plan.operation())
+                || leaves == null
+                || leaves.isEmpty()
+                || leaves.size() > 4
+                || leaves.size() != plan.fields().size()
+                || program.sources().size() != leaves.size()
+                || program.steps().isEmpty()
+                || program.steps().size() > 24
+                || !Set.of("DAY", "MONTH", "TOTAL").contains(program.period())
+                || plan.time() != null
+                || plan.factor() != null
+                || plan.unit() == null
+                || plan.unit().length() > 32
+                || plan.grouping() != null
+                        && (plan.grouping().limit() != null || plan.grouping().order() != null)) {
+            throw QueryFailure.knowledge();
+        }
+        var capture = new QueryUsage.Capture(basis);
+        var projection = new LinkedHashSet<Field>();
+        var tables = new LinkedHashSet<String>();
+        var keys = new LinkedHashSet<Set<Field>>();
+        var parameters = new ArrayList<Object>();
+        var definitions = new ArrayList<String>();
+        var outputs = new ArrayList<String>();
+        boolean timed = !"TOTAL".equals(program.period());
+        boolean grouped = plan.grouping() != null;
+        for (int i = 0; i < leaves.size(); i++) {
+            // 日期和业务维度由已核实的结构决定，禁止分支擅自更换度量。
+            var leaf = leaves.get(i);
+            if (leaf == null
+                    || !Objects.equals(leaf.field(), plan.fields().get(i))
+                    || !Objects.equals(leaf.metric(), program.sources().get(i))
+                    || !Set.of("SUM", "COUNT_DISTINCT").contains(leaf.operation())
+                    || leaf.time() == null
+                    || leaf.filters() == null
+                    || leaf.unit() == null
+                    || !(timed
+                            ? "TREND".equals(leaf.time().mode())
+                            : Set.of("RANGE", "DAY").contains(leaf.time().mode()))
+                    || !Objects.equals(leaves.get(0).time().start(), leaf.time().start())
+                    || !Objects.equals(leaves.get(0).time().end(), leaf.time().end())) {
+                throw QueryFailure.knowledge();
+            }
+            var branch = new Plan(
+                    "READY",
+                    null,
+                    plan.binding(),
+                    leaf.operation(),
+                    leaf.metric(),
+                    leaf.unit(),
+                    List.of(leaf.field()),
+                    leaf.filters(),
+                    leaf.time(),
+                    plan.grouping());
+            var allowed = new ArrayList<>(plan.filters());
+            allowed.addAll(provenFixedFilters(basis, branch));
+            if (!leaf.filters().containsAll(plan.filters())
+                    || !allowed.containsAll(leaf.filters())
+                    || !applyMetricFilters(basis, branch).equals(branch)) {
+                throw QueryFailure.knowledge();
+            }
+            var part = compileLeaf(basis, branch, mysql, database, "MONTH".equals(program.period()));
+            if (part.verifiesUnit()
+                    || !leaf.unit().equals(part.unit())
+                    || part.columns().size() != 1 + (timed ? 1 : 0) + (grouped ? 1 : 0)) {
+                throw QueryFailure.knowledge();
+            }
+            capture.include(part.usage(), tables);
+            projection.addAll(part.projection());
+            keys.addAll(part.joinKeys());
+            parameters.addAll(part.parameters());
+            String name = "agg" + i;
+            definitions.add(name + "(" + (timed ? "period_key, " : "") + (grouped ? "member_key, " : "")
+                    + "metric_value) AS (" + part.sql() + ")");
+            outputs.add("SELECT " + i + ", " + (timed ? "period_key" : "NULL") + ", "
+                    + (grouped ? "member_key" : "NULL") + ", metric_value FROM " + name);
+        }
+        var columns = List.of(
+                new QueryColumnVO("source", "分支"),
+                new QueryColumnVO("period", "期间"),
+                new QueryColumnVO("member", "分组"),
+                new QueryColumnVO("value", "数值"));
+        return new Compiled(
+                "WITH " + String.join(", ", definitions) + " " + String.join(" UNION ALL ", outputs),
+                parameters,
+                columns,
+                List.copyOf(projection),
+                plan.unit(),
+                "已确认指标按相同观察窗口分别汇总后计算。",
+                false,
+                null,
+                capture.finish(tables),
+                Set.copyOf(keys));
     }
 }

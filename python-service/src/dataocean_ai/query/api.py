@@ -6,7 +6,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Literal, override
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -37,6 +37,7 @@ from dataocean_ai.query.delivery import (
 )
 from dataocean_ai.query.dispatch import Decision, Observation, next_action
 from dataocean_ai.query.frame import Frame, FrameInput, frame
+from dataocean_ai.query.graph_plan import Delivery, Materialized, materialize
 from dataocean_ai.query.journal import QueryStepError, journal
 from dataocean_ai.query.resolution import Input as ResolutionInput
 from dataocean_ai.query.resolution import Resolution, resolve
@@ -83,6 +84,18 @@ async def request_review(job: RequestReview) -> Check:
     在任何模型外发之前核对原话的披露要求。
     """
     return review_request(job)
+
+
+@router.post("/analysis-result")
+async def analysis_result(job: Materialized) -> Delivery:
+    """
+    只对获准的汇总结果执行已核验运算，无模型、外发或额外取数。
+    """
+    try:
+        return materialize(job)
+    except (ValueError, ArithmeticError, TypeError):
+        # 禁止将业务值或失败的中间步骤回显。
+        raise HTTPException(status_code=422, detail="INVALID_ANALYSIS_RESULT") from None
 
 
 @router.post("/series-summary")
