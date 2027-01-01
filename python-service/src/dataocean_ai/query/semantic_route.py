@@ -390,7 +390,7 @@ async def route_engine(request: EngineJob) -> Answer:
         "逐日展示用daily=true，同时按类别分组还要给dimension。只按日期筛选不用daily。"
         "只有确实承接时填follow为SAME、NEXT或PREVIOUS。"
         "calendar.kind为MODEL时从日期原词给start及end，ISO日期，单日相同。其余已有日期不用重复。"
-        "turns为空绝不输出follow。只选择catalog的metrics数组中的原名。不要把度量名、日期、组织主体当成员。"
+        "turns为空绝不输出follow。只选availableMetrics中的原名。不要把度量名、日期、组织主体当成员。"
         "已给known时只确定对应业务指标，不得改条件。"
         "排序方向用order ASC或DESC，限制数量用limit。只有确定的计算组合才给program，"
         "sources为已发布指标完整名称数组，period为TOTAL、DAY或MONTH。"
@@ -404,6 +404,10 @@ async def route_engine(request: EngineJob) -> Answer:
         # 已确定数值需求时只做业务身份定位，不把长章节中的示例和编码交给模型重组。
         payload.pop("catalog")
         system += "取数已确认，只从availableMetrics里选择指标，不复述用户条件。"
+    # JSON 模式不代传工具签名。由实际协议生成键清单，避免模型复述输入中的证据属性。
+    properties = Selection.model_json_schema()["properties"]
+    system += "仅允许以下输出键，其他字段一律省略。" + ",".join(properties)
+    system += "。不输出reason、参考章节原文或输入中的calendar、analysisChoices和turns。"
     raw = json.dumps(payload, ensure_ascii=False)
     for attempt in range(2):
         # 只有格式确已返回且具备回执才允许在同一次定位预算内纠正。已确认的业务缺口不重复请求。
