@@ -403,6 +403,8 @@ abstract class QueryServiceFixture {
         when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
         when(corpus.indexes(eq(SOURCE), anyList()))
                 .thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
+        // 测试需要提案的路径显式分配真实的非零修订。
+        when(models.revision("sql-generate")).thenReturn(32L);
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(

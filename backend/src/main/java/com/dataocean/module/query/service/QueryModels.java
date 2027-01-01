@@ -85,11 +85,10 @@ class QueryModels {
     private static final String RERANK_PATH = "/rerank";
 
     /**
-     * 所有新轮次都会冻结这三个节点，按实际流程依次核验。
+     * 常规查询仅要求理解和语义复核，生成模型在需要额外规划时才要求可用。
      */
     private static final List<RequiredNode> REQUIRED_NODES = List.of(
             new RequiredNode("intent", "问题理解", ErrorCode.QUERY_INTENT_UNAVAILABLE),
-            new RequiredNode("sql-generate", "SQL 生成", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE),
             new RequiredNode("sql-semantic-check", "SQL 意图语义核对", ErrorCode.QUERY_REQUIRED_NODE_UNAVAILABLE));
 
     /**
@@ -676,6 +675,11 @@ class QueryModels {
      * 取稳定节点快照，任务内不换提供方重试。
      */
     long revision(String node) {
+        if ("sql-generate".equals(node)) {
+            // 与修正模型相同，零只表示冻结时没有有效绑定，不能作为调用凭据。
+            Long selected = models.activeBinding(node);
+            return selected == null ? 0L : selected;
+        }
         try {
             return models.requireBinding(node);
         } catch (BizIllegalException unconfigured) {

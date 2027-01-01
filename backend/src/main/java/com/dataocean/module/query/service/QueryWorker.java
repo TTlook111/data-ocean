@@ -464,6 +464,10 @@ class QueryWorker {
         Long usedRepair = null;
         var resolved = initial;
         if (generated) {
+            // 只有实际需要提案模型时才对缺失分配报错，不得偷偷换模型。
+            if (generation == 0L) {
+                throw QueryFailure.modelUnavailable();
+            }
             verifyEarlier(row, signature, memory);
             var proposed = models.plan(
                     run, generation, QueryModels.MODEL_TIMEOUT_SECONDS, question, evidence, rules, memory, scopeIntent);

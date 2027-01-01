@@ -504,7 +504,7 @@ class QueryModelsTest {
             }
             return response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
         });
-        when(registry.requireBinding("sql-generate")).thenReturn(9L);
+        when(registry.activeBinding("sql-generate")).thenReturn(9L);
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         when(steps.issueExplanation("query-a", 2, "explanation-2")).thenReturn(1);
         when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
@@ -755,7 +755,6 @@ class QueryModelsTest {
             throw new AssertionError("前置检查不得发起模型调用");
         });
         when(registry.requireBinding("intent")).thenReturn(31L);
-        when(registry.requireBinding("sql-generate")).thenReturn(31L);
         when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
         models.requireReady(false);
         verify(registry).verifyActive(31L);
@@ -767,7 +766,9 @@ class QueryModelsTest {
                     assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
                 });
         when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
-        assertThatThrownBy(() -> models.revision("sql-generate")).isInstanceOf(QueryFailure.class);
+        assertThat(models.revision("sql-generate")).isZero();
+        when(registry.activeBinding("sql-generate")).thenReturn(31L);
+        assertThat(models.revision("sql-generate")).isEqualTo(31L);
 
         assertThat(models.repairRevision()).isZero();
         assertThat(models.historySummaryRevision()).isZero();
@@ -775,10 +776,10 @@ class QueryModelsTest {
     }
 
     /**
-     * 生成节点缺少分配时，新问题提前得到可理解的阻断原因。
+     * 缺少生成节点不影响基础取数的提交资格。
      */
     @Test
-    void blocksWhenSqlGenerationIsUnavailable() {
+    void admitsDirectQueriesWithoutGeneration() {
         when(registry.requireBinding("intent")).thenReturn(31L);
         when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
         var models = client((request, bytes, execution) -> {
@@ -786,9 +787,9 @@ class QueryModelsTest {
             throw new AssertionError("资格核验不得外发模型");
         });
 
-        assertThatThrownBy(() -> models.requireReady(false))
-                .isInstanceOf(BizIllegalException.class)
-                .hasMessageContaining("SQL 生成");
+        when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
+        models.requireReady(false);
+        verify(registry, never()).requireBinding("sql-generate");
     }
 
     /**
@@ -797,7 +798,6 @@ class QueryModelsTest {
     @Test
     void checksOutputMeaningOnlyForRestrictedQueries() {
         when(registry.requireBinding("intent")).thenReturn(30L);
-        when(registry.requireBinding("sql-generate")).thenReturn(30L);
         when(registry.requireBinding("sql-semantic-check")).thenReturn(30L);
         when(registry.requireBinding("output-meaning")).thenThrow(BizIllegalException.state("未配置"));
         var models = client((request, bytes, execution) -> {
@@ -821,8 +821,8 @@ class QueryModelsTest {
      */
     @ParameterizedTest
     @CsvSource({
-        "sql-generate,false,true",
-        "sql-generate,true,true",
+        "sql-generate,false,false",
+        "sql-generate,true,false",
         "sql-semantic-check,false,true",
         "sql-semantic-check,true,true",
         "output-meaning,false,false",
