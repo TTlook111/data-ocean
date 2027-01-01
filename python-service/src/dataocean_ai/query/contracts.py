@@ -88,7 +88,7 @@ class Retrieval(BaseModel):
     # 包含有界的原问、补充、上轮检索上下文及模型整理表述。
     question: str = Field(min_length=1, max_length=2600, repr=False)
     # 本次检索已授权的索引范围。
-    indexes: list[Index] = Field(min_length=1, max_length=8)
+    indexes: list[Index] = Field(min_length=1, max_length=256)
     # 检索剩余预算，单位为秒。
     remainingSeconds: int = Field(ge=1, le=120)  # noqa: N815
 

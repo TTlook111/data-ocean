@@ -314,6 +314,10 @@ class QueryCorpusTest {
                 .thenReturn(new Page<Binding>(1, 9, false).setRecords(List.of(older)));
 
         assertThat(corpus.bindings(SOURCE)).containsExactly(14L, 13L, 12L, 11L, 10L, 9L, 8L, 7L);
+        // 恢复暂停版本后，仍需命中第二页的第十个可用发布。
+        org.mockito.Mockito.doReturn(latest.get(0)).when(versions).requireForQuery(SOURCE, 16L);
+        org.mockito.Mockito.doReturn(latest.get(1)).when(versions).requireForQuery(SOURCE, 15L);
+        assertThat(corpus.bindings(SOURCE)).containsExactly(16L, 15L, 14L, 13L, 12L, 11L, 10L, 9L, 8L, 7L);
     }
 
     /**

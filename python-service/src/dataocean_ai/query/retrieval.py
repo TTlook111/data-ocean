@@ -91,6 +91,9 @@ async def recall(job: Retrieval) -> list[Hit]:
                     if not isinstance(index.embedding, ModelConfiguration):
                         raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
                     models[index.embedding.revision_id] = index.embedding
+                if len(models) > 8:
+                    # 模型修订数量与发布数量独立，避免增加外部调用上限。
+                    raise ModelFailure("INDEX_UNAVAILABLE")
                 embedding_tasks = [
                     asyncio.create_task(embed(model, [job.question])) for model in models.values()
                 ]
@@ -103,14 +106,20 @@ async def recall(job: Retrieval) -> list[Hit]:
                         task.cancel()
                     await asyncio.gather(*embedding_tasks, return_exceptions=True)
                 by_revision = dict(zip(models, vectors, strict=True))
-                groups = await asyncio.gather(
-                    *(
-                        asyncio.to_thread(
-                            search, index, by_revision[index.embedding.revision_id][0]
+                groups = []
+                for start in range(0, len(job.indexes), MAX_PLAN_EVIDENCE):
+                    # 单批并发受限，复用同一向量并沿用统一超时，不能只搜第一页。
+                    page = job.indexes[start : start + MAX_PLAN_EVIDENCE]
+                    groups.extend(
+                        await asyncio.gather(
+                            *(
+                                asyncio.to_thread(
+                                    search, index, by_revision[index.embedding.revision_id][0]
+                                )
+                                for index in page
+                            )
                         )
-                        for index in job.indexes
                     )
-                )
         # 分数仅在同一向量模型内比较，跨模型按稳定配置顺序各保留命中。
         ranked: dict[str, list[tuple[float, Hit]]] = {}
         for index, group in zip(job.indexes, groups, strict=True):

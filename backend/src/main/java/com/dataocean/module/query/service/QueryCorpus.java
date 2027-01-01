@@ -56,9 +56,14 @@ import lombok.RequiredArgsConstructor;
 public class QueryCorpus {
 
     /**
-     * 一轮问数最多冻结八个实际可用的发布版本。
+     * 冻结发布与模型规划分开限额，索引按批检索，明细只交给授权候选。
      */
-    private static final int MAX_QUERY_BINDINGS = 8;
+    private static final int MAX_QUERY_BINDINGS = 256;
+
+    /**
+     * 存储读取的固定页宽，与模型窗口独立。
+     */
+    private static final int BINDING_PAGE = 9;
 
     /**
      * 规划模型最多接收八份片段。
@@ -186,7 +191,7 @@ public class QueryCorpus {
             allowed.add(trial.binding().id());
         }
         Long before = null;
-        int pageSize = MAX_QUERY_BINDINGS + 1;
+        int pageSize = BINDING_PAGE;
         while (true) {
             // 只按已读取的最小编号推进，跳过不可用版本后仍可读取更早的有效发布。
             var rows = publishedIndex.current(source, before, pageSize);
@@ -202,8 +207,8 @@ public class QueryCorpus {
                     // 保留已收集的其他可用版本。
                     continue;
                 }
-                if (allowed.size() == MAX_QUERY_BINDINGS) {
-                    // 发现第九个可用发布时明确失败，避免悄悄舍弃证据。
+                if (allowed.size() == MAX_QUERY_BINDINGS || allowed.contains(row.id())) {
+                    // 超出冻结预算或重复页不能默默舍弃。
                     throw QueryFailure.resource();
                 }
                 allowed.add(row.id());
@@ -212,7 +217,12 @@ public class QueryCorpus {
                 // 最后一页也已核完，可固定当次的有效版本。
                 return allowed;
             }
-            before = rows.get(rows.size() - 1).id();
+            long cursor = rows.get(rows.size() - 1).id();
+            if (before != null && cursor >= before) {
+                // 即使该页全部失效也不能在同一游标无限扫描。
+                throw QueryFailure.resource();
+            }
+            before = cursor;
         }
     }
 

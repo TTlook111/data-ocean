@@ -3546,3 +3546,30 @@ def test_old_clarification_receipt_does_not_gain_a_snapshot():
     assert "snapshot" not in saved.model_dump()
     saved.snapshot = contracts.Intent(retrievalQuery="能耗", prompt="指定日期")
     assert saved.model_dump()["snapshot"]["prompt"] == "指定日期"
+
+
+def test_recall_ranks_across_pages_without_reembedding(monkeypatch):
+    """
+    第二批的强命中必须参加统一排名，同一模型修订只编码一次。
+    """
+    query = contracts.Retrieval(
+        question="累计工时", indexes=[index(str(n)) for n in range(1, 18)], remainingSeconds=12
+    )
+    embed = AsyncMock(return_value=[[1.0]])
+    monkeypatch.setattr(retrieval, "embed", embed)
+
+    def candidate(source, vector):
+        """
+        每个发布都有不同相似度，最高命中在最后一页。
+        """
+        return [
+            (
+                int(source.binding) / 20,
+                contracts.Hit(binding=source.binding, ordinal=0, digest=source.fragments[0].digest),
+            )
+        ]
+
+    monkeypatch.setattr(retrieval, "search", candidate)
+    hits = asyncio.run(retrieval.recall(query))
+    assert [int(item.binding) for item in hits] == list(range(17, 5, -1))
+    embed.assert_awaited_once()
