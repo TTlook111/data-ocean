@@ -194,6 +194,18 @@ def test_structured_data_path(monkeypatch):
             )
         )
     evidence.snippet.update(section=0, text="按日累计已确认的记录")
+    # 只有候选身份，日期及固定条件仍来自同一已核实日历和定义。
+    partial = job.model_copy(update={"intent": None})
+    complete = resolve_selected(partial, Selection(action="DATA", metric="输送量", daily=True))
+    assert complete.resolution.plan == result.plan
+    with pytest.raises(ValueError):
+        resolve_selected(
+            partial, Selection(action="DATA", metric="输送量", members=[{"value": "陌生成员"}])
+        )
+    with pytest.raises(ValueError):
+        resolve_selected(partial, Selection(action="DATA", metric="输送量", dimension="其他维度"))
+    with pytest.raises(ValueError):
+        resolve_selected(partial, Selection(action="DATA", metric="输送量", follow="NEXT"))
     chosen = resolve_selected(job, Selection(action="KNOWLEDGE", chapter=0))
     assert chosen.resolution.plan.decision == "KNOWLEDGE"
     with pytest.raises(ValueError):

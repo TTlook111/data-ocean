@@ -236,6 +236,13 @@ async def verify_scope(job: ContextJob, payload: str, reading: Reading) -> Readi
         "例如甲站点的能耗，若站点是类别而甲是名称，value只写甲。无法判断用UNCERTAIN。"
         "同一字段的多个成员分别返回，不得把日期或分组维度填入成员。"
     )
+    if job.workflowVersion == 7:
+        # JSON 模式没有工具形参描述。明确省略无关属性，避免多输出判断过程导致回执丢失。
+        system += (
+            '只准使用kind、members两个键。无筛选例 {"kind":"UNRESTRICTED","members":[]}。'
+            '{"kind":"FILTERED","members":[{"phrase":"甲组","value":"甲","action":"INCLUDE"}]}。'
+            "禁止增加分析、reason、说明或统计目标。"
+        )
     check, _ = await generate(job.model, system, payload, Coverage)
     if check.kind == "KNOWLEDGE":
         return Reading(kind="KNOWLEDGE")
@@ -683,7 +690,13 @@ async def read_demand(job: ContextJob) -> Intent | None:
             "按期连续比较先LAG再GT或LT，需额外基期时给baseline。仅列符合条件的成员给members=true。"
             "分组仍用顶层dimension和grouping。不能完整表达才选OTHER。"
         )
-    for attempt in range(2):
+    if job.workflowVersion == 7:
+        # 初次识别不因结构缺失重复生成，目录可见后再在合法对象范围内定位。
+        system += (
+            "只允许kind、metric、dimension、grouping、members、daily、changes、ranking、"
+            "previous、reference这些顶层属性。不要输出解释或推理。"
+        )
+    for attempt in range(1 if job.workflowVersion == 7 else 2):
         # 只纠正已定位的结构问题，不重发执行状态未知的调用。
         try:
             answer, _ = await generate(job.model, system, payload, Reading)
@@ -698,8 +711,8 @@ async def read_demand(job: ContextJob) -> Intent | None:
                 reconcile_calendar(confirmed, clock, history, job.question), job.question, history
             )
         except (ValueError, StructuredOutputError) as failure:
-            if attempt:
-                # 已完成两次结构回复却仍无法验证。只退回受控理解入口，不采纳任何错误条件。
+            if attempt or job.workflowVersion == 7:
+                # 已用尽当前结构预算却仍无法验证。只退回受控理解入口，不采纳任何错误条件。
                 return None
             system += "重新核实原文证据、成员和日期角色。无法完整表达时选择OTHER。"
             if type(failure) is ValueError:

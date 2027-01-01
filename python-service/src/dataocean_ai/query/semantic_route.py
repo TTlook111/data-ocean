@@ -3,19 +3,25 @@
 """
 
 import json
+import logging
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataocean_ai.adapters.chat import ChatConfiguration, StructuredOutputError, generate
+from dataocean_ai.query.analysis import Program
 from dataocean_ai.query.contracts import (
     AnswerIntent,
+    Changes,
     ContextRevisionReference,
     Intent,
     Plan,
     QueryGoal,
+    Ranking,
+    RequestedTerm,
+    TurnLink,
 )
-from dataocean_ai.query.reading import Reading, checked, reconcile_calendar
+from dataocean_ai.query.reading import Reading, checked
 from dataocean_ai.query.resolution import Input, Resolution, primary, wait
 
 
@@ -34,6 +40,15 @@ class Answer(BaseModel):
     resolution: Resolution
 
 
+class Restriction(BaseModel):
+    """取值只接受用户原文，禁止填入未经确认的编码或数据库字段。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    value: str = Field(min_length=1, max_length=120)
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
+    action: Literal["INCLUDE", "EXCLUDE", "APPEND", "REPLACE", "REMOVE"] = "INCLUDE"
+
+
 class Selection(BaseModel):
     """只能选择本次授权片段的下标，禁止模型指定 SQL 和物理对象。"""
 
@@ -41,7 +56,16 @@ class Selection(BaseModel):
     action: Literal["DATA", "KNOWLEDGE", "MIXED", "GAP", "WAIT"]
     chapter: int | None = Field(default=None, ge=0, le=7)
     metric: str | None = Field(default=None, min_length=1, max_length=120)
-    reading: Reading | None = None
+    # 只传递业务选择。期间边界优先使用日历定位，轴与成员相互独立。
+    members: list[Restriction] = Field(default_factory=list, max_length=8)
+    dimension: str | None = Field(default=None, min_length=1, max_length=80)
+    daily: bool = False
+    order: Literal["ASC", "DESC"] | None = None
+    limit: int | None = Field(default=None, ge=1, le=2000)
+    follow: Literal["SAME", "NEXT", "PREVIOUS"] | None = None
+    start: str | None = Field(default=None, max_length=10)
+    end: str | None = Field(default=None, max_length=10)
+    program: Program | None = None
     prompt: str | None = Field(default=None, min_length=1, max_length=180)
 
 
@@ -83,23 +107,73 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         raise ValueError("定义问题不能执行取数")
     intent = base
     if not base.changes or supplement:
-        # 只有尚未形成完整意图或本次明确补充时才建立新结构。历史编号只能由实际记忆定位。
-        if not choice.reading or choice.reading.kind not in ("NEW", "EDIT"):
-            raise ValueError("需要明确的业务动作")
-        history = [item.model_dump(mode="json") for item in job.context.memory.recent]
-        reading = choice.reading.model_copy(update={"variant": None})
-        intent = checked(
-            reconcile_calendar(reading, job.frame.calendar, history, source), source, history
+        # 结构化日历只决定边界，不应要求模型重复输出已经确定的日期。
+        clock = job.frame.calendar
+        if clock.multiple_windows or clock.kind in ("INVALID", "COMPARE"):
+            return Answer(intent=base, resolution=Resolution(action="UNSUPPORTED_TIME_WINDOWS"))
+        link = base.goal.link if base.goal else None
+        if choice.follow:
+            if not job.context.memory.recent:
+                raise ValueError("缺少可承接历史")
+            if not link:
+                link = TurnLink(
+                    requestId=job.context.memory.recent[-1].requestId,
+                    repeat=False,
+                    grouping=False,
+                    period=choice.follow,
+                )
+        if not link and not choice.metric:
+            raise ValueError("取数缺少正式指标")
+        if choice.limit and not choice.order:
+            raise ValueError("排名缺少方向")
+        if choice.dimension and choice.dimension not in source:
+            raise ValueError("缺少分组依据")
+        terms = []
+        for item in choice.members:
+            # 记录补答的实际来源，不把任意章节中的业务值当作用户限定。
+            if item.value not in question and item.value not in (supplement or ""):
+                raise ValueError("范围没有原文证据")
+            term = RequestedTerm(
+                phrase=item.value,
+                value=item.value,
+                source="QUESTION" if item.value in question else "SUPPLEMENT",
+                field=item.dimension if item.dimension and item.dimension in source else None,
+                mode="EXCLUDE" if item.action == "EXCLUDE" else "INCLUDE",
+                action=item.action if item.action in ("APPEND", "REPLACE", "REMOVE") else None,
+            )
+            if term.action and not link:
+                raise ValueError("缺少历史引用")
+            terms.append(term)
+        if base.conditions and any(
+            not any(t.value == old.value and t.mode == old.mode for t in terms)
+            for old in base.conditions
+        ):
+            raise ValueError("定位时遗漏条件")
+        start = clock.start.isoformat() if clock.start else choice.start
+        end = clock.end.isoformat() if clock.end else choice.end
+        if (start or end) and (not start or not end or choice.follow):
+            raise ValueError("日期不完整或与继承矛盾")
+        if choice.program and choice.metric != choice.program.sources[0]:
+            raise ValueError("图输入与已选指标不符")
+        changes = Changes(
+            period="GIVEN" if start else choice.follow or ("SAME" if link else "UNSET"),
+            grain="DAY" if choice.daily or clock.daily else "KEEP" if link else "TOTAL",
+            start=start,
+            end=end,
+            output="ANALYSIS" if choice.program else "VALUE",
+            program=choice.program,
         )
-        if supplement:
-            # 不丢失原问的筛选及补充出处。
-            for term in intent.conditions:
-                if term.phrase not in question:
-                    if term.phrase not in supplement:
-                        raise ValueError("补充不能跨越两个不连续片段")
-                    term.source = "SUPPLEMENT"
-        if base.goal and base.goal.link and base.goal.link != intent.goal.link:
-            raise ValueError("不能更换已确认的历史引用")
+        goal = QueryGoal(
+            answer=AnswerIntent(mode=choice.action, calculations=[]),
+            measure=choice.metric,
+            dimension=choice.dimension,
+            link=link,
+            axis="日" if changes.grain == "DAY" else None,
+            ranking=Ranking(order=choice.order, limit=choice.limit) if choice.order else None,
+        )
+        intent = Intent(
+            goal=goal, changes=changes, conditions=terms, ambiguous=False, retrievalQuery=question
+        )
     if choice.metric:
         # 正式指标只从本次提供的已发布定义中选择，具体绑定再由引擎核实唯一性。
         if choice.metric not in {
@@ -141,7 +215,9 @@ def locate_payload(job: Input) -> dict:
             {"offset": i, "question": m.question, "metric": m.plan.metric}
             for i, m in enumerate(reversed(job.context.memory.recent), 1)
         ],
-        "needsReading": not (job.intent and job.intent.changes) or bool(job.context.supplement),
+        "known": job.intent.model_dump(exclude_none=True)
+        if job.intent and job.intent.changes
+        else None,
         "catalog": items,
     }
 
@@ -161,26 +237,37 @@ async def route_engine(request: EngineJob) -> Answer:
         "MIXED解释和取数、GAP缺少业务依据、WAIT仅用户可以消除的歧义并填写prompt。"
         "只问规则、状态是否计入，选KNOWLEDGE并给唯一chapter整数，不输出原文。"
         "取数的metric只能选目录中完整正式指标名，禁止推测不存在的指标。"
-        "needsReading为false只做身份选择，不填写reading。否则取数须同时给reading，"
-        "kind取NEW或EDIT，metric填原问中的度量原词，继承时省略，members数组逐个列出实际对象，"
-        "每项有phrase、value原词与action INCLUDE/EXCLUDE/REPLACE/APPEND/REMOVE。"
-        "单位和组织主语不可冒充筛选。分组填写dimension及含它的grouping原词。"
-        "changes含period GIVEN/SAME/NEXT/PREVIOUS/UNSET、grain DAY/TOTAL/KEEP、"
-        "output VALUE或ANALYSIS。"
-        "指定日期须有span、start、end。仅改按日展示时以EDIT、SAME、DAY、daily原词保留其余条件。"
-        "复杂计算只用已发布指标和允许的分析图，不能描述物理查询。"
-        "例如按组占同期间总体比例取最高两项，output为ANALYSIS，changes.program含sources指标名数组、"
-        'period为TOTAL、steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
-        "按时间和维度同时展开时，daily和dimension都要给出且grouping包含维度原文，不可只保留时间。"
+        '只输出一个扁平对象。总量例 {"action":"DATA","metric":"已发布指标名"}。'
+        '筛选例 {"action":"DATA","metric":"已发布指标名","members":[{"value":"对象原词"}]}。'
+        '分组例 {"action":"DATA","metric":"指标","dimension":"分组","order":"DESC","limit":3}。'
+        '定义例 {"action":"KNOWLEDGE","chapter":0}。不要照抄例子。'
+        "成员value只给名称本身，不含限定动作。业务主语不当成其他类别的成员。"
+        "成员可选dimension为字段原词，action为INCLUDE、EXCLUDE、APPEND、REPLACE或REMOVE。"
+        "逐日展示用daily=true，同时按类别分组还要给dimension。只按日期筛选不用daily。"
+        "只有确实承接时填follow为SAME、NEXT或PREVIOUS。"
+        "日历中已有起止日期不要重复，若缺失而原问明确才填start和end。"
+        "已给known时只确定对应业务指标，不得改条件。"
+        "复杂运算用program，来源必须在本次指标列表内，给sources数组和period（TOTAL、DAY、MONTH）。"
+        '例如分组占比后取前二的steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
+        "其他未用属性直接省略。不提供SQL、公式、物理表列或额外说明。"
     )
-    try:
-        chosen, _ = await generate(
-            request.model, system, json.dumps(payload, ensure_ascii=False), Selection
-        )
-        return resolve_selected(job, chosen)
-    except (StructuredOutputError, ValueError):
-        # 不能将格式失败或伪造引用送往其他生成模型。
-        return resolve_selected(job, Selection(action="GAP"))
+    raw = json.dumps(payload, ensure_ascii=False)
+    for attempt in range(2):
+        # 只有格式确已返回且具备回执才允许在同一次定位预算内纠正。已确认的业务缺口不重复请求。
+        try:
+            chosen, _ = await generate(request.model, system, raw, Selection)
+            return resolve_selected(job, chosen)
+        except StructuredOutputError as failure:
+            logging.getLogger(__name__).info("目录选择协议失败，字段=%s", ",".join(failure.issues))
+            if failure.receipt is None or attempt:
+                raise
+            system += "请按给定结构重新选择，不增加键。" + json.dumps(
+                Selection.model_json_schema(), ensure_ascii=False
+            )
+        except ValueError:
+            logging.getLogger(__name__).info("目录选择缺少可核实的原词或身份")
+            return resolve_selected(job, Selection(action="GAP"))
+    raise ValueError("未能完成目录核对")
 
 
 async def verify_member(job: Input) -> Answer:
