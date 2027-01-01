@@ -242,3 +242,65 @@ def test_state_binding_and_delivery(mode, roles):
     with pytest.raises(Unresolved):
         # 没有可核实的日期类型。
         state_plan(*args)
+
+
+@pytest.mark.parametrize(
+    "op,expected",
+    [
+        ("END", [["甲", "12"]]),
+        ("TIME_AVG", [["甲", "9"]]),
+        ("MOVING_AVG", [["2026-02", "甲", None], ["2026-03", "甲", "9"]]),
+        ("CUMULATIVE", [["2026-02", "甲", "6"], ["2026-03", "甲", "18"]]),
+    ],
+)
+def test_end_average_and_windows(op, expected):
+    """日历完整时区分期末、时均、累计和移动窗口。"""
+    step = {"op": op, "left": 0}
+    if op == "MOVING_AVG":
+        step["size"] = 2
+    result = compute(
+        [step], [["0", "2026-02", "甲", "6"], ["0", "2026-03", "甲", "12"]], period="MONTH"
+    )
+    assert result.rows == expected
+
+
+@pytest.mark.parametrize(
+    "op,expected",
+    [("RANK", [["甲", "1"], ["乙", "2"]]), ("BOTTOM", [["乙", "6"]]), ("TOTAL", [["14"]])],
+)
+def test_result_dimension_boundaries(op, expected):
+    """聚合结果没有成员列，排序保持真实小数值次序。"""
+    step = {"op": op, "left": 0}
+    if op == "BOTTOM":
+        step["size"] = 1
+    assert compute([step], [["0", None, "乙", "6"], ["0", None, "甲", "8"]]).rows == expected
+
+
+def test_weights_are_aligned_by_member():
+    """两个独立分支行顺序不同，必须通过身份逐一对应，缺成员不可补零。"""
+    rows = [
+        ["0", None, "甲", "10"],
+        ["0", None, "乙", "4"],
+        ["1", None, "乙", "2"],
+        ["1", None, "甲", "1"],
+    ]
+    steps = [{"op": "WEIGHTED_AVG", "left": 0, "right": 1}]
+    assert compute(steps, rows, metrics=["收入", "人数"]).rows == [["6"]]
+    with pytest.raises(ValueError):
+        compute(steps, rows[:-1], metrics=["收入", "人数"])
+
+
+def test_predicate_filter_and_total_broadcast():
+    """先对总体求和，再用各组占比筛选。截取不得影响总体。"""
+    rows = [["0", None, "乙", "2"], ["0", None, "甲", "8"]]
+    steps = [
+        {"op": "TOTAL", "left": 0},
+        {"op": "DIVIDE", "left": 0, "right": 1},
+        {"op": "PERCENT", "left": 2},
+        {"op": "GT", "left": 3, "right": 3},
+        {"op": "EQ", "left": 3, "right": 3},
+        {"op": "OR", "left": 4, "right": 5},
+        {"op": "AND", "left": 5, "right": 6},
+        {"op": "FILTER", "left": 3, "right": 7},
+    ]
+    assert sorted(compute(steps, rows).rows) == sorted([["乙", "20.0"], ["甲", "80.0"]])
