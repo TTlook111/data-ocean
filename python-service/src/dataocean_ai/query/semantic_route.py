@@ -273,10 +273,10 @@ async def route_engine(request: EngineJob) -> Answer:
         "MIXED解释和取数、GAP缺少业务依据、WAIT仅用户可以消除的歧义并填写prompt。"
         "只问规则、状态是否计入，选KNOWLEDGE并给唯一chapter整数，不输出原文。"
         "取数的metric只能选目录中完整正式指标名，禁止推测不存在的指标。"
-        '只输出一个扁平对象。总量例 {"action":"DATA","metric":"已发布指标名"}。'
-        '筛选例 {"action":"DATA","metric":"已发布指标名","members":[{"value":"对象原词"}]}。'
-        '分组例 {"action":"DATA","metric":"指标","dimension":"分组","order":"DESC","limit":3}。'
-        '定义例 {"action":"KNOWLEDGE","chapter":0}。不要照抄例子。'
+        "只输出一个扁平JSON对象，禁止额外字段。普通总量只填action和metric两个键。"
+        "只有用户明确分组时才给dimension，必须逐字复制question中的维度名。"
+        "只有用户点名具体对象或状态才填members数组。不要给任何默认或示例值。"
+        "字段和指标公式中的固定条件不可复制为用户限定。成员value必须是question中的连续子串。"
         "成员value只给名称本身，不含限定动作。业务主语不当成其他类别的成员。"
         "成员可选dimension为字段原词，action为INCLUDE、EXCLUDE、APPEND、REPLACE或REMOVE。"
         "逐日展示用daily=true，同时按类别分组还要给dimension。只按日期筛选不用daily。"
@@ -284,7 +284,9 @@ async def route_engine(request: EngineJob) -> Answer:
         "calendar.kind为MODEL时从日期原词给start及end，ISO日期，单日相同。其余已有日期不用重复。"
         "turns为空绝不输出follow。只选择catalog的metrics数组中的原名。不要把度量名、日期、组织主体当成员。"
         "已给known时只确定对应业务指标，不得改条件。"
-        "复杂运算用program，来源必须在本次指标列表内，给sources数组和period（TOTAL、DAY、MONTH）。"
+        "排序方向用order ASC或DESC，限制数量用limit。只有确定的计算组合才给program，"
+        "sources为已发布指标完整名称数组，period为TOTAL、DAY或MONTH。"
+        "各组占总体百分比用SHARE，输入序号从0开始，后续步骤按顺序编号。"
         '例如分组占比后取前二的steps为[{"op":"SHARE","left":0},{"op":"TOP","left":1,"size":2}]。'
         "其他未用属性直接省略。不提供SQL、公式、物理表列或额外说明。"
     )
@@ -307,6 +309,7 @@ async def route_engine(request: EngineJob) -> Answer:
             if attempt:
                 return resolve_selected(job, Selection(action="GAP"))
             system += f"上次核验失败，{failure}。仅依据原问题和获准目录纠正，不能跳过缺少的条件。"
+            system += "核对question与supplement，不能把证据举例当作用户条件。"
         except ValueError as failure:
             # 协议构造错误不能伪装成知识缺失。
             logging.getLogger(__name__).warning("目录选择协议异常，类型=%s", type(failure).__name__)
