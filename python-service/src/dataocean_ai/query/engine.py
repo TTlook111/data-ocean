@@ -252,8 +252,9 @@ def expand(
             order=rank.order if rank and rank.order != "NONE" else None,
             limit=rank.limit if rank else None,
         )
-    if grouping and when.mode.startswith("TREND"):
-        raise Unresolved("当前不能同时按时间和业务维度分组。")
+    if grouping and when.mode.startswith("TREND") and (grouping.order or grouping.limit):
+        # 分组内排名与跨期排名需在汇总后决定。
+        raise Unresolved("请明确排名是按各期分别计算还是按整个期间计算。")
     if rank and rank.limit and (not grouping or not grouping.order):
         raise Unresolved("请明确排名依据。")
     plan = Plan(

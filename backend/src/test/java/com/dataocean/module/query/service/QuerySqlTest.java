@@ -1667,6 +1667,24 @@ class QuerySqlTest {
                 List.of(new Condition(basis.fields().get("18"), "PENDING")),
                 time);
         var result = new QuerySql().compile(basis, plan, true, "sales");
+        // 每天每个网点独立去重，不能按单一日期轴传给折线图。
+        var grouped = new Plan(
+                "READY",
+                null,
+                "1",
+                "COUNT_DISTINCT",
+                "订单数",
+                null,
+                plan.fields(),
+                plan.filters(),
+                time,
+                new Grouping(basis.fields().get("15"), null, null));
+        var bySite = new QuerySql().compile(basis, grouped, true, "sales");
+        assertThat(bySite.sql()).contains("GROUP BY t0.`business_day`, t0.`outlet_label`");
+        assertThat(bySite.series()).isNull();
+        assertThat(bySite.columns())
+                .extracting(column -> column.getName())
+                .containsExactly("date", "dimension", "value");
         assertThat(result.sql())
                 .contains("COUNT(DISTINCT", "GROUP BY", "ORDER BY")
                 .endsWith("`business_day`" + ("TREND_DESC".equals(mode) ? " DESC" : ""))

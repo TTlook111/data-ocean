@@ -22,7 +22,7 @@ from dataocean_ai.query.contracts import (
     TimeSelection,
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
-from dataocean_ai.query.engine import combine, select, temporary
+from dataocean_ai.query.engine import Definition, combine, expand, select, temporary
 from dataocean_ai.query.members import Unresolved, constrained, dimension, member
 from dataocean_ai.query.reading import (
     Coverage,
@@ -593,3 +593,44 @@ def test_daily_after_general_understanding_retains_filters(monkeypatch):
     # 已经确认引用时不能再调用模型决定一次。
     assert asyncio.run(recover_daily(job, confirmed, clock)).changes == confirmed.changes
     assert confirm.await_count == 2
+
+
+def test_time_and_business_grouping_are_orthogonal():
+    """
+    同一日多个业务组不能覆盖日期粒度或在分组前截断。
+    """
+    dim = Column(table="readings", column="zone")
+    day = Column(table="readings", column="day")
+    field = Column(table="readings", column="amount")
+    basis = Evidence(
+        snippet={
+            "semantic": {
+                "concepts": [
+                    {"kind": "COLUMN", "id": "5", "label": "readings.zone", "businessName": "分区"}
+                ]
+            }
+        },
+        fields={"5": dim},
+        dates=[day],
+    )
+    definition = Definition(
+        "2",
+        {"label": "耗量", "dimensions": ["5"]},
+        {
+            "fields": [field.model_dump()],
+            "dateField": day.model_dump(),
+            "operation": "SUM",
+            "unit": "升",
+            "unitMode": "FIXED",
+            "fixedFilters": [],
+        },
+        [basis],
+    )
+    clock = CalendarScope(anchor=date(2027, 1, 1))
+    change = Changes(
+        period="GIVEN", start="2026-09-01", end="2026-09-04", grain="DAY", output="VALUE"
+    )
+    goal = QueryGoal(dimension="分区")
+    plan, _ = expand(definition, goal, change, [], clock, None)
+    assert (plan.grouping.field, plan.time.mode) == (dim, "TREND")
+    assert plan.time.end == "2026-09-04"

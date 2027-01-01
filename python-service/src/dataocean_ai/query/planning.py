@@ -150,7 +150,8 @@ order 为 NONE 时不得增加排行，普通逐组汇总的 grouping 只允许 
 只有旧输入无 ranking 时，才按原要求提供聚合排序和组数。
 据当前确认依据确定对象名称列，不用它所属的上级分类代替。整月排名使用 RANGE，不逐日分组。
 没有显式排序或个数要求则省略对应字段；普通合计和 VALUES 不填 grouping。
-同一个计划的非时间业务分组可以与 DAY 或 RANGE 共用时间窗口，不与 TREND 或 MONTH_COMPARE 叠加。
+按日再按业务维度拆分时，TREND 与 grouping.field 同时保留，不提前截取。
+MONTH_COMPARE 不附加业务分组。
 已发布口径明确提供所问的状态或预计算分组时，用其确认字段和值筛选。
 报表月份是 YYYY-MM 编码字段时通过 filters 做等值筛选，不要将文本字段填进 time。
 等值条件用 filters 的 field 和 value 表达。可用确认的映射把业务表述绑定到实际编码，

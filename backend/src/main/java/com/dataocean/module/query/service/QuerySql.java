@@ -570,6 +570,9 @@ final class QuerySql {
             // 使用同一发布的已确认列，并继续执行正常的关联基数与输出权限检查。
             if (arity == null
                     || trend
+                            && (grouping.limit() != null
+                                    || grouping.order() != null
+                                    || grouping.field().equals(time.field()))
                     || comparison != null
                     || grouping.order() != null && !Set.of("ASC", "DESC").contains(grouping.order())
                     || grouping.limit() != null
@@ -646,6 +649,15 @@ final class QuerySql {
         String date = time == null ? null : sqlField(time.field(), aliases, mysql);
         var parameters = new ArrayList<Object>();
         if (trend) {
+            if (grouping != null) {
+                // 同一日期可以有多个业务组，返回独立的维度列。
+                columns.add(
+                        0,
+                        new QueryColumnVO(
+                                "dimension",
+                                detailColumn(basis, grouping.field()).getLabel()));
+                select = dimension + ", " + select;
+            }
             columns.add(0, new QueryColumnVO("date", "业务日期"));
             select = date + ", " + select;
         } else if (comparison != null) {
@@ -761,10 +773,19 @@ final class QuerySql {
         }
         if (trend) {
             // 两种方向使用完全相同的日期键与过滤参数。
-            sql.append(" GROUP BY ").append(date).append(" ORDER BY ").append(date);
+            sql.append(" GROUP BY ").append(date);
+            if (grouping != null) {
+                // 按实际日期和维度共同分组，不截断参与聚合的成员。
+                sql.append(", ").append(dimension);
+            }
+            sql.append(" ORDER BY ").append(date);
             if (descendingDays) {
                 // SQL 方向只从封闭模式生成。
                 sql.append(" DESC");
+            }
+            if (grouping != null) {
+                // 日期内按同一维度稳定排列。
+                sql.append(", ").append(dimension).append(" ASC");
             }
         } else if (comparison != null) {
             sql.append(" GROUP BY 1 ORDER BY 1");
@@ -798,7 +819,7 @@ final class QuerySql {
                 unit,
                 scopeText,
                 unitField != null,
-                trend ? new QuerySeriesWindowVO(time.start(), time.end()) : null,
+                trend && grouping == null ? new QuerySeriesWindowVO(time.start(), time.end()) : null,
                 usage.finish(aliases.keySet()),
                 joinKeys);
     }
