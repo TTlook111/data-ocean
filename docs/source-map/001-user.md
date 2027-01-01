@@ -8,7 +8,7 @@
 
 [认证接口](../../backend/src/main/java/com/dataocean/module/iam/controller/AuthController.java)、[认证服务](../../backend/src/main/java/com/dataocean/module/iam/service/impl/AuthServiceImpl.java)、[本人接口](../../backend/src/main/java/com/dataocean/module/iam/controller/AccountController.java)、[身份过滤器](../../backend/src/main/java/com/dataocean/module/iam/security/CurrentIdentityFilter.java)、[安全装配](../../backend/src/main/java/com/dataocean/module/iam/config/IamSecurityConfiguration.java)。
 
-React 对应[登录与首次改密](../../frontend/src/modules/iam/LoginPage.tsx)、[账号信息](../../frontend/src/modules/iam/AccountPage.tsx)及[会话边界](../../frontend/src/shared/session.tsx)。布局与交互继续承接原型，不从被替换的 Vue 页面推定当前实现。
+React 对应[登录与首次改密](../../frontend/src/modules/iam/LoginPage.tsx)、[账号信息](../../frontend/src/modules/iam/AccountPage.tsx)及[会话边界](../../frontend/src/shared/session.tsx)。布局与交互见[人员和权限页面](../frontend/pages/people-access.md)。
 
 ## 人员与部门
 

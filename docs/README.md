@@ -1,47 +1,35 @@
 # DataOcean 文档导航
 
-按任务进入一个分类，再读取相关专题，不要求一次通读。业务结论、界面设计、后端设计和当前代码事实分别维护。
-
-从[项目运行图](../prototypes/项目运行图.html#overview)查看接入、治理、知识发布、授权、问数和反馈的衔接。节点分工见[服务职责与数据流](architecture/服务职责与数据流.md#已确认的重构边界)，图源和重建方法见[运行图维护](frontend/pages/README.md#项目运行图)。
+先选业务模块，再按任务进入页面、接口或验收。跨模块流程见[项目运行图](../prototypes/项目运行图.html#overview)，服务分工见[职责与数据流](architecture/服务职责与数据流.md#已确认的重构边界)。
 
 ## 当前阶段
 
-方案与交互原型已形成基准，当前推进[详细设计与分批实施](backend/详细设计与验收.md)。A 批已接入身份、组织、功能权限与审计，实际覆盖见[首批验收](backend/iam/验收.md#当前验证范围)。原型覆盖见[原型状态](frontend/原型状态.md)。
+正式工程已覆盖身份权限、数据接入、治理、知识发布、问数、反馈和运营看板。表中链接按职责归类。每个模块的实测环境、已验证能力与缺口由验收页维护。离线样例的覆盖范围单列在[原型状态](frontend/原型状态.md)。
 
-B 批数据源接入、采集、目录、企业业务说明和访问授权在已确认范围内具备正式验收条件。业务源范围为 MySQL 8.4.9 和 PostgreSQL 16.16 的[已验证对象](backend/datasource/验收.md#本次支持的源对象)，界面范围为 PC 桌面浏览器。真实接口、界面及故障恢复证据见[B 批验收结论](backend/access/验收.md#验收结论)。
-
-C 批已接入表说明、字段、关联及指标治理，支持批量生成、按需读取当前表的少量字段值、资料待定位和来源复核。[模型配置](frontend/pages/models.md#节点列表)列出 19 个节点，其中 18 个有独立模型调用，追问生成共用 SQL 生成。实际治理调用可回看当次配置修订。双库、两种生成协议、附件和 PC 实测范围见[治理验收](backend/governance/验收.md#当前验证)。
-
-D 批已接入知识文档修订、标准题审核、候选构建验证和正式切换。已实测暂停恢复、依赖撤下、多文档整批发布和回退，包括标准题换绑新版后核对直接上一版。覆盖范围见[知识验收](backend/knowledge/验收.md#当前实测)。
-
-E 批已接入单源只读问数、同源对话搜索、追问与澄清、原提交核实、图表和导出。功能与权限边界见[工作台](frontend/pages/query.md)和[问数验收](backend/query/设计与验收.md#当前实测)。部署环境的模型连接与真实问数须分别核验，见[运行与验收](backend/运行与验收.md#检查与真实验收)。
-
-F 批反馈已接入本人回答评价、点踩和问数自动线索入队、后台事项核查与分派。同一事项可分派独立的技术、治理与源数据任务，统一复验、结案和站内回告。源数据由源系统负责人修正，平台记录跟进和只读复验。原提问人可补充业务信息，后台可人工合并与纠正重复事项，结案后可凭新证据重开。实现范围见[评价与入队](backend/feedback/评价与入队.md)、[问数自动线索](backend/feedback/问数自动线索.md)和[核查与分派](backend/feedback/核查与分派.md)。知识返工、已有版本复验、技术与源数据移交、补充与重开、说明结案及回告异常已在本机隔离环境实跑，证据与范围见[反馈验收](backend/feedback/处理结果复验与回告.md#现行反馈流程实跑)及[页面验收](frontend/pages/feedback.md#现行页面实测)。
-
-F 批看板已接入[正式总览](frontend/pages/dashboard.md#正式总览)、[反馈概览](frontend/pages/dashboard.md#正式反馈概览)、[接入概览](frontend/pages/dashboard.md#正式接入概览)、[治理概览](frontend/pages/dashboard.md#正式治理概览)和[知识概览](frontend/pages/dashboard.md#正式知识概览)。总览汇集问数使用与四个模块的真实统计，按来源、期间和截止时刻下钻对账。
-
-工程组织见[工程基线](engineering/工程组织与版本基线.md)，选型与版本分别由[前端设计](frontend/README.md#前端技术选型)和[后端设计](backend/README.md#版本基线与验证边界)维护，跨端职责与协议见[系统架构](architecture/README.md)。界面承接现有原型，布局与打磨边界见[设计约定](frontend/设计约定.md#原型基准与界面打磨)。
-
-应用在宿主机启动，共享依赖通过独立 Docker 项目管理。各模块的实测范围见上文，容量、保留策略和故障恢复的验证边界见[后端基线](backend/README.md#版本基线与验证边界)。
-
-验收页中 `output/` 下的报告、截图和日志由执行机器保留，不随 Git 分发。路径用于定位当次证据，其他机器复查时以[验收命令](../tools/acceptance/README.md)和对应模块的检查条件为准。
+| 业务模块 | 操作页面 | 设计与接口 | 验证范围 |
+| --- | --- | --- | --- |
+| [人员与功能权限](product/modules/02-people-access.md) | [登录、组织与角色](frontend/pages/people-access.md) | [身份设计](backend/iam/设计.md) · [接口](backend/iam/接口.md) | [身份与审计](backend/iam/验收.md#当前验证范围) |
+| [数据源接入](product/modules/03-datasources.md) | [采集与目录](frontend/pages/datasources.md) | [采集设计](backend/datasource/设计.md) · [接口](backend/datasource/接口.md) | [双库对象](backend/datasource/验收.md#本次支持的源对象) · [恢复](backend/datasource/验收.md#停止证据) |
+| [访问授权](product/modules/02-people-access.md#审批责任与分派) | [申请与授权](frontend/pages/people-access.md#授权管理) | [规则、审批与来源](backend/access/设计与接口.md) | [访问隔离](backend/access/验收.md#验收结论) |
+| [数据治理](product/modules/04-governance.md) | [工作台](frontend/pages/governance.md) | [确认与复核](backend/governance/设计.md) · [接口](backend/governance/接口.md) | [治理与模型](backend/governance/验收.md#当前验证) |
+| [知识发布](product/modules/05-knowledge-release.md) | [文档、题单与版本](frontend/pages/knowledge-release.md) | [发布设计](backend/knowledge/设计.md) · [接口](backend/knowledge/接口.md) | [验证与回退](backend/knowledge/验收.md#当前实测) |
+| [智能问数](product/modules/06-query.md) | [问数工作台](frontend/pages/query.md) | [数据流](architecture/服务职责与数据流.md#一次问数的数据流) · [接口](backend/query/设计与验收.md) | [准确率要求](product/智能问数准确率提升方案.md) · [实测与缺口](backend/query/设计与验收.md#当前实测) |
+| [用户反馈](product/modules/07-feedback.md) | [队列与办理](frontend/pages/feedback.md) | [评价](backend/feedback/评价与入队.md) · [分派](backend/feedback/核查与分派.md) · [复验](backend/feedback/处理结果复验与回告.md) | [服务](backend/feedback/处理结果复验与回告.md#现行反馈流程实跑) · [页面](frontend/pages/feedback.md#现行页面实测) |
+| [运营看板](product/modules/08-dashboard.md) | [总览与下钻](frontend/pages/dashboard.md#正式总览) | [接入](backend/datasource/运营统计.md) · [治理](backend/governance/运营统计.md) · [知识](backend/knowledge/运营统计.md) · [反馈](backend/feedback/运营统计.md) | [看板验证](frontend/pages/dashboard.md#验证范围) |
+| [模型管理](product/modules/09-models.md) | [节点与调用记录](frontend/pages/models.md#节点列表) | [调用与恢复](backend/Python编码规范.md) · [问数节点](backend/query/设计与验收.md#模型与检索) | [运行与连接验证](backend/运行与验收.md#检查与真实验收) |
 
 ## 从问题进入
 
-| 要了解的内容 | 入口 |
+| 任务 | 入口 |
 | --- | --- |
-| 业务目标、角色、流程和边界 | [产品方案与模块解说](product/README.md) |
-| React 前端开发、重构及原型调整的必读路径和验收 | [前端开发入口](frontend/README.md#开发前必读与完成验收) |
-| 后端技术、服务、接口实现和数据模型的设计范围 | [后端设计](backend/README.md) |
-| 新版数据模型、接口事件、首批表结构与模块验收条件 | [详细设计与验收](backend/详细设计与验收.md) |
-| 开发前必读：三端代码风格、逐块注释、目录、复用与开发自查 | [共用总则](engineering/代码风格与项目组织规范.md)；[Java 编码细则](backend/编码规范.md) |
-| 已确认的仓库与目标目录、业务模块、API/Worker 及版本维护位置 | [工程组织与版本基线](engineering/工程组织与版本基线.md) |
-| 本地启动、宿主机环境与基础依赖 Docker 配置 | [本地运行与依赖环境](engineering/工程组织与版本基线.md#本地运行与依赖环境) |
-| 首批应用启动、共用开发账号、构建与真实验收命令 | [运行与验收](backend/运行与验收.md) |
-| 跨前后端系统边界、协议与数据流 | [系统架构](architecture/README.md) |
-| 登录态、退出失效、UserContext、服务认证与凭据注入 | [认证与身份上下文](architecture/认证与身份上下文.md) |
-| 当前正式实现与源码入口 | [源码定位](source-map/README.md) |
-| 工作与环境约束 | [AGENTS](../AGENTS.md)；启动诊断时另读本机私有环境说明 |
+| 理解业务与权限 | [产品方案与章节](product/README.md) · [系统架构](architecture/README.md) · [认证](architecture/认证与身份上下文.md) · [安全与审计](architecture/安全执行与审计.md) |
+| 开发界面或调整原型 | [前端必读](frontend/README.md#开发前必读与完成验收) · [页面专题](frontend/pages/README.md) · [运行图维护](frontend/pages/README.md#项目运行图) |
+| 修改服务、数据模型或接口 | [后端技术栈](backend/README.md) · [详细设计](backend/详细设计与验收.md) · [数据模型](backend/数据模型设计.md) · [事件契约](architecture/接口与事件契约.md) |
+| 定位源码与测试 | [源码地图](source-map/README.md) · [问数入口](source-map/README.md#智能问数) · [工程组织](engineering/工程组织与版本基线.md) |
+| 检查编码与项目约定 | [AGENTS](../AGENTS.md) · [三端总则](engineering/代码风格与项目组织规范.md) · [Java](backend/编码规范.md) · [Python](backend/Python编码规范.md) |
+| 启动服务与复验 | [依赖环境](engineering/工程组织与版本基线.md#本地运行与依赖环境) · [运行与验收](backend/运行与验收.md) · [验收工具](../tools/acceptance/README.md) |
+
+验收报告、日志和截图留在执行机器。共享文档链接到可复用的检查方法、测试或验收条件，避免依赖某次运行的本机文件。
 
 ## 按需求逐层理解
 

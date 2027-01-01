@@ -23,12 +23,8 @@
 | [adapters/chat.py](src/dataocean_ai/adapters/chat.py)、[probe.py](src/dataocean_ai/adapters/probe.py) | 双协议模型调用及受认证的合成连接测试 |
 | [adapters/model_receipts.py](src/dataocean_ai/adapters/model_receipts.py) | 为生成、向量和重排请求登记和结算调用。响应不完整时按原编号回写未知结果 |
 | [semantics.py](src/dataocean_ai/semantics.py) | 核对确认目录、缺失依赖、表达式和稳定字段编号 |
-| [query/dispatch.py](src/dataocean_ai/query/dispatch.py)、[frame.py](src/dataocean_ai/query/frame.py)、[clarification.py](src/dataocean_ai/query/clarification.py) | 决定下一步工具、话题边界、日期和历史承接，合并最新答复 |
-| [query/binding.py](src/dataocean_ai/query/binding.py)、[resolution.py](src/dataocean_ai/query/resolution.py) | 正式指标、结果单位和范围绑定，返回可执行计划或缺项决定 |
+| [问数源码与测试](../docs/source-map/README.md#智能问数) | 按受理、检索、语义展开、编译复核、交付和恢复定位各端实现 |
 | [governance/definition.py](src/dataocean_ai/governance/definition.py) | 表字段缺项、业务定义中的技术引用与关系适用限制 |
-| [query/workflow.py](src/dataocean_ai/query/workflow.py) | 按已授权步骤进入 LangGraph，合并补充目标，选择知识章节或数据计划并核对答复类型 |
-| [query/api.py](src/dataocean_ai/query/api.py)、[contracts.py](src/dataocean_ai/query/contracts.py)、[journal.py](src/dataocean_ai/query/journal.py) | 问数内部路由、传输模型及 Redis 检查点，按请求和步骤恢复已有回执 |
-| [query/understanding.py](src/dataocean_ai/query/understanding.py)、[retrieval.py](src/dataocean_ai/query/retrieval.py)、[planning.py](src/dataocean_ai/query/planning.py)、[explanation.py](src/dataocean_ai/query/explanation.py) | 提取原问、回指和补充条件，检索与重排，生成和复核计划，整理已交付结果的说明 |
 | [knowledge/planning.py](src/dataocean_ai/knowledge/planning.py)、[draft_generation.py](src/dataocean_ai/knowledge/draft_generation.py) | 规划知识范围，按章节组织已确认事实和必要依赖，生成可供人工采纳的建议 |
 | [knowledge/index.py](src/dataocean_ai/knowledge/index.py)、[validation.py](src/dataocean_ai/knowledge/validation.py)、[readback.py](src/dataocean_ai/knowledge/readback.py) | 候选索引构建、逐题验证和发布索引回读 |
 | [feedback/similarity.py](src/dataocean_ai/feedback/similarity.py) | 对 Java 按权限选出的反馈候选计算相似度 |
@@ -71,7 +67,7 @@ uv --directory python-service run --locked pytest
 # 本地内部 API 默认监听 127.0.0.1:18090。
 ./tools/dev/start-python.ps1
 
-# 启用治理 AI 时在独立进程启动 Worker，读取同一份启动参数。
+# 治理生成与知识构建、验证使用独立 Worker，读取同一份启动参数。
 uv --directory python-service run --locked --python 3.13 --env-file .env dataocean-ai-worker
 ```
 

@@ -32,13 +32,13 @@ Hutool 是 Java 通用工具库，包含字符串、日期、集合、文件与 
 
 基线依据参考 [Spring Boot 要求](https://docs.spring.io/spring-boot/system-requirements.html)、[MyBatis-Plus 安装](https://baomidou.com/en/getting-started/install/)、[Redis Checkpointer 依赖](https://github.com/redis-developer/langgraph-redis/blob/main/pyproject.toml)及 [Milvus 对应表](https://milvus.io/docs/v2.6.x/release_notes.md)。具体版本只在本节维护，共用工程文档链接引用。
 
-独立合成程序已验证 Windows 下的 Java 编译启动、Python 依赖安装与 API / Worker、会话及服务认证、分页、SSE、幂等、协作取消、检查点续作和最小索引切换。Redis / Milvus 采用上述基线，检查点使用独立 Redis 与数据卷，进程强制中断、隔离备份还原和索引恢复已验证。持久化设计见[存储边界](../architecture/存储与会话状态.md#redis-检查点的持久化与恢复边界)，具体场景见[验证说明](../../tools/technical-validation/README.md)，本机运行依据见[环境说明](../../.dataocean/local-environment.md#验证入口与依据)。
+独立合成程序已验证 Windows 下的 Java 编译启动、Python 依赖安装与 API / Worker、会话及服务认证、分页、SSE、幂等、协作取消、检查点续作和最小索引切换。Redis / Milvus 采用上述基线，检查点使用独立 Redis 与数据卷，进程强制中断、隔离备份还原和索引恢复已验证。持久化设计见[存储边界](../architecture/存储与会话状态.md#redis-检查点的持久化与恢复边界)，具体场景见[验证说明](../../tools/technical-validation/README.md)。机器专属端口和运行依据见本机 `.dataocean/local-environment.md`，可用[环境模板](../../.dataocean/local-environment.example.md)核对必填项。
 
 [Java 应用](../../backend/README.md)负责业务事实、权限、审计和受控查询，[Python 服务](../../python-service/README.md)提供内部 API 与 AI Worker。服务间身份和凭据注入见[认证与身份上下文](../architecture/认证与身份上下文.md)，启动及检查见[运行与验收](运行与验收.md)。问数的真实模型、SSE、只读 SQL 及恢复覆盖见[问数验收](query/设计与验收.md)，构建和发布门槛见[知识验收](knowledge/验收.md)。整机断电、磁盘故障和跨机恢复仍待专项验收。
 
 B 批数据源与访问授权已具备正式验收条件。源库版本和对象类型见[采集验收](datasource/验收.md#本次支持的源对象)，真实接口、依赖故障及浏览器的整体覆盖见[B 批验收](access/验收.md#验收结论)。
 
-Java 格式检查采用已验证的 Spotless 与 Palantir Java Format 组合，精确版本见 [pom.xml](../../backend/pom.xml)，使用 JDK 17 完成格式和测试检查。命名等非格式检查保留 Checkstyle 的兼容评估，不将未接入的检查器记为已启用。Java 测试采用 Spring Boot 测试体系，JUnit 配套版本由 Boot 管理。
+Java 格式检查采用已验证的 Spotless 与 Palantir Java Format 组合，精确版本见 [pom.xml](../../backend/pom.xml)，使用 JDK 17 完成格式和测试检查。Java 测试采用 Spring Boot 测试体系，JUnit 配套版本由 Boot 管理。
 
 Python 使用 Ruff 和 pytest，精确工具版本随开发依赖锁定。测试命名、模块对应及构建入口见[工程基线](../engineering/工程组织与版本基线.md#构建检查与测试定位)，不在本页重复目录规则。
 
@@ -48,23 +48,12 @@ Java 与 Python 的通用命名、目录、复用、依赖、配置、注释及�
 
 跨 Java 与 Python 的职责见[服务职责与数据流](../architecture/服务职责与数据流.md)，用户、会话、请求归属及检查点要求见[存储与会话状态](../architecture/存储与会话状态.md)，命令、流式输出、取消、超时及恢复见[调用与任务协议](../architecture/调用与任务协议.md)，接口和部署细化见[架构待定事项](../architecture/README.md#需要继续讨论的架构问题)。
 
-登录会话、退出失效、Java／Python 服务 JWT 和凭据文件注入见[认证方案](../architecture/认证与身份上下文.md)。`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。会话过滤链和 Redis 序列化的验证范围见[首批验收](iam/验收.md#当前验证范围)，问数订阅的会话与权限复核见 [QueryStream](../../backend/src/main/java/com/dataocean/module/query/service/QueryStream.java)。
+登录会话、退出失效、Java／Python 服务 JWT 和凭据文件注入见[认证方案](../architecture/认证与身份上下文.md)。`UserContext` 的请求线程生命周期、清理与异步传递遵守[Java 当前用户规范](编码规范.md#当前用户与线程上下文)。会话过滤链和 Redis 序列化的验证范围见[人员与权限验收](iam/验收.md#当前验证范围)，问数订阅的会话与权限复核见 [QueryStream](../../backend/src/main/java/com/dataocean/module/query/service/QueryStream.java)。
 
 知识内容、索引代次、Embedding 生效配置、暂停禁止及回退的跨端约束统一见[知识版本与索引一致性](../architecture/知识版本与索引一致性.md)，不在 Java 与 Python 各维护一套生效判断。
 
-SQL 只读校验、输出限制、实时撤权、秘密保护及关键审计提交统一见[安全执行与审计](../architecture/安全执行与审计.md)，具体解析器、方言与保护实现按该边界验收。
-
-## 负责的内容
-
-后端设计负责业务规则的服务端执行、身份认证、操作与数据权限、持久化、任务状态、接口实现和运行配置。前端负责交互与呈现，跨端协议、错误语义和系统边界统一维护在[系统架构](../architecture/README.md)。
+SQL 只读校验、输出限制、实时撤权、秘密保护及关键审计提交统一见[安全执行与审计](../architecture/安全执行与审计.md)，实际编译模板、方言与保护实现按该边界验收。
 
 ## 设计输入
 
-- [产品模块解说](../product/README.md)定位所需业务章，详细规则读方案原文。
-- [人员权限](../product/modules/02-people-access.md)明确后台页面和操作分离、办理归属，以及问数数据源访问与输出限制来源；不能用隐藏按钮代替服务端检查。
-- [数据源接入](../product/modules/03-datasources.md)、[知识发布](../product/modules/05-knowledge-release.md)和[问数](../product/modules/06-query.md)提供只读、版本和执行边界。
-- [现有源码定位](../source-map/README.md)仅供理解仍保留的代码与评估复用，不定义新版架构。
-
-## 后端技术选型与细化
-
-以已确认技术栈、应用职责和原型需求为依据，继续确定兼容版本、接口、物理数据模型及运行方式。获得明确结论后按实际复杂度增加必要专题，记录选型、用途、理由及约束，不预建空文件、不写候选尝试经过。开始真实实现须有明确实施任务。
+[产品模块](../product/README.md#按模块读取)提供方案章、角色与流程。[详细设计与验收](详细设计与验收.md#设计入口)定位接口、物理记录与验证条件。[源码定位](../source-map/README.md)只说明实际实现。权限、业务边界及技术选择按[文档维护约定](../README.md#维护权限)更新。

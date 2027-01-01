@@ -34,25 +34,20 @@ React 已接入身份权限、接入与采集、数据访问授权、治理、�
 
 HTML 原型保留为布局、信息层级与交互的对照基准。各页面按[验收要求](验收.md)核对，离线演示范围见[原型状态](原型状态.md)。
 
-正式页面复用统一主题、导航、查询、状态和表格尺度，操作列及窄窗口固定列按实际文字对齐。读取失败、无匹配和无权限分别处理；矮窗口由工作区承接主列表纵向滚动。人员、部门和角色的短任务共用对象摘要及字段错误定位，角色分配保留原人员详情与焦点，创建成功定位新对象。角色编辑操作区位于功能权限卡片内部右栏底部；具体交互与布局见[人员权限页面](pages/people-access.md)。
+PC 桌面窗口、浏览器原生缩放、鼠标、键盘与焦点恢复分别按[前端验收](验收.md)核对。界面与业务验证按下表进入，不能用原型样例、等效视口或组件测试推断完整业务通过。
 
-正式界面与真实操作证据见[UI/UX 对照与验证](../../output/playwright/2026-11-17-ui-ux-pass2/report.html)，角色卡片内部操作区的尺寸、滚动及键盘检查见[布局验证](../../output/playwright/2026-11-17-role-footer/in-card-report.md)。静态检查、自动测试、真实 API、浏览器覆盖及缺少本机证据的项目统一见[首批验收](../backend/iam/验收.md#当前验证范围)，不以 CSS 视口检查代替原生浏览器缩放，也不从局部交互推定全部管理动作已通过。
-
-B 批前端已复查 PC 桌面页面、浏览器原生缩放以及访问申请、授权和审计的实际操作。页面和交互的验收证据见[B 批验收记录](../backend/access/验收.md#可复验入口)。
-
-C 批治理详情已接入表说明、字段、关联、指标及状态与依据。系统配置提供生成模型维护、治理节点分配、连接测试与历史调用回看。来源定位、固定资料回看、生成、人工修改和确认的已验证范围见[治理验收](../backend/governance/验收.md#当前验证)。
-
-D 批正式页面已覆盖文档修订、标准题审核、发布准备、构建与逐题验证、发布结果及生效版本办理。整批发布、回退、暂停、显式恢复和依赖撤下的实测范围见[知识验收](../backend/knowledge/验收.md#当前实测)。
-
-E 批[问数工作台](pages/query.md)支持对话搜索、追问与澄清、提交核实、结果和导出。F 批[反馈办理](pages/feedback.md#正式页面与验收)支持原问复验、登记结论与站内回告。各环节的真实验证边界见[问数验收](../backend/query/设计与验收.md#当前实测)和[反馈验收](../backend/feedback/处理结果复验与回告.md#现行反馈流程实跑)。
-
-现有正式页面继续沿用原型布局。单行和双行表格按各自内容确定行高，权限反馈保留当前页面上下文，发布条件和操作按可用宽度成组排布。字段状态使用等宽分段，字段与部门成员范围以浅底定位当前筛选。界面调整及桌面复验见[页面和操作对照](../../output/playwright/2026-11-21-d-closeout/report.html)。
-
-[正式总览](pages/dashboard.md#正式总览)、[反馈概览](pages/dashboard.md#正式反馈概览)、[接入概览](pages/dashboard.md#正式接入概览)、[治理概览](pages/dashboard.md#正式治理概览)和[知识概览](pages/dashboard.md#正式知识概览)共用筛选、读数、数据表和按需加载的 ECharts 6.1 图形组件。各看板的原型布局、指标、下钻及验证见对应页面专题。
+| 页面范围 | 交互与验收 |
+| --- | --- |
+| 登录、人员、部门、角色与审计 | [操作与布局](pages/people-access.md) · [身份验收](../backend/iam/验收.md#当前验证范围) |
+| 数据接入、采集与授权 | [接入页面](pages/datasources.md) · [采集验收](../backend/datasource/验收.md#当前验证范围) · [授权验收](../backend/access/验收.md#验收结论) |
+| 治理和模型 | [治理页面](pages/governance.md) · [模型节点](pages/models.md#节点列表) · [治理验收](../backend/governance/验收.md#当前验证) |
+| 知识文档、题单与发布 | [知识页面](pages/knowledge-release.md) · [发布验收](../backend/knowledge/验收.md#当前实测) |
+| 问数与反馈 | [问数工作台](pages/query.md) · [问数验收](../backend/query/设计与验收.md#当前实测) · [反馈办理与验证](pages/feedback.md#正式页面与验收) |
+| 运营看板 | [总览、模块概览与下钻](pages/dashboard.md#正式看板共用状态) · [看板验收](pages/dashboard.md#验证范围) |
 
 ## 前端技术选型
 
-正式前端采用 React、TypeScript 和 Vite，目标为单工程包含后台与问数布局，使用 npm 管理依赖；组织方式见[工程基线](../engineering/工程组织与版本基线.md#前端工程)。下列选型已确认，实际接入范围见[当前实现](#当前实现与验证边界)。
+正式前端采用 React、TypeScript 和 Vite，同一工程包含后台与问数布局，使用 npm 管理依赖；组织方式见[工程基线](../engineering/工程组织与版本基线.md#前端工程)。下列选型已确认，实际接入范围见[当前实现](#当前实现与验证边界)。
 
 当前以本地启动为主，Node 由开发者在宿主机安装，前端通过本地开发服务运行；基础依赖及运行边界见[本地启动约定](../engineering/工程组织与版本基线.md#本地运行与依赖环境)。
 
@@ -70,14 +65,14 @@ E 批[问数工作台](pages/query.md)支持对话搜索、追问与澄清、提
 | 表单 | [Ant Design Form](https://ant.design/components/form) | 统一字段布局、联动、动态字段与校验反馈，优先使用同一套表单状态及校验机制 |
 | 图表 | [Apache ECharts](https://echarts.apache.org/handbook/en/basics/import/) | 覆盖概览与问数图表，按需加载；统一字体、色谱、图例和提示样式 |
 | 三维图形 | [Three.js](https://threejs.org/) | 登录页鱼群按需加载，本地打包；WebGL2 不可用时以静态品牌图形呈现 |
-| SSE 客户端 | [eventsource-client](https://github.com/rexxars/eventsource-client) | 基于 Fetch 订阅事件，支持自定义认证头、重连及初始事件游标；业务恢复由项目按任务协议落实 |
+| SSE 客户端 | 浏览器 `EventSource` | [问数](../../frontend/src/modules/query/workbenchStream.ts)、[采集](../../frontend/src/modules/datasource/CollectionPage.tsx)、[治理](../../frontend/src/modules/governance/useGenerationTask.ts)和[知识构建](../../frontend/src/modules/knowledge/KnowledgeReleaseBuildPage.tsx)按各自事件回读。依赖清单中的 `eventsource-client` 未用于这四个订阅入口 |
 | 样式 | CSS Modules 与统一设计变量 | 页面布局由项目维护，共用尺度集中管理；组件外观优先通过主题与公开配置调整 |
 
 生产构建按页加载登录表单和后台业务页面。应用入口提供 404、登录核验失败和后台导航，404 直接呈现，进入有效入口后再核验身份。后台路由通过权限检查后渲染并按需加载页面。React 运行时单独成块，便于跨业务版本复用缓存。实现见[路由入口](../../frontend/src/app/Application.tsx)和[构建配置](../../frontend/vite.config.ts)。
 
 列表查询区分待提交输入与已应用条件，按[交互规则](交互规则.md#详情回退与筛选联动)恢复查询、页码和每页条数。TanStack Query 管理接口数据；已应用条件参与缓存标识，连续查询只应用最新上下文，不能由多个状态容器各存一份结果。
 
-任务创建、补充与取消通过普通 HTTP 命令完成，SSE 只订阅事件。普通 API 与前端 SSE 统一使用 Cookie 服务端会话，配合 CSRF 保护，凭据不放入 URL；登录失效后停止订阅和自动重连、清除受限展示，规则见[认证方案](../architecture/认证与身份上下文.md)。客户端之上需落实游标恢复、事件去重及快照衔接，断线或重新登录不重新执行任务；具体语义统一引用[调用与任务协议](../architecture/调用与任务协议.md#流式输出与断线恢复)，不把库的重连能力当作业务恢复已实现。
+任务创建、补充与取消通过普通 HTTP 命令完成，SSE 只订阅事件。普通 API 与前端 SSE 统一使用 Cookie 服务端会话，配合 CSRF 保护，凭据不放入 URL；登录失效后停止订阅和自动重连、清除受限展示，规则见[认证方案](../architecture/认证与身份上下文.md)。断线或重新登录后按[调用与任务协议](../architecture/调用与任务协议.md#流式输出与断线恢复)核实原请求并恢复展示。
 
 ### 工程版本与验证边界
 
@@ -92,7 +87,7 @@ E 批[问数工作台](pages/query.md)支持对话搜索、追问与澄清、提
 | 代码与格式检查 | ESLint、typescript-eslint、Prettier | 分开代码质量与格式职责，兼容补丁及规则配置随实际检查验证 |
 | 组件测试 | Vitest、React Testing Library | 精确依赖随锁文件固定，测试布局见工程基线；浏览器验收仍走 ego-lite |
 
-上述版本是正式前端工程的验证基线，已使用的依赖和精确版本由 [package.json](../../frontend/package.json) 与 [package-lock.json](../../frontend/package-lock.json) 固定，构建和检查入口已建立。新增或调整依赖时核对兼容性，分别验证生产构建、组件交互及实际接入的能力；SSE 恢复等后续能力按实现范围单独验收。版本依据参考 [Node.js 发布状态](https://nodejs.org/en/about/previous-releases)、[React 版本](https://react.dev/versions)、[typescript-eslint 兼容范围](https://typescript-eslint.io/users/dependency-versions/)及 [Vite 要求](https://vite.dev/guide/)。具体版本只在本节维护，其他工程文档引用本页。
+上述版本是正式前端工程的验证基线，已使用的依赖和精确版本由 [package.json](../../frontend/package.json) 与 [package-lock.json](../../frontend/package-lock.json) 固定，构建和检查入口已建立。新增或调整依赖时核对兼容性，分别验证生产构建、组件交互及实际接入的能力；各模块分别验证订阅中断及权限失效后的回读。版本依据参考 [Node.js 发布状态](https://nodejs.org/en/about/previous-releases)、[React 版本](https://react.dev/versions)、[typescript-eslint 兼容范围](https://typescript-eslint.io/users/dependency-versions/)及 [Vite 要求](https://vite.dev/guide/)。具体版本只在本节维护，其他工程文档引用本页。
 
 仓库不固定某台电脑的 `.node-version` 或 npm 精确补丁；需要时可在本机创建被 Git 忽略的 `frontend/.node-version`。在当前终端通过 nvm、fnm 或已有会话脚本选择项目运行时，先用 `node --version`、`npm --version` 核对实际生效版本，再执行 `npm ci`。保留 `.npmrc` 的 `engine-strict=true`，不满足范围时先切换项目版本，不修改系统其他项目的环境，也不关闭版本检查。跨设备复用代码和锁文件，各自安装 `node_modules`；兼容范围不等于另一台设备已验收，仍须各自完成构建与测试。
 
