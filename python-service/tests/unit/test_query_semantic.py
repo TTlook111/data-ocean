@@ -202,6 +202,21 @@ def test_structured_data_path(monkeypatch):
     partial = job.model_copy(update={"intent": None})
     complete = resolve_selected(partial, Selection(action="DATA", metric="输送量", daily=True))
     assert complete.resolution.plan == result.plan
+    # 同一期间仍要区分按业务日筛选和独立要求展开日期轴。
+    for split, mode in ((True, "TREND"), (False, "DAY")):
+        clock = CalendarScope(
+            anchor=date(2026, 4, 1),
+            kind="DAY",
+            start=date(2026, 3, 2),
+            end=date(2026, 3, 2),
+            daily=split,
+        )
+        once = partial.model_copy(
+            update={"frame": partial.frame.model_copy(update={"calendar": clock})}
+        )
+        point = resolve_selected(once, Selection(action="DATA", metric="输送量", daily=True))
+        assert point.resolution.plan.time.mode == mode
+        assert point.resolution.plan.filters == [state]
     # 候选身份超出目录仅允许纠正一次，不改变原发布依据、用户范围或调用端点。
     available = Selection(action="DATA", metric="输送量", daily=True)
     missing = Selection(action="DATA", metric="虚构定义", daily=True)

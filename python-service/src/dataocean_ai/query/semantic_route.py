@@ -258,9 +258,12 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
             raise MissingEvidence("日期不完整或与继承矛盾")
         if choice.program and choice.metric != choice.program.sources[0]:
             raise MissingEvidence("图输入与已选指标不符")
+        # 单个已确认业务日只限定范围。目录定位给出的布尔值没有独立展示证据，
+        # 不能把单点汇总变成时间序列。明确的逐日原词和分析图仍保留各自的时间轴。
+        daily = clock.daily or (choice.daily and not (start and start == end))
         changes = Changes(
             period="GIVEN" if start else choice.follow or ("SAME" if link else "UNSET"),
-            grain="DAY" if choice.daily or clock.daily else "KEEP" if link else "TOTAL",
+            grain="DAY" if daily else "KEEP" if link else "TOTAL",
             start=start,
             end=end,
             output="ANALYSIS" if choice.program else "VALUE",
