@@ -225,6 +225,23 @@ def test_structured_data_path(monkeypatch):
         resolve_selected(partial, Selection(action="DATA", metric="输送量", follow="NEXT"))
     chosen = resolve_selected(job, Selection(action="KNOWLEDGE", chapter=0))
     assert chosen.resolution.plan.decision == "KNOWLEDGE"
+    # 问两个正式指标不能只交付其中一个的章节。
+    second = evidence.model_copy(deep=True)
+    second.snippet.update(text="计量人数的定义", section=1, metrics=[{"name": "计量人数"}])
+    both = partial.model_copy(
+        update={
+            "context": partial.context.model_copy(update={"question": "输送量与计量人数怎么统计"}),
+            "evidence": [evidence, second],
+        }
+    )
+    assert (
+        resolve_selected(both, Selection(action="KNOWLEDGE", chapter=1)).resolution.action == "GAP"
+    )
+    second.snippet.update(text="输送量与计量人数的正式定义")
+    assert (
+        resolve_selected(both, Selection(action="KNOWLEDGE", chapter=1)).resolution.plan.section
+        == 1
+    )
     # 知识路由的模型只能选章，不传递普通的取数计划。
     explain = EngineJob.model_construct(
         model=object(), input=partial.model_copy(update={"intent": chosen.intent})
@@ -599,7 +616,9 @@ def test_confirmed_member_boundary_does_not_authorize_blind_replacement():
     assert roles(without, ranked, "按站点名称列出名为站点名称的对象").members
     scoped = ranked.model_copy(update={"members": ["青峰"], "order": None, "limit": None})
     assert roles(without, scoped, "青峰到发量").dimension is None
-    assert roles(without, scoped, "青峰到发量按站点名称分组").dimension == "站点名称"
+    assert roles(without, scoped, "站点名称为青峰时的到发量").dimension is None
+    projected = scoped.model_copy(update={"grouping": "按站点名称分组"})
+    assert roles(without, projected, "青峰到发量按站点名称分组").dimension == "站点名称"
     assert first.lookup.candidate == "青峰" and first.plan.filters[0].value == "青峰站点"
     assert "presence" not in args.model_dump()
     # 独立目录里有两条同名记录时，不能把名称当成唯一身份继续执行。

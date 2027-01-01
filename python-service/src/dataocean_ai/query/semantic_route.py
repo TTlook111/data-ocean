@@ -73,6 +73,8 @@ class Selection(BaseModel):
     # 只传递业务选择。期间边界优先使用日历定位，轴与成员相互独立。
     members: list[Restriction | str] = Field(default_factory=list, max_length=8)
     dimension: str | None = Field(default=None, min_length=1, max_length=80)
+    # 分组和筛选共用同一列时需要独立的展示证据。
+    grouping: str | None = Field(default=None, min_length=1, max_length=120)
     daily: bool = False
     order: Literal["ASC", "DESC"] | None = None
     limit: int | None = Field(default=None, ge=1, le=2000)
@@ -96,14 +98,17 @@ def roles(job: Input, choice: Selection, source: str) -> Selection:
         if member.value == dim and source.count(dim) == 1 and choice.order and choice.limit:
             # 只有一处维度原文，单值等于排行分组名称，不能再据此创建同名条件。
             return choice.model_copy(update={"members": []})
-        if (
-            dim not in source
-            and not choice.order
-            and not choice.share
-            and not choice.program
-            and choice.metric
-        ):
-            # 唯一的筛选值已经确定维度，且该维度名未在原问出现，不能凭模型补出的字段称呼投影。
+        if not choice.order and not choice.share and not choice.program and choice.metric:
+            # 同一维度只限定一个成员，不足以证明用户要求同时投影该维度。
+            explicit = choice.grouping
+            if (
+                explicit
+                and dim in explicit
+                and explicit != dim
+                and explicit in source
+                and member.value not in explicit
+            ):
+                return choice
             definition = select(job.evidence, choice.metric)
             if (
                 definition
@@ -131,6 +136,20 @@ def percentage(choice: Selection) -> Program:
     return Program(sources=[choice.metric], period="DAY" if choice.daily else "TOTAL", steps=steps)
 
 
+def covers_metrics(job: Input, source: str, excerpt: str) -> bool:
+    """以可见正式名称核对整章范围，排除嵌在更长正式名称内部的重复命中。"""
+    labels = {
+        m["name"]
+        for item in job.evidence
+        for m in item.snippet.get("metrics") or []
+        if m.get("name") and m["name"] in source
+    }
+    mentioned = {
+        label for label in labels if not any(label != other and label in other for other in labels)
+    }
+    return len(mentioned) < 2 or all(name in excerpt for name in mentioned)
+
+
 def resolve_selected(job: Input, choice: Selection) -> Answer:
     """先核实候选范围，再让同一引擎展开。语言判断不能添加执行能力。"""
     question = job.context.question
@@ -154,6 +173,9 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         snippet = job.evidence[choice.chapter].snippet
         if not snippet.get("text") or not snippet.get("binding") or snippet.get("section") is None:
             raise MissingEvidence("缺少正式章节")
+        # 目录中被用户逐项点名的独立正式指标不能只解释其中一个。
+        if not covers_metrics(job, source, snippet["text"]):
+            return Answer(intent=base, resolution=Resolution(action="GAP"))
         # 仅回传身份，完整原文仍需经过独立语义和披露核验。
         intent = checked(Reading(kind="KNOWLEDGE"), question, [])
         return Answer(
@@ -380,7 +402,8 @@ async def route_engine(request: EngineJob) -> Answer:
         "只问规则、状态是否计入，选KNOWLEDGE并给唯一chapter整数，不输出原文。"
         "取数的metric只能选目录中完整正式指标名，禁止推测不存在的指标。"
         "只输出一个扁平JSON对象，禁止额外字段。普通总量只填action和metric两个键。"
-        "只有用户明确分组时才给dimension，必须逐字复制question中的维度名。"
+        "只有用户明确分组时才给dimension，逐字复制维度原词。"
+        "同一维度已限定单值且仍要求分组展示时，另给grouping原文片段证明。"
         "只有用户点名具体对象或状态才填members数组。不要给任何默认或示例值。"
         "字段和指标公式中的固定条件不可复制为用户限定。成员value必须是question中的连续子串。"
         "analysisChoices给出获准指标与可用维度，mentions只提示命中原词，不能据此增加条件。"
