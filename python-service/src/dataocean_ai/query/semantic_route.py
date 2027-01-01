@@ -23,7 +23,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.engine import select
 from dataocean_ai.query.expansion import Input, Resolution, primary, wait
-from dataocean_ai.query.reading import Reading, checked
+from dataocean_ai.query.reading import retrieval_intent
 from dataocean_ai.query.roles import names
 from dataocean_ai.query.terms import fields
 
@@ -151,16 +151,13 @@ def covers_metrics(job: Input, source: str, excerpt: str) -> bool:
 
 
 def resolve_selected(job: Input, choice: Selection) -> Answer:
-    """先核实候选范围，再让同一引擎展开。语言判断不能添加执行能力。"""
+    """
+    先核实候选范围，再让同一引擎展开。语言判断不能添加执行能力。
+    """
     question = job.context.question
     supplement = job.context.supplement
     source = question + ("\n" + supplement if supplement else "")
-    base = job.intent or Intent(
-        retrievalQuery=question,
-        conditions=[],
-        ambiguous=False,
-        goal=QueryGoal(answer=AnswerIntent(mode="DATA", calculations=[])),
-    )
+    base = job.intent or retrieval_intent(question)
     if choice.action == "GAP":
         return Answer(intent=base, resolution=Resolution(action="GAP"))
     if choice.action == "WAIT":
@@ -177,9 +174,8 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         if not covers_metrics(job, source, snippet["text"]):
             return Answer(intent=base, resolution=Resolution(action="GAP"))
         # 仅回传身份，完整原文仍需经过独立语义和披露核验。
-        intent = checked(Reading(kind="KNOWLEDGE"), question, [])
         return Answer(
-            intent=intent,
+            intent=retrieval_intent(question, "KNOWLEDGE"),
             resolution=Resolution(
                 action="READY",
                 plan=Plan(
@@ -280,23 +276,24 @@ def resolve_selected(job: Input, choice: Selection) -> Answer:
         intent = Intent(
             goal=goal, changes=changes, conditions=terms, ambiguous=False, retrievalQuery=question
         )
+    updates = {}
     if choice.metric:
-        # 正式指标只从本次提供的已发布定义中选择，具体绑定再由引擎核实唯一性。
+        # 新识别和已冻结的目标均须属于本次获准目录，不得改写临时计算的操作数。
         if choice.metric not in {
-            m["name"] for item in job.evidence for m in item.snippet.get("metrics") or []
+            metric["name"] for item in job.evidence for metric in item.snippet.get("metrics") or []
         }:
             raise MissingEvidence("选择了不可见的指标")
-        if intent.changes.output != "VALUE" and choice.metric != intent.goal.measure:
-            raise MissingEvidence("不能修改临时公式")
-        intent = intent.model_copy(
-            update={"goal": intent.goal.model_copy(update={"measure": choice.metric})}
-        )
-    if choice.action == "MIXED":
-        # 混合问题只允许解释执行所用的同一份正式定义。
-        goal = intent.goal.model_copy(
-            update={"answer": AnswerIntent(mode="MIXED", calculations=[])}
-        )
-        intent = intent.model_copy(update={"goal": goal})
+        if choice.metric != intent.goal.measure:
+            # 只有正式指标可在目录定位后补全名称。
+            if intent.changes.output != "VALUE":
+                raise MissingEvidence("不能修改临时公式")
+            updates["measure"] = choice.metric
+    if choice.action == "MIXED" and intent is base:
+        # 新目标已含答复类型，冻结目标补充解释时仍须引用同一正式定义。
+        updates["answer"] = AnswerIntent(mode="MIXED", calculations=[])
+    if updates:
+        # 只构造一次修订后的目标，原筛选、时间与分组保持不变。
+        intent = intent.model_copy(update={"goal": intent.goal.model_copy(update=updates)})
     result = primary(job.model_copy(update={"intent": intent}), verify_text=True)
     return Answer(intent=intent, resolution=result or Resolution(action="GAP"))
 

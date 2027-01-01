@@ -1,6 +1,7 @@
 package com.dataocean.module.query.service;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -44,6 +45,7 @@ import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.MemoryTurn;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.Reasoning;
+import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.dataocean.module.query.service.QuerySql.Compiled;
 
 import java.sql.SQLException;
@@ -181,6 +183,16 @@ abstract class QueryServiceFixture {
     final QueryModels models = mock(QueryModels.class);
 
     /**
+     * 早期用例回放第二版输入，当前协议用例沿用真实的冻结逻辑。
+     */
+    int fixtureVersion = 2;
+
+    /**
+     * 旧请求已保存的参数修正修订。
+     */
+    long frozenRepair;
+
+    /**
      * 模拟只读 SQL 的派发、执行和停止情况。
      */
     final QueryJdbc jdbc = mock(QueryJdbc.class);
@@ -303,8 +315,31 @@ abstract class QueryServiceFixture {
      */
     @BeforeEach
     void setup() {
-        // 已有场景覆盖迁移前的冻结请求，版本三通过独立的调度用例核对。
-        when(models.workflowVersion()).thenReturn(2);
+        when(models.initialInput(anyString(), any(), anyList(), anyBoolean())).thenAnswer(call -> {
+            // 复用已授权的正式快照，历史样本只覆盖当时的版本与提案配置。
+            var input = (RunInput) call.callRealMethod();
+            if (fixtureVersion == QueryProtocol.CURRENT_WORKFLOW) {
+                // 当前工作流直接使用生产实现。
+                return input;
+            }
+            return new RunInput(
+                    input.signature(),
+                    input.memory(),
+                    input.bindings(),
+                    32L,
+                    input.semanticRevision(),
+                    input.outputRevision(),
+                    frozenRepair,
+                    input.intentRevision(),
+                    input.historySummaryRevision(),
+                    null,
+                    input.rerankRevision(),
+                    null,
+                    null,
+                    null,
+                    List.of(),
+                    fixtureVersion);
+        });
         // 默认协议样本不解析任何提问。日期、回指和约束测试提供各自的结构化决定。
         frameDecision(QueryDispatch.Action.UNDERSTAND, null, null, false, List.of());
         when(models.resolve(any(), anyString(), any(), any(), anyList(), anyList(), any(), any()))
@@ -403,8 +438,6 @@ abstract class QueryServiceFixture {
         when(corpus.bindings(SOURCE)).thenReturn(List.of(BINDING));
         when(corpus.indexes(eq(SOURCE), anyList()))
                 .thenReturn(List.of(new Index<>("6", "7", "8", "digest", "fixture", List.of(), null)));
-        // 测试需要提案的路径显式分配真实的非零修订。
-        when(models.revision("sql-generate")).thenReturn(32L);
         when(models.revision("intent")).thenReturn(31L);
         when(models.understand(any(), eq(31L), anyInt(), anyString(), any())).thenReturn(new Intent("按已确认线路统计物流状态"));
         when(models.understandSupplement(

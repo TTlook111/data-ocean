@@ -3,11 +3,13 @@
 """
 
 import asyncio
+import json
 from datetime import date
 from unittest.mock import AsyncMock
 
 import pytest
 
+from dataocean_ai.adapters.chat import ChatConfiguration
 from dataocean_ai.query.calendar_scope import CalendarScope
 from dataocean_ai.query.consistency import conflict, physical
 from dataocean_ai.query.contracts import (
@@ -26,6 +28,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.delivery import RequestReview, review_request
 from dataocean_ai.query.engine import Definition, combine, expand, select, temporary
+from dataocean_ai.query.expansion import Input
 from dataocean_ai.query.members import Unresolved, constrained, dimension, member
 from dataocean_ai.query.reading import (
     Coverage,
@@ -35,12 +38,13 @@ from dataocean_ai.query.reading import (
     Reading,
     checked,
     followup,
+    read_demand,
     reconcile_calendar,
     recover_basic,
     recover_daily,
     verify_scope,
 )
-from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.resolution import resolve
 from dataocean_ai.query.semantic_route import (
     Chapter,
     EngineJob,
@@ -114,6 +118,61 @@ def test_independent_grain_and_edit():
     assert all(x.member for x in merge([a], [("APPEND", b)]))
     assert merge([a], [("REMOVE", a)]) == []
     assert prior.mode == "RANGE"
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_reading_limits_history_to_authorized_offsets(monkeypatch, size):
+    """
+    单轮按日承接沿用原范围，多轮按用户明确引用的序号选择。模型不能看到请求编号或物理列。
+    """
+    history = [
+        {
+            "requestId": "prior-1",
+            "question": "上月的电耗",
+            "plan": {
+                "operation": "SUM",
+                "metric": "电耗",
+                "time": {"mode": "RANGE", "field": "internal_column"},
+            },
+        },
+        {
+            "requestId": "prior-2",
+            "question": "上月的水耗",
+            "plan": {"operation": "SUM", "metric": "水耗", "time": {"mode": "RANGE"}},
+        },
+    ][:size]
+    if size == 1:
+        # 没有可直接采用的编辑时，仅核实是否沿用上次窗口。
+        replies = [(Edit(action="OTHER"), None), (PeriodReference(action="KEEP_AND_SPLIT"), None)]
+    else:
+        # 从最近一轮倒序计数，只允许选择获准的历史轮次。
+        choice = Reading(
+            kind="EDIT",
+            previous=2,
+            reference="第一轮",
+            daily="按天",
+            changes={"period": "SAME", "grain": "DAY", "output": "VALUE"},
+        )
+        replies = [(choice, None)]
+    generate = AsyncMock(side_effect=replies)
+    monkeypatch.setattr("dataocean_ai.query.reading.generate", generate)
+    job = ContextJob.model_construct(
+        question="按天看" if size == 1 else "第一轮按天看",
+        memory={"timeAnchor": "2027-01-01T04:00:00Z", "recent": history},
+        model=ChatConfiguration.model_construct(),
+        workflowVersion=7,
+    )
+    result = asyncio.run(read_demand(job))
+    assert result.goal.link.requestId == "prior-1"
+    assert result.changes.grain == "DAY" and result.changes.period == "SAME"
+    assert result.conditions == [] and result.ambiguous is False
+    raw = generate.await_args_list[0].args[2]
+    assert "prior-" not in raw and "internal_column" not in raw
+    data = json.loads(raw)
+    assert data["previousWindow"] == {"mode": "RANGE"}
+    assert [turn["metric"] for turn in data.get("turns", [])] == (
+        ["水耗", "电耗"] if size == 2 else []
+    )
 
 
 def test_structured_data_path(monkeypatch):
@@ -190,6 +249,19 @@ def test_structured_data_path(monkeypatch):
     answer = asyncio.run(route_engine(fresh))
     assert answer.resolution.plan == result.plan
     assert not generator.await_count
+    # 目录定位可同时补全业务名称和答复类型，但不能改动期间、展示粒度或固定条件。
+    alias = job.model_copy(deep=True)
+    alias.intent.goal.measure = "输送"
+    mixed = resolve_selected(alias, Selection(action="MIXED", metric="输送量"))
+    assert mixed.intent.goal.answer.mode == "MIXED"
+    assert mixed.intent.goal.measure == "输送量"
+    assert mixed.intent.changes == job.intent.changes
+    assert mixed.resolution.plan == result.plan
+    assert alias.intent.goal.measure == "输送" and alias.intent.goal.answer.mode == "DATA"
+    alias.intent.changes.output = "FIELD_SUM"
+    with pytest.raises(ValueError, match="不能修改临时公式"):
+        # 临时公式的输入不可按同义名称换成正式指标。
+        resolve_selected(alias, Selection(action="DATA", metric="输送量"))
     # 旧提案即使内容正确也不能进入该入口。
     with pytest.raises(ValueError):
         asyncio.run(

@@ -1,5 +1,5 @@
 """
-仅供旧请求恢复使用的提案绑定与既有校验。新请求从 semantic_route 直接调用 expansion。
+旧请求的提案绑定与共用的取值核验。新请求从 semantic_route 直接调用 expansion。
 """
 
 import logging
@@ -32,9 +32,7 @@ from dataocean_ai.query.contracts import (
     RequestedTerm,
     TimeSelection,
 )
-from dataocean_ai.query.expansion import Input as Input
-from dataocean_ai.query.expansion import Resolution as Resolution
-from dataocean_ai.query.expansion import primary, wait
+from dataocean_ai.query.expansion import Input, Resolution, primary, wait
 from dataocean_ai.query.frame import _DATE_PROMPT, _WEEK_PROMPT
 from dataocean_ai.query.history import (
     REPLACEMENT,

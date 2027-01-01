@@ -1162,7 +1162,7 @@ class QueryServiceTest extends QueryServiceFixture {
         when(jdbc.compile(eq(basis), any()))
                 .thenThrow(QueryFailure.invalidParameter())
                 .thenReturn(compiled);
-        when(models.repairRevision()).thenReturn(revision);
+        frozenRepair = revision;
         var corrected = valid ? plan : new Plan("NO_KNOWLEDGE", null, null, null, null, null, List.of(), List.of());
         when(models.repairParameter(
                         any(), eq(revision), anyInt(), anyString(), anyList(), anyList(), eq(plan), any(), isNull()))
@@ -4298,7 +4298,7 @@ class QueryServiceTest extends QueryServiceFixture {
     @ValueSource(booleans = {true, false})
     void checksAuthorizedTransitions(boolean crossed) throws SQLException {
         ready();
-        when(models.workflowVersion()).thenReturn(3);
+        fixtureVersion = 3;
         var actions = new ArrayList<QueryDispatch.Stage>();
         when(models.dispatch(any(), any())).thenAnswer(call -> {
             var observation = call.<QueryDispatch.Observation>getArgument(1);
@@ -4341,7 +4341,6 @@ class QueryServiceTest extends QueryServiceFixture {
         var excerpt = "按实际完成时间归属业务日";
         when(basis.text()).thenReturn(excerpt);
         when(basis.snippet()).thenReturn(new QueryEvidenceSnippetDTO("6", excerpt, Map.of(), List.of()));
-        when(models.revision("sql-generate")).thenReturn(32L);
         when(models.revision("sql-semantic-check")).thenReturn(33L);
         when(models.plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), isNull()))
                 .thenReturn(

@@ -1104,13 +1104,21 @@ class QuerySqlTest {
         when(binding.id()).thenReturn(1L);
         var data = orderBasis(orderOutlet, relation("82", "{\"pairs\":[{\"left\":\"23\",\"right\":\"31\"}]}"));
         var basis = new Basis(null, binding, 0, "同版关系", data.tables(), data.fields(), data.facts(), data.labels());
-        var evidence = QueryCandidate.candidateEvidence(basis, plan, current);
+        var evidence = QueryCandidate.candidateEvidence(basis, plan, current, true);
+        // 已登记的指纹含空排除数组，旧编译回执不得附加新字段。
+        var frozen = QueryCandidate.candidateEvidence(basis, plan, current, false);
+        var payload = JsonMapper.builder()
+                .build()
+                .writeValueAsString(new QueryProtocol.SelectionReview(List.of(), List.of(), frozen));
+        assertThat(payload).contains("\"excluded\":[]").doesNotContain("\"joinAssessment\"", "\"actual\"");
+        assertThat(evidence.actual()).isEqualTo(current.actual());
         assertThat(evidence.joinKeys())
                 .containsExactly(
                         List.of(data.fields().get("11"), data.fields().get("21")),
                         List.of(data.fields().get("12"), data.fields().get("22")),
                         List.of(data.fields().get("23"), data.fields().get("31")));
-        assertThat(QueryCandidate.candidateEvidence(basis, plan, equivalent).joinKeys())
+        assertThat(QueryCandidate.candidateEvidence(basis, plan, equivalent, true)
+                        .joinKeys())
                 .isEqualTo(evidence.joinKeys());
         assertThat(QueryTableSelection.select(List.of(equivalent, current), Set.of()))
                 .hasValue(0);
@@ -1356,27 +1364,13 @@ class QuerySqlTest {
                             .isNull())
                     .hasMessage("KNOWLEDGE_INSUFFICIENT");
         }
-        assertThatThrownBy(() -> compiler.compile(basis, outside, true, "sales"))
+        // 日期有效也不能跨过缺失的中间关联。
+        assertThatThrownBy(() -> compiler.compile(orderBasis(orderOutlet), inside, true, "sales"))
                 .isInstanceOfSatisfying(QueryFailure.class, failure -> {
-                    // 已有两段键但一段时间不符，应能据实际业务日期独立核对。
-                    var review = failure.joinAssessment();
-                    assertThat(review.reason()).isEqualTo("RELATION_NOT_APPLICABLE");
-                    assertThat(review.dateField()).isEqualTo(date);
-                    assertThat(review.dateBounds()).containsExactly("2026-11-24");
-                    assertThat(review.relations()).hasSize(2).anySatisfy(relation -> {
-                        // 该段未选用的键和正式适用期来自同一关联修订。
-                        assertThat(relation.applicable()).isFalse();
-                        assertThat(relation.usage())
-                                .isEqualTo(definition.path("usage").asString());
-                        assertThat(relation.validFrom()).isEqualTo("2026-11-25");
-                        assertThat(relation.keys()).hasSize(1);
-                    });
-                });
-        assertThatThrownBy(() -> compiler.compile(orderBasis(orderOutlet), outside, true, "sales"))
-                .isInstanceOfSatisfying(QueryFailure.class, failure -> {
-                    // 缺失另一段只提供现有键，不能误报适用期不符。
-                    assertThat(failure.joinAssessment().reason()).isEqualTo("RELATION_PATH_UNVERIFIABLE");
-                    assertThat(failure.joinAssessment().relations()).hasSize(1);
+                    // 断路不能误报为某条确认修订缺少适用规则。
+                    assertThat(failure.state()).isEqualTo("KNOWLEDGE_INSUFFICIENT");
+                    assertThat(failure.diagnostic()).isNull();
+                    assertThat(failure.gap()).isNull();
                 });
         assertThat(compiler.compile(basis, inside, true, "sales").sql()).contains("JOIN `sales`.`outlet`");
         definition.remove("relationWindow");
@@ -2511,7 +2505,7 @@ class QuerySqlTest {
         QueryWorker.requireOrigin(plan, changes, false);
         assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, changes, true)).isInstanceOf(QueryFailure.class);
         assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, null, false)).isInstanceOf(QueryFailure.class);
-        var other = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "VALUE", null);
+        var other = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "VALUE", null, null, null);
         assertThatThrownBy(() -> QueryWorker.requireOrigin(plan, other, false)).isInstanceOf(QueryFailure.class);
         for (var malformed : List.of(
                 new Plan(
@@ -2880,8 +2874,8 @@ class QuerySqlTest {
         var average = new Plan("READY", null, "1", "STATE_AVG", "余额", "件", fields, List.of(), time);
         var end = new Plan("READY", null, "1", "STATE_END", "余额", "件", fields, List.of(), time);
         var sql = new QuerySql();
-        var change =
-                new QueryProtocol.Changes("GIVEN", "TOTAL", null, time.start(), time.end(), null, "STATE_END", null);
+        var change = new QueryProtocol.Changes(
+                "GIVEN", "TOTAL", null, time.start(), time.end(), null, "STATE_END", null, null, null);
         QueryWorker.requireOrigin(end, change, false);
         assertThatThrownBy(() -> QueryWorker.requireOrigin(average, change, false))
                 .isInstanceOf(QueryFailure.class);

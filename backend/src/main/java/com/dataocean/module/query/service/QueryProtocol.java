@@ -4,6 +4,7 @@ import com.dataocean.module.query.entity.dto.QueryEvidenceSnippetDTO;
 import com.dataocean.module.query.entity.vo.QueryAnswerRefVO;
 import com.dataocean.module.query.entity.vo.QueryEvidenceVO;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
 import java.util.Set;
@@ -12,6 +13,11 @@ import java.util.Set;
  * 问数的业务回执、限量结果及经过验证的内部模型协议。
  */
 public final class QueryProtocol {
+
+    /**
+     * 仅新请求和发布前复验使用当前版本，恢复始终读取原请求快照。
+     */
+    static final int CURRENT_WORKFLOW = 7;
 
     /**
      * 完成、撤权、取消及失败后均不能继续当前问数轮次。
@@ -36,20 +42,15 @@ public final class QueryProtocol {
      * 版本二起共用结构化答复目标。未知协议不得降级为原始问句路径。
      */
     static boolean structured(Integer version) {
-        if (version != null
-                && version != 2
-                && version != 3
-                && version != 4
-                && version != 5
-                && version != 6
-                && version != 7) {
+        if (version != null && version != 2 && !dispatched(version)) {
+            // 任何未知版本都不得进入早期提案流程。
             throw QueryFailure.technical("QUERY_PROTOCOL_INVALID");
         }
         return version != null;
     }
 
     /**
-     * 第四版只追加获准发布的名称索引，仍沿用第三版跨阶段调度协议。
+     * 第三版起共用跨阶段调度协议，调度版本与问数工作流版本独立。
      */
     static boolean dispatched(Integer version) {
         return Integer.valueOf(3).equals(version)
@@ -57,6 +58,13 @@ public final class QueryProtocol {
                 || Integer.valueOf(5).equals(version)
                 || Integer.valueOf(6).equals(version)
                 || unified(version);
+    }
+
+    /**
+     * 第七版仅接受语义引擎回执。
+     */
+    static boolean unified(Integer version) {
+        return Integer.valueOf(CURRENT_WORKFLOW).equals(version);
     }
 
     /**
@@ -117,7 +125,8 @@ public final class QueryProtocol {
     /**
      * 首次派发前固化许可及模型修订，任何凭据都不保存。
      *
-     * @param repairRevision 修正节点固定修订，零表示本轮未配置，空值用于旧版已冻结输入
+     * @param generationRevision 新请求固定为零，旧任务沿用原提案修订
+     * @param repairRevision 新请求不分配。旧任务零表示未配置，缺省时沿用原提案修订
      * @param intentRevision 问题理解节点固定修订，空值仅用于保持升级前旧请求的检索回执
      * @param historySummaryRevision 历史摘要固定修订，零表示没有配置，空值保持旧冻结输入
      * @param historySummary 已持久选定的摘要来源及是否采用模型回包
@@ -237,13 +246,6 @@ public final class QueryProtocol {
             List<QueryCalculation> calculations,
             @JsonInclude(JsonInclude.Include.NON_NULL) Requirement requirement) {
         /**
-         * 保持旧版的构造和回读形状。
-         */
-        public AnswerIntent(AnswerMode mode, List<QueryCalculation> calculations) {
-            this(mode, calculations, null);
-        }
-
-        /**
          * 已声明的目标必须完整，不接受空类型或未知运算。
          */
         public AnswerIntent {
@@ -307,69 +309,6 @@ public final class QueryProtocol {
             AnswerIntent answer,
             TurnLink link) {
         /**
-         * 尚未固定答复类型的历史意图。
-         */
-        public QueryGoal(
-                String measure,
-                String dimension,
-                String qualifier,
-                String subset,
-                String weight,
-                Ranking ranking,
-                Integer memberCount,
-                String population,
-                String axis,
-                String whole,
-                String referenceClause,
-                Boolean filterOnly) {
-            this(
-                    measure,
-                    dimension,
-                    qualifier,
-                    subset,
-                    weight,
-                    ranking,
-                    memberCount,
-                    population,
-                    axis,
-                    whole,
-                    referenceClause,
-                    filterOnly,
-                    null,
-                    null);
-        }
-
-        /**
-         * 兼容尚未声明筛选编辑意图的原始回执。
-         */
-        public QueryGoal(
-                String measure,
-                String dimension,
-                String qualifier,
-                String subset,
-                String weight,
-                Ranking ranking,
-                Integer memberCount,
-                String population,
-                String axis,
-                String whole,
-                String referenceClause) {
-            this(
-                    measure,
-                    dimension,
-                    qualifier,
-                    subset,
-                    weight,
-                    ranking,
-                    memberCount,
-                    population,
-                    axis,
-                    whole,
-                    referenceClause,
-                    null);
-        }
-
-        /**
          * 普通指标不要求额外的总体或时间轴。
          */
         public QueryGoal(
@@ -380,14 +319,21 @@ public final class QueryProtocol {
                 String weight,
                 Ranking ranking,
                 Integer memberCount) {
-            this(measure, dimension, qualifier, subset, weight, ranking, memberCount, null, null, null, null);
-        }
-
-        /**
-         * 历史目标缺少独立排行决定，保留其原始序列化形状。
-         */
-        public QueryGoal(String measure, String dimension, String qualifier, String subset, String weight) {
-            this(measure, dimension, qualifier, subset, weight, null, null);
+            this(
+                    measure,
+                    dimension,
+                    qualifier,
+                    subset,
+                    weight,
+                    ranking,
+                    memberCount,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null);
         }
     }
 
@@ -561,32 +507,6 @@ public final class QueryProtocol {
     }
 
     /**
-     * 复核可见的已授权发布候选及其排除依据。
-     *
-     * @param binding 本轮已核验的绑定编号
-     * @param ordinal 发布正文片段序号
-     * @param reason Java 判定的排除原因
-     * @param fixedFilters 发生范围冲突时的已确认固定条件
-     * @param evidence 候选的获准证据和执行范围事实
-     * @param comparison 使用同一源列规则对固定条件和用户值做的类型化比较
-     */
-    public record CandidateExclusion(
-            String binding,
-            int ordinal,
-            String reason,
-            List<Condition> fixedFilters,
-            CandidateEvidence evidence,
-            @JsonInclude(JsonInclude.Include.NON_NULL) ConditionComparison comparison) {}
-
-    /**
-     * 解释固定规则冲突时，保留对应用户条件和等值事实。
-     *
-     * @param requested 已核对的用户条件
-     * @param equal 固定参数与用户参数在当前源列规则下是否相等
-     */
-    public record ConditionComparison(Condition requested, boolean equal) {}
-
-    /**
      * 可复核的同名列的物理身份。
      *
      * @param field 模型可见的逻辑表列
@@ -602,11 +522,11 @@ public final class QueryProtocol {
      *
      * @param snippet 当前允许读取的事实片段和已确认指标
      * @param columns 当前版本实际可用列身份
-     * @param observedPlan 已成功编译时的计划，其他候选没有该字段
+     * @param observedPlan 本次实际编译的计划
      * @param actualObjects 已编译语句使用的对象编号
      * @param boundDates 已编译语句实际绑定的日期
      * @param joinKeys 已编译语句真正使用的等值关联键对
-     * @param joinAssessment 关联无法编译时，编译器用于判断的已确认关系和日期证据
+     * @param actual 单分支编译回执，早期冻结版本不携带此字段
      */
     public record CandidateEvidence(
             QueryEvidenceSnippetDTO snippet,
@@ -615,20 +535,7 @@ public final class QueryProtocol {
             List<String> actualObjects,
             List<String> boundDates,
             List<List<Field>> joinKeys,
-            @JsonInclude(JsonInclude.Include.NON_NULL) JoinAssessment joinAssessment,
-            @JsonInclude(JsonInclude.Include.NON_NULL) CompiledShape actual) {
-        /** 冻结请求及编译前落选项没有新执行回执。 */
-        public CandidateEvidence(
-                QueryEvidenceSnippetDTO snippet,
-                List<ColumnIdentity> columns,
-                Plan observedPlan,
-                List<String> actualObjects,
-                List<String> boundDates,
-                List<List<Field>> joinKeys,
-                JoinAssessment joinAssessment) {
-            this(snippet, columns, observedPlan, actualObjects, boundDates, joinKeys, joinAssessment, null);
-        }
-    }
+            @JsonInclude(JsonInclude.Include.NON_NULL) CompiledShape actual) {}
 
     /** 参数位置从一开始，条件下标从零开始，值仍留在已授权的计划内。 */
     public record PredicateUse(Field field, String operator, int source, int position) {}
@@ -638,54 +545,21 @@ public final class QueryProtocol {
             List<PredicateUse> predicates, Field axis, Field dimension, String direction, Integer maximum) {}
 
     /**
-     * 未通过编译的关联及其判断上下文。
-     *
-     * @param reason 关联编译的有限排除原因
-     * @param requiredTables 当前计划必须连接的逻辑表
-     * @param dateField 用于核对适用期的唯一业务日期列
-     * @param dateBounds 用于判断适用期的查询起止日期，单日只保留一次
-     * @param relations 当前授权发布中编译器实际考察的关联
-     */
-    public record JoinAssessment(
-            String reason,
-            List<String> requiredTables,
-            Field dateField,
-            List<String> dateBounds,
-            List<RelationEvidence> relations) {}
-
-    /**
-     * 单条已确认关联及本次实际适用性。
-     *
-     * @param revision 已确认关联的实际修订
-     * @param keys 关系两端的全部等值键对
-     * @param rule 确认正文中的规则依据
-     * @param usage 确认正文中的适用期及其他适用依据
-     * @param applicable 该关联是否覆盖当前查询范围
-     * @param validFrom 已确认的最早适用日期，包含当天
-     * @param validThrough 已确认的最晚适用日期，包含当天
-     */
-    public record RelationEvidence(
-            String revision,
-            List<List<Field>> keys,
-            String rule,
-            String usage,
-            boolean applicable,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String validFrom,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String validThrough) {}
-
-    /**
      * 供独立复核校验用户范围和选路。
      *
      * @param terms 用户原话中的条件片段
      * @param conditions 由确认依据绑定的用户条件
-     * @param excluded 当前比较中未采用的候选原因
      * @param selected 当前已选择候选的可核对事实
      */
-    public record SelectionReview(
-            List<RequestedTerm> terms,
-            List<Condition> conditions,
-            List<CandidateExclusion> excluded,
-            CandidateEvidence selected) {}
+    public record SelectionReview(List<RequestedTerm> terms, List<Condition> conditions, CandidateEvidence selected) {
+        /**
+         * 复核协议和已登记的回执指纹要求空数组。平台不再生成候选的业务排除理由。
+         */
+        @JsonProperty("excluded")
+        public List<Void> excluded() {
+            return List.of();
+        }
+    }
 
     /**
      * 已受理评价在消费事务内使用的原问归属。
@@ -1032,26 +906,10 @@ public final class QueryProtocol {
             String output,
             @JsonInclude(JsonInclude.Include.NON_NULL) String operand,
             @JsonInclude(JsonInclude.Include.NON_NULL) Program program,
-            @JsonInclude(JsonInclude.Include.NON_NULL) List<Reset> resets) {
-        /**
-         * 已冻结的旧操作不引入新字段。
-         */
-        public Changes(
-                String period,
-                String grain,
-                String span,
-                String start,
-                String end,
-                String unit,
-                String output,
-                String operand) {
-            this(period, grain, span, start, end, unit, output, operand, null, null);
-        }
-    }
-    /** 结构化历史撤销动作及本轮原文依据，Java 不解释操作内容。 */
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<Reset> resets) {}
+
+    /**
+     * 结构化历史撤销动作及本轮原文依据，Java 不解释操作内容。
+     */
     public record Reset(String target, String phrase) {}
-    /** 第七版只接受语义引擎回执，早期任务继续使用各自受理版本。 */
-    static boolean unified(Integer version) {
-        return Integer.valueOf(7).equals(version);
-    }
 }

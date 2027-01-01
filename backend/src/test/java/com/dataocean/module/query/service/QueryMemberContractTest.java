@@ -52,7 +52,7 @@ class QueryMemberContractTest {
      * 测试第五版与无变更字段的旧回执。
      */
     private Intent request(String variant) {
-        var changes = new Changes("UNSET", "TOTAL", null, null, null, null, "VALUE", null);
+        var changes = new Changes("UNSET", "TOTAL", null, null, null, null, "VALUE", null, null, null);
         var word = "foreign".equals(variant) ? "另一个站点" : original.value();
         var terms = List.of(new RequestedTerm(word, word, null, "INCLUDE"));
         return new Intent(

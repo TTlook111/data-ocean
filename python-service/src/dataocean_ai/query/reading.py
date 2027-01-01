@@ -74,20 +74,27 @@ class Reading(BaseModel):
     ranking: Ranking | None = None
 
 
+def retrieval_intent(question: str, mode: Literal["DATA", "KNOWLEDGE"] = "DATA") -> Intent:
+    """
+    只有原问与答复类型时生成检索意图。正式章节、指标与条件须由授权证据另行确认。
+    """
+    return Intent(
+        retrievalQuery=question,
+        conditions=[],
+        ambiguous=False,
+        goal=QueryGoal(answer=AnswerIntent(mode=mode, calculations=[])),
+    )
+
+
 def checked(reading: Reading, question: str, history: list[dict]) -> Intent | None:
     """
     校正前核实每一项的原文位置，禁止凭空添加筛选或生成历史标识。
     """
     if reading.kind == "KNOWLEDGE":
         # 只问定义直接进入正式选章和披露复核，不能产生数据库查询。
-        return Intent(
-            retrievalQuery=question,
-            conditions=[],
-            ambiguous=False,
-            goal=QueryGoal(answer=AnswerIntent(mode="KNOWLEDGE", calculations=[])),
-        )
+        return retrieval_intent(question, "KNOWLEDGE")
     if reading.kind == "OTHER":
-        # 超出基础模型时交由已有完整流程。
+        # 无法直接冻结时，交给当前版本的后续步骤定位。
         return None
     edit = reading.kind == "EDIT"
     change = reading.changes
@@ -602,40 +609,32 @@ async def read_demand(job: ContextJob) -> Intent | None:
         raise ModelFailure("MODEL_CONFIGURATION_UNAVAILABLE")
     history = (job.memory or {}).get("recent") or []
     prior = history[-1] if history else {}
+    plan = prior.get("plan") or {}
     anchor = (job.memory or {}).get("timeAnchor")
     clock = (
         await calendar_scope(CalendarInput(anchor=anchor, question=job.question))
         if anchor
         else None
     )
-    payload = json.dumps(
-        {
-            "question": job.question,
-            "previous": prior.get("question"),
-            "previousMetric": (prior.get("plan") or {}).get("metric"),
-            "anchor": anchor,
-            "previousWindow": {
-                k: v
-                for k, v in ((prior.get("plan") or {}).get("time") or {}).items()
-                if k in ("start", "end", "mode")
-            },
-            "calendar": clock.model_dump(mode="json", exclude_none=True) if clock else None,
+    inputs = {
+        "question": job.question,
+        "previous": prior.get("question"),
+        "previousMetric": plan.get("metric"),
+        "anchor": anchor,
+        "previousWindow": {
+            k: v for k, v in (plan.get("time") or {}).items() if k in ("start", "end", "mode")
         },
-        ensure_ascii=False,
-    )
-    if job.workflowVersion in (6, 7) and len(history) > 1:
-        # 序号来自服务端顺序，原始请求编号不提供给模型。
-        inputs = json.loads(payload)
+        "calendar": clock.model_dump(mode="json", exclude_none=True) if clock else None,
+    }
+    multiple = job.workflowVersion in (6, 7) and len(history) > 1
+    if multiple:
+        # 只提供获准轮次的相对序号，禁止模型指定任意请求编号。
         inputs["turns"] = [
             {"offset": i, "question": turn.get("question"), "metric": turn["plan"].get("metric")}
             for i, turn in enumerate(reversed(history), 1)
         ]
-        payload = json.dumps(inputs, ensure_ascii=False)
-    amendment = (
-        await followup(job, payload, history, clock)
-        if len(history) <= 1 or job.workflowVersion not in (6, 7)
-        else None
-    )
+    payload = json.dumps(inputs, ensure_ascii=False)
+    amendment = None if multiple else await followup(job, payload, history, clock)
     if amendment:
         return amendment
     if (
@@ -647,12 +646,7 @@ async def read_demand(job: ContextJob) -> Intent | None:
         and not clock.total
     ):
         # 当前尚无可执行动作，独立核实是否只改变展示。未知或新话题仍交给完整意图识别。
-        provisional = Intent(
-            retrievalQuery=job.question,
-            goal=QueryGoal(answer=AnswerIntent(mode="DATA", calculations=[])),
-            conditions=[],
-        )
-        scoped = await recover_daily(job, provisional, clock)
+        scoped = await recover_daily(job, retrieval_intent(job.question), clock)
         if scoped.changes:
             return scoped
     system = (

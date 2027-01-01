@@ -1,7 +1,5 @@
 package com.dataocean.module.query.service;
 
-import com.dataocean.module.query.service.QueryProtocol.JoinAssessment;
-
 import java.util.List;
 
 /**
@@ -28,11 +26,6 @@ final class QueryFailure extends RuntimeException {
     private final String phase;
 
     /**
-     * 仅供当前获准候选的语义复核使用，不写入用户终态或诊断日志。
-     */
-    private final JoinAssessment joinAssessment;
-
-    /**
      * Java 已定位的治理缺口，只有确切身份才用于反馈去重。
      */
     private final Gap gap;
@@ -57,25 +50,18 @@ final class QueryFailure extends RuntimeException {
      * 区分公开终态与内部可修复分类。
      */
     private QueryFailure(String state, boolean parameterMismatch, String diagnostic) {
-        this(state, parameterMismatch, diagnostic, null, null, null);
+        this(state, parameterMismatch, diagnostic, null, null);
     }
 
     /**
-     * 内部取证与公开错误状态分开，保留原有候选回退行为。
+     * 公开状态与内部诊断、可定位的治理缺口和失败阶段分别保存。
      */
-    private QueryFailure(
-            String state,
-            boolean parameterMismatch,
-            String diagnostic,
-            JoinAssessment joinAssessment,
-            Gap gap,
-            String phase) {
+    private QueryFailure(String state, boolean parameterMismatch, String diagnostic, Gap gap, String phase) {
         super(state);
         this.state = state;
         this.parameterMismatch = parameterMismatch;
         this.diagnostic = diagnostic;
         this.phase = phase;
-        this.joinAssessment = joinAssessment;
         this.gap = gap;
     }
 
@@ -101,13 +87,6 @@ final class QueryFailure extends RuntimeException {
     }
 
     /**
-     * 已授权关系的编译证据供独立复核核对。
-     */
-    JoinAssessment joinAssessment() {
-        return joinAssessment;
-    }
-
-    /**
      * 供问数终态生成反馈指纹，未定位的失败不参与自动复用。
      */
     Gap gap() {
@@ -118,7 +97,7 @@ final class QueryFailure extends RuntimeException {
      * 节点确定失败时，通过实际阶段定位恢复前的调用。
      */
     static QueryFailure step(String phase, String diagnostic) {
-        return new QueryFailure("TECHNICAL_FAILURE", false, diagnostic, null, null, phase);
+        return new QueryFailure("TECHNICAL_FAILURE", false, diagnostic, null, phase);
     }
 
     /**
@@ -129,21 +108,12 @@ final class QueryFailure extends RuntimeException {
     }
 
     /**
-     * 关联不适用或无法确定时继续尝试其他候选，同时保留排除依据。
+     * 缺少适用依据与普通选路失败分开记录，只有单一可核实的修订进入反馈指纹。
      */
-    static QueryFailure join(JoinAssessment assessment) {
-        return join(assessment, null);
-    }
-
-    /**
-     * 已定位到单一关联缺少适用依据时保留其确切确认修订。
-     */
-    static QueryFailure join(JoinAssessment assessment, String missingRuleRevision) {
-        // 可能适用的关系尚无确认时，不能作为同源候选的确定排除理由。
-        var diagnostic = "RELATION_APPLICABILITY_UNVERIFIABLE".equals(assessment.reason()) ? assessment.reason() : null;
+    static QueryFailure relationApplicability(String missingRuleRevision) {
         var gap =
                 missingRuleRevision == null ? null : new Gap("RELATION_APPLICABILITY", missingRuleRevision, List.of());
-        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, diagnostic, assessment, gap, null);
+        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, "RELATION_APPLICABILITY_UNVERIFIABLE", gap, null);
     }
 
     /**
@@ -186,7 +156,7 @@ final class QueryFailure extends RuntimeException {
      * 保存已核实的缺口身份，公开状态仍沿用知识不足。
      */
     static QueryFailure knowledge(Gap gap) {
-        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, null, null, gap, null);
+        return new QueryFailure("KNOWLEDGE_INSUFFICIENT", false, null, gap, null);
     }
 
     /**

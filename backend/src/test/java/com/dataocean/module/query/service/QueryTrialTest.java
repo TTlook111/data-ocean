@@ -136,15 +136,14 @@ class QueryTrialTest {
         when(row.runInput()).thenReturn("frozen");
         when(json.read("frozen", RunInput.class)).thenReturn(input);
         when(input.bindings()).thenReturn(List.of(8L));
-        when(input.workflowVersion()).thenReturn(4);
+        when(input.workflowVersion()).thenReturn(7);
         when(input.intentRevision()).thenReturn(9L);
         // 本例没有输出限制，真实冻结输入省略该节点。
         when(input.outputRevision()).thenReturn(null);
-        when(input.repairRevision()).thenReturn(0L);
+        when(input.repairRevision()).thenReturn(null);
         when(input.rerankRevision()).thenReturn(0L);
-        when(input.generationRevision()).thenReturn(9L);
+        when(input.generationRevision()).thenReturn(0L);
         when(input.semanticRevision()).thenReturn(9L);
-        when(models.workflowVersion()).thenReturn(4);
         when(models.revision(anyString())).thenReturn(9L);
         assertThat(engine.assess("test", 5, 8, "build", test, null).passed()).isTrue();
         when(row.executionId()).thenReturn("issued");

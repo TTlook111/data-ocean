@@ -7,9 +7,7 @@ import com.dataocean.module.governance.service.RelationWindows;
 import com.dataocean.module.query.service.QueryCorpus.Basis;
 import com.dataocean.module.query.service.QueryProtocol.Condition;
 import com.dataocean.module.query.service.QueryProtocol.Field;
-import com.dataocean.module.query.service.QueryProtocol.JoinAssessment;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
-import com.dataocean.module.query.service.QueryProtocol.RelationEvidence;
 import com.dataocean.module.query.service.QueryProtocol.TimeSelection;
 
 import java.time.LocalDate;
@@ -21,16 +19,14 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import tools.jackson.databind.JsonNode;
 
 /**
- * 从当前发布中选择满足业务日期及粒度的关联路径，保留无法选路时的复核依据。
+ * 从当前发布选择满足业务日期及粒度的关联路径，定位可核实的规则缺口。
  */
 @lombok.RequiredArgsConstructor
 final class QueryJoinPath {
@@ -59,13 +55,12 @@ final class QueryJoinPath {
     record Pair(Field left, Field right) {}
 
     /**
-     * 关联适用期校验使用的业务日期列和区间。
+     * 通过主表唯一日期列核验的查询区间。
      *
-     * @param field 实际作为日期维度的列
      * @param start 实际查询包含的第一天
      * @param end 实际查询包含的最后一天
      */
-    private record RelationDates(Field field, String start, String end) {}
+    private record RelationDates(String start, String end) {}
 
     /**
      * 未核实的适用边界和已确认不适用需要区别处理。
@@ -102,10 +97,10 @@ final class QueryJoinPath {
         var relationDates = relationDates(basis, first, plan.time(), filters);
         var applicability = new LinkedHashMap<Relation, Applicability>();
         for (var relation : relations(basis)) {
-            // 复核收到的适用性来自本次真实判断。
+            // 按本次时间范围区分可用、明确不适用与待核实的关联。
             applicability.put(relation, appliesToDates(basis, relation, relationDates));
         }
-        var path = applicableJoinPath(basis, required, first, relationDates, applicability);
+        var path = applicableJoinPath(basis, required, first, applicability);
         // 去重键可以在关联后重复，参与求和的每一列都必须保持原始粒度。
         List<Field> measures =
                 switch (plan.operation()) {
@@ -117,26 +112,16 @@ final class QueryJoinPath {
                 };
         if (!path.isEmpty() && !measures.isEmpty()) {
             // 按实际联接校验度量粒度，筛选或指标依赖引入的表同样可能放大行数。
-            try {
-                requireRowGrain(basis, measures, path.values());
-            } catch (QueryFailure failure) {
-                // 粒度证明未通过也应保留这次尝试使用的准确关系。
-                throw QueryFailure.join(joinAssessment(
-                        "RELATION_GRAIN_UNVERIFIABLE", required, relationDates, path.values(), applicability));
-            }
+            requireRowGrain(basis, measures, path.values());
         }
         return path;
     }
 
     /**
-     * 用适用关系选路，失败时保留同一批已确认键和原始适用依据供独立复核。
+     * 仅编译已确认适用的路径。尚未确认的关系若会改变选择，保留可定位的缺口。
      */
     private Map<String, Relation> applicableJoinPath(
-            Basis basis,
-            Set<String> required,
-            String first,
-            RelationDates dates,
-            Map<Relation, Applicability> applicability) {
+            Basis basis, Set<String> required, String first, Map<Relation, Applicability> applicability) {
         var available = applicability.keySet().stream()
                 .filter(relation -> applicability.get(relation) == Applicability.APPLICABLE)
                 .toList();
@@ -153,10 +138,8 @@ final class QueryJoinPath {
                 var actualPath = confirmedJoinPath(basis, required, first, available);
                 var possiblePath = confirmedJoinPath(basis, required, first, possible);
                 if (actualPath == null || !actualPath.equals(possiblePath)) {
-                    var considered = candidates.stream()
+                    var unresolved = candidates.stream()
                             .filter(rel -> reachable.contains(rel.left()))
-                            .toList();
-                    var unresolved = considered.stream()
                             .filter(relation -> applicability.get(relation) == Applicability.UNVERIFIABLE)
                             .toList();
                     // 仅唯一可能路径上的单一关联缺失治理依据时可定位，查询日期不明仍单独处理。
@@ -166,81 +149,24 @@ final class QueryJoinPath {
                                     && window(basis, unresolved.get(0)) == null
                             ? unresolved.get(0).fact().getRevisionId()
                             : null;
-                    throw QueryFailure.join(
-                            joinAssessment(
-                                    "RELATION_APPLICABILITY_UNVERIFIABLE", required, dates, considered, applicability),
-                            missingRule);
+                    throw QueryFailure.relationApplicability(missingRule);
                 }
             }
         }
-        try {
-            return joinPath(basis, required, first, available);
-        } catch (QueryFailure failure) {
-            // 未通过日期校验时，忽略日期仅用于重建可审查的候选路径。
-            var confirmed = List.copyOf(applicability.keySet());
-            var path = confirmedJoinPath(basis, required, first, confirmed);
-            if (path != null
-                    && path.values().stream()
-                            .anyMatch(relation -> applicability.get(relation) == Applicability.OUTSIDE)) {
-                throw QueryFailure.join(
-                        joinAssessment("RELATION_NOT_APPLICABLE", required, dates, path.values(), applicability));
-            }
-            // 缺失或歧义时保留与所需表连通的已确认边，让复核可重新核对路径。
-            var candidates = joinCandidates(basis, required, confirmed);
-            var related = new LinkedHashSet<>(required);
-            related.addAll(reachableRelations(adjacentRelations(candidates), required, null)
-                    .keySet());
-            var considered = candidates.stream()
-                    .filter(relation -> related.contains(relation.left()))
-                    .toList();
-            throw QueryFailure.join(
-                    joinAssessment("RELATION_PATH_UNVERIFIABLE", required, dates, considered, applicability));
-        }
+        return joinPath(basis, required, first, available);
     }
 
     /**
-     * 只为缺少适用路径时取证，无唯一确认路径则由关联图说明缺口或歧义。
+     * 比较已核实与待核实的两组路径。缺失或歧义均不能证明唯一可用。
      */
     private Map<String, Relation> confirmedJoinPath(
             Basis basis, Set<String> required, String first, List<Relation> relations) {
         try {
             return joinPath(basis, required, first, relations);
         } catch (QueryFailure noPath) {
-            // 仍无法形成唯一确认路径，不能标记为纯适用期冲突。
+            // 未能形成唯一确认路径时交由调用方核对待核实的关联。
             return null;
         }
-    }
-
-    /**
-     * 构造失败候选的关联证据，键、修订和正文均来自当前授权目录。
-     */
-    private JoinAssessment joinAssessment(
-            String reason,
-            Set<String> required,
-            RelationDates dates,
-            Iterable<Relation> relations,
-            Map<Relation, Applicability> applicability) {
-        var evidence = new ArrayList<RelationEvidence>();
-        for (var relation : relations) {
-            // 整组复合键一起提供，保留规则与适用条件的原始文本。
-            var content = relation.fact().getContent();
-            var window = RelationWindows.confirmed(content.path("relationWindow"));
-            evidence.add(new RelationEvidence(
-                    relation.fact().getRevisionId(),
-                    relation.keys().stream()
-                            .map(pair -> List.of(pair.left(), pair.right()))
-                            .toList(),
-                    content.path("rule").asString(""),
-                    content.path("usage").asString(""),
-                    applicability.get(relation) == Applicability.APPLICABLE,
-                    window == null ? null : Objects.toString(window.validFrom(), null),
-                    window == null ? null : Objects.toString(window.validThrough(), null)));
-        }
-        var bounds = dates == null
-                ? List.<String>of()
-                : Stream.of(dates.start(), dates.end()).distinct().toList();
-        return new JoinAssessment(
-                reason, List.copyOf(required), dates == null ? null : dates.field(), bounds, evidence);
     }
 
     /**
@@ -280,7 +206,7 @@ final class QueryJoinPath {
     }
 
     /**
-     * 只有所需表和可查询的普通中间表进入实际选路，也用于失败取证。
+     * 只有所需表和可查询的普通中间表参与选路。
      */
     private List<Relation> joinCandidates(Basis basis, Set<String> required, List<Relation> relations) {
         return relations.stream()
@@ -344,7 +270,6 @@ final class QueryJoinPath {
      * 通过人工确认的业务日期窗口判断适用性。历史正文只用于标记待核实。
      */
     private Applicability appliesToDates(Basis basis, Relation relation, RelationDates dates) {
-        var content = relation.fact().getContent();
         var window = window(basis, relation);
         if (window == null) {
             // 结构化日期与正文的其他条件共同决定关联能否使用。
@@ -402,13 +327,11 @@ final class QueryJoinPath {
         if (comparison != null) {
             // 关联窗口按实际最早月和最晚月核对，不受比较方向影响。
             return new RelationDates(
-                    field,
-                    comparison.firstDay().toString(),
-                    comparison.lastDay().toString());
+                    comparison.firstDay().toString(), comparison.lastDay().toString());
         }
         String first = time == null ? dates.get(0).value() : time.start();
         String last = time != null && !"DAY".equals(time.mode()) ? time.end() : first;
-        return first == null || last == null ? null : new RelationDates(field, first, last);
+        return first == null || last == null ? null : new RelationDates(first, last);
     }
 
     /**

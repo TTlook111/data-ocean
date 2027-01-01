@@ -32,6 +32,17 @@ MAX_RECALL_HITS = 12
 MAX_PLAN_EVIDENCE = 8
 
 
+def _omit_absent(data: dict, *keys: str) -> dict:
+    """
+    只省略回执协议中缺省的可选字段。显式空列表、否定值与必填空值仍参与指纹。
+    """
+    for key in keys:
+        # 直接整理序列化结果，保留调用方已经选择的字段范围。
+        if data.get(key) is None:
+            data.pop(key, None)
+    return data
+
+
 class RevisionReference(BaseModel):
     """
     回读使用原调用指纹所需的固定模型配置，无需模型凭据。
@@ -140,10 +151,7 @@ class Condition(BaseModel):
         """
         没有集合身份的旧条件保持原始指纹。
         """
-        data = handler(self)
-        if self.member is None:
-            data.pop("member", None)
-        return data
+        return _omit_absent(handler(self), "member")
 
 
 class TimeSelection(BaseModel):
@@ -311,21 +319,7 @@ class Plan(BaseModel):
         """
         旧计划省略新增字段，以保留检查点中的原请求指纹。
         """
-        data = handler(self)
-        if self.program is None:
-            # 旧计划不得因可选属性变化改变指纹。
-            data.pop("program", None)
-        if self.operands is None:
-            # 不改变普通和旧计划的结构。
-            data.pop("operands", None)
-        if self.factor is None:
-            data.pop("factor", None)
-        if self.section is None:
-            data.pop("section", None)
-        if self.grouping is None:
-            # 无业务维度分组时序列化和历史计划一致。
-            data.pop("grouping", None)
-        return data
+        return _omit_absent(handler(self), "program", "operands", "factor", "section", "grouping")
 
 
 # 独立复核和各项局部复核共用一组封闭状态。
@@ -471,15 +465,7 @@ class RequestedTerm(BaseModel):
         """
         原问和旧回执未提供定位时，保留原响应与模型输入形状。
         """
-        data = handler(self)
-        if self.boundary is None:
-            data.pop("boundary", None)
-        if self.replyDimension is None:
-            data.pop("replyDimension", None)
-        if self.through is None:
-            # 仅新补充有有效定位时才写入该字段。
-            data.pop("through", None)
-        return data
+        return _omit_absent(handler(self), "boundary", "replyDimension", "through")
 
 
 class Ranking(BaseModel):
@@ -548,10 +534,7 @@ class AnswerIntent(BaseModel):
         """
         沿用原回执形状。
         """
-        data = handler(self)
-        if self.requirement is None:
-            data.pop("requirement", None)
-        return data
+        return _omit_absent(handler(self), "requirement")
 
 
 class ChapterChoice(BaseModel):
@@ -716,12 +699,7 @@ class Changes(BaseModel):
         """
         不改变第五版已受理轮次的回放结构。
         """
-        result = handler(self)
-        if self.program is None:
-            result.pop("program", None)
-        if self.resets is None:
-            result.pop("resets", None)
-        return result
+        return _omit_absent(handler(self), "program", "resets")
 
 
 class Intent(BaseModel):
@@ -754,24 +732,15 @@ class Intent(BaseModel):
         """
         普通回执及历史回读保留原字段形状。
         """
-        data = handler(self)
-        if self.changes is None:
-            # 旧指纹不能包含新属性。
-            data.pop("changes", None)
-        if self.prompt is None:
-            data.pop("prompt", None)
-        if self.goal is None:
-            # 历史回执不增加空目标。
-            data.pop("goal", None)
-        if self.ambiguity is None:
-            data.pop("ambiguity", None)
-        if self.scopeReference is None:
-            # 只在实际存在单维度回指时增加字段。
-            data.pop("scopeReference", None)
-        if self.resolvesClarification is None:
-            # 旧回执保持原形状。
-            data.pop("resolvesClarification", None)
-        return data
+        return _omit_absent(
+            handler(self),
+            "changes",
+            "prompt",
+            "goal",
+            "ambiguity",
+            "scopeReference",
+            "resolvesClarification",
+        )
 
 
 class ClarificationContext(BaseModel):
@@ -792,10 +761,7 @@ class ClarificationContext(BaseModel):
         """
         不改变历史回执指纹。
         """
-        data = handler(self)
-        if self.snapshot is None:
-            data.pop("snapshot", None)
-        return data
+        return _omit_absent(handler(self), "snapshot")
 
 
 class ContextJob(BaseModel):
@@ -840,12 +806,14 @@ class ContextJob(BaseModel):
         """
         省略未使用的澄清问题，保持既有节点的回执指纹。
         """
-        data = handler(self)
-        for key in ("clarification", "originalQuestion", "memberCount", "prior", "workflowVersion"):
-            # 新旧可选字段都不改变既有节点的回读指纹。
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
+        return _omit_absent(
+            handler(self),
+            "clarification",
+            "originalQuestion",
+            "memberCount",
+            "prior",
+            "workflowVersion",
+        )
 
 
 class ShareOperand(BaseModel):
@@ -1166,45 +1134,30 @@ class ModelJob(BaseModel):
         """
         省略旧节点输入中不存在的新空字段，以原有指纹恢复已登记请求。
         """
-        data = handler(self)
-        for name in ("requestedTerms", "selection", "goal", "resolvedClarification", "changes"):
-            # 明确的空条件列表属于新请求，仍保留。
-            if data.get(name) is None:
-                data.pop(name, None)
-        if data.get("plan") is not None:
-            # 旧条件只有字段和值，新排除标识在确有排除时才入指纹。
-            for condition in data["plan"].get("filters", ()):
-                if condition.get("exclude") is None:
-                    condition.pop("exclude", None)
-        selection = data.get("selection")
-        if selection is not None:
-            # 已冻结的旧复核输入只包含原范围和有限排除理由。
-            if selection.get("selected") is None:
-                selection.pop("selected", None)
-            for reason in selection["excluded"]:
-                if reason.get("evidence") is None:
-                    reason.pop("evidence", None)
-                if reason.get("comparison") is None:
-                    reason.pop("comparison", None)
-            candidates = [selection.get("selected")] + [
-                reason.get("evidence") for reason in selection["excluded"]
-            ]
-            for evidence in candidates:
-                # 保持已登记复核输入的原有字段形状。
-                if evidence is not None:
-                    for name in ("joinKeys", "joinAssessment", "actual"):
-                        if evidence.get(name) is None:
-                            evidence.pop(name, None)
-                    for relation in (evidence.get("joinAssessment") or {}).get("relations", []):
-                        # 已登记的旧复核输入没有结构化边界。
-                        for name in ("validFrom", "validThrough"):
-                            if relation.get(name) is None:
-                                relation.pop(name, None)
-        for term in (data.get("requestedTerms") or []) + (selection or {}).get("terms", []):
-            # 已登记旧条件没有这些定位字段，空值不进入回执指纹。
-            for name in ("source", "action"):
-                if term.get(name) is None:
-                    term.pop(name, None)
+        data = _omit_absent(
+            handler(self), "requestedTerms", "selection", "goal", "resolvedClarification", "changes"
+        )
+        for condition in (data.get("plan") or {}).get("filters", ()):
+            # 旧条件没有排除方向，显式包含仍参与指纹。
+            _omit_absent(condition, "exclude")
+        selection = data.get("selection") or {}
+        _omit_absent(selection, "selected")
+        candidates = [selection.get("selected")]
+        for reason in selection.get("excluded", ()):
+            # 恢复早期复核时保留当时的候选和实际等值判断。
+            _omit_absent(reason, "evidence", "comparison")
+            candidates.append(reason.get("evidence"))
+        for evidence in candidates:
+            # 旧复核可能没有编译结果和结构化适用日期。
+            if evidence is None:
+                continue
+            _omit_absent(evidence, "joinKeys", "joinAssessment", "actual")
+            for relation in (evidence.get("joinAssessment") or {}).get("relations", []):
+                # 早期关联只提供修订、键和正文。
+                _omit_absent(relation, "validFrom", "validThrough")
+        for term in (data.get("requestedTerms") or []) + selection.get("terms", []):
+            # 历史范围可能没有独立的条件来源和变更动作。
+            _omit_absent(term, "source", "action")
         return data
 
 

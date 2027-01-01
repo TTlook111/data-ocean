@@ -19,8 +19,9 @@ from dataocean_ai.query.contracts import (
     Plan,
     SubjectChoice,
 )
+from dataocean_ai.query.expansion import Input
 from dataocean_ai.query.frame import FrameInput, frame
-from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.resolution import resolve
 from dataocean_ai.query.roles import RoleProof, apply_proof
 
 # 业务对象使用自由文本名称，状态则使用固定枚举。

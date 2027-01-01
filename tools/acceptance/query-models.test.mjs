@@ -3,9 +3,9 @@ import test from 'node:test';
 import { probeAssignments } from './query-models.mjs';
 
 /**
- * 三个生成节点共用一个修订，向量检索需要独立修订。
+ * 问题理解和语义复核共用一个修订，向量检索需要独立修订。
  */
-function fixture(outcome) {
+function fixture(outcome, disabled) {
   const calls = [];
   return {
     // 只统计实际连接测试，目录查询单独响应。
@@ -16,11 +16,11 @@ function fixture(outcome) {
      */
     async ok(path, options) {
       if (path === '/models/nodes') {
-        // 问题理解、生成和语义复核共用第一份模型。
-        return ['intent', 'sql-generate', 'sql-semantic-check', 'rag-embedding'].map(code => ({
+        // 只配置当前问数需要的节点，缺少旧提案模型不应阻断验收。
+        return ['intent', 'sql-semantic-check', 'rag-embedding'].map(code => ({
           code,
           modelId: code === 'rag-embedding' ? '2' : '1',
-          connected: true,
+          connected: code !== disabled,
         }));
       }
       if (path === '/models/options') {
@@ -44,8 +44,21 @@ function fixture(outcome) {
 test('实际修订分别核对，每个修订只测一次', async () => {
   // 不把某个生成节点的成功当作向量连接成功。
   const client = fixture({ passed: true });
-  assert.equal((await probeAssignments(client)).revisions, 2);
+  assert.deepEqual(await probeAssignments(client), {
+    nodes: ['intent', 'rag-embedding', 'sql-semantic-check'],
+    revisions: 2,
+  });
   assert.deepEqual(client.calls, ['/models/1/connection-tests/10', '/models/2/connection-tests/22']);
+});
+
+/**
+ * 语义复核仍是必需节点，缺少分配时不得发出其他模型的连接测试。
+ */
+test('语义复核不可用时在外发前停止', async () => {
+  // 即使问题理解使用相同修订，也不能代替语义复核的节点资格。
+  const client = fixture({ passed: true }, 'sql-semantic-check');
+  await assert.rejects(probeAssignments(client), /sql-semantic-check/);
+  assert.deepEqual(client.calls, []);
 });
 
 /**

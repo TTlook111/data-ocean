@@ -164,7 +164,7 @@ class QueryModelsTest {
             assertThat(r.getHeaders().getFirst("X-Query-Lookup")).isEqualTo(Boolean.toString(replay.getAndSet(true)));
             return response(HttpStatus.OK, "{\"stage\":\"OPEN\",\"action\":\"UNDERSTAND\"}");
         });
-        var flow = new QueryDispatch(models, new Run("query-a", 3, 0, models.workflowVersion()));
+        var flow = new QueryDispatch(models, new Run("query-a", 3, 0, QueryProtocol.CURRENT_WORKFLOW));
         assertThat(flow.active()).isTrue();
         assertThat(flow.next(QueryDispatch.Stage.OPEN, Set.of(QueryDispatch.Action.UNDERSTAND), "EARLIER", null))
                 .isEqualTo(QueryDispatch.Action.UNDERSTAND);
@@ -404,7 +404,13 @@ class QueryModelsTest {
             return response(HttpStatus.OK, "{\"decision\":\"NO_KNOWLEDGE\"}");
         });
         var intent = new QueryProtocol.Intent(
-                "改写字样", List.of(), false, null, null, null, new QueryProtocol.QueryGoal("净能耗", null, null, null, null));
+                "改写字样",
+                List.of(),
+                false,
+                null,
+                null,
+                null,
+                new QueryProtocol.QueryGoal("净能耗", null, null, null, null, null, null));
         for (int i = 0; i < 2; i++) {
             // 第一次登记并发送，第二次回读已有回执。
             assertThat(models.plan(run, 9, 10, "查询净能耗", List.of(), List.of(), memory, intent)
@@ -504,14 +510,12 @@ class QueryModelsTest {
             }
             return response(HttpStatus.OK, "{\"decision\":\"ALLOW\"}");
         });
-        when(registry.activeBinding("sql-generate")).thenReturn(9L);
         when(steps.issue("query-a", 3, "plan")).thenReturn(1);
         when(steps.issueExplanation("query-a", 2, "explanation-2")).thenReturn(1);
         when(steps.canLookup("query-a", 3, "retrieve")).thenReturn(true);
         when(steps.canLookup("query-a", 3, "repair-parameter-clarified")).thenReturn(true);
         when(steps.canLookup("query-a", 3, "semantic")).thenReturn(true);
         models.requireWorker();
-        assertThat(models.revision("sql-generate")).isEqualTo(9);
         assertThat(models.retrieve(run, "净能耗", List.of(), 10).get(0).binding()).isEqualTo("6");
         Plan plan = models.plan(run, 9, 35, "净能耗", List.of(), List.of(), memory, null);
         assertThat(plan.decision()).isEqualTo("READY");
@@ -765,12 +769,7 @@ class QueryModelsTest {
                     // 问题理解节点缺失使用独立的业务码。
                     assertThat(error.getCode()).isEqualTo(ErrorCode.QUERY_INTENT_UNAVAILABLE.getCode());
                 });
-        when(registry.requireBinding("sql-generate")).thenThrow(BizIllegalException.state("未配置"));
-        assertThat(models.revision("sql-generate")).isZero();
-        when(registry.activeBinding("sql-generate")).thenReturn(31L);
-        assertThat(models.revision("sql-generate")).isEqualTo(31L);
-
-        assertThat(models.repairRevision()).isZero();
+        assertThatThrownBy(() -> models.revision("intent")).isInstanceOf(QueryFailure.class);
         assertThat(models.historySummaryRevision()).isZero();
         assertThat(models.rerankRevision()).isZero();
     }
@@ -789,7 +788,17 @@ class QueryModelsTest {
 
         when(registry.requireBinding("sql-semantic-check")).thenReturn(31L);
         models.requireReady(false);
-        verify(registry, never()).requireBinding("sql-generate");
+        var input = models.initialInput("scope", memory, List.of(6L), true);
+        assertThat(input.workflowVersion()).isEqualTo(7);
+        assertThat(input.generationRevision()).isZero();
+        assertThat(input.repairRevision()).isNull();
+        assertThat(input.intentRevision()).isEqualTo(31L);
+        assertThat(input.semanticRevision()).isEqualTo(31L);
+        for (var node : List.of("sql-generate", "sql-repair")) {
+            // 提交和首次冻结均不能访问旧节点。
+            verify(registry, never()).requireBinding(node);
+            verify(registry, never()).activeBinding(node);
+        }
     }
 
     /**
@@ -1275,13 +1284,10 @@ class QueryModelsTest {
         var models = client((r, b, e) -> {
             throw new AssertionError("无资格时不应外发");
         });
-        when(registry.activeBinding("sql-repair")).thenReturn(null, 11L);
         when(registry.activeBinding(ModelRegistry.HISTORY_SUMMARY)).thenReturn(null, 12L);
         when(registry.activeBinding(ModelRegistry.RAG_RERANK)).thenReturn(null, 13L);
-        assertThat(models.repairRevision()).isZero();
         assertThat(models.historySummaryRevision()).isZero();
         assertThat(models.rerankRevision()).isZero();
-        assertThat(models.repairRevision()).isEqualTo(11);
         assertThat(models.historySummaryRevision()).isEqualTo(12);
         assertThat(models.rerankRevision()).isEqualTo(13);
         assertThatThrownBy(() -> models.explain("query-a", 2, 31, 10, "范围", List.of()))

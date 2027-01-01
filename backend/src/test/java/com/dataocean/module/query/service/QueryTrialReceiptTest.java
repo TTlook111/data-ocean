@@ -89,12 +89,8 @@ class QueryTrialReceiptTest {
         when(row.sourceId()).thenReturn(5L);
         when(row.question()).thenReturn("检修记录");
         when(row.bindingId()).thenReturn(8L);
-        when(row.runInput())
-                .thenReturn(json.write(new RunInput(
-                        "scope", null, List.of(8L), 9, 9, 9L, 2L, 9L, null, null, 3L, null, null, null, List.of(), 4)));
-        when(models.workflowVersion()).thenReturn(4);
+        frozen(7, 0L, null);
         when(models.revision(anyString())).thenReturn(9L);
-        when(models.repairRevision()).thenReturn(2L);
         when(models.rerankRevision()).thenReturn(3L);
         when(row.state()).thenReturn("RESULT_DELIVERED");
         when(row.executionState()).thenReturn("SUCCEEDED");
@@ -331,10 +327,34 @@ class QueryTrialReceiptTest {
     }
 
     /**
+     * 复验直接读取持久化快照，不能通过当前模型目录替它补齐旧修订。
+     */
+    private void frozen(int version, long generation, Long repair) {
+        var input = new RunInput(
+                "scope",
+                null,
+                List.of(8L),
+                generation,
+                9,
+                9L,
+                repair,
+                9L,
+                null,
+                null,
+                3L,
+                null,
+                null,
+                null,
+                List.of(),
+                version);
+        when(row.runInput()).thenReturn(json.write(input));
+    }
+
+    /**
      * 任一关键模型修订漂移都会使原成绩失效。
      */
     @ParameterizedTest
-    @ValueSource(strings = {"sql-generate", "sql-semantic-check", "intent", "output-meaning"})
+    @ValueSource(strings = {"sql-semantic-check", "intent", "output-meaning"})
     void invalidatesChangedModel(String node) {
         assertThat(trials.current("request", 8)).isTrue();
         when(models.revision(node)).thenReturn(10L);
@@ -348,11 +368,17 @@ class QueryTrialReceiptTest {
     void rejectsStaleAndUnavailableWorkflows() {
         assertThat(trials.current("absent", 8)).isFalse();
         assertThat(trials.current("request", 9)).isFalse();
-        when(models.workflowVersion()).thenReturn(5, 4);
+        // 其余节点相同也不能沿用旧工作流或包含提案修订的成绩。
+        frozen(6, 0L, null);
         assertThat(trials.current("request", 8)).isFalse();
+        frozen(7, 9L, null);
+        assertThat(trials.current("request", 8)).isFalse();
+        frozen(7, 0L, 2L);
+        assertThat(trials.current("request", 8)).isFalse();
+        frozen(7, 0L, null);
         when(models.rerankRevision()).thenReturn(4L, 3L);
         assertThat(trials.current("request", 8)).isFalse();
-        when(models.repairRevision()).thenThrow(QueryFailure.modelUnavailable());
+        when(models.revision("intent")).thenThrow(QueryFailure.modelUnavailable());
         assertThat(trials.current("request", 8)).isFalse();
         when(row.validation()).thenReturn(false);
         assertThat(trials.current("request", 8)).isFalse();

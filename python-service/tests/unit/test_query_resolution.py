@@ -23,8 +23,9 @@ from dataocean_ai.query.contracts import (
     Plan,
     RequestedTerm,
 )
+from dataocean_ai.query.expansion import Input
 from dataocean_ai.query.frame import FrameInput, frame, tables
-from dataocean_ai.query.resolution import Input, resolve
+from dataocean_ai.query.resolution import resolve
 from dataocean_ai.query.roles import ScopeBinding, bind_scope
 from dataocean_ai.query.terms import Evidence
 

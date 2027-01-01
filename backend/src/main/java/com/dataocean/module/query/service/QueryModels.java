@@ -23,6 +23,7 @@ import com.dataocean.module.query.service.QueryProtocol.Intent;
 import com.dataocean.module.query.service.QueryProtocol.Memory;
 import com.dataocean.module.query.service.QueryProtocol.Plan;
 import com.dataocean.module.query.service.QueryProtocol.RerankOrder;
+import com.dataocean.module.query.service.QueryProtocol.RunInput;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.net.http.HttpClient;
@@ -177,10 +178,26 @@ class QueryModels {
     }
 
     /**
-     * 新受理请求采用的机器协议，恢复和补充始终读取冻结版本。
+     * 首次受理仅冻结本轮可用的模型。提案和参数修正修订只从已保存的旧请求读取。
      */
-    int workflowVersion() {
-        return 7;
+    RunInput initialInput(String signature, Memory memory, List<Long> bindings, boolean noRules) {
+        return new RunInput(
+                signature,
+                memory,
+                bindings,
+                0L,
+                revision("sql-semantic-check"),
+                noRules ? null : revision("output-meaning"),
+                null,
+                revision("intent"),
+                memory.earlier().isEmpty() ? 0L : historySummaryRevision(),
+                null,
+                rerankRevision(),
+                null,
+                null,
+                null,
+                List.of(),
+                QueryProtocol.CURRENT_WORKFLOW);
     }
 
     /**
@@ -789,25 +806,12 @@ class QueryModels {
      * 取稳定节点快照，任务内不换提供方重试。
      */
     long revision(String node) {
-        if ("sql-generate".equals(node)) {
-            // 与修正模型相同，零只表示冻结时没有有效绑定，不能作为调用凭据。
-            Long selected = models.activeBinding(node);
-            return selected == null ? 0L : selected;
-        }
         try {
             return models.requireBinding(node);
         } catch (BizIllegalException unconfigured) {
             // 权威模型目录缺少当前节点属于配置失败，与业务知识缺口分开。
             throw QueryFailure.modelUnavailable();
         }
-    }
-
-    /**
-     * 修正节点只在需要重规划时必需，冻结时用零保留未配置事实。
-     */
-    long repairRevision() {
-        Long selected = models.activeBinding("sql-repair");
-        return selected == null ? 0L : selected;
     }
 
     /**

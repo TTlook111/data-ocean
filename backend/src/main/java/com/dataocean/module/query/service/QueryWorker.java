@@ -1258,7 +1258,6 @@ class QueryWorker {
                         : new QueryProtocol.SelectionReview(
                                 intent.conditions(),
                                 result.conditions(),
-                                List.of(),
                                 QueryCandidate.candidateEvidence(basis, plan, compiled, includeActual));
                 available.add(new QueryCandidate(plan, basis, compiled, parameters, review));
             } catch (QueryFailure failure) {
@@ -1356,25 +1355,7 @@ class QueryWorker {
                 // 没有生效知识时确立来源级缺口，不调用模型猜测原因。
                 throw QueryFailure.noPublishedKnowledge();
             }
-            var memory = memory(row, signature);
-            int workflow = models.workflowVersion();
-            var frozen = new RunInput(
-                    signature,
-                    memory,
-                    bindings,
-                    QueryProtocol.unified(workflow) ? 0L : models.revision("sql-generate"),
-                    models.revision("sql-semantic-check"),
-                    noRules ? null : models.revision("output-meaning"),
-                    QueryProtocol.unified(workflow) ? null : models.repairRevision(),
-                    models.revision("intent"),
-                    memory.earlier().isEmpty() ? 0L : models.historySummaryRevision(),
-                    null,
-                    models.rerankRevision(),
-                    null,
-                    null,
-                    null,
-                    List.of(),
-                    workflow);
+            var frozen = models.initialInput(signature, memory(row, signature), bindings, noRules);
             if (requests.freeze(row.id(), row.runVersion(), json.write(frozen)) != 1) {
                 // 只有当前代次可写首次冻结的上下文。
                 throw QueryFailure.technical();

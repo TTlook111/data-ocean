@@ -285,15 +285,12 @@ public class QueryTrial {
         var input = json.read(row.runInput(), RunInput.class);
         try {
             return input.bindings().contains(candidate)
-                    && Objects.equals(input.workflowVersion(), models.workflowVersion())
-                    && input.generationRevision()
-                            == (QueryProtocol.unified(input.workflowVersion()) ? 0L : models.revision("sql-generate"))
+                    && Objects.equals(input.workflowVersion(), QueryProtocol.CURRENT_WORKFLOW)
+                    && input.generationRevision() == 0L
+                    && input.repairRevision() == null
                     && input.semanticRevision() == models.revision("sql-semantic-check")
                     && Objects.equals(input.intentRevision(), models.revision("intent"))
                     && Objects.equals(input.rerankRevision(), models.rerankRevision())
-                    && Objects.equals(
-                            input.repairRevision(),
-                            QueryProtocol.unified(input.workflowVersion()) ? null : models.repairRevision())
                     && (input.outputRevision() == null || input.outputRevision() == models.revision("output-meaning"));
         } catch (BizIllegalException | QueryFailure unavailable) {
             // 模型不可用时成绩失效。

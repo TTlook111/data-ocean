@@ -200,7 +200,7 @@ class QueryWorkerTest extends QueryServiceFixture {
     @CsvSource({"frame,2", "route,2", "bind,2", "frame,3", "route,3", "bind,3"})
     void stopsUnsupportedWindowsBeforeJdbc(String stage, int version) throws SQLException {
         ready();
-        when(models.workflowVersion()).thenReturn(version);
+        fixtureVersion = version;
         if (version == 3 && !"frame".equals(stage)) {
             // 版本三只能按已核验的调度阶段进入首次规划，停止回执不得申请后续审核。
             when(models.dispatch(any(), any())).thenAnswer(call -> {
@@ -509,7 +509,7 @@ class QueryWorkerTest extends QueryServiceFixture {
             })
     void followsVersionThreeDispatch(String scenario) throws SQLException {
         ready();
-        when(models.workflowVersion()).thenReturn(3);
+        fixtureVersion = 3;
         boolean fixed = "fixed".equals(scenario);
         boolean summary = fixed || "summary".equals(scenario);
         boolean repair = Set.of("repair", "stop", "unavailable").contains(scenario);
@@ -539,7 +539,7 @@ class QueryWorkerTest extends QueryServiceFixture {
             decision("route", new QueryModels.Resolution(QueryModels.Next.READY, plan, null, null, false, List.of()));
         }
         if (repair) {
-            when(models.repairRevision()).thenReturn("unavailable".equals(scenario) ? 0L : 43L);
+            frozenRepair = "unavailable".equals(scenario) ? 0L : 43L;
             when(jdbc.compile(any(), any())).thenThrow(QueryFailure.invalidParameter());
             when(models.repairParameter(
                             any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any(), any()))
@@ -615,7 +615,7 @@ class QueryWorkerTest extends QueryServiceFixture {
         when(basis.composed()).thenReturn("composed".equals(mode));
         when(basis.text()).thenReturn("missing".equals(mode) ? null : "blank".equals(mode) ? " " : "章节正文");
         var answer = new QueryProtocol.AnswerIntent(
-                "data".equals(mode) ? QueryProtocol.AnswerMode.DATA : QueryProtocol.AnswerMode.MIXED, List.of());
+                "data".equals(mode) ? QueryProtocol.AnswerMode.DATA : QueryProtocol.AnswerMode.MIXED, List.of(), null);
         var goal = new QueryGoal("线路", null, null, null, null, null, null, null, null, null, null, null, answer, null);
         var intent = new Intent("线路", List.of(), false, null, null, null, goal);
         when(models.understand(any(), anyLong(), anyInt(), anyString(), any())).thenReturn(intent);
@@ -778,12 +778,15 @@ class QueryWorkerTest extends QueryServiceFixture {
         verify(requests, never()).deliver(anyString(), anyInt());
         verify(explanations, never()).initial(any(), any());
     }
-    /** 第七版从理解到编译只允许语义引擎，等待、缺口、非法提案均不得触发旧节点。 */
+
+    /**
+     * 第七版从理解到编译只允许语义引擎，等待、缺口、非法提案均不得触发旧节点。
+     */
     @ParameterizedTest
     @ValueSource(strings = {"READY", "PLAN", "WAIT", "GAP", "KNOWLEDGE", "UNSUPPORTED_TIME_WINDOWS"})
     void unifiedFlowDoesNotReenterProposal(String action) throws SQLException {
         ready();
-        when(models.workflowVersion()).thenReturn(7);
+        fixtureVersion = 7;
         when(models.dispatch(any(), any())).thenAnswer(call -> {
             var o = call.<QueryDispatch.Observation>getArgument(1);
             var next =
@@ -796,7 +799,7 @@ class QueryWorkerTest extends QueryServiceFixture {
                     };
             return new QueryDispatch.Decision(o.stage(), next);
         });
-        var changes = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "RAW", null);
+        var changes = new QueryProtocol.Changes("UNSET", "TOTAL", null, null, null, null, "RAW", null, null, null);
         var intent = new QueryProtocol.Intent("线路", List.of(), false, null, null, null, null, null, changes);
         var knowledge = "KNOWLEDGE".equals(action);
         var kind = knowledge ? QueryModels.Next.READY : QueryModels.Next.valueOf(action);
@@ -815,7 +818,7 @@ class QueryWorkerTest extends QueryServiceFixture {
         worker.work();
         verify(models).engine(any(), eq(31L), any(), any(), anyList(), anyList(), any(), isNull());
         verify(models, never()).revision("sql-generate");
-        verify(models, never()).repairRevision();
+        verify(models, never()).revision("sql-repair");
         verify(models, never()).plan(any(), anyLong(), anyInt(), anyString(), anyList(), anyList(), any(), any());
         verify(models, never()).resolve(any(), anyString(), any(), any(), anyList(), anyList(), any(), any());
         if ("READY".equals(action)) {

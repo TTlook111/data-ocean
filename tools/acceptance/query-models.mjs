@@ -17,10 +17,10 @@ export async function checkQueryModels(java) {
 }
 
 /**
- * 核对问题理解、向量检索、生成与语义复核。已分配的输出复核也按实际修订检查。
+ * 核对新问数的问题理解、向量检索与语义复核。已分配的输出复核也按实际修订检查。
  */
 export async function probeAssignments(client) {
-  const required = ['intent', 'rag-embedding', 'sql-generate', 'sql-semantic-check'];
+  const required = ['intent', 'rag-embedding', 'sql-semantic-check'];
   const revisions = new Map();
   let nodes;
   let models;

@@ -35,7 +35,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.explanation import explain_result
 from dataocean_ai.query.planning import decide, published_metric_request, select_expression
-from dataocean_ai.query.reading import read_demand, recover_basic, recover_daily
+from dataocean_ai.query.reading import read_demand, recover_basic, recover_daily, retrieval_intent
 from dataocean_ai.query.retrieval import rank_documents, recall
 from dataocean_ai.query.understanding import (
     confirm_ranking,
@@ -76,15 +76,7 @@ async def understand(state: State, runtime: Runtime[Context]) -> State:
     if job.workflowVersion == 7 and state["phase"] == "intent":
         # 新版只生成检索意图。复杂或不完整的要求由同一语义引擎结合候选补齐。
         demand = await read_demand(job)
-        return {
-            "result": demand
-            or Intent(
-                retrievalQuery=job.question,
-                goal=QueryGoal(answer={"mode": "DATA", "calculations": []}),
-                conditions=[],
-                ambiguous=False,
-            )
-        }
+        return {"result": demand or retrieval_intent(job.question)}
     if (
         state["phase"] == "amend"
         and job.scoped_workflow
