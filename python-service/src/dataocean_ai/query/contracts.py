@@ -645,6 +645,14 @@ class SubjectChoice(BaseModel):
     index: StrictInt | None = Field(ge=0)
 
 
+class Reset(BaseModel):
+    """取消一项历史设置必须附带本轮的明确依据。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    target: Literal["GROUP", "ORDER", "LIMIT", "USER_FILTERS"]
+    phrase: str = Field(min_length=1, max_length=120)
+
+
 class Changes(BaseModel):
     """
     仅表达本轮时间、展示和取值用途，沿用已有条件、目标和历史身份。
@@ -681,6 +689,8 @@ class Changes(BaseModel):
     ]
     # 仅高级计算要求可使用受限运算图。
     program: Program | None = None
+    # 只清除明确指定的历史属性。旧任务不带此键。
+    resets: list[Reset] | None = Field(default=None, min_length=1, max_length=4)
     # 第二个指标的原词，顺序决定分母或减数。
     operand: str | None = Field(default=None, min_length=1, max_length=120)
 
@@ -692,6 +702,8 @@ class Changes(BaseModel):
         result = handler(self)
         if self.program is None:
             result.pop("program", None)
+        if self.resets is None:
+            result.pop("resets", None)
         return result
 
 

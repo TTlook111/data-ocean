@@ -5,7 +5,14 @@
 from datetime import date, timedelta
 
 from dataocean_ai.query.calendar_scope import CalendarScope
-from dataocean_ai.query.contracts import Changes, Column, Condition, TimeSelection
+from dataocean_ai.query.contracts import (
+    Changes,
+    Column,
+    Condition,
+    Grouping,
+    Ranking,
+    TimeSelection,
+)
 from dataocean_ai.query.members import Unresolved
 
 
@@ -102,3 +109,30 @@ def merge(old: list[Condition], actions: list[tuple[str | None, Condition]]) -> 
         )
         for x in result
     ]
+
+
+def reset_history(
+    group: Grouping | None,
+    filters: list[Condition],
+    change: Changes,
+    dimension: str | None,
+    ranking: Ranking | None,
+) -> tuple[Grouping | None, list[Condition]]:
+    """先在已剥离指标固定条件的历史范围撤销，随后再核验新维度。"""
+    targets = {x.target for x in change.resets or []}
+    if "USER_FILTERS" in targets:
+        if not filters:
+            raise Unresolved("上轮没有可撤销的用户筛选，指标限制仍然生效。")
+        filters = []
+    if targets & {"GROUP", "ORDER", "LIMIT"}:
+        if not group or dimension or ranking or len(targets - {"USER_FILTERS"}) > 1:
+            raise Unresolved("请明确要保留的分组和排名方式。")
+        if "GROUP" in targets:
+            group = None
+        elif "ORDER" in targets and group.order:
+            group = Grouping(field=group.field)
+        elif "LIMIT" in targets and group.limit:
+            group = group.model_copy(update={"limit": None})
+        else:
+            raise Unresolved("上轮没有对应的排序或数量限制。")
+    return group, filters

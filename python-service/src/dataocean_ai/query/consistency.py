@@ -132,12 +132,37 @@ def conflict(job: ModelJob) -> str | None:
             goal.ranking.limit,
         ):
             return "RANKING"
+    targets = {x.target for x in change.resets or []}
+    if "GROUP" in targets and plan.grouping:
+        return "GROUPING"
+    if targets & {"ORDER", "LIMIT"} and (
+        not prior
+        or not prior.grouping
+        or not plan.grouping
+        or prior.grouping.field != plan.grouping.field
+        or plan.grouping.limit is not None
+        or plan.grouping.order != (None if "ORDER" in targets else prior.grouping.order)
+    ):
+        return "RANKING"
+    if goal.ranking and goal.ranking.limit and not goal.ranking.order:
+        if (
+            not prior
+            or not prior.grouping
+            or not plan.grouping
+            or plan.grouping != prior.grouping.model_copy(update={"limit": goal.ranking.limit})
+        ):
+            return "RANKING"
     if prior and prior.metric == plan.metric and prior.binding == plan.binding:
         # 没有声明修改的成员必须保留，不能依赖提案再复述一次。
-        if not job.requestedTerms and any(x not in plan.filters for x in prior.filters):
+        if (
+            "USER_FILTERS" not in targets
+            and not job.requestedTerms
+            and any(x not in plan.filters for x in prior.filters)
+        ):
             return "FILTER"
         if (
             prior.grouping
+            and not targets & {"GROUP", "ORDER", "LIMIT"}
             and not goal.dimension
             and not goal.ranking
             and prior.grouping != plan.grouping

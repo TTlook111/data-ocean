@@ -1011,7 +1011,8 @@ public final class QueryProtocol {
             String unit,
             String output,
             @JsonInclude(JsonInclude.Include.NON_NULL) String operand,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Program program) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Program program,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<Reset> resets) {
         /**
          * 已冻结的旧操作不引入新字段。
          */
@@ -1024,7 +1025,9 @@ public final class QueryProtocol {
                 String unit,
                 String output,
                 String operand) {
-            this(period, grain, span, start, end, unit, output, operand, null);
+            this(period, grain, span, start, end, unit, output, operand, null, null);
         }
     }
+    /** 结构化历史撤销动作及本轮原文依据，Java 不解释操作内容。 */
+    public record Reset(String target, String phrase) {}
 }

@@ -18,7 +18,7 @@ from dataocean_ai.query.contracts import (
 )
 from dataocean_ai.query.members import Unresolved, constrained, dimension, member
 from dataocean_ai.query.roles import names
-from dataocean_ai.query.state import merge, window
+from dataocean_ai.query.state import merge, reset_history, window
 from dataocean_ai.query.terms import Evidence
 
 
@@ -233,7 +233,7 @@ def expand(
             for x in previous.filters
             if x not in prior.fixed and (not previous.time or x.field != previous.time.field)
         ]
-        grouping = previous.grouping
+        grouping, old = reset_history(previous.grouping, old, change, goal.dimension, goal.ranking)
         if any(x.field not in dims for x in old) or (grouping and grouping.field not in dims):
             raise Unresolved("上轮的维度与本次指标不兼容，请明确保留范围。")
     actions = []
@@ -252,6 +252,16 @@ def expand(
         if len(matched) != 1 or matched[0].exclude:
             raise Unresolved("该指标需要明确的单一筛选值。")
     rank = goal.ranking
+    if (
+        rank
+        and rank.limit is not None
+        and rank.order is None
+        and grouping
+        and grouping.order
+        and not goal.dimension
+    ):
+        # 单独编辑数量时沿用已校验的排序方向。
+        rank = rank.model_copy(update={"order": grouping.order})
     if goal.dimension or (rank and rank.order in ("ASC", "DESC")):
         field = (
             dimension(definition.evidence, dims, goal.dimension)

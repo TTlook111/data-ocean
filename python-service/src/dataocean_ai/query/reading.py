@@ -52,6 +52,9 @@ class Reading(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     # OTHER 保留完整知识、复杂规划与澄清流程。
     kind: Literal["NEW", "EDIT", "KNOWLEDGE", "OTHER"]
+    # 仅允许从本次已授权的历史列表倒数选取。
+    previous: int | None = Field(default=None, ge=1)
+    reference: str | None = Field(default=None, min_length=1, max_length=120)
     # 度量或原值输出名称，沿用时为空。
     metric: str | None = Field(default=None, max_length=120)
     # 业务分组原词。
@@ -87,6 +90,20 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
     change = reading.changes
     if not change or (edit and not history) or (not edit and not reading.metric):
         raise ValueError("缺少本轮目标或实际历史")
+    offset = reading.previous or 1
+    if reading.previous and (
+        not edit
+        or offset > len(history)
+        or not reading.reference
+        or reading.reference not in question
+    ):
+        raise ValueError("历史指代必须对应可见的轮次和本轮原词")
+    if change.resets and (
+        not edit
+        or any(x.phrase not in question for x in change.resets)
+        or len({x.target for x in change.resets}) != len(change.resets)
+    ):
+        raise ValueError("缺少历史撤销动作的独立依据")
     if (not edit and change.period in {"SAME", "NEXT", "PREVIOUS"}) or (
         edit and change.period == "UNSET"
     ):
@@ -158,9 +175,9 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
         )
     link = None
     if edit:
-        # 仅引用受权记忆的最近一轮，不接受模型提供的请求编号。
+        # 只按受权记忆的有效序号引用，不接受模型提供的请求编号。
         link = TurnLink(
-            requestId=history[-1]["requestId"],
+            requestId=history[-offset]["requestId"],
             repeat=False,
             grouping=False,
             period="QUESTION" if change.period == "GIVEN" else change.period,
@@ -176,7 +193,7 @@ def checked(reading: Reading, question: str, history: list[dict]) -> Intent | No
     query = question
     if edit:
         # 检索附上历史度量，历史条件仍由正式计划提供。
-        query = (str(history[-1]["plan"].get("metric") or "") + " " + question)[:600]
+        query = (str(history[-offset]["plan"].get("metric") or "") + " " + question)[:600]
     return Intent(
         retrievalQuery=query, goal=goal, conditions=terms, ambiguous=False, changes=change
     )
@@ -577,7 +594,19 @@ async def read_demand(job: ContextJob) -> Intent | None:
         },
         ensure_ascii=False,
     )
-    amendment = await followup(job, payload, history, clock)
+    if job.workflowVersion == 6 and len(history) > 1:
+        # 序号来自服务端顺序，原始请求编号不提供给模型。
+        inputs = json.loads(payload)
+        inputs["turns"] = [
+            {"offset": i, "question": turn.get("question"), "metric": turn["plan"].get("metric")}
+            for i, turn in enumerate(reversed(history), 1)
+        ]
+        payload = json.dumps(inputs, ensure_ascii=False)
+    amendment = (
+        await followup(job, payload, history, clock)
+        if len(history) <= 1 or job.workflowVersion != 6
+        else None
+    )
     if amendment:
         return amendment
     system = (
@@ -621,6 +650,10 @@ async def read_demand(job: ContextJob) -> Intent | None:
     if job.workflowVersion == 6:
         # 模型只控制业务操作与依赖，类型、范围和资源均由程序核实。
         system += (
+            "明确指向更早问数时，顶层previous取turns中对应offset，reference逐字复制指代原文。"
+            "EDIT明确撤销历史选项才填changes.resets数组，元素为target及phrase原词。"
+            "GROUP取消分组及其排名，ORDER取消排序和截取，LIMIT只取消数量限制，USER_FILTERS清除全部用户筛选。"
+            "仅修改前几名的数量时ranking只给limit。"
             "观察时点余额和期间日均余额用STATE_END或STATE_AVG，metric为状态度量原词。"
             "临时计算的字段平均、最小、最大、计数和去重计数分别用 FIELD_AVG、FIELD_MIN、"
             "FIELD_MAX、FIELD_COUNT、FIELD_COUNT_DISTINCT，只有明确要求按原始字段计算时才用。"

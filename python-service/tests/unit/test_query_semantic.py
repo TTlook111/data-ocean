@@ -41,7 +41,7 @@ from dataocean_ai.query.reading import (
     verify_scope,
 )
 from dataocean_ai.query.resolution import Input, resolve
-from dataocean_ai.query.state import merge, window
+from dataocean_ai.query.state import merge, reset_history, window
 from dataocean_ai.query.terms import Evidence
 
 
@@ -665,3 +665,40 @@ def test_verify_bound_predicates():
     ):
         # 同列其他成员不能替代遗漏条件。
         assert physical(plan, shape.model_copy(update={"predicates": predicates})) == "FILTER"
+
+
+@pytest.mark.parametrize("target", ["GROUP", "USER_FILTERS", "LIMIT", "ORDER"])
+def test_reset_keeps_independent_history(target):
+    """只允许引用本轮列表中的旧状态，历史属性逐项撤销。"""
+    turns = [{"requestId": str(i), "plan": {"metric": str(i)}} for i in (1, 2)]
+    reading = Reading(
+        kind="EDIT",
+        previous=2,
+        reference="第一轮",
+        changes={
+            "period": "SAME",
+            "grain": "KEEP",
+            "output": "VALUE",
+            "resets": [{"target": target, "phrase": "取消"}],
+        },
+    )
+    intent = checked(reading, "第一轮取消", turns)
+    assert intent.goal.link.requestId == "1"
+    field = Column(table="specimen", column="lab")
+    old = Grouping(field=field, order="DESC", limit=3)
+    filters = [Condition(field=field, value="A")]
+    grouping, actual = reset_history(old, filters, intent.changes, None, None)
+    assert actual == ([] if target == "USER_FILTERS" else filters)
+    if target == "GROUP":
+        assert grouping is None
+    else:
+        assert grouping.field == field
+        assert grouping.limit == (3 if target == "USER_FILTERS" else None)
+        assert grouping.order == (None if target == "ORDER" else "DESC")
+    with pytest.raises(ValueError):
+        # 被撤权的历史和无原文的动作都不能使用。
+        checked(reading, "第一轮取消", turns[1:])
+    with pytest.raises(ValueError):
+        checked(reading, "第一轮", turns)
+    with pytest.raises(Unresolved):
+        reset_history(None, [], intent.changes, None, None)
